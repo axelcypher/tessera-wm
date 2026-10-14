@@ -7,6 +7,8 @@
 //! loss; [`Device`] and every [`Surface`] are recreated after `D2DERR_RECREATE_TARGET` or
 //! `DXGI_ERROR_DEVICE_REMOVED/RESET`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
 use tessera_config::BarConfig;
@@ -33,11 +35,11 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -322,6 +324,23 @@ pub(crate) struct Fonts {
     format: IDWriteTextFormat,
     trimming_sign: IDWriteInlineObject,
     icon_family: Vec<u16>,
+    /// Size of the text format.
+    size: f32,
+    collection: Option<IDWriteFontCollection>,
+    /// Widget fonts that were looked up: the family to use (`None`: not installed, the bar's
+    /// text font is used).
+    families: RefCell<HashMap<String, Option<Vec<u16>>>>,
+}
+
+/// The font of a widget's text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextStyle<'a> {
+    /// Text font (`None`: the bar's).
+    pub(crate) family: Option<&'a str>,
+    /// Size of text and icons.
+    pub(crate) size: f32,
+    /// Text weight (400 normal).
+    pub(crate) weight: u16,
 }
 
 fn system_fonts(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection> {
@@ -394,29 +413,72 @@ impl Fonts {
             let trimming_sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
             (format, trimming_sign)
         };
-        Ok(Self { dwrite: dwrite.clone(), format, trimming_sign, icon_family: wide(&icon_family) })
+        Ok(Self {
+            dwrite: dwrite.clone(),
+            format,
+            trimming_sign,
+            icon_family: wide(&icon_family),
+            size,
+            collection,
+            families: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// The family name to use for a widget font (checked once whether it is installed).
+    fn family(&self, name: &str) -> Option<Vec<u16>> {
+        let mut families = self.families.borrow_mut();
+        families
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let installed = has_family(self.collection.as_ref(), name.trim());
+                if !installed {
+                    tracing::info!("font '{name}' of a widget is not installed; using the bar's font");
+                }
+                installed.then(|| wide(name.trim()))
+            })
+            .clone()
     }
 
     /// Lays out a cell's spans (icon spans in the icon font) and returns the layout with its
     /// natural width in DIPs.
-    pub(crate) fn layout(&self, spans: &[Span], height: f32) -> Result<(IDWriteTextLayout, f32)> {
+    pub(crate) fn layout(
+        &self,
+        spans: &[Span],
+        height: f32,
+        style: &TextStyle<'_>,
+    ) -> Result<(IDWriteTextLayout, f32)> {
         let mut text: Vec<u16> = Vec::new();
-        let mut icon_ranges = Vec::new();
+        let (mut icon_ranges, mut text_ranges) = (Vec::new(), Vec::new());
         for span in spans {
             let start = text.len();
             text.extend(span.text.encode_utf16());
-            if span.icon && text.len() > start {
-                icon_ranges.push(DWRITE_TEXT_RANGE {
+            if text.len() > start {
+                let range = DWRITE_TEXT_RANGE {
                     startPosition: u32::try_from(start).unwrap_or(u32::MAX),
                     length: u32::try_from(text.len() - start).unwrap_or(0),
-                });
+                };
+                if span.icon { icon_ranges.push(range) } else { text_ranges.push(range) }
             }
         }
-        // SAFETY: `text` and the family name outlive the calls; the ranges lie within `text`.
+        let family = style.family.and_then(|f| self.family(f));
+        let size = if style.size.is_finite() { style.size.clamp(4.0, 72.0) } else { self.size };
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::try_from(text.len()).unwrap_or(u32::MAX) };
+        // SAFETY: `text` and the family names outlive the calls; the ranges lie within `text`.
         unsafe {
             let layout = self.dwrite.CreateTextLayout(&text, &self.format, 100_000.0, height.max(1.0))?;
             for range in icon_ranges {
                 layout.SetFontFamilyName(PCWSTR(self.icon_family.as_ptr()), range)?;
+            }
+            if (size - self.size).abs() > f32::EPSILON {
+                layout.SetFontSize(size, all)?;
+            }
+            for range in text_ranges {
+                if let Some(family) = &family {
+                    layout.SetFontFamilyName(PCWSTR(family.as_ptr()), range)?;
+                }
+                if style.weight != 400 {
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT(i32::from(style.weight.clamp(1, 999))), range)?;
+                }
             }
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&raw mut metrics)?;

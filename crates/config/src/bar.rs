@@ -259,6 +259,88 @@ pub enum Backdrop {
     Mica,
 }
 
+/// A font weight: 1–1000 (400 normal, 700 bold) or a name (`thin`, `extra-light`, `light`,
+/// `normal`/`regular`, `medium`, `semi-bold`, `bold`, `extra-bold`, `black`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct FontWeight(pub u16);
+
+impl FontWeight {
+    /// Normal (regular) text.
+    pub const NORMAL: Self = Self(400);
+    /// Bold text.
+    pub const BOLD: Self = Self(700);
+
+    /// The weight of a CSS-like name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(Self(match name.trim().to_ascii_lowercase().replace(['_', ' '], "-").as_str() {
+            "thin" | "hairline" => 100,
+            "extra-light" | "ultra-light" => 200,
+            "light" => 300,
+            "normal" | "regular" => 400,
+            "medium" => 500,
+            "semi-bold" | "demi-bold" => 600,
+            "bold" => 700,
+            "extra-bold" | "ultra-bold" => 800,
+            "black" | "heavy" => 900,
+            _ => return None,
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for FontWeight {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FontWeight;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a font weight from 1 to 1000 or a name such as \"bold\"")
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<FontWeight, E> {
+                u16::try_from(v)
+                    .ok()
+                    .filter(|w| (1..=1000).contains(w))
+                    .map(FontWeight)
+                    .ok_or_else(|| E::custom(format!("font weight {v} is out of range (1 to 1000)")))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<FontWeight, E> {
+                self.visit_i64(i64::try_from(v).unwrap_or(i64::MAX))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<FontWeight, E> {
+                FontWeight::from_name(v).ok_or_else(|| {
+                    E::custom(format!(
+                        "unknown font weight \"{v}\" (expected 1 to 1000 or thin, extra-light, light, normal, medium, semi-bold, bold, extra-bold, black)"
+                    ))
+                })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for FontWeight {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FontWeight".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Font weight: 1 to 1000 (400 normal, 700 bold) or a name",
+            "anyOf": [
+                { "type": "integer", "minimum": 1, "maximum": 1000 },
+                { "enum": ["thin", "extra-light", "light", "normal", "regular", "medium", "semi-bold", "bold", "extra-bold", "black"] }
+            ]
+        })
+    }
+}
+
 /// Built-in widget types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -451,6 +533,33 @@ pub struct WidgetConfig {
     /// (`""` hides the widget).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offline_label: Option<String>,
+    /// Text font of this widget (default: `bar.font_family`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Text and icon size of this widget (default: `bar.font_size`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// Text weight of this widget (default: normal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<FontWeight>,
+    /// Horizontal padding inside the widget's cells (default: `bar.widget_padding`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f32>,
+    /// Extra space on both sides of the widget, outside its background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f32>,
+    /// Corner radius of the widget's background (default: `bar.widget_corner_radius`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<f32>,
+    /// Width of a border around the widget's background (default: none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f32>,
+    /// Colour of the widget's border (default: `bar.border_color`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<Color>,
+    /// Background while the mouse is over the widget (default: `bar.widget_hover_background`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_background: Option<Color>,
 }
 
 impl WidgetConfig {
@@ -516,6 +625,9 @@ pub struct BarConfig {
     pub widget_background: Option<Color>,
     /// Corner radius of widget pills.
     pub widget_corner_radius: f32,
+    /// Background of a widget while the mouse is over it (none = no hover effect).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widget_hover_background: Option<Color>,
     /// Widgets on the left side, by name.
     pub left: Vec<String>,
     /// Widgets in the centre, by name.
@@ -557,6 +669,7 @@ impl Default for BarConfig {
             widget_padding: 8.0,
             widget_background: None,
             widget_corner_radius: 6.0,
+            widget_hover_background: None,
             left: vec!["workspaces".into(), "layout".into(), "title".into()],
             center: vec!["clock".into()],
             right: vec![
@@ -655,6 +768,18 @@ mod tests {
         assert!(!by(BarMonitor::Name("Sid".into())), "aliases match exactly");
         assert!(by(BarMonitor::Index(2)) && !by(BarMonitor::Index(0)));
         assert!(!BarMonitors::List(vec![BarMonitor::Name("dell".into())]).includes(2, false), "no names known");
+    }
+
+    #[test]
+    fn font_weights() {
+        let parse = |v: &str| toml::from_str::<WidgetConfig>(&format!("font_weight = {v}")).map(|w| w.font_weight);
+        assert_eq!(parse("600").unwrap(), Some(FontWeight(600)));
+        assert_eq!(parse("\"Bold\"").unwrap(), Some(FontWeight::BOLD));
+        assert_eq!(parse("\"semi_bold\"").unwrap(), Some(FontWeight(600)));
+        assert!(parse("0").unwrap_err().to_string().contains("out of range"));
+        assert!(parse("\"fat\"").unwrap_err().to_string().contains("unknown font weight"));
+        let w = WidgetConfig { font_weight: Some(FontWeight(300)), ..WidgetConfig::default() };
+        assert_eq!(toml::to_string(&w).unwrap().trim(), "font_weight = 300");
     }
 
     #[test]

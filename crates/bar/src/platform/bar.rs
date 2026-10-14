@@ -10,12 +10,13 @@ use tessera_config::bar::BarPosition;
 use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
-use super::gfx::{Device, Fonts, Surface};
+use super::gfx::{Device, Fonts, Surface, TextStyle};
 use super::tooltip::{Tool, Tooltip};
 use super::{appbar, render, system, window};
 use crate::format::Span;
@@ -71,6 +72,10 @@ pub(crate) struct Bar {
     tooltip: Option<Tooltip>,
     /// Hidden while a fullscreen application covers the monitor.
     fullscreen: Fullscreen,
+    /// The widget under the mouse.
+    hovered: Option<usize>,
+    /// `WM_MOUSELEAVE` was requested for the current visit of the mouse.
+    tracking: bool,
 }
 
 impl Bar {
@@ -107,6 +112,8 @@ impl Bar {
             boxes: Vec::new(),
             tooltip: None,
             fullscreen: Fullscreen::default(),
+            hovered: None,
+            tracking: false,
         };
         bar.register();
         let c = &bar.cfg;
@@ -308,6 +315,7 @@ impl Bar {
     /// Replaces the widgets (configuration change) and forgets the cached text layouts.
     pub(crate) fn set_model(&mut self, model: BarModel) {
         self.model = model;
+        self.hovered = None;
         self.texts.clear();
         self.boxes.clear();
         self.clicks.reset();
@@ -365,6 +373,46 @@ impl Bar {
         self.fullscreen.needs_rechecks()
     }
 
+    /// The mouse moved to the physical client x coordinate (`WM_MOUSEMOVE`). Returns whether
+    /// the bar must be redrawn (a widget with a hover colour was entered or left).
+    pub(crate) fn hover(&mut self, x: i32) -> bool {
+        if !self.tracking {
+            let mut track = TRACKMOUSEEVENT {
+                // The structure is 24 bytes; the cast cannot truncate.
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: a valid structure for our own window.
+            self.tracking = unsafe { TrackMouseEvent(&raw mut track) }.is_ok();
+        }
+        let widget = self.widget_at(x);
+        self.set_hovered(widget)
+    }
+
+    /// The mouse left the window (`WM_MOUSELEAVE`).
+    pub(crate) fn hover_leave(&mut self) -> bool {
+        self.tracking = false;
+        self.set_hovered(None)
+    }
+
+    fn set_hovered(&mut self, widget: Option<usize>) -> bool {
+        if widget == self.hovered {
+            return false;
+        }
+        let has_hover = |w: Option<usize>, bar: &Self| {
+            w.and_then(|w| bar.model.widgets().get(w))
+                .is_some_and(|w| scene::widget_style(&bar.cfg, w.config()).hover_background.is_some())
+        };
+        let redraw = has_hover(self.hovered, self) || has_hover(widget, self);
+        self.hovered = widget;
+        if redraw {
+            self.dirty = true;
+        }
+        redraw
+    }
+
     /// The `(widget, cell)` under the physical client x coordinate.
     pub(crate) fn cell_at(&self, x: i32) -> Option<(usize, usize)> {
         layout::hit_test(&self.boxes, layout::px_to_dip(x, self.target.dpi)).map(|b| (b.widget, b.cell))
@@ -399,10 +447,18 @@ impl Bar {
             let cells = &widget.view().cells;
             slot.truncate(cells.len());
             slot.resize_with(cells.len(), || None);
+            // The style is fixed for a model (a configuration change replaces the model and
+            // clears the cache), so the spans and the height identify a layout.
+            let c = widget.config();
+            let style = TextStyle {
+                family: c.font_family.as_deref(),
+                size: c.font_size.unwrap_or(self.cfg.font_size),
+                weight: c.font_weight.map_or(400, |w| w.0),
+            };
             for (cached, cell) in slot.iter_mut().zip(cells) {
                 let fresh = cached.as_ref().is_some_and(|t| t.spans == cell.spans && t.height == height);
                 if !fresh {
-                    let (layout, width) = fonts.layout(&cell.spans, height)?;
+                    let (layout, width) = fonts.layout(&cell.spans, height, &style)?;
                     *cached = Some(CachedText { spans: cell.spans.clone(), height, layout, width });
                 }
             }
@@ -432,11 +488,15 @@ impl Bar {
         let shrinkable = |wi: usize, ci: usize| {
             model.widgets().get(wi).and_then(|w| w.view().cells.get(ci)).is_some_and(|c| c.shrinkable)
         };
+        let styles: Vec<scene::WidgetStyle> =
+            model.widgets().iter().map(|w| scene::widget_style(cfg, w.config())).collect();
         let items = model.layout_items(|wi, ci| {
-            scene::cell_widths(text_width(wi, ci), cfg.widget_padding, cfg.font_size, shrinkable(wi, ci))
+            let (padding, size) =
+                styles.get(wi).map_or((cfg.widget_padding, cfg.font_size), |s| (s.padding, s.font_size));
+            scene::cell_widths(text_width(wi, ci), padding, size, shrinkable(wi, ci))
         });
         let boxes = arrange(&items, &LayoutParams { width, padding: cfg.padding, spacing: cfg.widget_spacing });
-        let ops = scene::build(cfg, model, &boxes, width, height, scale);
+        let ops = scene::build(cfg, model, &boxes, width, height, scale, self.hovered);
         let layout_of =
             |wi: usize, ci: usize| texts.get(wi).and_then(|c| c.get(ci)).and_then(Option::as_ref).map(|t| &t.layout);
         if let Some(surface) = &self.surface {

@@ -360,6 +360,21 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 100.0);
             }
         }
+        for (k, v, max) in [
+            ("font_size", w.font_size, 72.0),
+            ("padding", w.padding, 100.0),
+            ("margin", w.margin, 100.0),
+            ("corner_radius", w.corner_radius, 100.0),
+            ("border_width", w.border_width, 20.0),
+        ] {
+            if let Some(v) = v {
+                let min = if k == "font_size" { 4.0 } else { 0.0 };
+                c.range_f(&format!("{base}.{k}"), f64::from(v), min, max);
+            }
+        }
+        if w.font_family.as_deref().is_some_and(|f| f.trim().is_empty()) {
+            c.error(format!("{base}.font_family"), "must not be empty (remove it to use bar.font_family)");
+        }
         if !b.referenced_widgets().any(|r| r == name) {
             c.warn(base, "widget is defined but not placed in bar.left, bar.center, bar.right or an override");
         }
@@ -514,6 +529,9 @@ mod tests {
         let w = warnings(text);
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("bar.overrides[1].monitors"), "{w:?}");
+        // Style options have ranges.
+        let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
+        assert_eq!(e.len(), 4, "{e:?}");
     }
 
     #[test]

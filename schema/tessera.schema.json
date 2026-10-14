@@ -517,6 +517,17 @@
           "format": "float",
           "default": 6.0
         },
+        "widget_hover_background": {
+          "description": "Background of a widget while the mouse is over it (none = no hover effect).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "widget_padding": {
           "description": "Horizontal padding of each widget.",
           "type": "number",
@@ -1056,6 +1067,30 @@
         }
       },
       "additionalProperties": false
+    },
+    "FontWeight": {
+      "description": "Font weight: 1 to 1000 (400 normal, 700 bold) or a name",
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        {
+          "enum": [
+            "thin",
+            "extra-light",
+            "light",
+            "normal",
+            "regular",
+            "medium",
+            "semi-bold",
+            "bold",
+            "extra-bold",
+            "black"
+          ]
+        }
+      ]
     },
     "GeneralSettings": {
       "description": "General behaviour.",
@@ -2512,12 +2547,39 @@
             }
           ]
         },
+        "border_color": {
+          "description": "Colour of the widget's border (default: `bar.border_color`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "border_width": {
+          "description": "Width of a border around the widget's background (default: none).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
         "command": {
           "description": "Command line of `custom` widgets (its first output line is shown).",
           "type": [
             "string",
             "null"
           ]
+        },
+        "corner_radius": {
+          "description": "Corner radius of the widget's background (default: `bar.widget_corner_radius`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "critical": {
           "description": "Critical threshold (percent) for cpu/memory/disk/battery.",
@@ -2532,6 +2594,32 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "font_family": {
+          "description": "Text font of this widget (default: `bar.font_family`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_size": {
+          "description": "Text and icon size of this widget (default: `bar.font_size`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "font_weight": {
+          "description": "Text weight of this widget (default: normal).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontWeight"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "foreground": {
@@ -2557,6 +2645,17 @@
           "type": [
             "boolean",
             "null"
+          ]
+        },
+        "hover_background": {
+          "description": "Background while the mouse is over the widget (default: `bar.widget_hover_background`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "icon": {
@@ -2598,6 +2697,14 @@
             "string",
             "null"
           ]
+        },
+        "margin": {
+          "description": "Extra space on both sides of the widget, outside its background.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "max_length": {
           "description": "Truncate the text after this many characters.",
@@ -2669,6 +2776,14 @@
               "type": "null"
             }
           ]
+        },
+        "padding": {
+          "description": "Horizontal padding inside the widget's cells (default: `bar.widget_padding`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "path": {
           "description": "Disk widget: drive or mount path (default `C:\\`).",

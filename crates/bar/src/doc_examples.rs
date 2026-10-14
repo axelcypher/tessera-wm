@@ -70,6 +70,7 @@ fn every_option_is_documented() {
     let documented = |key: &str| docs.contains(&format!("`{key}`"));
     let mut config = Config::default();
     config.bar.widget_background = Some(tessera_core::Color::BLACK);
+    config.bar.widget_hover_background = Some(tessera_core::Color::BLACK);
     let toml = config.to_toml().unwrap();
     let keys = bar_keys(&toml);
     assert!(keys.len() >= 25, "{keys:?}");
@@ -105,6 +106,15 @@ fn every_option_is_documented() {
         empty_format: _,
         icons: _,
         offline_label: _,
+        font_family: _,
+        font_size: _,
+        font_weight: _,
+        padding: _,
+        margin: _,
+        corner_radius: _,
+        border_width: _,
+        border_color: _,
+        hover_background: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -133,6 +143,15 @@ fn every_option_is_documented() {
         "empty_format",
         "icons",
         "offline_label",
+        "font_family",
+        "font_size",
+        "font_weight",
+        "padding",
+        "margin",
+        "corner_radius",
+        "border_width",
+        "border_color",
+        "hover_background",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }

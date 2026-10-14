@@ -25,12 +25,13 @@ use tessera_core::{Layout, MonitorInfo, StateSnapshot};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostQuitMessage,
     SPI_SETWORKAREA, SetTimer, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE,
-    WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use super::audio::{Audio, AudioCmd};
@@ -310,6 +311,16 @@ impl App {
             WM_LBUTTONUP => self.release(index, Gesture::Left, x, deferred),
             WM_RBUTTONUP => self.release(index, Gesture::Right, x, deferred),
             WM_MBUTTONUP => self.release(index, Gesture::Middle, x, deferred),
+            WM_MOUSEMOVE => {
+                if self.bars.get_mut(index).is_some_and(|b| b.hover(x)) {
+                    self.render();
+                }
+            }
+            WM_MOUSELEAVE => {
+                if self.bars.get_mut(index).is_some_and(Bar::hover_leave) {
+                    self.render();
+                }
+            }
             WM_MOUSEWHEEL => self.wheel(index, wparam, lparam, deferred),
             WM_DPICHANGED | WM_APP_DISPLAY => self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE),
             appbar::WM_APP_APPBAR => self.on_appbar(index, wparam, lparam),

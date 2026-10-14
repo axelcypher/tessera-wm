@@ -74,6 +74,7 @@ makes the bar translucent.
 | `widget_padding` | `8` | Horizontal padding inside each widget cell (0–100). |
 | `widget_background` | none | Background "pill" behind every widget, e.g. `"#313244"`. |
 | `widget_corner_radius` | `6` | Corner radius of the pills and of the focused-workspace highlight. |
+| `widget_hover_background` | none | Background of a widget while the mouse is over it, e.g. `"#45475a"`. |
 | `left`, `center`, `right` | see above | The widgets of the three sections, by name. |
 | `widgets` | empty | Per-widget settings, `[bar.widgets.<name>]`. |
 | `overrides` | none | Settings for some monitors, `[[bar.overrides]]`, see [Different bars per monitor](#different-bars-per-monitor). |
@@ -135,8 +136,37 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `path` | `disk`: the drive or folder to report (default `C:\`). |
 | `interface` | `network`: the interface alias or description (e.g. `"Wi-Fi"`, `"Ethernet"`); default: all physical interfaces that are connected. |
 | `active_format`, `populated_format`, `empty_format` | `workspaces`: the format of the focused workspace, of workspaces with windows and of empty workspaces (default: `format`). |
-| `icons` | A table of icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `icons = { bsp = "", monocle = "" }`. |
+| `icons` | A table of icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `icons = { bsp = "\uE80A", monocle = "\uE740" }`. |
 | `offline_label` | `workspaces`, `layout`, `title`: text shown while the window manager is not running (default `"Tessera offline"` for `workspaces`, nothing for the others; `""` hides the widget). |
+
+Styling options of every widget (each one falls back to the bar's setting):
+
+| Option | Description |
+|--------|-------------|
+| `font_family` | Text font of the widget (icons keep `icon_font_family`). A font that is not installed falls back to the bar's font. |
+| `font_size` | Size of the widget's text and icons (4–72). |
+| `font_weight` | `100`–`900` (`400` normal, `700` bold) or `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, ... |
+| `padding` | Horizontal space inside each cell (default `widget_padding`, 0–100). |
+| `margin` | Extra space on both sides of the widget, outside its background (0–100). |
+| `corner_radius` | Corner radius of the widget's background, border and highlight (default `widget_corner_radius`). |
+| `border_width`, `border_color` | A border around the widget's background (default: none; colour `border_color`). |
+| `hover_background` | Background while the mouse is over the widget (default `widget_hover_background`). |
+
+```toml
+[bar]
+widget_hover_background = "#313244"
+
+[bar.widgets.clock]
+font_family = "JetBrainsMono Nerd Font"
+font_weight = "bold"
+font_size = 14
+background = "#1e1e2e"
+border_width = 1
+border_color = "#cba6f7"
+corner_radius = 12
+padding = 12
+margin = 4
+```
 
 A widget that has nothing to show is hidden: the battery on a desktop, media when nothing plays,
 the workspaces before the window manager is connected, a custom widget whose command failed.
@@ -184,7 +214,7 @@ Dots for empty workspaces, the name for occupied ones and a marked focused one:
 format = "{name}"
 active_format = "[{name}]"
 empty_format = "·"
-icons = { web = "", chat = "" }
+icons = { web = "\uE774", chat = "\uE8BD" }
 ```
 
 ### `layout`
@@ -201,7 +231,7 @@ The layout of the visible workspace: `bsp`, `columns`, `rows`, `vertical-stack`,
   ```toml
   [bar.widgets.layout]
   format = "{icon}"
-  icons = { bsp = "", columns = "", rows = "", grid = "", monocle = "", floating = "", paused = "" }
+  icons = { bsp = "\uF0E2", columns = "\uE8C0", rows = "\uE8BF", grid = "\uF0E2", monocle = "\uE740", floating = "\uE8A7", paused = "\uE769" }
   ```
 
   A layout without an entry shows the widget's `icon` (none by default).

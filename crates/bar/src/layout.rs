@@ -139,6 +139,10 @@ pub struct LayoutItem {
     pub min: f32,
     /// The cell may be truncated.
     pub shrinkable: bool,
+    /// Fixed space before the cell (the widget's margin, on its first cell).
+    pub lead: f32,
+    /// Fixed space after the cell (the widget's margin, on its last cell).
+    pub trail: f32,
 }
 
 /// Where a cell goes.
@@ -187,10 +191,18 @@ fn run_width(widths: impl Iterator<Item = f32>, spacing: f32) -> f32 {
     sum + gaps
 }
 
+/// A cell during the layout.
 struct Slot {
     item: LayoutItem,
     width: f32,
     visible: bool,
+}
+
+impl Slot {
+    /// The space the cell takes: its width and its fixed margins.
+    fn footprint(&self) -> f32 {
+        self.item.lead + self.width + self.item.trail
+    }
 }
 
 /// Width needed by all visible slots of the three sections, including section gaps.
@@ -198,7 +210,8 @@ fn needed(slots: &[Slot], spacing: f32) -> f32 {
     let mut total = 0.0;
     let mut sections = 0usize;
     for section in [Section::Left, Section::Center, Section::Right] {
-        let mut widths = slots.iter().filter(|s| s.visible && s.item.section == section).map(|s| s.width).peekable();
+        let mut widths =
+            slots.iter().filter(|s| s.visible && s.item.section == section).map(Slot::footprint).peekable();
         if widths.peek().is_some() {
             total += run_width(widths, spacing);
             sections += 1;
@@ -277,7 +290,8 @@ pub fn arrange(items: &[LayoutItem], params: &LayoutParams) -> Vec<CellBox> {
         .map(|item| {
             let natural = sanitize(item.natural);
             let min = sanitize(item.min).min(natural);
-            Slot { item: LayoutItem { natural, min, ..*item }, width: natural, visible: natural > 0.0 }
+            let (lead, trail) = (sanitize(item.lead), sanitize(item.trail));
+            Slot { item: LayoutItem { natural, min, lead, trail, ..*item }, width: natural, visible: natural > 0.0 }
         })
         .collect();
 
@@ -304,7 +318,7 @@ pub fn arrange(items: &[LayoutItem], params: &LayoutParams) -> Vec<CellBox> {
     }
 
     let run = |section: Section| {
-        run_width(slots.iter().filter(|s| s.visible && s.item.section == section).map(|s| s.width), spacing)
+        run_width(slots.iter().filter(|s| s.visible && s.item.section == section).map(Slot::footprint), spacing)
     };
     let (left, center, right) = (run(Section::Left), run(Section::Center), run(Section::Right));
     let has = |section: Section| slots.iter().any(|s| s.visible && s.item.section == section);
@@ -327,11 +341,11 @@ pub fn arrange(items: &[LayoutItem], params: &LayoutParams) -> Vec<CellBox> {
         out.push(CellBox {
             widget: s.item.widget,
             cell: s.item.cell,
-            x: cursor[idx],
+            x: cursor[idx] + s.item.lead,
             width: s.width,
             truncated: s.width + 0.01 < s.item.natural,
         });
-        cursor[idx] += s.width + spacing;
+        cursor[idx] += s.footprint() + spacing;
     }
     out
 }
@@ -372,11 +386,11 @@ mod tests {
     use super::*;
 
     fn item(widget: usize, section: Section, natural: f32) -> LayoutItem {
-        LayoutItem { widget, cell: 0, section, natural, min: 0.0, shrinkable: false }
+        LayoutItem { widget, cell: 0, section, natural, min: 0.0, shrinkable: false, ..LayoutItem::default() }
     }
 
     fn shrinkable(widget: usize, section: Section, natural: f32, min: f32) -> LayoutItem {
-        LayoutItem { widget, cell: 0, section, natural, min, shrinkable: true }
+        LayoutItem { widget, cell: 0, section, natural, min, shrinkable: true, ..LayoutItem::default() }
     }
 
     const P: LayoutParams = LayoutParams { width: 1000.0, padding: 8.0, spacing: 6.0 };
@@ -461,6 +475,28 @@ mod tests {
         let widgets: Vec<usize> = b.iter().map(|b| b.widget).collect();
         assert_eq!(widgets, [0]);
         assert!(arrange(&items, &LayoutParams { width: 0.0, ..P }).is_empty());
+    }
+
+    #[test]
+    fn margins_are_space_outside_the_cells() {
+        // Widget 0 has a 10 DIP margin; its two cells get it on the outer sides only.
+        let mut items = vec![item(0, Section::Left, 30.0), item(0, Section::Left, 30.0), item(1, Section::Right, 40.0)];
+        items[1].cell = 1;
+        items[0].lead = 10.0;
+        items[1].trail = 10.0;
+        items[2].lead = 4.0;
+        items[2].trail = 4.0;
+        let b = arrange(&items, &P);
+        assert_eq!(xs(&b), [(0, 18.0, 30.0), (0, 54.0, 30.0), (1, 948.0, 40.0)]);
+        // Margins are never truncated: a too narrow bar shrinks the shrinkable cells instead.
+        let items = [
+            LayoutItem { lead: 20.0, trail: 20.0, ..shrinkable(0, Section::Left, 500.0, 40.0) },
+            item(1, Section::Right, 100.0),
+        ];
+        let b = arrange(&items, &LayoutParams { width: 400.0, ..P });
+        assert_eq!(b[0].x, 28.0);
+        assert_eq!(b[0].width, 400.0 - 16.0 - 40.0 - 6.0 - 100.0);
+        assert_eq!(b[1].right(), 392.0);
     }
 
     #[test]
@@ -592,7 +628,7 @@ mod tests {
                     let natural = (rng.float(400.0) + 1.0).ceil();
                     let shrinkable = rng.below(3) == 0;
                     let min = if shrinkable { (rng.float(natural)).floor() } else { natural };
-                    LayoutItem { widget: i, cell: 0, section, natural, min, shrinkable }
+                    LayoutItem { widget: i, cell: 0, section, natural, min, shrinkable, ..LayoutItem::default() }
                 })
                 .collect();
             let boxes = arrange(&items, &params);
