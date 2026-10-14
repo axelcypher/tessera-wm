@@ -384,6 +384,8 @@ pub(crate) struct Ui {
     hooks: Hooks,
     desktop: DesktopState,
     sent_desktop: Option<DesktopState>,
+    /// Session locked, displays off or suspending: nothing is visible, so polling stops.
+    idle: (bool, bool, bool),
     exit: Option<i32>,
 }
 
@@ -501,6 +503,7 @@ impl Ui {
             hooks: Hooks::default(),
             desktop: DesktopState::default(),
             sent_desktop: None,
+            idle: (false, false, false),
             exit: None,
         };
         ui.refresh_monitors(true);
@@ -570,6 +573,16 @@ impl Ui {
             UiEvent::HostCheck => self.set_timer(TIMER_HOST, DISPLAY_DEBOUNCE_MS),
             UiEvent::System(update) => {
                 tracing::debug!(?update, "system state");
+                let was_polling = self.coverage_wanted();
+                match update {
+                    SystemUpdate::Locked(v) => self.idle.0 = v,
+                    SystemUpdate::DisplayOff(v) => self.idle.1 = v,
+                    SystemUpdate::Suspended(v) => self.idle.2 = v,
+                    SystemUpdate::OnBattery(_) => {}
+                }
+                if was_polling != self.coverage_wanted() {
+                    self.update_coverage_timer();
+                }
                 let _ = self.control_tx.send(ControlEvent::Input(Input::System(update)));
             }
             UiEvent::Timer(id) => self.timer(id),
@@ -593,7 +606,7 @@ impl Ui {
                 self.refresh_monitors(false);
                 self.rebuild_windows();
                 self.evaluate_fullscreen();
-                if self.config.poll_coverage && self.config.enabled {
+                if self.coverage_wanted() {
                     self.poll_coverage();
                 }
             }
@@ -645,13 +658,25 @@ impl Ui {
         if old.track_fullscreen != config.track_fullscreen {
             self.set_fullscreen_tracking(config.track_fullscreen);
         }
-        let poll = config.poll_coverage && config.enabled;
-        if poll != (old.poll_coverage && old.enabled) {
-            if poll {
-                self.set_timer(TIMER_COVERAGE, COVERAGE_INTERVAL_MS);
-                self.poll_coverage();
-            } else {
-                self.kill_timer(TIMER_COVERAGE);
+        if (config.poll_coverage && config.enabled) != (old.poll_coverage && old.enabled) {
+            self.update_coverage_timer();
+        }
+    }
+
+    /// Coverage polling (without the window manager) runs only while it can matter: wallpapers
+    /// are enabled and the session is active.
+    fn coverage_wanted(&self) -> bool {
+        let (locked, display_off, suspended) = self.idle;
+        self.config.poll_coverage && self.config.enabled && !(locked || display_off || suspended)
+    }
+
+    fn update_coverage_timer(&mut self) {
+        if self.coverage_wanted() {
+            self.set_timer(TIMER_COVERAGE, COVERAGE_INTERVAL_MS);
+            self.poll_coverage();
+        } else {
+            self.kill_timer(TIMER_COVERAGE);
+            if !(self.config.poll_coverage && self.config.enabled) {
                 self.desktop.covered.clear();
                 self.send_desktop();
             }
@@ -848,7 +873,7 @@ impl Ui {
     }
 
     fn poll_coverage(&mut self) {
-        if !(self.config.poll_coverage && self.config.enabled) {
+        if !self.coverage_wanted() {
             return;
         }
         let rects = covering_rects();

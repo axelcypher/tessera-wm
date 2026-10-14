@@ -477,7 +477,13 @@ impl Service {
         }
         // `source = "wallpaper"` without a wallpaper to sample falls back to the effect.
         let name = self.effective_effect();
-        let layers = vec![("rgb.effect_params".to_owned(), &self.rgb.effect_params)];
+        // `effect_params` belong to the configured effect; an effect chosen at runtime with
+        // `tesserac fx effect` uses its own defaults (like per-monitor wallpaper parameters).
+        let layers = if name == self.rgb.effect {
+            vec![("rgb.effect_params".to_owned(), &self.rgb.effect_params)]
+        } else {
+            Vec::new()
+        };
         let resolved = self.resolve_params(PackageKind::Effect, &name, &layers);
         let program = self.program(PackageKind::Effect, &name);
         let fps = program.fps.map_or(self.rgb.fps, |cap| cap.min(self.rgb.fps)).max(1);
@@ -622,7 +628,9 @@ impl Service {
                 self.overrides.paused = paused;
                 Response::Ok {
                     message: Some(if paused {
-                        "wallpapers paused (RGB lighting keeps running)".to_owned()
+                        "wallpapers paused until `tesserac fx resume` or a restart (not saved; RGB lighting keeps \
+                         running)"
+                            .to_owned()
                     } else {
                         "wallpapers resumed".to_owned()
                     }),

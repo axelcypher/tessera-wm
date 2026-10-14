@@ -184,7 +184,9 @@ fn span_mode() {
 #[test]
 fn manual_pause_and_notifications() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
-    let out = f.ok(FxRequest::SetPaused { paused: true });
+    let (response, out) = f.request(FxRequest::SetPaused { paused: true });
+    let Response::Ok { message: Some(message) } = response else { panic!("{response:?}") };
+    assert!(message.contains("not saved"), "runtime only: {message}");
     assert!(f.plan().surfaces.iter().all(|s| s.paused));
     assert!(f.plan().rgb.as_ref().unwrap().canvas.is_some(), "RGB keeps running");
     assert_eq!(events(&out), ["paused"]);
@@ -350,6 +352,20 @@ fn params_resolve_and_update_without_recompiling() {
     // A runtime switch to another wallpaper drops the per-monitor params of the old one.
     f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "plasma".into() });
     assert_eq!(f.plan().surfaces[1].params[0][0], 0.6, "plasma default speed");
+}
+
+#[test]
+fn effect_params_apply_to_the_configured_effect_only() {
+    let mut f = Fixture::new("[rgb]\nenabled = true\neffect = \"static\"\neffect_params = { color = \"#ff0000\" }\n");
+    let params = |f: &Fixture| match f.plan().rgb.as_ref().unwrap().canvas.as_ref().unwrap() {
+        CanvasSource::Effect { params, .. } => params[0],
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(params(&f), [1.0, 0.0, 0.0, 1.0]);
+    f.ok(FxRequest::SetEffect { name: "breathing".into() });
+    assert_eq!(params(&f), [0.0, 168.0 / 255.0, 1.0, 1.0], "breathing uses its own default colour");
+    f.ok(FxRequest::SetEffect { name: "static".into() });
+    assert_eq!(params(&f), [1.0, 0.0, 0.0, 1.0]);
 }
 
 #[test]

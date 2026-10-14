@@ -307,10 +307,37 @@ fn constant_buffer(device: &ID3D11Device, size: usize) -> Result<ID3D11Buffer, G
     buffer.ok_or_else(|| GpuError::Failed("CreateBuffer returned nothing".into()))
 }
 
-fn compile_internal(cache: &ShaderCache, source: &str, target: &str) -> Result<Vec<u8>, GpuError> {
-    cache.compile(source, target, None).map(|c| c.bytecode).map_err(|e| match e {
-        CompileError::Shader(m) | CompileError::Other(m) => GpuError::Failed(format!("built-in shader: {m}")),
-    })
+/// Compiles a built-in shader (through the cache) and creates it with `create`. A cache entry
+/// the runtime rejects is deleted and the shader compiled again, so a damaged cache cannot keep
+/// the device from being created.
+fn internal_shader<T>(
+    cache: &ShaderCache,
+    source: &str,
+    target: &str,
+    create: impl Fn(&[u8]) -> Result<T, GpuError>,
+) -> Result<T, GpuError> {
+    let compile = || {
+        cache.compile(source, target, None).map_err(|e| match e {
+            CompileError::Shader(m) | CompileError::Other(m) => GpuError::Failed(format!("built-in shader: {m}")),
+        })
+    };
+    let compiled = compile()?;
+    match (create(&compiled.bytecode), &compiled.from_cache) {
+        (Err(GpuError::Failed(e)), Some(path)) => {
+            tracing::warn!("cached built-in shader rejected ({e}); recompiling");
+            ShaderCache::invalidate(path);
+            create(&compile()?.bytecode)
+        }
+        (result, _) => result,
+    }
+}
+
+fn create_vertex_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11VertexShader, GpuError> {
+    let mut vs = None;
+    // SAFETY: the runtime validates the bytecode; `vs` receives the result.
+    unsafe { device.CreateVertexShader(bytecode, None, Some(&raw mut vs)) }
+        .map_err(|e| gpu_error("CreateVertexShader", &e))?;
+    vs.ok_or_else(|| GpuError::Failed("CreateVertexShader returned nothing".into()))
 }
 
 impl Gpu {
@@ -338,16 +365,9 @@ impl Gpu {
         // SAFETY: the adapter's parent is the factory that created it.
         let factory: IDXGIFactory2 = unsafe { adapter.GetParent() }.map_err(|e| gpu_error("IDXGIFactory2", &e))?;
 
-        let vs_code = compile_internal(cache, FULLSCREEN_VS, VERTEX_TARGET)?;
-        let blit_code = compile_internal(cache, BLIT_PS, PIXEL_TARGET)?;
-        let down_code = compile_internal(cache, DOWNSAMPLE_PS, PIXEL_TARGET)?;
-        let mut vs = None;
-        // SAFETY: bytecode produced by D3DCompile for vs_5_0; `vs` receives the result.
-        unsafe { device.CreateVertexShader(&vs_code, None, Some(&raw mut vs)) }
-            .map_err(|e| gpu_error("CreateVertexShader", &e))?;
-        let vs = vs.ok_or_else(|| GpuError::Failed("CreateVertexShader returned nothing".into()))?;
-        let blit_ps = create_pixel_shader(&device, &blit_code)?;
-        let downsample_ps = create_pixel_shader(&device, &down_code)?;
+        let vs = internal_shader(cache, FULLSCREEN_VS, VERTEX_TARGET, |b| create_vertex_shader(&device, b))?;
+        let blit_ps = internal_shader(cache, BLIT_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b))?;
+        let downsample_ps = internal_shader(cache, DOWNSAMPLE_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b))?;
         let gpu = Self {
             wrap: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
             clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,

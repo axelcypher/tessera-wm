@@ -549,6 +549,19 @@ mod tests {
         assert!(text.ends_with("#line 1 \"shader.hlsl\"\n"));
     }
 
+    /// `docs/wallpapers.md` shows the generated preamble verbatim; this keeps it honest.
+    #[test]
+    fn documented_preamble_is_current() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/wallpapers.md"))
+            .expect("docs/wallpapers.md");
+        let m = parse_manifest("[params.color]\ntype = \"color\"\ndefault = \"#fff\"", "demo").unwrap();
+        let generated = preamble(&m.params, "shader.hlsl");
+        assert!(
+            docs.contains(&format!("```hlsl\n{generated}```")),
+            "update the preamble in docs/wallpapers.md to:\n{generated}"
+        );
+    }
+
     #[test]
     fn param_defines() {
         let m = parse_manifest(
