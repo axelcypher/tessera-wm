@@ -161,31 +161,31 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
             );
         }
     }
-    if let Some(f) = top.get("font_family").and_then(Value::as_str) {
+    if let Some(f) = top.str("font_family") {
         cfg.bar.font_family = f.to_owned();
         report.migrated(SRC, format!("font_family = {f:?}"));
     }
-    if let Some(s) = top.get("font_size").and_then(Value::as_f64) {
+    if let Some(s) = top.float("font_size") {
         cfg.bar.font_size = (s as f32).clamp(4.0, 72.0);
         report.migrated(SRC, format!("font_size = {s}"));
     }
-    if let Some(h) = top.get("height").and_then(Value::as_u64) {
+    if let Some(h) = top.uint("height") {
         cfg.bar.height = u32::try_from(h).unwrap_or(u32::MAX).clamp(16, 200);
         report.migrated(SRC, format!("height = {h}"));
     }
-    if let Some(s) = top.get("widget_spacing").and_then(Value::as_f64) {
+    if let Some(s) = top.float("widget_spacing") {
         cfg.bar.widget_spacing = (s as f32).clamp(0.0, 100.0);
         report.migrated(SRC, format!("widget_spacing = {s}"));
     }
     if let Some(t) = top.get("theme") {
         theme::apply_bar_theme(t, cfg, report, SRC);
     }
-    if let Some(c) = top.get("background").and_then(parse_color) {
+    if let Some(c) = top.typed("background", "a colour", parse_color) {
         cfg.bar.background = c.with_alpha(cfg.bar.background.a);
         report.migrated(SRC, "background");
     }
     // The alpha is applied after the colour so that it survives an explicit background.
-    if let Some(a) = top.get("transparency_alpha").and_then(Value::as_u64) {
+    if let Some(a) = top.uint("transparency_alpha") {
         cfg.bar.background = cfg.bar.background.with_alpha(u8::try_from(a).unwrap_or(u8::MAX));
         report.migrated(SRC, format!("transparency_alpha = {a}"));
     }

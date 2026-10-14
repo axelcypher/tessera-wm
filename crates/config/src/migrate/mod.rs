@@ -131,17 +131,66 @@ pub(crate) struct Obj<'a> {
     map: &'a Map<String, Value>,
     ctx: String,
     used: BTreeSet<String>,
+    /// Keys whose value has an unexpected type (reported by [`Obj::finish`]).
+    invalid: Vec<String>,
 }
 
 impl<'a> Obj<'a> {
     pub(crate) fn new(map: &'a Map<String, Value>, ctx: impl Into<String>) -> Self {
-        Self { map, ctx: ctx.into(), used: BTreeSet::new() }
+        Self { map, ctx: ctx.into(), used: BTreeSet::new(), invalid: Vec::new() }
+    }
+
+    fn path(&self, key: &str) -> String {
+        if self.ctx.is_empty() { key.to_owned() } else { format!("{}.{key}", self.ctx) }
     }
 
     /// Reads a key (and marks it as handled).
     pub(crate) fn get(&mut self, key: &str) -> Option<&'a Value> {
         self.used.insert(key.to_owned());
         self.map.get(key)
+    }
+
+    /// Reads a key and converts its value; a value of the wrong type is reported (as `expected`)
+    /// instead of being dropped silently.
+    pub(crate) fn typed<T>(
+        &mut self,
+        key: &str,
+        expected: &str,
+        convert: impl FnOnce(&'a Value) -> Option<T>,
+    ) -> Option<T> {
+        let value = self.get(key)?;
+        let converted = convert(value);
+        if converted.is_none() && !value.is_null() {
+            let path = self.path(key);
+            self.invalid.push(format!(
+                "option '{path}' has an unsupported value {value} (expected {expected}); it was not migrated"
+            ));
+        }
+        converted
+    }
+
+    pub(crate) fn bool(&mut self, key: &str) -> Option<bool> {
+        self.typed(key, "true or false", Value::as_bool)
+    }
+
+    pub(crate) fn int(&mut self, key: &str) -> Option<i64> {
+        self.typed(key, "an integer", Value::as_i64)
+    }
+
+    pub(crate) fn uint(&mut self, key: &str) -> Option<u64> {
+        self.typed(key, "a non-negative integer", Value::as_u64)
+    }
+
+    pub(crate) fn float(&mut self, key: &str) -> Option<f64> {
+        self.typed(key, "a number", Value::as_f64)
+    }
+
+    pub(crate) fn str(&mut self, key: &str) -> Option<&'a str> {
+        self.typed(key, "a string", Value::as_str)
+    }
+
+    pub(crate) fn object(&mut self, key: &str) -> Option<&'a Map<String, Value>> {
+        self.typed(key, "an object", Value::as_object)
     }
 
     /// Marks a key as handled and returns whether it is present.
@@ -154,10 +203,13 @@ impl<'a> Obj<'a> {
         self.used.extend(self.map.keys().cloned());
     }
 
-    /// Reports every key that was not handled.
+    /// Reports every key that was not handled and every value of an unexpected type.
     pub(crate) fn finish(self, source: &'static str, report: &mut MigrationReport) {
+        for message in &self.invalid {
+            report.skipped(source, message.clone());
+        }
         for key in self.map.keys().filter(|k| !self.used.contains(*k)) {
-            let path = if self.ctx.is_empty() { key.clone() } else { format!("{}.{key}", self.ctx) };
+            let path = self.path(key);
             report.skipped(source, format!("option '{path}' has no Tessera equivalent and was not migrated"));
         }
     }

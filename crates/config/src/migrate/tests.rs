@@ -637,3 +637,22 @@ mod properties {
         }
     }
 }
+
+#[test]
+fn values_of_unexpected_types_are_reported() {
+    let (cfg, report) = komorebi_only(
+        r#"{"resize_delta": "fast", "border": "yes", "monitors": [{"workspaces": [{"name": 5, "tile": "no"}]}],
+            "stackbar": {"tabs": {"focused_text": "not a colour"}}}"#,
+    );
+    assert_eq!(cfg.general.resize_delta, Config::default().general.resize_delta);
+    let md = report.to_markdown();
+    for key in [
+        "option 'resize_delta' has an unsupported value \"fast\" (expected an integer)",
+        "option 'border' has an unsupported value",
+        "option 'monitors[0].workspaces[0].name' has an unsupported value 5",
+        "option 'monitors[0].workspaces[0].tile'",
+        "option 'stackbar.tabs.focused_text' has an unsupported value \"not a colour\" (expected a colour)",
+    ] {
+        assert!(md.contains(key), "{key}:\n{md}");
+    }
+}

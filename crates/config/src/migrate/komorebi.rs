@@ -290,7 +290,7 @@ pub(super) fn migrate(
 }
 
 fn general(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport, facts: &mut Facts) {
-    if let Some(v) = top.get("window_hiding_behaviour").and_then(Value::as_str) {
+    if let Some(v) = top.str("window_hiding_behaviour") {
         cfg.general.window_hiding = match v {
             "Minimize" => HidingBehaviour::Minimize,
             "Hide" => HidingBehaviour::Hide,
@@ -308,35 +308,39 @@ fn general(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport, fa
             report.migrated(SRC, format!("window_hiding_behaviour = {v}"));
         }
     }
-    if let Some(v) = top.get("cross_monitor_move_behaviour").and_then(Value::as_str) {
-        match v {
-            "Swap" => cfg.general.cross_monitor_move = CrossMonitorMove::Swap,
-            "NoOp" => cfg.general.cross_monitor_move = CrossMonitorMove::NoOp,
-            "Insert" => cfg.general.cross_monitor_move = CrossMonitorMove::Insert,
-            other => {
-                report.skipped(SRC, format!("cross_monitor_move_behaviour: unknown value '{other}'"));
+    if let Some(v) = top.str("cross_monitor_move_behaviour") {
+        let value = match v {
+            "Swap" => Some(CrossMonitorMove::Swap),
+            "NoOp" => Some(CrossMonitorMove::NoOp),
+            "Insert" => Some(CrossMonitorMove::Insert),
+            _ => None,
+        };
+        match value {
+            Some(value) => {
+                cfg.general.cross_monitor_move = value;
+                report.migrated(SRC, format!("cross_monitor_move_behaviour = {v}"));
             }
+            None => report.skipped(SRC, format!("cross_monitor_move_behaviour: unknown value '{v}'")),
         }
-        report.migrated(SRC, format!("cross_monitor_move_behaviour = {v}"));
     }
-    if let Some(v) = top.get("window_container_behaviour").and_then(Value::as_str) {
+    if let Some(v) = top.str("window_container_behaviour") {
         cfg.general.new_window = if v == "Append" { NewWindowBehaviour::Append } else { NewWindowBehaviour::Create };
         report.migrated(SRC, format!("window_container_behaviour = {v}"));
     }
-    if let Some(v) = top.get("unmanaged_window_operation_behaviour").and_then(Value::as_str) {
+    if let Some(v) = top.str("unmanaged_window_operation_behaviour") {
         cfg.general.unmanaged_window_operation =
             if v == "Op" { UnmanagedWindowOperation::Op } else { UnmanagedWindowOperation::NoOp };
         report.migrated(SRC, format!("unmanaged_window_operation_behaviour = {v}"));
     }
-    if let Some(v) = top.get("float_override").and_then(Value::as_bool) {
+    if let Some(v) = top.bool("float_override") {
         cfg.general.float_override = v;
         report.migrated(SRC, format!("float_override = {v}"));
     }
-    if let Some(v) = top.get("resize_delta").and_then(Value::as_i64) {
+    if let Some(v) = top.int("resize_delta") {
         cfg.general.resize_delta = clamp_i32(v, 1, 2000);
         report.migrated(SRC, format!("resize_delta = {v}"));
     }
-    if let Some(v) = top.get("mouse_follows_focus").and_then(Value::as_bool) {
+    if let Some(v) = top.bool("mouse_follows_focus") {
         cfg.general.mouse_follows_focus = v;
         report.migrated(SRC, format!("mouse_follows_focus = {v}"));
     }
@@ -344,7 +348,7 @@ fn general(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport, fa
         cfg.general.focus_follows_mouse = !v.is_null() && v.as_bool() != Some(false);
         report.migrated(SRC, format!("focus_follows_mouse = {}", cfg.general.focus_follows_mouse));
     }
-    if let Some(v) = top.get("global_work_area_offset").and_then(offset) {
+    if let Some(v) = top.typed("global_work_area_offset", "an object with left/top/right/bottom", offset) {
         cfg.general.global_work_area_offset = v;
         facts.top_offset |= v.top > 0;
         report.migrated(
@@ -352,15 +356,15 @@ fn general(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport, fa
             "global_work_area_offset (converted from komorebi's width/height subtraction to plain insets)",
         );
     }
-    if let Some(v) = top.get("slow_application_compensation_time").and_then(Value::as_u64) {
+    if let Some(v) = top.uint("slow_application_compensation_time") {
         cfg.general.slow_start_delay_ms = v.min(10_000);
         report.migrated(SRC, format!("slow_application_compensation_time → general.slow_start_delay_ms = {v}"));
     }
 }
 
 fn paddings(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
-    let workspace = top.get("default_workspace_padding").and_then(Value::as_i64);
-    let container = top.get("default_container_padding").and_then(Value::as_i64);
+    let workspace = top.int("default_workspace_padding");
+    let container = top.int("default_container_padding");
     // komorebi's defaults differ from Tessera's (10 physical pixels vs. 8 DPI scaled pixels), so
     // they are written explicitly even when komorebi.json does not set them.
     cfg.layout.workspace_padding = workspace.map_or(KOMOREBI_DEFAULT_PADDING, |v| clamp_i32(v, 0, 500));
@@ -378,19 +382,19 @@ fn paddings(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
 }
 
 fn borders(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
-    if let Some(v) = top.get("border").and_then(Value::as_bool) {
+    if let Some(v) = top.bool("border") {
         cfg.border.enabled = v;
         report.migrated(SRC, format!("border = {v}"));
     }
-    if let Some(v) = top.get("border_width").and_then(Value::as_i64) {
+    if let Some(v) = top.int("border_width") {
         cfg.border.width = clamp_i32(v, 0, 50);
         report.migrated(SRC, format!("border_width = {v}"));
     }
-    if let Some(v) = top.get("border_offset").and_then(Value::as_i64) {
+    if let Some(v) = top.int("border_offset") {
         cfg.border.offset = clamp_i32(v, -50, 50);
         report.migrated(SRC, format!("border_offset = {v}"));
     }
-    if let Some(colours) = top.get("border_colours").and_then(Value::as_object) {
+    if let Some(colours) = top.object("border_colours") {
         for (k, v) in colours {
             let Some(c) = parse_color(v) else {
                 report.skipped(SRC, format!("border_colours.{k}: unrecognised colour {v}"));
@@ -410,7 +414,7 @@ fn borders(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
             report.migrated(SRC, format!("border_colours.{k}"));
         }
     }
-    if let Some(v) = top.get("border_style").and_then(Value::as_str) {
+    if let Some(v) = top.str("border_style") {
         cfg.border.style = match v {
             "Rounded" => BorderStyle::Rounded,
             "Square" => BorderStyle::Square,
@@ -418,7 +422,7 @@ fn borders(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
         };
         report.migrated(SRC, format!("border_style = {v}"));
     }
-    if let Some(v) = top.get("border_implementation").and_then(Value::as_str) {
+    if let Some(v) = top.str("border_implementation") {
         cfg.border.implementation =
             if v == "Windows" { BorderImplementation::System } else { BorderImplementation::Overlay };
         report.migrated(SRC, format!("border_implementation {v} → {:?}", cfg.border.implementation));
@@ -432,26 +436,26 @@ fn borders(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
 }
 
 fn effects(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
-    if let Some(v) = top.get("transparency").and_then(Value::as_bool) {
+    if let Some(v) = top.bool("transparency") {
         cfg.transparency.enabled = v;
         report.migrated(SRC, format!("transparency = {v}"));
     }
-    if let Some(v) = top.get("transparency_alpha").and_then(Value::as_u64) {
+    if let Some(v) = top.uint("transparency_alpha") {
         cfg.transparency.alpha = u8::try_from(v).unwrap_or(u8::MAX);
         report.migrated(SRC, format!("transparency_alpha = {v}"));
     }
-    if let Some(a) = top.get("animation").and_then(Value::as_object) {
+    if let Some(a) = top.object("animation") {
         let mut a = Obj::new(a, "animation");
-        if let Some(v) = a.get("enabled").and_then(bool_or_first) {
+        if let Some(v) = a.typed("enabled", "true or false", bool_or_first) {
             cfg.animation.enabled = v;
         }
-        if let Some(v) = a.get("duration").and_then(num_or_first) {
+        if let Some(v) = a.typed("duration", "a number", num_or_first) {
             cfg.animation.duration_ms = (v.max(0.0) as u32).min(2000);
         }
-        if let Some(v) = a.get("fps").and_then(num_or_first) {
+        if let Some(v) = a.typed("fps", "a number", num_or_first) {
             cfg.animation.fps = (v.max(0.0) as u32).clamp(1, 240);
         }
-        if let Some(v) = a.get("style").and_then(str_or_first) {
+        if let Some(v) = a.typed("style", "a string", str_or_first) {
             cfg.animation.easing = match v {
                 "Linear" => Easing::Linear,
                 "EaseInOutCubic" => Easing::EaseInOutCubic,
@@ -467,36 +471,36 @@ fn effects(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
         report.migrated(SRC, "animation");
         a.finish(SRC, report);
     }
-    if let Some(s) = top.get("stackbar").and_then(Value::as_object) {
+    if let Some(s) = top.object("stackbar") {
         let mut s = Obj::new(s, "stackbar");
-        if let Some(v) = s.get("mode").and_then(Value::as_str) {
+        if let Some(v) = s.str("mode") {
             cfg.stackbar.mode = match v {
                 "Always" => StackbarMode::Always,
                 "Never" => StackbarMode::Never,
                 _ => StackbarMode::OnStack,
             };
         }
-        if let Some(v) = s.get("height").and_then(Value::as_i64) {
+        if let Some(v) = s.int("height") {
             cfg.stackbar.height = clamp_i32(v, 8, 200);
         }
-        if let Some(t) = s.get("tabs").and_then(Value::as_object) {
+        if let Some(t) = s.object("tabs") {
             let mut t = Obj::new(t, "stackbar.tabs");
-            if let Some(v) = t.get("width").and_then(Value::as_i64) {
+            if let Some(v) = t.int("width") {
                 cfg.stackbar.tab_width = clamp_i32(v, 20, 2000);
             }
-            if let Some(c) = t.get("focused_text").and_then(parse_color) {
+            if let Some(c) = t.typed("focused_text", "a colour", parse_color) {
                 cfg.stackbar.focused_text = c;
             }
-            if let Some(c) = t.get("unfocused_text").and_then(parse_color) {
+            if let Some(c) = t.typed("unfocused_text", "a colour", parse_color) {
                 cfg.stackbar.unfocused_text = c;
             }
-            if let Some(c) = t.get("background").and_then(parse_color) {
+            if let Some(c) = t.typed("background", "a colour", parse_color) {
                 cfg.stackbar.unfocused_background = c;
             }
-            if let Some(f) = t.get("font_family").and_then(Value::as_str) {
+            if let Some(f) = t.str("font_family") {
                 cfg.stackbar.font_family = f.to_owned();
             }
-            if let Some(f) = t.get("font_size").and_then(Value::as_f64) {
+            if let Some(f) = t.float("font_size") {
                 cfg.stackbar.font_size = (f as f32).clamp(4.0, 72.0);
             }
             t.finish(SRC, report);
@@ -585,7 +589,7 @@ fn monitors(
             let field = if ms.matcher.serial.is_some() { "serial" } else { "id" };
             report.migrated(SRC, format!("display_index_preferences.{mi} → monitors[{mi}].match.{field} = {id:?}"));
         }
-        if let Some(o) = mo.get("work_area_offset").and_then(offset) {
+        if let Some(o) = mo.typed("work_area_offset", "an object with left/top/right/bottom", offset) {
             ms.work_area_offset = o;
             facts.top_offset |= o.top > 0;
             report.migrated(SRC, format!("{mctx}.work_area_offset"));
@@ -596,8 +600,8 @@ fn monitors(
             }
         }
         // Monitor wide paddings apply to the workspaces that do not set their own.
-        let monitor_container = mo.get("container_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500));
-        let monitor_workspace = mo.get("workspace_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500));
+        let monitor_container = mo.int("container_padding").map(|p| clamp_i32(p, 0, 500));
+        let monitor_workspace = mo.int("workspace_padding").map(|p| clamp_i32(p, 0, 500));
         if monitor_container.is_some() || monitor_workspace.is_some() {
             report.migrated(SRC, format!("{mctx} paddings → the paddings of its workspaces"));
         }
@@ -616,7 +620,7 @@ fn monitors(
                 continue;
             };
             let mut wo = Obj::new(w, wctx.clone());
-            let name = match wo.get("name").and_then(Value::as_str) {
+            let name = match wo.str("name") {
                 Some(n) if !n.trim().is_empty() => n.to_owned(),
                 Some(_) => {
                     report.approximated(SRC, format!("{wctx}: empty workspace name replaced by '{}'", wi + 1));
@@ -625,15 +629,15 @@ fn monitors(
                 None => format!("{}", wi + 1),
             };
             let mut ws = WorkspaceSettings::named(name);
-            if let Some(l) = wo.get("layout").and_then(Value::as_str) {
+            if let Some(l) = wo.str("layout") {
                 ws.layout = parse_layout(l, report, &wctx);
             }
-            if let Some(p) = wo.get("custom_layout").and_then(Value::as_str)
+            if let Some(p) = wo.str("custom_layout")
                 && let Some(l) = ctx.resolve_custom(p, cfg, report, &wctx)
             {
                 ws.layout = Some(l);
             }
-            if let Some(rules) = wo.get("layout_rules").and_then(Value::as_object) {
+            if let Some(rules) = wo.object("layout_rules") {
                 for (threshold, layout) in rules {
                     let (Ok(n), Some(l)) = (threshold.parse::<usize>(), layout.as_str()) else {
                         report.skipped(SRC, format!("{wctx}.layout_rules.{threshold}: unrecognised entry {layout}"));
@@ -644,7 +648,7 @@ fn monitors(
                     }
                 }
             }
-            if let Some(rules) = wo.get("custom_layout_rules").and_then(Value::as_object) {
+            if let Some(rules) = wo.object("custom_layout_rules") {
                 for (threshold, path) in rules {
                     let (Ok(n), Some(p)) = (threshold.parse::<usize>(), path.as_str()) else {
                         report
@@ -657,14 +661,12 @@ fn monitors(
                 }
             }
             ws.layout_rules.sort_by_key(|r| r.min_windows);
-            ws.container_padding =
-                wo.get("container_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500)).or(monitor_container);
-            ws.workspace_padding =
-                wo.get("workspace_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500)).or(monitor_workspace);
-            if let Some(t) = wo.get("tile").and_then(Value::as_bool) {
+            ws.container_padding = wo.int("container_padding").map(|p| clamp_i32(p, 0, 500)).or(monitor_container);
+            ws.workspace_padding = wo.int("workspace_padding").map(|p| clamp_i32(p, 0, 500)).or(monitor_workspace);
+            if let Some(t) = wo.bool("tile") {
                 ws.tiling = t;
             }
-            if let Some(f) = wo.get("layout_flip").and_then(Value::as_str) {
+            if let Some(f) = wo.str("layout_flip") {
                 ws.flip = match f {
                     "Horizontal" => Flip { horizontal: true, vertical: false },
                     "Vertical" => Flip { horizontal: false, vertical: true },
@@ -781,9 +783,9 @@ fn layout_options(options: &Value, wctx: &str, scrolling_columns: &mut BTreeSet<
         return;
     };
     let mut o = Obj::new(map, format!("{wctx}.layout_options"));
-    if let Some(s) = o.get("scrolling").and_then(Value::as_object) {
+    if let Some(s) = o.object("scrolling") {
         let mut s = Obj::new(s, format!("{wctx}.layout_options.scrolling"));
-        if let Some(c) = s.get("columns").and_then(Value::as_u64) {
+        if let Some(c) = s.uint("columns") {
             scrolling_columns.insert(usize::try_from(c).unwrap_or(usize::MAX));
         }
         s.finish(SRC, report);
