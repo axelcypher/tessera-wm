@@ -1,0 +1,30 @@
+name = "aurora"
+description = "The flowing greens and violets of the aurora wallpaper"
+author = "Tessera"
+version = "1.0.0"
+
+[params.speed]
+type = "float"
+default = 1.0
+min = 0.0
+max = 4.0
+step = 0.05
+label = "Speed"
+
+[params.intensity]
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.05
+label = "Intensity"
+
+[params.color_low]
+type = "color"
+default = "#19ff8c"
+label = "Edge colour"
+
+[params.color_high]
+type = "color"
+default = "#7a3cff"
+label = "Top colour"

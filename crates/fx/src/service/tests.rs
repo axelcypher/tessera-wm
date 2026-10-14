@@ -1,0 +1,516 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use tessera_core::snapshot::{ContainerSnapshot, MonitorSnapshot, WorkspaceSnapshot};
+use tessera_core::{MonitorInfo, Rect, StateSnapshot};
+use tessera_ipc::{FxRequest, Response};
+
+use super::*;
+use crate::package::Origin;
+use crate::package::files::testutil::TempDir;
+use crate::plan::{SurfaceTelemetry, Telemetry};
+
+const SHADER: &str = "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return 1; }";
+
+struct Fixture {
+    service: Service,
+    tmp: TempDir,
+    now: Instant,
+}
+
+fn monitor(id: &str, x: i32) -> MonitorInfo {
+    MonitorInfo {
+        id: id.into(),
+        name: format!("Monitor {id}"),
+        serial: String::new(),
+        rect: Rect::new(x, 0, 1920, 1080),
+        work_area: Rect::new(x, 0, 1920, 1040),
+        dpi: 96,
+        primary: x == 0,
+    }
+}
+
+fn config(text: &str) -> Config {
+    tessera_config::parse_str(text, "test").unwrap()
+}
+
+impl Fixture {
+    fn new(config_text: &str) -> Self {
+        let tmp = TempDir::new("service");
+        let user = tmp.path().join("user");
+        let search: SearchFn =
+            Box::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
+        let service = Service::new(&config(config_text), PathBuf::from("tessera.toml"), None, search);
+        let mut f = Self { service, tmp, now: Instant::now() };
+        let _ = f.service.start();
+        let _ = f.input(Input::Monitors(vec![monitor("B", 1920), monitor("A", 0)]));
+        f
+    }
+
+    fn input(&mut self, input: Input) -> Outputs {
+        self.service.handle(input, self.now)
+    }
+
+    fn request(&mut self, request: FxRequest) -> (Response, Outputs) {
+        self.service.request(request, &RuntimeInfo::default())
+    }
+
+    fn ok(&mut self, request: FxRequest) -> Outputs {
+        let (response, outputs) = self.request(request);
+        assert!(matches!(response, Response::Ok { .. }), "{response:?}");
+        outputs
+    }
+
+    fn error(&mut self, request: FxRequest) -> String {
+        match self.request(request).0 {
+            Response::Error { message } => message,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    fn plan(&self) -> &RenderPlan {
+        self.service.emitted.plan.as_ref().unwrap()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.plan().surfaces.iter().map(|s| s.program.name.clone()).collect()
+    }
+
+    fn status(&mut self) -> Value {
+        self.service.status(&RuntimeInfo::default())
+    }
+
+    fn write_package(&self, kind: PackageKind, name: &str, manifest: &str, shader: &str) {
+        let base = format!("user/{}/{name}", kind.dir_name());
+        self.tmp.write(&format!("{base}/{}", kind.manifest_file()), manifest);
+        self.tmp.write(&format!("{base}/shader.hlsl"), shader);
+    }
+}
+
+const ENABLED: &str = "[wallpaper]\nenabled = true\n";
+
+fn events(outputs: &Outputs) -> Vec<&str> {
+    outputs.notifications.iter().map(|n| n.event.as_str()).collect()
+}
+
+#[test]
+fn initial_plan_uses_the_default_on_every_monitor_in_wm_order() {
+    let f = Fixture::new(ENABLED);
+    let plan = f.plan();
+    assert_eq!(plan.surfaces.len(), 2);
+    assert_eq!(plan.surfaces[0].key, SurfaceKey::Monitor("A".into()), "position order: A is left of B");
+    assert_eq!(plan.surfaces[0].monitor_index, 0);
+    assert_eq!(plan.surfaces[1].monitor_index, 1);
+    assert_eq!(f.names(), ["aurora", "aurora"]);
+    assert!(plan.surfaces.iter().all(|s| s.fps == 30 && !s.paused && !s.rgb_sample));
+    assert!(plan.rgb.is_none());
+    assert!(plan.needs_gpu());
+    assert_eq!(
+        f.service.emitted.windows,
+        Some(WindowConfig { enabled: true, span: false, poll_coverage: true, track_fullscreen: true })
+    );
+}
+
+#[test]
+fn disabled_means_idle() {
+    let mut f = Fixture::new("");
+    assert!(f.plan().surfaces.is_empty());
+    assert!(!f.plan().needs_gpu(), "no GPU device while idle");
+    assert_eq!(f.service.emitted.audio, Some(false));
+    assert!(!f.service.emitted.windows.unwrap().enabled);
+    // Requests still work while idle.
+    assert!(f.status()["wallpaper"]["enabled"] == false);
+    let msg = match f.request(FxRequest::SetWallpaper { monitor: None, name: "plasma".into() }).0 {
+        Response::Ok { message } => message.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert!(msg.contains("disabled"), "{msg}");
+}
+
+#[test]
+fn set_wallpaper_all_and_single_monitor() {
+    let mut f = Fixture::new(ENABLED);
+    let out = f.ok(FxRequest::SetWallpaper { monitor: None, name: "plasma".into() });
+    assert!(out.plan.is_some());
+    assert_eq!(events(&out), ["wallpaper-changed"]);
+    assert_eq!(f.names(), ["plasma", "plasma"]);
+    let out = f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "waves".into() });
+    assert_eq!(f.names(), ["plasma", "waves"]);
+    let data = out.notifications[0].data.as_ref().unwrap();
+    assert_eq!(data["monitors"][1]["name"], "waves");
+    // Setting the same thing again changes nothing.
+    let out = f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "waves".into() });
+    assert!(out.plan.is_none() && out.notifications.is_empty());
+    // "all monitors" replaces per-monitor overrides.
+    f.ok(FxRequest::SetWallpaper { monitor: None, name: "nebula".into() });
+    assert_eq!(f.names(), ["nebula", "nebula"]);
+}
+
+#[test]
+fn set_wallpaper_errors() {
+    let mut f = Fixture::new(ENABLED);
+    let e = f.error(FxRequest::SetWallpaper { monitor: None, name: "nope".into() });
+    assert!(e.contains("no wallpaper named 'nope'") && e.contains("aurora"), "{e}");
+    let e = f.error(FxRequest::SetWallpaper { monitor: Some(2), name: "plasma".into() });
+    assert!(e.contains("monitor 2 does not exist (2 monitors"), "{e}");
+    f.write_package(PackageKind::Wallpaper, "broken", "bogus = 1", SHADER);
+    let e = f.error(FxRequest::SetWallpaper { monitor: None, name: "broken".into() });
+    assert!(e.contains("invalid") && e.contains("unknown field"), "{e}");
+    assert_eq!(f.names(), ["aurora", "aurora"], "failed requests change nothing");
+}
+
+#[test]
+fn span_mode() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = true\n[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"plasma\"\n",
+    );
+    let plan = f.plan();
+    assert_eq!(plan.surfaces.len(), 1);
+    assert_eq!(plan.surfaces[0].key, SurfaceKey::Span);
+    assert_eq!(f.names(), ["plasma"], "span shows the assignment of monitor 0");
+    let e = f.error(FxRequest::SetWallpaper { monitor: Some(0), name: "waves".into() });
+    assert!(e.contains("span"), "{e}");
+    f.ok(FxRequest::SetWallpaper { monitor: None, name: "waves".into() });
+    assert_eq!(f.names(), ["waves"]);
+    // The span surface pauses only when every monitor is paused.
+    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
+    assert!(!f.plan().surfaces[0].paused);
+    let _ =
+        f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into(), "B".into()], ..DesktopState::default() }));
+    assert!(f.plan().surfaces[0].paused);
+}
+
+#[test]
+fn manual_pause_and_notifications() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
+    let (response, out) = f.request(FxRequest::SetPaused { paused: true });
+    let Response::Ok { message: Some(message) } = response else { panic!("{response:?}") };
+    assert!(message.contains("not saved"), "runtime only: {message}");
+    assert!(f.plan().surfaces.iter().all(|s| s.paused));
+    assert!(f.plan().rgb.as_ref().unwrap().canvas.is_some(), "RGB keeps running");
+    assert_eq!(events(&out), ["paused"]);
+    assert_eq!(out.notifications[0].data.as_ref().unwrap()["monitors"][0]["reason"], "manual");
+    let status = f.status();
+    assert_eq!(status["wallpaper"]["monitors"][0]["pause_reason"], "manual");
+    let out = f.ok(FxRequest::SetPaused { paused: false });
+    assert!(f.plan().surfaces.iter().all(|s| !s.paused));
+    assert_eq!(events(&out), ["paused"]);
+}
+
+#[test]
+fn pause_inputs() {
+    let mut f = Fixture::new(ENABLED);
+    let _ = f.input(Input::System(SystemUpdate::OnBattery(true)));
+    assert!(f.plan().surfaces.iter().all(|s| s.paused));
+    let _ = f.input(Input::System(SystemUpdate::OnBattery(false)));
+    let _ = f.input(Input::Desktop(DesktopState { covered: vec!["B".into()], ..DesktopState::default() }));
+    let paused: Vec<bool> = f.plan().surfaces.iter().map(|s| s.paused).collect();
+    assert_eq!(paused, [false, true]);
+    assert_eq!(f.status()["wallpaper"]["monitors"][1]["pause_reason"], "covered");
+}
+
+fn snapshot(covered_b: bool, focused_workspace: usize) -> StateSnapshot {
+    let ws = |containers: usize| WorkspaceSnapshot {
+        index: 0,
+        name: "1".into(),
+        layout: tessera_core::Layout::default(),
+        monocle: false,
+        tiling: true,
+        focused_container: 0,
+        containers: (0..containers).map(|_| ContainerSnapshot { windows: Vec::new(), focused: 0 }).collect(),
+        floating: Vec::new(),
+    };
+    let mon = |id: &str, index, containers| MonitorSnapshot {
+        index,
+        id: id.into(),
+        name: id.into(),
+        alias: None,
+        rect: Rect::default(),
+        work_area: Rect::default(),
+        dpi: 96,
+        focused_workspace,
+        workspaces: (0..4).map(|_| ws(containers)).collect(),
+    };
+    StateSnapshot {
+        monitors: vec![mon("A", 0, 0), mon("B", 1, usize::from(covered_b))],
+        focused_monitor: 1,
+        ..StateSnapshot::default()
+    }
+}
+
+#[test]
+fn daemon_coverage_replaces_polling() {
+    let mut f = Fixture::new(ENABLED);
+    let out = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(true, 0)) }));
+    assert!(!out.windows.unwrap().poll_coverage, "no polling while the daemon reports coverage");
+    let paused: Vec<bool> = f.plan().surfaces.iter().map(|s| s.paused).collect();
+    assert_eq!(paused, [false, true]);
+    let out = f.input(Input::Daemon(DaemonUpdate::Disconnected));
+    assert!(out.windows.unwrap().poll_coverage);
+    assert!(f.plan().surfaces.iter().all(|s| !s.paused));
+}
+
+#[test]
+fn workspace_flash() {
+    let mut f = Fixture::new("[rgb]\nenabled = true\nworkspace_colors = [\"#ff0000\", \"#00ff00\"]\n");
+    let out =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 0)) }));
+    assert!(out.plan.is_none_or(|p| p.rgb.unwrap().flash.is_none()), "the initial snapshot does not flash");
+    // A "workspace" event that does not switch (e.g. a rename) does not flash either.
+    let _ =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 0)) }));
+    assert!(f.plan().rgb.as_ref().unwrap().flash.is_none());
+    f.now += std::time::Duration::from_secs(1);
+    let _ =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 3)) }));
+    let flash = f.plan().rgb.as_ref().unwrap().flash.unwrap();
+    assert_eq!(flash.color, [0.0, 1.0, 0.0, 1.0], "workspace 3 -> colour 3 % 2 = 1");
+    assert_eq!(flash.started, f.now);
+    // Without colours there is no flash.
+    let mut g = Fixture::new("[rgb]\nenabled = true\n");
+    let _ =
+        g.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 1)) }));
+    assert!(g.plan().rgb.as_ref().unwrap().flash.is_none());
+}
+
+#[test]
+fn rgb_sources() {
+    let mut f = Fixture::new("[rgb]\nenabled = true\n");
+    let canvas = |f: &Fixture| f.plan().rgb.as_ref().unwrap().canvas.clone();
+    match canvas(&f) {
+        Some(CanvasSource::Effect { program, fps, .. }) => {
+            assert_eq!(program.name, "rainbow");
+            assert_eq!(fps, 30);
+        }
+        other => panic!("{other:?}"),
+    }
+    let out = f.ok(FxRequest::SetEffect { name: "static".into() });
+    assert_eq!(events(&out), ["effect-changed"]);
+    match canvas(&f) {
+        Some(CanvasSource::Effect { program, fps, .. }) => {
+            assert_eq!(program.name, "static");
+            assert_eq!(fps, 5, "the package caps its render rate");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.plan().rgb.as_ref().unwrap().fps, 30, "devices still update at rgb.fps");
+    assert!(f.error(FxRequest::SetEffect { name: "nope".into() }).contains("rainbow"));
+
+    // Wallpaper source without wallpapers falls back to the effect.
+    let _ = f.input(Input::Config(Ok(Box::new(config("[rgb]\nenabled = true\nsource = \"wallpaper\"\n")))));
+    assert!(matches!(canvas(&f), Some(CanvasSource::Effect { .. })));
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    )))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Monitor("B".into()), region: FULL_REGION }));
+    let samples: Vec<bool> = f.plan().surfaces.iter().map(|s| s.rgb_sample).collect();
+    assert_eq!(samples, [false, true]);
+    // A sample monitor that does not exist falls back to the first monitor (with a note).
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 7\n",
+    )))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Monitor("A".into()), region: FULL_REGION }));
+    assert!(f.status()["rgb"]["note"].as_str().unwrap().contains("sample_monitor = 7"));
+    // In span mode the sampled region is the sample monitor's part of the span.
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\nspan = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    )))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: [0.5, 0.0, 0.5, 1.0] }));
+    assert!(f.plan().surfaces[0].rgb_sample);
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    )))));
+
+    // Idle switches the LEDs off.
+    let _ = f.input(Input::System(SystemUpdate::Locked(true)));
+    assert_eq!(canvas(&f), None);
+    assert_eq!(f.status()["rgb"]["off_reason"], "locked");
+    let _ = f.input(Input::System(SystemUpdate::Locked(false)));
+    let _ = f.input(Input::Config(Ok(Box::new(config("[rgb]\nenabled = true\nsource = \"off\"\n")))));
+    assert_eq!(canvas(&f), None);
+    assert!(f.plan().rgb.is_some(), "the device manager stays alive to keep the LEDs off");
+}
+
+#[test]
+fn params_resolve_and_update_without_recompiling() {
+    let text = "[wallpaper]\nenabled = true\n[wallpaper.params.aurora]\nspeed = 2.0\n\
+                [[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"aurora\"\nparams = { speed = 3.0, intensity = 9.0 }\n";
+    let mut f = Fixture::new(text);
+    let plan = f.plan().clone();
+    assert_eq!(plan.surfaces[0].params[0][0], 2.0, "global params");
+    assert_eq!(plan.surfaces[1].params[0][0], 3.0, "per-monitor params win");
+    assert_eq!(plan.surfaces[1].params[1][0], 3.0, "clamped to max");
+    let status = f.status();
+    assert!(status["wallpaper"]["monitors"][1]["param_warnings"][0].as_str().unwrap().contains("intensity"));
+
+    let out = f.input(Input::Config(Ok(Box::new(config(&text.replace("speed = 2.0", "speed = 0.5"))))));
+    let new = out.plan.unwrap();
+    assert_eq!(new.surfaces[0].params[0][0], 0.5);
+    assert!(Arc::ptr_eq(&new.surfaces[0].program, &plan.surfaces[0].program), "same program, no recompilation");
+
+    // A runtime switch to another wallpaper drops the per-monitor params of the old one.
+    f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "plasma".into() });
+    assert_eq!(f.plan().surfaces[1].params[0][0], 0.6, "plasma default speed");
+}
+
+#[test]
+fn effect_params_apply_to_the_configured_effect_only() {
+    let mut f = Fixture::new("[rgb]\nenabled = true\neffect = \"static\"\neffect_params = { color = \"#ff0000\" }\n");
+    let params = |f: &Fixture| match f.plan().rgb.as_ref().unwrap().canvas.as_ref().unwrap() {
+        CanvasSource::Effect { params, .. } => params[0],
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(params(&f), [1.0, 0.0, 0.0, 1.0]);
+    f.ok(FxRequest::SetEffect { name: "breathing".into() });
+    assert_eq!(params(&f), [0.0, 168.0 / 255.0, 1.0, 1.0], "breathing uses its own default colour");
+    f.ok(FxRequest::SetEffect { name: "static".into() });
+    assert_eq!(params(&f), [1.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn fps_caps() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"gradient\"\n");
+    assert!(f.plan().surfaces.iter().all(|s| s.fps == 15), "package cap");
+    let _ =
+        f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"gradient\"\nfps = 10\n")))));
+    assert!(f.plan().surfaces.iter().all(|s| s.fps == 10), "config is lower");
+}
+
+#[test]
+fn config_reload_and_errors() {
+    let mut f = Fixture::new(ENABLED);
+    f.ok(FxRequest::SetWallpaper { monitor: None, name: "plasma".into() });
+    // Unrelated change keeps the runtime override.
+    let _ = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\nfps = 20\n")))));
+    assert_eq!(f.names(), ["plasma", "plasma"]);
+    assert!(f.plan().surfaces.iter().all(|s| s.fps == 20));
+    // Editing the assignments clears it.
+    let out =
+        f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\nfps = 20\ndefault = \"waves\"\n")))));
+    assert_eq!(f.names(), ["waves", "waves"]);
+    assert_eq!(events(&out), ["wallpaper-changed"]);
+    // A broken configuration keeps the old one and is reported.
+    let out = f.input(Input::Config(Err("line 3: unknown field".into())));
+    assert!(out.plan.is_none());
+    assert_eq!(f.status()["config"]["error"], "line 3: unknown field");
+    // Disabling removes the surfaces and windows.
+    let out = f.input(Input::Config(Ok(Box::new(config("")))));
+    assert!(out.plan.unwrap().surfaces.is_empty());
+    assert!(!out.windows.unwrap().enabled);
+    assert_eq!(f.status()["config"]["error"], Value::Null);
+}
+
+#[test]
+fn hot_reload_of_user_packages() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"mine\"\n");
+    assert!(f.plan().surfaces[0].program.error().unwrap().contains("no wallpaper named 'mine'"));
+    f.write_package(PackageKind::Wallpaper, "mine", "", SHADER);
+    let out = f.input(Input::PackagesChanged);
+    let first = out.plan.unwrap().surfaces[0].program.clone();
+    assert!(first.error().is_none());
+    assert_eq!(first.origin, Some(Origin::User));
+    assert!(out.watch.is_none(), "the watched directories did not change");
+    let watch = f.service.emitted.watch.clone().unwrap();
+    assert_eq!(watch, [f.tmp.path().join("user/effects"), f.tmp.path().join("user/wallpapers")]);
+
+    f.write_package(PackageKind::Wallpaper, "mine", "", "// edited\n");
+    let out = f.input(Input::PackagesChanged);
+    let second = out.plan.unwrap().surfaces[0].program.clone();
+    assert_ne!(second.hash, first.hash);
+    assert!(second.source.as_ref().unwrap().text.contains("// edited"));
+
+    // Nothing changed: no new plan.
+    assert!(f.input(Input::PackagesChanged).plan.is_none());
+}
+
+#[test]
+fn shader_errors_are_reported_once_and_cleared() {
+    let mut f = Fixture::new(ENABLED);
+    let hash = f.plan().surfaces[0].program.hash;
+    let status = |error: Option<&str>, hash| {
+        Input::Shader(ShaderStatus {
+            kind: PackageKind::Wallpaper,
+            name: "aurora".into(),
+            hash,
+            error: error.map(str::to_owned),
+        })
+    };
+    let out = f.input(status(Some("shader.hlsl(3,5): error X3004"), hash));
+    assert_eq!(events(&out), ["shader-error"]);
+    assert_eq!(f.status()["shader_error"]["message"], "shader.hlsl(3,5): error X3004");
+    assert_eq!(f.status()["wallpaper"]["monitors"][0]["error"], "shader.hlsl(3,5): error X3004");
+    assert!(f.input(status(Some("shader.hlsl(3,5): error X3004"), hash)).notifications.is_empty(), "same error");
+    assert!(f.input(status(Some("other"), hash ^ 1)).notifications.is_empty(), "stale program");
+    let _ = f.input(status(None, hash));
+    assert_eq!(f.status()["shader_error"], Value::Null);
+    assert_eq!(f.status()["wallpaper"]["monitors"][0]["error"], Value::Null);
+}
+
+#[test]
+fn audio_capture_follows_consumers() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"spectrum\"\n");
+    assert_eq!(f.service.emitted.audio, Some(true));
+    let out = f.ok(FxRequest::SetPaused { paused: true });
+    assert_eq!(out.audio, Some(false), "no capture while every consumer is paused");
+    let out = f.ok(FxRequest::SetPaused { paused: false });
+    assert_eq!(out.audio, Some(true));
+    let out = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\ndefault = \"spectrum\"\naudio = false\n",
+    )))));
+    assert_eq!(out.audio, Some(false), "globally disabled");
+    let out = f.input(Input::Config(Ok(Box::new(config("[rgb]\nenabled = true\neffect = \"spectrum\"\n")))));
+    assert_eq!(out.audio, Some(true), "audio reactive effect");
+}
+
+#[test]
+fn lists_status_and_devices() {
+    let mut f = Fixture::new(ENABLED);
+    f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "plasma".into() });
+    let Response::Json { value } = f.request(FxRequest::ListWallpapers).0 else { panic!() };
+    let list = value.as_array().unwrap();
+    assert_eq!(list.len(), 7);
+    let plasma = list.iter().find(|p| p["name"] == "plasma").unwrap();
+    assert_eq!(plasma["in_use"], serde_json::json!([1]));
+    assert_eq!(plasma["origin"], "built-in");
+    assert!(plasma["params"].as_array().unwrap().iter().any(|p| p["id"] == "speed"));
+    let Response::Json { value } = f.request(FxRequest::ListEffects).0 else { panic!() };
+    assert_eq!(value.as_array().unwrap().len(), 6);
+
+    let info = RuntimeInfo {
+        telemetry: Telemetry {
+            surfaces: vec![SurfaceTelemetry {
+                key: SurfaceKey::Monitor("A".into()),
+                width: 1920,
+                height: 1080,
+                fps: 29.5,
+                frame_ms: 0.4,
+                frames: 100,
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let (Response::Json { value }, _) = f.service.request(FxRequest::Status, &info) else { panic!() };
+    assert_eq!(value["wallpaper"]["monitors"][0]["fps"], 29.5);
+    assert_eq!(value["wallpaper"]["monitors"][0]["resolution"], serde_json::json!([1920, 1080]));
+    assert_eq!(value["wallpaper"]["monitors"][1]["wallpaper"], "plasma");
+    assert_eq!(value["wallpaper"]["runtime_override"], true);
+    for key in ["version", "config", "rgb", "audio", "gpu", "shader_error", "system", "daemon_connected"] {
+        assert!(value.get(key).is_some(), "status lacks {key}");
+    }
+    let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
+    assert_eq!(value, serde_json::json!([]));
+    assert!(matches!(f.request(FxRequest::Ping).0, Response::Pong { .. }));
+}
+
+#[test]
+fn daemon_monitor_order_is_used() {
+    let mut f = Fixture::new(ENABLED);
+    let mut snap = snapshot(false, 0);
+    snap.monitors[0].id = "B".into();
+    snap.monitors[1].id = "A".into();
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "monitors".into(), state: Box::new(snap) }));
+    let keys: Vec<(u32, SurfaceKey)> = f.plan().surfaces.iter().map(|s| (s.monitor_index, s.key.clone())).collect();
+    assert_eq!(keys, [(0, SurfaceKey::Monitor("B".into())), (1, SurfaceKey::Monitor("A".into()))]);
+}

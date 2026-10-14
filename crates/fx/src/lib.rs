@@ -1,1 +1,86 @@
+//! # tessera-fx
+//!
+//! The Tessera FX service: animated shader wallpapers (a lightweight take on Wallpaper Engine)
+//! and RGB device effects. It runs as its own process (`tessera-fx`), normally started and
+//! supervised by the window manager daemon, and is controlled with `tesserac fx ...` over IPC.
+//!
+//! ## Packages
+//!
+//! Wallpapers and effects are *packages*: a directory with a manifest (`wallpaper.toml` or
+//! `effect.toml`), an HLSL pixel shader and optional textures ([`package`]). The service
+//! prepends a generated preamble (constant buffer, textures, parameter `#define`s, a `#line`
+//! directive) to the author's shader ([`shader`]) and compiles it with `D3DCompile` (`ps_5_0`).
+//! Package directories are watched; saving a file recompiles it within a fraction of a second
+//! ([`watch`]). `docs/wallpapers.md` is the author's reference.
+//!
+//! ## Architecture
+//!
+//! Everything that decides *what* to show is platform independent and unit tested on any OS:
+//!
+//! * [`service::Service`] — the state machine. It owns the configuration, the package
+//!   registries, runtime overrides (`tesserac fx wallpaper/effect/pause`), monitors, pause
+//!   inputs and errors, answers IPC requests and computes a declarative [`plan::RenderPlan`],
+//!   a [`plan::WindowConfig`] and whether audio capture runs.
+//! * [`pause::decide`] — the pause policy as a pure function; [`monitors`] — monitor order and
+//!   coverage geometry; [`host`] — choosing the desktop window that hosts the wallpaper.
+//! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain); [`canvas`] — bilinear
+//!   sampling of the RGB canvas and the workspace flash; [`schedule`] — frame pacing and clocks.
+//! * [`control`] — the controller thread, IPC routing and the daemon subscription.
+//!
+//! The Windows layer (`win`, only compiled on Windows) executes the plan.
+//!
+//! ## Threads (Windows)
+//!
+//! | Thread | Owns | Talks to |
+//! |---|---|---|
+//! | main (UI) | all windows: a hidden control window and the wallpaper windows; power, session and WinEvent notifications | controller (inputs), render (window list) |
+//! | `fx-control` | [`service::Service`], audio capture handle | render (plans), UI (window config), IPC (replies, notifications) |
+//! | `fx-render` | the D3D11 device, swap chains, RGB canvas, `tessera_rgb::DeviceManager` | controller (shader status), UI (window released) |
+//! | `fx-shaders` | `D3DCompile`, the bytecode cache, WIC decoding | render (prepared programs) |
+//! | `fx-audio` | WASAPI loopback (MTA), only while needed | controller (status); shared analysis |
+//! | `fx-ipc` | tokio `current_thread` runtime with the named pipe server | controller |
+//! | `fx-daemon` | subscription to the window manager (0.5 s → 5 s reconnect) | controller |
+//! | `fx-parent`, watchers | parent process wait, `notify` watchers | UI / controller |
+//!
+//! **Ownership choice.** Windows belong to the thread that creates them and their procedures run
+//! there, while rendering must not stall the message loop (the wallpaper windows are children
+//! of an Explorer window, which ties the two processes' input queues together). So the main
+//! thread owns the windows and never blocks, and the render thread owns every GPU object,
+//! including the swap chains of those windows. A window is destroyed only after the render
+//! thread released its swap chain (or after a timeout), and teardown pumps messages while it
+//! waits for the render thread, so DXGI calls that message the window cannot deadlock.
+//!
+//! The controller is the only writer of the service state; every other thread sends it events
+//! through one channel, and IPC requests wait for their reply with a timeout. Plans are values:
+//! the render thread reconciles its objects with the newest one, so a parameter change updates a
+//! constant buffer without recompiling.
+//!
+//! ## Resource use
+//!
+//! Nothing renders while nothing is visible: paused surfaces present nothing, and when every
+//! consumer is paused the render thread sleeps without a timer. Without wallpapers and RGB no
+//! GPU device exists. Frames are paced by a high resolution waitable timer at
+//! `min(config fps, package fps)` with at most one queued frame, and audio capture only runs
+//! while an audio reactive package is visible.
 
+#![warn(missing_docs)]
+
+pub mod audio;
+pub mod canvas;
+pub mod cli;
+pub mod control;
+pub mod host;
+pub mod monitors;
+pub mod package;
+pub mod pause;
+pub mod plan;
+pub mod schedule;
+pub mod service;
+pub mod shader;
+pub mod watch;
+
+#[cfg(any(windows, test))]
+mod rgb_ext;
+
+#[cfg(windows)]
+pub mod win;

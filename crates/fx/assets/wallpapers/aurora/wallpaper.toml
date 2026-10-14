@@ -1,0 +1,34 @@
+name = "aurora"
+description = "Flowing aurora borealis curtains over a starry sky and a mountain ridge"
+author = "Tessera"
+version = "1.0.0"
+
+[params.speed]
+type = "float"
+default = 1.0
+min = 0.0
+max = 4.0
+step = 0.05
+label = "Speed"
+description = "How fast the curtains drift and ripple"
+
+[params.intensity]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+step = 0.05
+label = "Intensity"
+description = "Brightness of the aurora"
+
+[params.color_low]
+type = "color"
+default = "#19ff8c"
+label = "Edge colour"
+description = "Colour at the bright lower edge of the curtains"
+
+[params.color_high]
+type = "color"
+default = "#7a3cff"
+label = "Top colour"
+description = "Colour the curtains fade to towards the top"

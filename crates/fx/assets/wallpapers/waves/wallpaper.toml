@@ -1,0 +1,36 @@
+name = "waves"
+description = "Layered ocean swells rolling under a dusk sky"
+author = "Tessera"
+version = "1.0.0"
+
+[params.speed]
+type = "float"
+default = 0.8
+min = 0.0
+max = 4.0
+step = 0.05
+label = "Speed"
+
+[params.amplitude]
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+step = 0.05
+label = "Wave height"
+
+[params.sky]
+type = "color"
+default = "#f2a65a"
+label = "Horizon colour"
+description = "Glow of the sky at the horizon; the top of the sky is a darker blue"
+
+[params.color_far]
+type = "color"
+default = "#3a7ca5"
+label = "Far water"
+
+[params.color_near]
+type = "color"
+default = "#05203a"
+label = "Near water"

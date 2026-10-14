@@ -1,0 +1,655 @@
+//! Shader source assembly: the generated HLSL preamble, the matching Rust constant buffer
+//! layout, mapping compiler messages back to the author's file, and the bytecode cache key.
+//!
+//! An assembled shader looks like this:
+//!
+//! ```text
+//! // tessera-fx preamble ...           <- generated, PREAMBLE lines
+//! cbuffer Frame : register(b0) { ... }
+//! Texture2D t0 : register(t0); ...
+//! #define speed params[0].x
+//! #line 1 "shader.hlsl"
+//! <the author's shader.hlsl>
+//! ```
+//!
+//! The `#line` directive makes the compiler report positions relative to the author's file.
+//! [`rewrite_compile_errors`] additionally maps positions that are reported against the
+//! assembled source (some compilers ignore `#line` for certain diagnostics) and limits the size
+//! of the message.
+
+use std::fmt::Write as _;
+
+use crate::package::manifest::ParamSpec;
+
+/// Name given to the assembled source when compiling; errors inside the generated preamble
+/// are reported against this name.
+pub const PREAMBLE_SOURCE_NAME: &str = "tessera-preamble";
+
+/// Shader model used for wallpapers and effects.
+pub const PIXEL_TARGET: &str = "ps_5_0";
+
+/// Entry point of package shaders.
+pub const ENTRY_POINT: &str = "main";
+
+/// Bumped whenever the preamble or the cache format changes, invalidating cached bytecode.
+pub const CACHE_FORMAT_VERSION: u32 = 1;
+
+/// Per-frame constants, laid out exactly like `cbuffer Frame` in the preamble.
+///
+/// HLSL packs constant buffers into 16-byte registers: a scalar or vector never straddles a
+/// register boundary and every array element starts a new register. The members are declared
+/// in the documented order (see `docs/wallpapers.md`); the gaps the HLSL packing rules leave
+/// are explicit `_pad` members here, so the struct can be copied byte for byte into the GPU
+/// buffer. The layout is verified by unit tests against an independent implementation of the
+/// packing rules, and at compile time by [`FIELDS`] offsets being strictly increasing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FrameConstants {
+    /// Seconds since the wallpaper started (wraps every [`TIME_WRAP_SECONDS`]).
+    pub time: f32,
+    /// Seconds since the previous frame.
+    pub delta: f32,
+    /// Frame counter.
+    pub frame: u32,
+    /// Padding: `resolution` (a `float2`) would straddle the first register.
+    pub _pad0: u32,
+    /// Render target size in pixels.
+    pub resolution: [f32; 2],
+    /// Cursor position, normalized to the surface (0 when the package does not request it).
+    pub mouse: [f32; 2],
+    /// Overall loudness (0..1).
+    pub audio_level: f32,
+    /// Low frequencies (0..1).
+    pub audio_bass: f32,
+    /// Mid frequencies (0..1).
+    pub audio_mid: f32,
+    /// High frequencies (0..1).
+    pub audio_treble: f32,
+    /// 16 logarithmically spaced bands (40 Hz – 16 kHz), four per element.
+    pub audio_bands: [[f32; 4]; 4],
+    /// Window manager index of the monitor (0 in span mode and for effects).
+    pub monitor_index: u32,
+    /// `resolution.x / resolution.y`.
+    pub aspect: f32,
+    /// Padding: arrays start at a register boundary.
+    pub _pad1: [u32; 2],
+    /// Package parameters in declaration order.
+    pub params: [[f32; 4]; 16],
+}
+
+/// `time` wraps after this many seconds to keep `f32` precision (at 4 hours the resolution is
+/// still below 1 ms). 14400 is divisible by most loop periods an author would choose.
+pub const TIME_WRAP_SECONDS: f64 = 14_400.0;
+
+/// One member of the constant buffer: HLSL type, name, array length (0 = no array), Rust
+/// byte offset, and documentation for the generated preamble.
+struct Field {
+    ty: &'static str,
+    name: &'static str,
+    array: usize,
+    offset: usize,
+    doc: &'static str,
+}
+
+/// The single source of truth for the cbuffer declaration (HLSL members only; the Rust
+/// padding members have no HLSL counterpart because the packing rules insert the gaps).
+const FIELDS: &[Field] = &[
+    Field {
+        ty: "float",
+        name: "time",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, time),
+        doc: "seconds since start (wraps every 4 h)",
+    },
+    Field {
+        ty: "float",
+        name: "delta",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, delta),
+        doc: "seconds since the previous frame",
+    },
+    Field {
+        ty: "uint",
+        name: "frame",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, frame),
+        doc: "frame counter",
+    },
+    Field {
+        ty: "float2",
+        name: "resolution",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, resolution),
+        doc: "render target size in pixels",
+    },
+    Field {
+        ty: "float2",
+        name: "mouse",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, mouse),
+        doc: "cursor, 0..1 from the top-left (needs mouse = true)",
+    },
+    Field {
+        ty: "float",
+        name: "audio_level",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, audio_level),
+        doc: "loudness 0..1 (needs audio = true)",
+    },
+    Field {
+        ty: "float",
+        name: "audio_bass",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, audio_bass),
+        doc: "40-260 Hz, 0..1",
+    },
+    Field {
+        ty: "float",
+        name: "audio_mid",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, audio_mid),
+        doc: "260-3600 Hz, 0..1",
+    },
+    Field {
+        ty: "float",
+        name: "audio_treble",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, audio_treble),
+        doc: "3.6-16 kHz, 0..1",
+    },
+    Field {
+        ty: "float4",
+        name: "audio_bands",
+        array: 4,
+        offset: std::mem::offset_of!(FrameConstants, audio_bands),
+        doc: "16 log-spaced bands, see audio_band(i)",
+    },
+    Field {
+        ty: "uint",
+        name: "monitor_index",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, monitor_index),
+        doc: "monitor index (window manager order)",
+    },
+    Field {
+        ty: "float",
+        name: "aspect",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, aspect),
+        doc: "resolution.x / resolution.y",
+    },
+    Field {
+        ty: "float4",
+        name: "params",
+        array: 16,
+        offset: std::mem::offset_of!(FrameConstants, params),
+        doc: "package parameters (use the #defines below)",
+    },
+];
+
+/// Compile time check that the declaration order of [`FIELDS`] matches the Rust layout.
+const _: () = {
+    let mut i = 1;
+    while i < FIELDS.len() {
+        assert!(FIELDS[i - 1].offset < FIELDS[i].offset, "FIELDS must follow the FrameConstants layout");
+        i += 1;
+    }
+    assert!(std::mem::size_of::<FrameConstants>().is_multiple_of(16), "constant buffers are multiples of 16 bytes");
+};
+
+/// The static part of the preamble shared by every package.
+fn write_static_preamble(out: &mut String) {
+    out.push_str("// ---- tessera-fx preamble (generated; do not edit) ----\n");
+    out.push_str("cbuffer Frame : register(b0)\n{\n");
+    for f in FIELDS {
+        let decl =
+            if f.array > 0 { format!("{} {}[{}];", f.ty, f.name, f.array) } else { format!("{} {};", f.ty, f.name) };
+        let _ = writeln!(out, "    {decl:<28}// {}", f.doc);
+    }
+    out.push_str("};\n");
+    for slot in 0..4 {
+        let _ = writeln!(out, "Texture2D t{slot} : register(t{slot});");
+    }
+    out.push_str("SamplerState samp : register(s0);  // linear filtering, wrap addressing\n");
+    out.push_str("float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }\n");
+}
+
+/// The generated preamble for a package with the given parameters, ending with a `#line`
+/// directive that maps the following line to line 1 of `entry`.
+#[must_use]
+pub fn preamble(params: &[ParamSpec], entry: &str) -> String {
+    let mut out = String::with_capacity(2048);
+    write_static_preamble(&mut out);
+    for (index, p) in params.iter().enumerate() {
+        let _ = writeln!(out, "#define {} {}  // {}", p.id, p.ty.hlsl_expr(index), p.ty.hlsl_type());
+    }
+    let file = entry.rsplit('/').next().unwrap_or(entry).replace(['"', '\\'], "_");
+    let _ = writeln!(out, "#line 1 \"{file}\"");
+    out
+}
+
+/// A shader ready for compilation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssembledSource {
+    /// Preamble plus user source.
+    pub text: String,
+    /// Number of preamble lines in front of the user's line 1.
+    pub preamble_lines: usize,
+    /// File name used in the `#line` directive.
+    pub file_name: String,
+}
+
+/// Prepends the preamble to the author's shader.
+#[must_use]
+pub fn assemble(params: &[ParamSpec], entry: &str, user_source: &str) -> AssembledSource {
+    let pre = preamble(params, entry);
+    let preamble_lines = pre.lines().count();
+    let mut text = pre;
+    text.push_str(user_source);
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let file_name = entry.rsplit('/').next().unwrap_or(entry).replace(['"', '\\'], "_");
+    AssembledSource { text, preamble_lines, file_name }
+}
+
+/// Maximum number of lines kept from a compiler message.
+const MAX_ERROR_LINES: usize = 24;
+/// Maximum size of a compiler message.
+const MAX_ERROR_BYTES: usize = 4096;
+
+/// Rewrites a compiler message for the author:
+///
+/// * positions reported against the assembled source ([`PREAMBLE_SOURCE_NAME`]) that lie in
+///   the user part are converted to `file_name(line,...)`; positions inside the preamble are
+///   labelled as such,
+/// * absolute paths in front of `file_name(` are removed,
+/// * the message is limited to a readable size.
+#[must_use]
+pub fn rewrite_compile_errors(raw: &str, source: &AssembledSource) -> String {
+    let mut out = String::new();
+    for (count, line) in raw.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).enumerate() {
+        if count == MAX_ERROR_LINES || out.len() >= MAX_ERROR_BYTES {
+            out.push_str("... (further messages omitted)\n");
+            break;
+        }
+        out.push_str(&rewrite_line(line, source));
+        out.push('\n');
+    }
+    let mut out = out.trim_end().to_owned();
+    if out.len() > MAX_ERROR_BYTES {
+        let mut cut = MAX_ERROR_BYTES;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str(" ...");
+    }
+    out
+}
+
+fn rewrite_line(line: &str, source: &AssembledSource) -> String {
+    if let Some(pos) = line.find(PREAMBLE_SOURCE_NAME)
+        && let Some(rest) = line[pos + PREAMBLE_SOURCE_NAME.len()..].strip_prefix('(')
+    {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(n) = digits.parse::<usize>() {
+            let tail = &rest[digits.len()..];
+            return if n > source.preamble_lines {
+                format!("{}({}{tail}", source.file_name, n - source.preamble_lines)
+            } else {
+                format!("generated preamble (line {n}{tail} [check parameter ids and redefinitions]")
+            };
+        }
+    }
+    // `C:\some\dir\shader.hlsl(3,5)` -> `shader.hlsl(3,5)`
+    let needle = format!("{}(", source.file_name);
+    if let Some(pos) = line.find(&needle)
+        && pos > 0
+        && line[..pos].ends_with(['\\', '/'])
+    {
+        return line[pos..].to_owned();
+    }
+    line.to_owned()
+}
+
+/// 64-bit FNV-1a, a stable hash (unlike `DefaultHasher`, whose output may change between Rust
+/// releases) used for cache file names and change detection.
+#[derive(Debug, Clone, Copy)]
+pub struct Fnv1a(u64);
+
+impl Default for Fnv1a {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv1a {
+    /// Feeds bytes.
+    pub fn write(&mut self, bytes: &[u8]) -> &mut Self {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self
+    }
+
+    /// Feeds a length-prefixed field so that field boundaries are unambiguous.
+    pub fn field(&mut self, bytes: &[u8]) -> &mut Self {
+        self.write(&(bytes.len() as u64).to_le_bytes()).write(bytes)
+    }
+
+    /// The hash value.
+    #[must_use]
+    pub const fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// Cache key of compiled bytecode: covers the assembled source, the target profile, the entry
+/// point, the compiler flags and the cache format version.
+#[must_use]
+pub fn cache_key(source: &str, target: &str, entry: &str, flags: u32) -> u64 {
+    Fnv1a::default()
+        .field(&CACHE_FORMAT_VERSION.to_le_bytes())
+        .field(source.as_bytes())
+        .field(target.as_bytes())
+        .field(entry.as_bytes())
+        .field(&flags.to_le_bytes())
+        .finish()
+}
+
+/// File name of a cache entry.
+#[must_use]
+pub fn cache_file_name(key: u64) -> String {
+    format!("{key:016x}.cso")
+}
+
+/// A cache file with its age and size, as input for [`files_to_prune`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// Path of the file.
+    pub path: std::path::PathBuf,
+    /// Modification time (older entries are removed first).
+    pub modified: std::time::SystemTime,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+/// Chooses the oldest cache entries to delete so that at most `max_files` files and
+/// `max_bytes` bytes remain. Hot reload creates a new entry for every saved edit, so the cache
+/// would otherwise grow without bound.
+#[must_use]
+pub fn files_to_prune(mut entries: Vec<CacheEntry>, max_files: usize, max_bytes: u64) -> Vec<std::path::PathBuf> {
+    entries.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    let mut kept_bytes = 0u64;
+    let mut remove = Vec::new();
+    for (i, e) in entries.into_iter().enumerate() {
+        if i < max_files && kept_bytes.saturating_add(e.size) <= max_bytes {
+            kept_bytes += e.size;
+        } else {
+            remove.push(e.path);
+        }
+    }
+    remove
+}
+
+/// The built-in fullscreen triangle vertex shader. Three vertices without a vertex buffer
+/// cover the viewport; `uv` is 0..1 from the top-left corner.
+pub const FULLSCREEN_VS: &str = r"
+struct VsOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VsOut main(uint id : SV_VertexID)
+{
+    VsOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+";
+
+/// Vertex shader target.
+pub const VERTEX_TARGET: &str = "vs_5_0";
+
+/// Copies a texture with bilinear filtering (used to upscale when `render_scale < 1`).
+pub const BLIT_PS: &str = r"
+Texture2D src : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    return float4(src.SampleLevel(samp, uv, 0).rgb, 1.0);
+}
+";
+
+/// Box-filters a region of a large texture into the small RGB canvas: 4x4 bilinear taps
+/// spread over the footprint of the destination pixel, so thin details are averaged instead of
+/// aliased. `region` selects the sampled part of the source (`xy` = offset, `zw` = size in
+/// normalized source coordinates; the whole texture is `(0, 0, 1, 1)`), which lets a spanned
+/// wallpaper be sampled on one monitor only. See [`DownsampleConstants`].
+pub const DOWNSAMPLE_PS: &str = r"
+Texture2D src : register(t0);
+SamplerState samp : register(s0);
+cbuffer Downsample : register(b0) { float4 region; float2 footprint; float2 _pad; };
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 base = region.xy + uv * region.zw;
+    float3 acc = 0;
+    [unroll] for (int y = 0; y < 4; y++)
+    {
+        [unroll] for (int x = 0; x < 4; x++)
+        {
+            float2 o = (float2(x, y) - 1.5) * 0.25 * footprint;
+            acc += src.SampleLevel(samp, base + o, 0).rgb;
+        }
+    }
+    return float4(acc / 16.0, 1.0);
+}
+";
+
+/// Constants of [`DOWNSAMPLE_PS`] (`cbuffer Downsample`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DownsampleConstants {
+    /// Sampled part of the source: offset (`x`, `y`) and size (`z`, `w`), normalized.
+    pub region: [f32; 4],
+    /// Size of one destination pixel in normalized source coordinates.
+    pub footprint: [f32; 2],
+    /// Padding to a full register.
+    pub _pad: [f32; 2],
+}
+
+impl DownsampleConstants {
+    /// Constants for downsampling `region` of the source into a `width` x `height` target.
+    #[must_use]
+    pub fn new(region: [f32; 4], width: u32, height: u32) -> Self {
+        let w = width.max(1) as f32;
+        let h = height.max(1) as f32;
+        Self { region, footprint: [region[2] / w, region[3] / h], _pad: [0.0; 2] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::{offset_of, size_of};
+
+    use super::*;
+    use crate::package::manifest::parse_manifest;
+
+    /// Independent implementation of the HLSL constant buffer packing rules for the types used
+    /// in the preamble: scalars/vectors may not straddle a 16-byte register, array elements
+    /// start at a register boundary and occupy a full register each (except the last).
+    fn hlsl_offsets(fields: &[(&str, usize)]) -> (Vec<usize>, usize) {
+        let mut offset = 0usize;
+        let mut offsets = Vec::new();
+        for (ty, array) in fields {
+            let size = match *ty {
+                "float" | "uint" | "int" => 4,
+                "float2" => 8,
+                "float3" => 12,
+                "float4" => 16,
+                other => panic!("unsupported type {other}"),
+            };
+            if *array > 0 {
+                offset = offset.div_ceil(16) * 16;
+                offsets.push(offset);
+                offset += 16 * (array - 1) + size;
+            } else {
+                if offset / 16 != (offset + size - 1) / 16 {
+                    offset = offset.div_ceil(16) * 16;
+                }
+                offsets.push(offset);
+                offset += size;
+            }
+        }
+        (offsets, offset.div_ceil(16) * 16)
+    }
+
+    #[test]
+    fn cbuffer_layout_matches_hlsl_packing() {
+        assert_eq!(size_of::<FrameConstants>(), 384);
+        assert_eq!(size_of::<FrameConstants>() % 16, 0);
+        let decls: Vec<(&str, usize)> = FIELDS.iter().map(|f| (f.ty, f.array)).collect();
+        let (offsets, total) = hlsl_offsets(&decls);
+        for (f, hlsl) in FIELDS.iter().zip(&offsets) {
+            assert_eq!(f.offset, *hlsl, "member {} is at {} in Rust but {} in HLSL", f.name, f.offset, hlsl);
+        }
+        assert_eq!(total, size_of::<FrameConstants>());
+        // Spot checks of the documented offsets (docs/wallpapers.md lists them).
+        assert_eq!(offset_of!(FrameConstants, frame), 8);
+        assert_eq!(offset_of!(FrameConstants, resolution), 16, "a float2 may not straddle a register");
+        assert_eq!(offset_of!(FrameConstants, mouse), 24);
+        assert_eq!(offset_of!(FrameConstants, audio_level), 32);
+        assert_eq!(offset_of!(FrameConstants, audio_bands), 48);
+        assert_eq!(offset_of!(FrameConstants, monitor_index), 112);
+        assert_eq!(offset_of!(FrameConstants, aspect), 116);
+        assert_eq!(offset_of!(FrameConstants, params), 128, "arrays start at a register boundary");
+        // No implicit padding: every byte belongs to a member, so the struct can be copied
+        // byte-wise to the GPU.
+        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 8, 256].iter().sum();
+        assert_eq!(sum, size_of::<FrameConstants>());
+    }
+
+    #[test]
+    fn preamble_declares_every_field_in_order() {
+        let text = preamble(&[], "shader.hlsl");
+        let mut last = 0;
+        for f in FIELDS {
+            let decl = if f.array > 0 {
+                format!("{} {}[{}];", f.ty, f.name, f.array)
+            } else {
+                format!("{} {};", f.ty, f.name)
+            };
+            let pos = text.find(&decl).unwrap_or_else(|| panic!("{decl} missing"));
+            assert!(pos > last, "{} out of order", f.name);
+            last = pos;
+        }
+        assert!(text.contains("cbuffer Frame : register(b0)"));
+        assert!(text.contains("Texture2D t3 : register(t3);"));
+        assert!(text.contains("SamplerState samp : register(s0);"));
+        assert!(text.ends_with("#line 1 \"shader.hlsl\"\n"));
+    }
+
+    /// `docs/wallpapers.md` shows the generated preamble verbatim; this keeps it honest.
+    #[test]
+    fn documented_preamble_is_current() {
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/wallpapers.md"))
+            .expect("docs/wallpapers.md");
+        let m = parse_manifest("[params.color]\ntype = \"color\"\ndefault = \"#fff\"", "demo").unwrap();
+        let generated = preamble(&m.params, "shader.hlsl");
+        assert!(
+            docs.contains(&format!("```hlsl\n{generated}```")),
+            "update the preamble in docs/wallpapers.md to:\n{generated}"
+        );
+    }
+
+    #[test]
+    fn param_defines() {
+        let m = parse_manifest(
+            "[params.speed]\ntype = \"float\"\ndefault = 1\n[params.tint]\ntype = \"color\"\ndefault = \"#fff\"\n\
+             [params.count]\ntype = \"int\"\ndefault = 2\n[params.on]\ntype = \"bool\"\ndefault = true\n\
+             [params.dir]\ntype = \"vec3\"\ndefault = [0, 0, 1]",
+            "demo",
+        )
+        .unwrap();
+        let text = preamble(&m.params, "src/main.hlsl");
+        assert!(text.contains("#define speed params[0].x"));
+        assert!(text.contains("#define tint params[1]"));
+        assert!(text.contains("#define count ((int)params[2].x)"));
+        assert!(text.contains("#define on (params[3].x > 0.5)"));
+        assert!(text.contains("#define dir params[4].xyz"));
+        assert!(text.ends_with("#line 1 \"main.hlsl\"\n"), "only the file name is used");
+    }
+
+    #[test]
+    fn assembled_line_mapping() {
+        let user = "float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target\n{\n    return oops;\n}\n";
+        let src = assemble(&[], "shader.hlsl", user);
+        let lines: Vec<&str> = src.text.lines().collect();
+        assert_eq!(lines[src.preamble_lines - 1], "#line 1 \"shader.hlsl\"");
+        assert_eq!(lines[src.preamble_lines], user.lines().next().unwrap(), "user line 1 follows the directive");
+        assert!(src.text.contains("main"));
+
+        // An error reported against the assembled source in the user part maps to the user line.
+        let abs_line = src.preamble_lines + 3;
+        let raw = format!("{PREAMBLE_SOURCE_NAME}({abs_line},12-15): error X3004: undeclared identifier 'oops'\n");
+        assert_eq!(
+            rewrite_compile_errors(&raw, &src),
+            "shader.hlsl(3,12-15): error X3004: undeclared identifier 'oops'"
+        );
+        // Errors inside the preamble are labelled.
+        let raw = format!("{PREAMBLE_SOURCE_NAME}(5,1): error X3003: redefinition of 'time'");
+        assert!(rewrite_compile_errors(&raw, &src).starts_with("generated preamble (line 5,1)"));
+        // `#line` positions are kept, absolute directories are removed.
+        assert_eq!(
+            rewrite_compile_errors("C:\\pkgs\\demo\\shader.hlsl(3,12): error X3004: x", &src),
+            "shader.hlsl(3,12): error X3004: x"
+        );
+    }
+
+    #[test]
+    fn long_errors_are_truncated() {
+        let src = assemble(&[], "shader.hlsl", "");
+        let raw: String =
+            (0..100).map(|i| format!("shader.hlsl({i},1): warning X3206: implicit truncation\n")).collect();
+        let out = rewrite_compile_errors(&raw, &src);
+        assert!(out.lines().count() <= MAX_ERROR_LINES + 1);
+        assert!(out.ends_with("(further messages omitted)"));
+        let huge = "x".repeat(10_000);
+        assert!(rewrite_compile_errors(&huge, &src).len() <= MAX_ERROR_BYTES + 4);
+    }
+
+    #[test]
+    fn fnv_and_cache_keys_are_stable() {
+        // Reference values of FNV-1a 64.
+        assert_eq!(Fnv1a::default().finish(), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(Fnv1a::default().write(b"a").finish(), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(Fnv1a::default().write(b"foobar").finish(), 0x8594_4171_f739_67e8);
+        let k = cache_key("src", "ps_5_0", "main", 1);
+        assert_eq!(k, cache_key("src", "ps_5_0", "main", 1));
+        assert_ne!(k, cache_key("src", "ps_5_0", "main", 2));
+        assert_ne!(k, cache_key("src", "vs_5_0", "main", 1));
+        assert_ne!(k, cache_key("src ", "ps_5_0", "main", 1));
+        assert_ne!(cache_key("ab", "c", "main", 0), cache_key("a", "bc", "main", 0), "fields are delimited");
+        assert_eq!(cache_file_name(0xab), "00000000000000ab.cso");
+    }
+
+    #[test]
+    fn downsample_constants() {
+        assert_eq!(size_of::<DownsampleConstants>(), 32);
+        assert_eq!(offset_of!(DownsampleConstants, footprint), 16);
+        let c = DownsampleConstants::new([0.5, 0.0, 0.5, 1.0], 128, 64);
+        assert_eq!(c.footprint, [0.5 / 128.0, 1.0 / 64.0]);
+        assert_eq!(DownsampleConstants::new([0.0, 0.0, 1.0, 1.0], 0, 0).footprint, [1.0, 1.0], "no division by zero");
+    }
+
+    #[test]
+    fn prune_keeps_newest() {
+        use std::time::{Duration, SystemTime};
+        let t = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let e = |name: &str, age, size| CacheEntry { path: name.into(), modified: t(age), size };
+        let entries = vec![e("old", 1, 10), e("new", 3, 10), e("mid", 2, 10)];
+        assert_eq!(files_to_prune(entries.clone(), 2, 1000), vec![std::path::PathBuf::from("old")]);
+        assert_eq!(files_to_prune(entries.clone(), 10, 15), vec![std::path::PathBuf::from("mid"), "old".into()]);
+        assert!(files_to_prune(entries, 10, 1000).is_empty());
+    }
+}
