@@ -37,7 +37,7 @@ pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
 pub const MENU_FILE: &str = "File";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
 pub const OPEN_LOGS: &str = "Open logs";
-pub const IMPORT_KOMOREBI: &str = "Import from komorebi…";
+pub const IMPORT_KOMOREBI: &str = "Import from komorebi / yasb…";
 pub const RELOAD_FROM_DISK: &str = "Reload from disk";
 pub const QUIT: &str = "Quit";
 pub const UNSAVED: &str = "⏺ unsaved changes";
@@ -122,10 +122,12 @@ pub const NOTHING_TO_SAVE: &str = "Nothing to save: tessera.toml already has thi
 pub const TEXT_INVALID: &str = "Not saved: the text in the TOML editor (Advanced) is not valid";
 pub const WAIT_FOR_SAVE: &str = "Wait until saving has finished.";
 
-// komorebi import.
-pub const IMPORT_TITLE: &str = "Import from komorebi";
-pub const IMPORT_INTRO: &str = "Converts komorebi.json, applications.json, whkdrc or komorebi.ahk and komorebi.bar.json. \
-                                Nothing is written until you save.";
+// komorebi / yasb import.
+pub const IMPORT_TITLE: &str = "Import from komorebi / yasb";
+pub const IMPORT_INTRO: &str = "Converts komorebi.json, applications.json, whkdrc or komorebi.ahk and komorebi.bar.json, \
+                                and a yasb bar (config.yaml with its styles.css). Nothing is written until you save.";
+pub const IMPORT_YASB_HINT: &str = "The yasb bar is used instead of komorebi.bar.json. Without a styles.css, the one next to \
+                                    config.yaml is used (yasb usually keeps both in %USERPROFILE%\\.config\\yasb).";
 pub const IMPORT_PREVIEW: &str = "Preview";
 pub const IMPORT_LOAD: &str = "Load into editor (replaces the current content)";
 pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the editor. Review it and save to write \

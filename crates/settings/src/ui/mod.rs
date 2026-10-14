@@ -841,7 +841,7 @@ impl App {
                 import::ImportAction::None => {}
                 import::ImportAction::Close => self.import = None,
                 import::ImportAction::Preview(files) => {
-                    self.worker.send(Job::Migrate { files, target: self.path.clone() });
+                    self.worker.send(Job::Migrate { files: Box::new(files), target: self.path.clone() });
                 }
                 import::ImportAction::Load(_) if self.saving => self.notice(NoticeKind::Info, s::WAIT_FOR_SAVE),
                 import::ImportAction::Load(text) => {

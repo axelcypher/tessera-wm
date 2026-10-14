@@ -454,7 +454,7 @@ pub fn watch_file(file: &Path, on_change: impl Fn() + Send + 'static) -> Result<
         .map_err(|e| e.to_string())
 }
 
-/// komorebi files to migrate.
+/// komorebi and yasb files to migrate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KomorebiFiles {
     /// `komorebi.json`.
@@ -467,9 +467,14 @@ pub struct KomorebiFiles {
     pub ahk: Option<PathBuf>,
     /// `komorebi.bar.json`.
     pub bar_json: Option<PathBuf>,
+    /// yasb's `config.yaml`: its bar is migrated instead of `komorebi.bar.json`.
+    pub yasb_config: Option<PathBuf>,
+    /// yasb's `styles.css` (when not given: `styles.css` next to `config.yaml`, if it exists).
+    pub yasb_styles: Option<PathBuf>,
 }
 
-/// Looks for komorebi files in the standard locations.
+/// Looks for komorebi files in the standard locations (yasb's files are only used when given,
+/// like `tesserac migrate --yasb`).
 #[must_use]
 pub fn discover_komorebi() -> KomorebiFiles {
     let d = cfg::migrate::discover();
@@ -479,6 +484,8 @@ pub fn discover_komorebi() -> KomorebiFiles {
         whkdrc: d.whkdrc,
         ahk: d.ahk,
         bar_json: d.bar_json,
+        yasb_config: None,
+        yasb_styles: None,
     }
 }
 
@@ -492,7 +499,19 @@ pub fn discover_near(komorebi_json: &Path) -> KomorebiFiles {
         whkdrc: d.whkdrc,
         ahk: d.ahk,
         bar_json: d.bar_json,
+        yasb_config: None,
+        yasb_styles: None,
     }
+}
+
+/// yasb's stylesheet for `files`: the given one, else `styles.css` next to `config.yaml` (if
+/// it exists), like `tesserac migrate --yasb`.
+#[must_use]
+pub fn yasb_styles_path(files: &KomorebiFiles) -> Option<PathBuf> {
+    files.yasb_styles.clone().or_else(|| {
+        let next_to = files.yasb_config.as_ref()?.with_file_name("styles.css");
+        next_to.is_file().then_some(next_to)
+    })
 }
 
 /// Result of a komorebi migration, before anything is written.
@@ -520,8 +539,8 @@ fn read_optional(path: Option<&Path>) -> Result<Option<String>, String> {
     }
 }
 
-/// Converts the given komorebi files (blocking file IO). `target` is the configuration file the
-/// result is meant for (to check it together with the machine files).
+/// Converts the given komorebi and yasb files (blocking file IO). `target` is the configuration
+/// file the result is meant for (to check it together with the machine files).
 pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<MigrationPreview, String> {
     use cfg::migrate::{MigrationInput, ReportLevel};
     let komorebi_json = read_optional(files.komorebi_json.as_deref())?;
@@ -533,8 +552,13 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         }
         (None, None) => Vec::new(),
     };
-    if komorebi_json.is_none() && files.whkdrc.is_none() && files.ahk.is_none() && application_files.is_empty() {
-        return Err("no komorebi configuration was given".into());
+    if komorebi_json.is_none()
+        && files.whkdrc.is_none()
+        && files.ahk.is_none()
+        && application_files.is_empty()
+        && files.yasb_config.is_none()
+    {
+        return Err("no komorebi or yasb configuration was given".into());
     }
     let custom_layouts = match &komorebi_json {
         Some(text) => cfg::migrate::read_custom_layouts(text, &base),
@@ -554,15 +578,20 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         whkdrc,
         ahk,
         bar_json: read_optional(files.bar_json.as_deref())?,
-        yasb_config: None,
-        yasb_styles: None,
+        yasb_config: read_optional(files.yasb_config.as_deref())?,
+        yasb_styles: read_optional(yasb_styles_path(files).as_deref())?,
         custom_layouts,
+    };
+    let origin = match (input.yasb_config.is_some(), input.komorebi_json.is_some() || input.whkdrc.is_some()) {
+        (true, true) => "komorebi and yasb",
+        (true, false) => "yasb",
+        (false, _) => "komorebi",
     };
     let (config, report) = cfg::migrate::migrate(&input);
     let body = config.to_minimal_toml().map_err(|e| format!("cannot serialize the result: {e}"))?;
     let toml = format!(
         "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
-         # Migrated from komorebi by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
+         # Migrated from {origin} by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
     );
     if let Some(e) = text_error(&toml, "migrated configuration") {
         return Err(format!("internal error: the migrated configuration does not load: {e}"));
@@ -792,6 +821,54 @@ mod tests {
         assert!(preview.has_hotkeys);
         assert!(preview.report.contains("migration report"));
         assert!(migrate_komorebi(&KomorebiFiles::default(), &dir.join("tessera.toml")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A yasb bar (config.yaml, with the styles.css next to it unless another one is given) is
+    /// imported like `tesserac migrate --yasb`.
+    #[test]
+    fn migration_from_yasb() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-yasb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let yasb = dir.join("yasb");
+        std::fs::create_dir_all(&yasb).unwrap();
+        let config = yasb.join("config.yaml");
+        std::fs::write(
+            &config,
+            "bars:\n  main:\n    widgets: { left: [\"clock\"], right: [\"cpu\"] }\nwidgets:\n  clock: { type: \"yasb.clock.ClockWidget\", options: { label: \"{%H:%M}\" } }\n  cpu: { type: \"yasb.cpu.CpuWidget\" }\n",
+        )
+        .unwrap();
+        std::fs::write(yasb.join("styles.css"), "* { font-family: \"Cascadia Code\"; font-size: 13px; }\n").unwrap();
+        let other_css = dir.join("other.css");
+        std::fs::write(&other_css, "* { font-family: \"Segoe UI\"; }\n").unwrap();
+        let target = dir.join("tessera.toml");
+
+        let files = KomorebiFiles { yasb_config: Some(config.clone()), ..KomorebiFiles::default() };
+        assert_eq!(yasb_styles_path(&files), Some(yasb.join("styles.css")), "styles.css next to config.yaml");
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        assert!(preview.toml.contains("Migrated from yasb"), "{}", preview.toml);
+        let t: Table = toml::from_str(&preview.toml).unwrap();
+        assert_eq!(t["bar"]["font_family"].as_str(), Some("Cascadia Code"), "{}", preview.toml);
+        assert!(
+            t["bar"]["left"].as_array().is_some_and(|l| l.iter().any(|w| w.as_str() == Some("clock"))),
+            "{}",
+            preview.toml
+        );
+        assert!(!preview.report.contains("no styles.css was given"), "{}", preview.report);
+        assert!(!preview.has_hotkeys);
+
+        // An explicitly given stylesheet wins.
+        let files = KomorebiFiles { yasb_styles: Some(other_css), ..files };
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        let t: Table = toml::from_str(&preview.toml).unwrap();
+        assert_eq!(t["bar"]["font_family"].as_str(), Some("Segoe UI"));
+
+        // Without a stylesheet the report says so.
+        std::fs::remove_file(yasb.join("styles.css")).unwrap();
+        let files = KomorebiFiles { yasb_config: Some(config), ..KomorebiFiles::default() };
+        assert_eq!(yasb_styles_path(&files), None);
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        assert!(preview.report.contains("no styles.css was given"), "{}", preview.report);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

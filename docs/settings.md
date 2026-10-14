@@ -31,10 +31,13 @@ background task (talking to Tessera, reading or writing the file) finishes. Read
 the file has its own background task, so saving never waits for Tessera to start or stop.
 Closing the window ends the program.
 
+Memory: about 120 MB with Mesa's software OpenGL driver (llvmpipe; measured on Linux, also after
+opening every page). With a hardware OpenGL driver the amount depends on the driver.
+
 ## The window
 
 * **Toolbar**: the File menu (open the configuration folder, open the log folder,
-  [import from komorebi](#import-from-komorebi), reload from disk, quit), **Save** (Ctrl+S, see
+  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit), **Save** (Ctrl+S, see
   [Saving](#saving)), **Discard changes** (also drops text typed into the text editor), undo
   (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is running (and its version) with
   **Start** and **Stop**.
@@ -161,16 +164,24 @@ sidebar while there is such text):
 If `tessera.toml` cannot be parsed when the settings open, only this page is available until
 the syntax error is fixed.
 
-### Import from komorebi
+### Import from komorebi or yasb
 
-**File → Import from komorebi…** converts a komorebi configuration with the same migration as
-`tesserac migrate`. The dialog finds `komorebi.json`, `applications.json`, `whkdrc` or
-`komorebi.ahk` and `komorebi.bar.json` in their usual locations (or next to a `komorebi.json`
-you enter). **Preview** shows the resulting `tessera.toml`, the migration report (what was
-converted, approximated or skipped) and any problem when the result is loaded together with
-the machine files. **Load into editor** replaces the current content of the editor with the
-result; nothing is written until you save, and the previous file is kept as a
-[backup](#backups).
+**File → Import from komorebi / yasb…** converts a komorebi configuration and/or a yasb bar
+with the same migration as `tesserac migrate` (see [migration.md](migration.md)). The dialog
+finds `komorebi.json`, `applications.json`, `whkdrc` or `komorebi.ahk` and `komorebi.bar.json`
+in their usual locations (or next to a `komorebi.json` you enter).
+
+To import a yasb bar ([what is converted](migration.md#yasb)), enter its `config.yaml` (yasb
+keeps it in `%USERPROFILE%\.config\yasb`). Its stylesheet is taken from `styles.css` next to `config.yaml`
+unless you enter another file, like `tesserac migrate --yasb`; without a stylesheet the report
+says so. The yasb bar replaces `komorebi.bar.json`: if both are given, only the yasb bar is
+migrated (the report says so). yasb's files are not looked for on their own, as with
+`tesserac migrate`.
+
+**Preview** shows the resulting `tessera.toml`, the migration report (what was converted,
+approximated or skipped) and any problem when the result is loaded together with the machine
+files. **Load into editor** replaces the current content of the editor with the result; nothing
+is written until you save, and the previous file is kept as a [backup](#backups).
 
 ## Saving
 

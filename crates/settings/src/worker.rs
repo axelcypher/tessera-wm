@@ -98,10 +98,10 @@ pub enum Job {
     },
     /// Stop the daemon.
     StopDaemon,
-    /// Convert a komorebi configuration.
+    /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
-        /// The komorebi files.
-        files: KomorebiFiles,
+        /// The komorebi and yasb files (boxed: they are large).
+        files: Box<KomorebiFiles>,
         /// The configuration file the result is meant for.
         target: PathBuf,
     },
@@ -414,7 +414,7 @@ mod tests {
         let Event::Read { result: Ok(state), reason: ReadReason::Reload } = next_event(&worker) else { panic!() };
         assert!(state.exists());
 
-        worker.send(Job::Migrate { files: KomorebiFiles::default(), target: path.clone() });
+        worker.send(Job::Migrate { files: Box::default(), target: path.clone() });
         assert!(matches!(next_event(&worker), Event::Migration(Err(_))));
 
         worker.send(Job::Packages { extra_dirs: Vec::new() });
