@@ -47,6 +47,10 @@ fn recv(socket: &UdpSocket, timeout: Duration) -> Option<Vec<u8>> {
 /// After the stream fails once (Wi-Fi drop, resume from sleep: UDP sends fail), the worker
 /// reconnects and reads the selected effect again; that must not replace the user's effect.
 #[test]
+// The reconnect is provoked by dropping the local UDP receiver: Linux reports the ICMP "port
+// unreachable" on the next send, Windows does not (it reports it on a receive), so the test's
+// trigger does not exist there.
+#[cfg_attr(windows, ignore = "the reconnect trigger (send fails after ICMP port unreachable) is Linux behaviour")]
 fn review2_nanoleaf_restores_the_users_effect_after_a_reconnect() {
     let selected = Arc::new(Mutex::new("Northern Lights".to_owned()));
     let sel = selected.clone();
@@ -115,6 +119,10 @@ fn review2_nanoleaf_restores_the_users_effect_after_a_reconnect() {
 /// An effect the user picks in the Nanoleaf app while Tessera streams (the panels leave
 /// external control) is the one restored after the next reconnect.
 #[test]
+// The reconnect is provoked by dropping the local UDP receiver: Linux reports the ICMP "port
+// unreachable" on the next send, Windows does not (it reports it on a receive), so the test's
+// trigger does not exist there.
+#[cfg_attr(windows, ignore = "the reconnect trigger (send fails after ICMP port unreachable) is Linux behaviour")]
 fn nanoleaf_restores_an_effect_chosen_while_streaming() {
     let selected = Arc::new(Mutex::new("Northern Lights".to_owned()));
     let sel = selected.clone();

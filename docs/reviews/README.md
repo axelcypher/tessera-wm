@@ -37,3 +37,6 @@ abgelegt und begründet die vergebene Note.
   komorebi-bar) sind laut Auftraggeber nachrangig und zählen höchstens als „Niedrig“.
 - **Phase 6:** Korrekturen für Versuch 3 angehalten (der Agent war fast fertig; wird
   fortgesetzt), danach Review.
+- **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
+  Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
+  Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
