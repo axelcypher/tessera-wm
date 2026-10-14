@@ -1,0 +1,10 @@
+# Text files are stored and checked out with LF line endings on every platform: tests compare
+# generated files (schema, shader preambles in the docs) byte by byte.
+* text=auto eol=lf
+
+*.ico binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.dds binary
+*.cso binary

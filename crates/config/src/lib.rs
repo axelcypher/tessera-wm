@@ -295,7 +295,8 @@ mod tests {
         if std::env::var_os("TESSERA_BLESS").is_some() {
             std::fs::write(&path, Config::json_schema() + "\n").unwrap();
         }
-        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        // Line endings depend on the git configuration of the checkout.
+        let committed = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
         assert_eq!(
             committed.trim(),
             Config::json_schema().trim(),

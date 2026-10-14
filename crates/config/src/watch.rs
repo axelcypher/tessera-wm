@@ -15,6 +15,8 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Debounce window: editors often write files in several steps.
 const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Upper bound of the delay between the first change and the reload while changes keep coming.
+const MAX_DELAY: Duration = Duration::from_secs(2);
 
 enum Signal {
     /// Paths of a file system event.
@@ -112,11 +114,17 @@ fn watch_loop(
             Ok(Signal::Event(paths)) => classify(&paths),
             Ok(Signal::Stop) | Err(_) => return,
         }
-        // Collapse bursts of events into one reload.
-        let deadline = Instant::now() + DEBOUNCE;
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        // Collapse bursts of events into one reload: wait until the files have been quiet for
+        // DEBOUNCE (editors save in several steps, and notifications can arrive late), but
+        // reload at the latest MAX_DELAY after the first event.
+        let latest = Instant::now() + MAX_DELAY;
+        let mut deadline = Instant::now() + DEBOUNCE;
+        while let Some(left) = deadline.min(latest).checked_duration_since(Instant::now()) {
             match rx.recv_timeout(left) {
-                Ok(Signal::Event(paths)) => classify(&paths),
+                Ok(Signal::Event(paths)) => {
+                    classify(&paths);
+                    deadline = Instant::now() + DEBOUNCE;
+                }
                 Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
             }
