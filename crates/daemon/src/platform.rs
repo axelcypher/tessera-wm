@@ -57,6 +57,11 @@ pub trait Platform {
     fn is_window(&mut self, window: WindowId) -> bool;
     /// Whether the window is maximized (cheap check used for location change notifications).
     fn is_maximized(&mut self, window: WindowId) -> bool;
+    /// Whether the window is borderless fullscreen and was not put there by Tessera (cheap check
+    /// used for location change notifications), see [`tessera_core::WindowFlags::fullscreen`].
+    fn is_fullscreen(&mut self, _window: WindowId) -> bool {
+        false
+    }
     /// All top level windows in z-order (topmost first).
     fn top_level_windows(&mut self) -> Vec<WindowId>;
     /// The foreground window.

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tessera_core::{Rect, WindowFlags, WindowId, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
@@ -114,10 +115,14 @@ impl InfoCache {
                 process = self.process(app_pid);
             }
             let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            let visible = IsWindowVisible(h).as_bool();
+            let minimized = IsIconic(h).as_bool();
+            let maximized = IsZoomed(h).as_bool();
             let flags = WindowFlags {
-                visible: IsWindowVisible(h).as_bool(),
-                minimized: IsIconic(h).as_bool(),
-                maximized: IsZoomed(h).as_bool(),
+                visible,
+                minimized,
+                maximized,
+                fullscreen: visible && !minimized && !maximized && covers_monitor_without_frame(h, style),
                 cloaked: is_cloaked(h),
                 caption: style & WS_CAPTION.0 == WS_CAPTION.0,
                 resizable: style & WS_THICKFRAME.0 != 0,
@@ -271,6 +276,42 @@ pub fn frame_rect(h: HWND) -> Option<Rect> {
         GetWindowRect(h, &raw mut r).ok()?;
     }
     Some(to_rect(&r))
+}
+
+/// Whether a window covers its whole monitor without a caption (borderless fullscreen: games,
+/// video players, browsers in fullscreen mode). `style` is its `GWL_STYLE`.
+#[must_use]
+pub fn covers_monitor_without_frame(h: HWND, style: u32) -> bool {
+    if style & WS_CAPTION.0 == WS_CAPTION.0 {
+        return false;
+    }
+    let Some(rect) = window_rect(h) else { return false };
+    // SAFETY: monitor queries with a valid, size-initialised MONITORINFO; no message is sent to
+    // the window.
+    unsafe {
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &raw mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        rect.x <= m.left && rect.y <= m.top && rect.right() >= m.right && rect.bottom() >= m.bottom
+    }
+}
+
+/// Whether a window is borderless fullscreen right now (cheap check for location changes).
+#[must_use]
+pub fn is_fullscreen(h: HWND) -> bool {
+    // SAFETY: plain state queries that accept any handle.
+    unsafe {
+        IsWindowVisible(h).as_bool()
+            && !IsIconic(h).as_bool()
+            && !IsZoomed(h).as_bool()
+            && covers_monitor_without_frame(h, GetWindowLongPtrW(h, GWL_STYLE) as u32)
+    }
 }
 
 /// The window rectangle including invisible borders.

@@ -76,20 +76,27 @@ impl WindowManager {
         if info.flags.minimized || !info.flags.visible {
             return;
         }
+        let native = maximized || info.flags.fullscreen;
         let Some((mi, wi)) = self.locate(w).and_then(|l| l.workspace()) else { return };
         let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return };
-        match (ws.maximized == Some(w), maximized) {
+        match (ws.maximized == Some(w), native) {
             (true, false) => {
-                // Restored via the title bar or by dragging: tile it again.
+                // Restored via the title bar, by dragging or by leaving fullscreen: tile it again.
                 ws.maximized = None;
                 self.applied.remove(&w);
                 self.changed("maximize");
             }
             (false, true) => {
-                // Maximized natively by the user: stop positioning it until it is restored.
+                // Maximized natively or made fullscreen by the user or the application: stop
+                // positioning it until it returns to the normal state.
                 let previous = ws.maximized.replace(w);
                 if let Some(previous) = previous {
-                    self.restore_native(previous);
+                    if self.windows.get(&previous).is_some_and(|p| p.info.flags.maximized) {
+                        self.restore_native(previous);
+                    } else {
+                        // A fullscreen window cannot be asked to leave fullscreen; it is tiled.
+                        self.applied.remove(&previous);
+                    }
                 }
                 self.changed("maximize");
             }

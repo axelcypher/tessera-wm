@@ -676,8 +676,10 @@ impl<P: Platform> Manager<P> {
             }
             RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
             RawKind::LocationChanged if managed && self.moving != Some(w) => {
-                let known = self.wm.window_info(w).map(|i| i.flags.maximized);
-                if known == Some(self.platform.is_maximized(w)) {
+                // Only state changes matter (maximized, fullscreen); moves by Tessera itself and
+                // by the application are not reported to the core.
+                let known = self.wm.window_info(w).map(|i| (i.flags.maximized, i.flags.fullscreen));
+                if known == Some((self.platform.is_maximized(w), self.platform.is_fullscreen(w))) {
                     None
                 } else {
                     self.platform.window_info(w).map(Event::WindowStateChanged)

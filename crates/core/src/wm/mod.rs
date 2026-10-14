@@ -914,12 +914,13 @@ impl WindowManager {
             .insert(w, ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None });
         self.known_visible.insert(w, visible);
         self.place_new(&info, &outcome, floating);
-        if info.flags.maximized && visible {
+        if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
                 // Tiled windows that open maximized (browsers and editors remember the state)
                 // are tiled like every other window.
-                Some(Location::Tiled { .. }) => self.restore_native(w),
-                // Floating windows keep their state; it is tracked like a later maximization.
+                Some(Location::Tiled { .. }) if !info.flags.fullscreen => self.restore_native(w),
+                // Floating windows keep their state, and so do windows that start fullscreen
+                // (games): tracked like a later maximization.
                 _ => self.update_info(&info),
             }
         }
@@ -1275,7 +1276,8 @@ impl WindowManager {
             let is_focused = focus == Some(w) && is_visible;
 
             // Borders.
-            let desired_border = if !border.enabled || !m.rule.border || m.minimized.is_some() {
+            let fullscreen = m.info.flags.fullscreen;
+            let desired_border = if !border.enabled || !m.rule.border || m.minimized.is_some() || fullscreen {
                 None
             } else if is_focused {
                 Some(self.border_kind(w))
@@ -1294,9 +1296,13 @@ impl WindowManager {
             }
 
             // Transparency.
-            let desired_alpha =
-                (transparency.enabled && m.rule.transparency && is_visible && !is_focused && m.minimized.is_none())
-                    .then_some(transparency.alpha);
+            let desired_alpha = (transparency.enabled
+                && m.rule.transparency
+                && is_visible
+                && !is_focused
+                && m.minimized.is_none()
+                && !fullscreen)
+                .then_some(transparency.alpha);
             let current_alpha = self.alpha_state.get(&w).copied();
             if desired_alpha != current_alpha || (force && desired_alpha.is_some()) {
                 self.effects.push(Effect::SetAlpha { window: w, alpha: desired_alpha });

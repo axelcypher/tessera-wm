@@ -198,7 +198,8 @@ pub struct Workspace {
     pub flip: Flip,
     /// Only the focused container is shown, using the whole work area.
     pub monocle: bool,
-    /// The window that is natively maximized on this workspace, if any.
+    /// The window that is natively maximized (or fullscreen) on this workspace, if any. It is
+    /// not positioned until it returns to the normal state.
     pub maximized: Option<WindowId>,
     /// Whether tiling is enabled; when `false` windows are left where they are.
     pub tiling: bool,

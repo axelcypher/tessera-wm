@@ -1410,6 +1410,8 @@ enum Op {
     DpiDrag(u8),
     /// A window is shown and activated before the window manager reconciles.
     SpawnBatched(u8),
+    /// The application enters or leaves fullscreen (covers its monitor without a frame).
+    Fullscreen(u8),
 }
 
 const COMMANDS: &[&str] = &[
@@ -1512,6 +1514,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0u8..12, -300i16..300, -300i16..300).prop_map(|(w, x, y)| Op::DragResize(w, x, y)),
         1 => (0u8..12).prop_map(Op::DpiDrag),
         1 => (0u8..12).prop_map(Op::SpawnBatched),
+        1 => (0u8..12).prop_map(Op::Fullscreen),
     ]
 }
 
@@ -1660,6 +1663,23 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                     let moved = Rect::new(target.x - 100, target.y - 50, r.width * 5 / 4, r.height * 5 / 4);
                     h.event(Event::MoveResizeStarted(id));
                     h.event(Event::MoveResizeEnded { window: id, rect: moved, cursor: target });
+                }
+            }
+            Op::Fullscreen(n) => {
+                let id = w(u64::from(*n) + 1);
+                if h.os_visible(id) {
+                    let o = h.os.get_mut(&id).unwrap();
+                    o.info.flags.fullscreen = !o.info.flags.fullscreen;
+                    if o.info.flags.fullscreen {
+                        // Covers the monitor it is on.
+                        o.info.rect = if o.info.rect.center().x >= 1000 {
+                            Rect::new(1000, 0, 1000, 800)
+                        } else {
+                            Rect::new(0, 0, 1000, 800)
+                        };
+                    }
+                    let info = h.info(id);
+                    h.event(Event::WindowStateChanged(info));
                 }
             }
             Op::SpawnBatched(n) => {
@@ -2797,4 +2817,123 @@ fn session_restore_verifies_window_identity() {
     wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), 0);
     let _ = wm.restore_session(&session, &alive);
     assert!(!wm.is_managed(a));
+}
+
+// --------------------------------------------------------------------------------------------
+// Fullscreen windows
+// --------------------------------------------------------------------------------------------
+
+/// Runs `step` and returns the effects it produced (applied to the simulated OS as usual).
+fn effects_of(h: &mut Harness, step: impl FnOnce(&mut WindowManager, u64)) -> Vec<Effect> {
+    h.tick();
+    step(&mut h.wm, h.now);
+    let effects = h.wm.take_effects();
+    for e in &effects {
+        h.apply(e);
+    }
+    h.settle();
+    effects
+}
+
+fn set_fullscreen(h: &mut Harness, w: WindowId, on: bool) -> Vec<Effect> {
+    h.os.get_mut(&w).unwrap().info.flags.fullscreen = on;
+    let info = h.info(w);
+    effects_of(h, |wm, now| wm.handle_event(Event::WindowStateChanged(info), now))
+}
+
+fn positions(effects: &[Effect], w: WindowId) -> usize {
+    effects.iter().filter(|e| matches!(e, Effect::Position { window, .. } if *window == w)).count()
+}
+
+/// A window that goes fullscreen is left alone (no position, border or transparency) and tiled
+/// again when it leaves fullscreen; nothing asks it to "unmaximize".
+#[test]
+fn fullscreen_windows_are_left_alone_until_they_leave_fullscreen() {
+    let mut s = settings();
+    s.border.enabled = true;
+    s.transparency.enabled = true;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("focus left").unwrap();
+    assert_eq!(h.focused(), Some(a));
+    let before = h.rect(a);
+    // The application makes itself fullscreen.
+    h.os.get_mut(&a).unwrap().info.rect = Rect::new(0, 0, 1000, 800);
+    let effects = set_fullscreen(&mut h, a, true);
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    assert_eq!(positions(&effects, a), 0, "{effects:?}");
+    assert!(!effects.contains(&Effect::Unmaximize(a)), "{effects:?}");
+    assert!(effects.contains(&Effect::SetBorder { window: a, kind: None }), "the border goes away: {effects:?}");
+    // The user switches to b: the fullscreen window keeps its place and gets no decorations.
+    let focus_b = Command::parse("focus right").unwrap();
+    let effects = effects_of(&mut h, |wm, now| wm.execute(&focus_b, now).unwrap());
+    assert_eq!(h.focused(), Some(b));
+    assert_eq!(positions(&effects, a), 0, "{effects:?}");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SetAlpha { window, alpha: Some(_) } if *window == a)));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SetBorder { window, kind: Some(_) } if *window == a)));
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800));
+    // Leaving fullscreen tiles it again.
+    let effects = set_fullscreen(&mut h, a, false);
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, None);
+    assert_eq!(positions(&effects, a), 1, "{effects:?}");
+    assert_eq!(h.rect(a), before, "tiled next to b again");
+}
+
+/// A fullscreen window that opens fullscreen (forced into management by a rule) is not resized
+/// into a tile. Captionless popups such as most games are not managed at all.
+#[test]
+fn windows_that_open_fullscreen_keep_their_size() {
+    let mut h = Harness::single();
+    h.spawn(1, "a.exe");
+    let mut info = WindowInfo {
+        id: w(2),
+        pid: 2,
+        title: "game".into(),
+        class: "GameClass".into(),
+        exe: "game.exe".into(),
+        rect: Rect::new(0, 0, 1000, 800),
+        flags: WindowFlags { visible: true, fullscreen: true, popup: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    };
+    let shown = info.clone();
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowShown(shown), now));
+    assert_eq!(positions(&effects, w(2)), 0, "{effects:?}");
+
+    // A video player without a caption that a rule manages.
+    let mut s = settings();
+    s.rules.push(serde_json::from_str(r#"{"exe": "player.exe", "action": "manage"}"#).unwrap());
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.spawn(1, "a.exe");
+    info.exe = "player.exe".into();
+    info.flags.popup = false;
+    let shown = info.clone();
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowShown(shown), now));
+    assert!(h.wm.is_managed(w(2)), "{effects:?}");
+    assert_eq!(positions(&effects, w(2)), 0, "{effects:?}");
+    assert!(!effects.contains(&Effect::Unmaximize(w(2))));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(w(2)));
+}
+
+/// A natively maximized window is restored when another window of the workspace goes
+/// fullscreen; a fullscreen window replaced by a maximized one is simply tiled.
+#[test]
+fn fullscreen_and_maximized_windows_on_one_workspace() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    maximize_natively(&mut h, a);
+    let effects = set_fullscreen(&mut h, b, true);
+    assert!(effects.contains(&Effect::Unmaximize(a)), "{effects:?}");
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(b));
+    // The platform reports the restored state, then the user maximizes a again.
+    h.os.get_mut(&a).unwrap().info.flags.maximized = false;
+    let info = h.info(a);
+    effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowStateChanged(info), now));
+    h.os.get_mut(&a).unwrap().info.flags.maximized = true;
+    let info = h.info(a);
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowStateChanged(info), now));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    assert!(!effects.contains(&Effect::Unmaximize(b)), "a fullscreen window is not unmaximized: {effects:?}");
+    assert_eq!(positions(&effects, b), 1, "it is tiled instead: {effects:?}");
 }

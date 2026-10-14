@@ -168,6 +168,12 @@ impl WinPlatform {
         })
     }
 
+    /// Whether a frameless window covers its monitor because Tessera put it there (a monocle
+    /// tile without gaps on a monitor with an auto-hiding taskbar): that is not fullscreen.
+    fn placed_over_monitor(&self, w: WindowId) -> bool {
+        self.targets.get(&w).is_some_and(|t| frame_rect(hwnd(w)) == Some(*t))
+    }
+
     /// The invisible borders of a window. Returns `None` if they cannot be measured now (hidden,
     /// minimized or still maximized windows report different borders) and none are known.
     fn measure_offsets(&mut self, w: WindowId, h: HWND) -> Option<Offsets> {
@@ -435,7 +441,15 @@ impl Platform for WinPlatform {
     }
 
     fn window_info(&mut self, window: WindowId) -> Option<WindowInfo> {
-        self.info.window_info(window)
+        let mut info = self.info.window_info(window)?;
+        if info.flags.fullscreen && self.placed_over_monitor(window) {
+            info.flags.fullscreen = false;
+        }
+        Some(info)
+    }
+
+    fn is_fullscreen(&mut self, window: WindowId) -> bool {
+        info::is_fullscreen(hwnd(window)) && !self.placed_over_monitor(window)
     }
 
     fn is_window(&mut self, window: WindowId) -> bool {

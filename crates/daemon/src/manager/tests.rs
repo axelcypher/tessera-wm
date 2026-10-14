@@ -118,6 +118,9 @@ impl Platform for Desktop {
     fn is_maximized(&mut self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|o| o.info.flags.maximized)
     }
+    fn is_fullscreen(&mut self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|o| o.info.flags.fullscreen)
+    }
     fn top_level_windows(&mut self) -> Vec<WindowId> {
         self.z.clone()
     }
@@ -583,6 +586,17 @@ fn raw_events_are_translated_with_current_information() {
     m.platform.windows.get_mut(&a).unwrap().info.flags.maximized = true;
     raw(&mut m, RawKind::LocationChanged, a);
     assert!(m.wm().window_info(a).unwrap().flags.maximized);
+
+    // So is going fullscreen (and back): the window is left alone meanwhile.
+    m.platform.windows.get_mut(&a).unwrap().info.flags.maximized = false;
+    raw(&mut m, RawKind::LocationChanged, a);
+    m.platform.windows.get_mut(&a).unwrap().info.flags.fullscreen = true;
+    raw(&mut m, RawKind::LocationChanged, a);
+    assert!(m.wm().window_info(a).unwrap().flags.fullscreen);
+    assert_eq!(m.wm().monitors()[0].workspaces[0].maximized, Some(a));
+    m.platform.windows.get_mut(&a).unwrap().info.flags.fullscreen = false;
+    raw(&mut m, RawKind::LocationChanged, a);
+    assert_eq!(m.wm().monitors()[0].workspaces[0].maximized, None);
 
     // Destroy unmanages; the watched process list follows.
     m.platform.windows.remove(&a);

@@ -29,6 +29,10 @@ pub struct WindowFlags {
     pub minimized: bool,
     /// `IsZoomed`.
     pub maximized: bool,
+    /// Covers its whole monitor without a frame (borderless fullscreen games, video players,
+    /// browsers in fullscreen mode) and was not put there by Tessera. Treated like a native
+    /// maximization: Tessera stops positioning the window until it leaves fullscreen.
+    pub fullscreen: bool,
     /// DWM cloaked (for example on another virtual desktop or a suspended UWP app).
     pub cloaked: bool,
     /// Has `WS_CAPTION`.
