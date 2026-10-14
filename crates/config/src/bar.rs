@@ -684,11 +684,13 @@ pub enum WidgetKind {
     Separator,
     /// Lock / sleep / restart / shut down menu.
     Power,
+    /// Input volume and mute state of the default recording device.
+    Microphone,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -706,6 +708,7 @@ impl WidgetKind {
         Self::Text,
         Self::Separator,
         Self::Power,
+        Self::Microphone,
     ];
 
     /// The kebab-case name.
@@ -729,6 +732,7 @@ impl WidgetKind {
             Self::Text => "text",
             Self::Separator => "separator",
             Self::Power => "power",
+            Self::Microphone => "microphone",
         }
     }
 
@@ -745,7 +749,7 @@ impl WidgetKind {
             Self::Clock => Some(1_000),
             Self::Cpu | Self::Memory | Self::Network => Some(2_000),
             Self::Battery | Self::Disk | Self::Uptime => Some(30_000),
-            Self::Volume | Self::Media | Self::KeyboardLayout => Some(1_000),
+            Self::Volume | Self::Microphone | Self::Media | Self::KeyboardLayout => Some(1_000),
             Self::Custom => Some(10_000),
             Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power => None,
         }

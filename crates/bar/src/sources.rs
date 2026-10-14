@@ -72,6 +72,8 @@ pub struct SourcePlan {
     pub clock_seconds: Option<bool>,
     /// The volume source (event driven) is needed.
     pub volume: bool,
+    /// The microphone source (event driven) is needed.
+    pub microphone: bool,
     /// The media source is needed, with its polling interval.
     pub media: Option<Duration>,
 }
@@ -126,6 +128,7 @@ pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan
                 plan.clock_seconds = Some(plan.clock_seconds.unwrap_or(false) || seconds);
             }
             WidgetKind::Volume => plan.volume = true,
+            WidgetKind::Microphone => plan.microphone = true,
             WidgetKind::Media => plan.media = Some(plan.media.map_or(interval, |i| i.min(interval))),
             WidgetKind::Workspaces
             | WidgetKind::Layout
@@ -177,6 +180,8 @@ pub enum SourceKey {
     Battery,
     /// [`SourceUpdate::Volume`].
     Volume,
+    /// [`SourceUpdate::Microphone`].
+    Microphone,
     /// [`SourceUpdate::Media`].
     Media,
     /// [`SourceUpdate::KeyboardLayout`].
@@ -214,6 +219,8 @@ pub enum SourceUpdate {
     Battery(Option<BatteryInfo>),
     /// Volume (`None` without output device).
     Volume(Option<VolumeInfo>),
+    /// Microphone level (`None` without recording device).
+    Microphone(Option<VolumeInfo>),
     /// Media session (`None` without session).
     Media(Option<MediaInfo>),
     /// Keyboard layout (`None` if unknown).
@@ -242,6 +249,7 @@ impl SourceKey {
             Self::Network(_) => WidgetKind::Network,
             Self::Battery => WidgetKind::Battery,
             Self::Volume => WidgetKind::Volume,
+            Self::Microphone => WidgetKind::Microphone,
             Self::Media => WidgetKind::Media,
             Self::KeyboardLayout => WidgetKind::KeyboardLayout,
             Self::Uptime => WidgetKind::Uptime,
@@ -284,6 +292,7 @@ impl KindSet {
             WidgetKind::Text => 14,
             WidgetKind::Separator => 15,
             WidgetKind::Power => 16,
+            WidgetKind::Microphone => 17,
         };
         1 << index
     }
@@ -329,6 +338,7 @@ impl SourceUpdate {
             Self::Network { interface, .. } => SourceKey::Network(interface.clone()),
             Self::Battery(_) => SourceKey::Battery,
             Self::Volume(_) => SourceKey::Volume,
+            Self::Microphone(_) => SourceKey::Microphone,
             Self::Media(_) => SourceKey::Media,
             Self::KeyboardLayout(_) => SourceKey::KeyboardLayout,
             Self::Uptime(_) => SourceKey::Uptime,
@@ -353,6 +363,8 @@ pub struct SystemValues {
     pub battery: Option<BatteryInfo>,
     /// Output volume.
     pub volume: Option<VolumeInfo>,
+    /// Recording level.
+    pub microphone: Option<VolumeInfo>,
     /// Current media session.
     pub media: Option<MediaInfo>,
     /// Keyboard layout of the foreground window.
@@ -382,6 +394,7 @@ impl SystemValues {
             SourceUpdate::Network { interface, rates } => replace_entry(&mut self.networks, interface, Some(rates)),
             SourceUpdate::Battery(v) => set(&mut self.battery, v),
             SourceUpdate::Volume(v) => set(&mut self.volume, v),
+            SourceUpdate::Microphone(v) => set(&mut self.microphone, v),
             SourceUpdate::Media(v) => set(&mut self.media, v),
             SourceUpdate::KeyboardLayout(v) => set(&mut self.keyboard, v),
             SourceUpdate::Uptime(v) => set(&mut self.uptime, Some(v)),

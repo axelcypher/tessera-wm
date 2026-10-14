@@ -3122,6 +3122,11 @@
           "description": "Lock / sleep / restart / shut down menu.",
           "type": "string",
           "const": "power"
+        },
+        {
+          "description": "Input volume and mute state of the default recording device.",
+          "type": "string",
+          "const": "microphone"
         }
       ]
     },

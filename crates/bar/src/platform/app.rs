@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
-use super::audio::{Audio, AudioCmd};
+use super::audio::{Audio, AudioCmd, Flow};
 use super::bar::Bar;
 use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
@@ -329,7 +329,8 @@ impl App {
     fn slider(&self, level: Level) -> Slider {
         let reading = match level {
             Level::Volume => self.values.volume.map(|v| (v.percent, v.muted)),
-            Level::Microphone | Level::Brightness => None,
+            Level::Microphone => self.values.microphone.map(|v| (v.percent, v.muted)),
+            Level::Brightness => None,
         };
         Slider { level, value: reading.map(|r| r.0), muted: reading.is_some_and(|r| r.1) }
     }
@@ -365,22 +366,25 @@ impl App {
 
     fn set_level(&self, level: Level, value: u8) {
         match level {
-            Level::Volume => self.audio_command(AudioCmd::Set(value)),
-            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+            Level::Volume => self.audio_command(AudioCmd::Set(Flow::Playback, value)),
+            Level::Microphone => self.audio_command(AudioCmd::Set(Flow::Recording, value)),
+            Level::Brightness => tracing::debug!(?level, "no source for this level"),
         }
     }
 
     fn step_level(&self, level: Level, delta: i8) {
         match level {
-            Level::Volume => self.audio_command(AudioCmd::Step(delta)),
-            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+            Level::Volume => self.audio_command(AudioCmd::Step(Flow::Playback, delta)),
+            Level::Microphone => self.audio_command(AudioCmd::Step(Flow::Recording, delta)),
+            Level::Brightness => tracing::debug!(?level, "no source for this level"),
         }
     }
 
     fn toggle_mute(&self, level: Level) {
         match level {
-            Level::Volume => self.audio_command(AudioCmd::ToggleMute),
-            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+            Level::Volume => self.audio_command(AudioCmd::ToggleMute(Flow::Playback)),
+            Level::Microphone => self.audio_command(AudioCmd::ToggleMute(Flow::Recording)),
+            Level::Brightness => {}
         }
     }
 
@@ -670,15 +674,27 @@ impl App {
                 Err(e) => tracing::error!("cannot start the sampler thread: {e}"),
             },
         }
-        if plan.volume {
-            if self.audio.is_none() {
-                match Audio::spawn(Arc::clone(&self.mailbox)) {
+        let flows = [plan.volume, plan.microphone];
+        if flows.iter().any(|f| *f) {
+            match &self.audio {
+                Some(audio) => {
+                    if [self.plan.volume, self.plan.microphone] != flows {
+                        audio.send(AudioCmd::Flows(flows));
+                    }
+                }
+                None => match Audio::spawn(Arc::clone(&self.mailbox), flows) {
                     Ok(a) => self.audio = Some(a),
                     Err(e) => tracing::error!("cannot start the audio thread: {e}"),
-                }
+                },
             }
-        } else if self.audio.take().is_some() {
+        } else {
+            self.audio = None;
+        }
+        if !plan.volume {
             self.values.volume = None;
+        }
+        if !plan.microphone {
+            self.values.microphone = None;
         }
         match plan.media {
             Some(interval) => match &self.media {

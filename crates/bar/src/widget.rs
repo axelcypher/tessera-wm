@@ -177,6 +177,7 @@ impl Level {
     pub const fn of(kind: WidgetKind) -> Option<Self> {
         match kind {
             WidgetKind::Volume => Some(Self::Volume),
+            WidgetKind::Microphone => Some(Self::Microphone),
             _ => None,
         }
     }
@@ -280,7 +281,7 @@ pub const fn default_format(kind: WidgetKind) -> &'static str {
         WidgetKind::Clock => ClockFormat::DEFAULT,
         WidgetKind::Cpu | WidgetKind::Memory | WidgetKind::Disk | WidgetKind::Battery => "{icon} {percent}%",
         WidgetKind::Network => "{icon} \u{2193}{down} \u{2191}{up}",
-        WidgetKind::Volume => "{icon} {volume}%",
+        WidgetKind::Volume | WidgetKind::Microphone => "{icon} {volume}%",
         WidgetKind::Media => "{icon} {artist} \u{2013} {title}",
         WidgetKind::KeyboardLayout => "{icon} {lang}",
         WidgetKind::Uptime => "{icon} {uptime}",
@@ -769,9 +770,15 @@ impl Widget {
                 }
                 c
             }
-            WidgetKind::Volume => {
-                let vol = v.volume?;
-                let mut c = Content::new(volume_icon(vol.percent, vol.muted))
+            WidgetKind::Volume | WidgetKind::Microphone => {
+                let mic = self.kind == WidgetKind::Microphone;
+                let vol = if mic { v.microphone? } else { v.volume? };
+                let icon = match (mic, vol.muted) {
+                    (true, true) => icons::MICROPHONE_OFF,
+                    (true, false) => icons::MICROPHONE,
+                    (false, _) => volume_icon(vol.percent, vol.muted),
+                };
+                let mut c = Content::new(icon)
                     .with("volume", Value::Number(f64::from(vol.percent)))
                     .with("percent", Value::Number(f64::from(vol.percent)))
                     .with("muted", Value::text(if vol.muted { "muted" } else { "" }));
@@ -914,12 +921,12 @@ impl Widget {
             (WidgetKind::Layout, Gesture::Right | Gesture::ScrollUp) => commands(
                 wm().and_then(|(s, m)| workspaces::layout_cycle_command(s, m, ctx.layout_cycle, Cycle::Previous)),
             ),
-            (WidgetKind::Volume, Gesture::Left) => self.bar_action(BarAction::ToggleMute),
-            (WidgetKind::Volume, Gesture::Right) | (WidgetKind::Clock, Gesture::Right) => {
+            (WidgetKind::Volume | WidgetKind::Microphone, Gesture::Left) => self.bar_action(BarAction::ToggleMute),
+            (WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Clock, Gesture::Right) => {
                 self.bar_action(BarAction::Popup)
             }
-            (WidgetKind::Volume, Gesture::ScrollUp) => self.bar_action(BarAction::Increase),
-            (WidgetKind::Volume, Gesture::ScrollDown) => self.bar_action(BarAction::Decrease),
+            (WidgetKind::Volume | WidgetKind::Microphone, Gesture::ScrollUp) => self.bar_action(BarAction::Increase),
+            (WidgetKind::Volume | WidgetKind::Microphone, Gesture::ScrollDown) => self.bar_action(BarAction::Decrease),
             (WidgetKind::Media, Gesture::Left) => Action::MediaPlayPause,
             (WidgetKind::Media, Gesture::Right) => Action::MediaNext,
             (WidgetKind::Media, Gesture::Middle) => Action::MediaPrevious,
@@ -1298,6 +1305,27 @@ mod tests {
             Action::Commands(vec![Command::Retile, Command::Exec("calc.exe".into())])
         );
         assert_eq!(p.action(Gesture::Middle, None, &c), Action::None);
+    }
+
+    #[test]
+    fn microphone_widget() {
+        let mut values = SystemValues::default();
+        let c = ctx(&values, None, "");
+        let mut m = widget(WidgetKind::Microphone, WidgetConfig::default());
+        m.refresh(&c);
+        assert!(m.view().is_hidden(), "no recording device");
+        values.microphone = Some(VolumeInfo { percent: 65, muted: false });
+        let c = ctx(&values, None, "");
+        m.refresh(&c);
+        assert_eq!(text_of(&m), format!("{} 65%", icons::MICROPHONE));
+        values.microphone = Some(VolumeInfo { percent: 65, muted: true });
+        let c = ctx(&values, None, "");
+        m.refresh(&c);
+        assert_eq!(m.view().cells[0].spans[0], Span::icon(icons::MICROPHONE_OFF));
+        assert_eq!(m.view().cells[0].tone, Tone::Muted);
+        assert_eq!(m.action(Gesture::Left, None, &c), Action::ToggleMute(Level::Microphone));
+        assert_eq!(m.action(Gesture::ScrollDown, None, &c), Action::Step(Level::Microphone, -2));
+        assert_eq!(m.action(Gesture::Right, None, &c), Action::Popup(PopupKind::Level(Level::Microphone)));
     }
 
     #[test]

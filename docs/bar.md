@@ -119,7 +119,7 @@ Options of every widget (`[bar.widgets.<name>]`):
 
 | Option | Description |
 |--------|-------------|
-| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `battery`, `volume`, `media`, `keyboard-layout`, `uptime`, `custom`, `text`, `separator`, `power`). Optional when the name is a kind. |
+| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `battery`, `volume`, `microphone`, `media`, `keyboard-layout`, `uptime`, `custom`, `text`, `separator`, `power`). Optional when the name is a kind. |
 | `format` | What the widget shows, see [Format strings](#format-strings). |
 | `alt_format` | Shown instead of `format` after a left click (click again to switch back). |
 | `interval_ms` | Refresh interval of polled widgets (at least 100 ms, 1000 ms for `custom`). |
@@ -304,6 +304,15 @@ workspace. The desktop and the taskbar have no title.
 - Left click toggles mute, right click opens the volume slider, scrolling changes the volume by
   `step` (2 %). Follows changes from every application and the default output device.
 
+### `microphone` (event driven)
+
+The input level of the default recording device (the one set in *Sound settings → Input*).
+
+- Placeholders: `{volume}` / `{percent}`, `{muted}`, `{icon}` (microphone, crossed out when
+  muted). Default format `{icon} {volume}%`; a muted microphone uses the muted colour.
+- Left click toggles mute, right click opens the slider, scrolling changes the level by `step`
+  (2 %). Hidden without a recording device; follows changes of the default device.
+
 ### `media` (event driven)
 
 The session shown by Windows' own media overlay (Spotify, browsers, most players).
@@ -384,7 +393,7 @@ menu = [
 | `layout` | next layout | previous layout | – | previous / next layout |
 | `clock` | toggle `alt_format` | calendar | – | – |
 | `memory`, `disk` | toggle `alt_format` | – | – | – |
-| `volume` | toggle mute | volume slider | – | ± `step` |
+| `volume`, `microphone` | toggle mute | slider | – | ± `step` |
 | `media` | play / pause | next track | previous track | – |
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
