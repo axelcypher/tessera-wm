@@ -207,3 +207,48 @@ fn render_and_update_config_never_wait_for_the_network() {
     m.shutdown();
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
 }
+
+#[test]
+fn the_manager_can_move_to_the_render_thread() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<crate::DeviceManager>();
+    assert_send_sync::<crate::DeviceStatus>();
+}
+
+#[test]
+fn source_off_keeps_the_leds_off_without_sampling() {
+    let udp = UdpMock::new();
+    let cfg = |source: &str| {
+        config(json!({
+            "enabled": true,
+            "fps": 120,
+            "source": source,
+            "openrgb": { "enabled": false },
+            "devices": [{ "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "led_count": 2 }]
+        }))
+    };
+    let mut m = manager(&cfg("off"));
+    wait_state(&m, "Strip", ConnectionState::Connected);
+    let sampled = std::cell::Cell::new(0);
+    let sample = |x: f32, y: f32| {
+        sampled.set(sampled.get() + 1);
+        gradient(x, y)
+    };
+    let black = [vec![2, 2], vec![0; 6]].concat();
+    wait_for("black", T, || {
+        m.render(&sample, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| *p == black)
+    });
+    for _ in 0..10 {
+        m.render(&sample, 1.0);
+    }
+    assert_eq!(sampled.get(), 0);
+
+    // Switching the source back resumes rendering on the same connection.
+    m.update_config(&cfg("effect"));
+    wait_for("colours", T, || {
+        m.render(&sample, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[2..] != black[2..])
+    });
+    assert!(sampled.get() > 0);
+}

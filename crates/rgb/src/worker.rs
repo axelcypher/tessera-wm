@@ -226,6 +226,9 @@ struct Inner {
     targets: Arc<[Target]>,
     topo_gen: u64,
     statuses: Vec<Entry>,
+    /// The device-specific error last logged as a warning, per device. A device failing the same
+    /// way again (for example after every reconnect) is logged at debug level only.
+    warned: Vec<(StatusKey, String)>,
     exited: bool,
 }
 
@@ -290,6 +293,7 @@ impl Shared {
                 targets: Arc::new([]),
                 topo_gen: 0,
                 statuses: Vec::new(),
+                warned: Vec::new(),
                 exited: false,
             }),
             wake: Condvar::new(),
@@ -328,12 +332,35 @@ impl Shared {
                 if old.is_some_and(|o| o.state == new.state && o.error == new.error) {
                     continue;
                 }
+                let warned = inner.warned.iter().position(|(k, _)| *k == entry.key);
                 match &new.error {
-                    // Connection errors are logged once per connection, not once per device.
+                    // Connection errors are logged once per connection (see `Ctx::set_link`),
+                    // not once per device.
                     Some(e) if new.state == ConnectionState::Failed && inner.link.error.as_ref() != Some(e) => {
-                        logs.push(Log::Warn(format!("RGB device '{}': {e}", new.name)));
+                        match warned {
+                            Some(i) if inner.warned[i].1 == *e => {
+                                logs.push(Log::Debug(format!("RGB device '{}': {e}", new.name)));
+                            }
+                            Some(i) => {
+                                logs.push(Log::Warn(format!("RGB device '{}': {e}", new.name)));
+                                inner.warned[i].1.clone_from(e);
+                            }
+                            None => {
+                                logs.push(Log::Warn(format!("RGB device '{}': {e}", new.name)));
+                                inner.warned.push((entry.key, e.clone()));
+                            }
+                        }
                     }
-                    _ => logs.push(Log::Debug(format!("RGB device '{}': {:?}", new.name, new.state))),
+                    _ => {
+                        if new.state == ConnectionState::Connected
+                            && new.error.is_none()
+                            && let Some(i) = warned
+                        {
+                            // Recovered: the next failure is news again.
+                            inner.warned.swap_remove(i);
+                        }
+                        logs.push(Log::Debug(format!("RGB device '{}': {:?}", new.name, new.state)));
+                    }
                 }
             }
             inner.statuses = derived.statuses;
@@ -447,11 +474,16 @@ pub(crate) struct Ctx {
     seen_specs: u64,
     /// `(off_seq, topo_gen)` for which black was last handed out.
     seen_off: Option<(u64, u64)>,
+    /// The connection error last logged as a warning. The same error after a reconnect (a
+    /// flapping connection) is logged at debug level until a connection has been stable.
+    warned: Option<String>,
+    /// "Connected" was logged since the last warning.
+    announced: bool,
 }
 
 impl Ctx {
     pub(crate) fn new(shared: Arc<Shared>, timing: Timing) -> Self {
-        Self { shared, timing, seen_specs: 0, seen_off: None }
+        Self { shared, timing, seen_specs: 0, seen_off: None, warned: None, announced: false }
     }
 
     /// Whether a stop was requested.
@@ -464,29 +496,38 @@ impl Ctx {
         &self.shared.stop
     }
 
-    /// Human-readable name of the connection ("OpenRGB server 127.0.0.1:6742").
-    pub(crate) fn label(&self) -> &str {
-        &self.shared.label
-    }
-
-    /// Updates the connection state. Each change is logged once: connection errors are not
-    /// repeated while reconnect attempts keep failing the same way.
-    pub(crate) fn set_link(&self, state: ConnectionState, error: Option<String>) {
-        let (logs, previous) = {
+    /// Updates the connection state. Each change is logged once, and a connection error is
+    /// logged as a warning only when it differs from the last one: a server that stays
+    /// unreachable, or a connection that keeps failing the same way, does not flood the log.
+    pub(crate) fn set_link(&mut self, state: ConnectionState, error: Option<String>) {
+        let logs = {
             let mut inner = lock(&self.shared.inner);
             if inner.link.state == state && inner.link.error == error {
                 return;
             }
-            let previous = std::mem::replace(&mut inner.link, Link { state, error: error.clone() });
-            (self.shared.refresh(&mut inner), previous)
+            inner.link = Link { state, error: error.clone() };
+            self.shared.refresh(&mut inner)
         };
-        let label = self.label();
-        match (state, &error) {
-            (ConnectionState::Connected, _) => info!("{label}: connected"),
-            (ConnectionState::Failed, Some(e)) if previous.error.as_ref() != Some(e) => warn!("{label}: {e}"),
-            _ => debug!("{label}: {state:?}"),
+        let label = &self.shared.label;
+        match (state, error) {
+            (ConnectionState::Connected, _) if !self.announced => {
+                info!("{label}: connected");
+                self.announced = true;
+            }
+            (ConnectionState::Failed, Some(e)) if self.warned.as_ref() != Some(&e) => {
+                warn!("{label}: {e}");
+                self.warned = Some(e);
+                self.announced = false;
+            }
+            (state, Some(e)) => debug!("{label}: {state:?}: {e}"),
+            (state, None) => debug!("{label}: {state:?}"),
         }
         emit(logs);
+    }
+
+    /// The current connection proved stable: the next failure is logged as a warning again.
+    fn connection_stable(&mut self) {
+        self.warned = None;
     }
 
     /// Publishes what the worker discovered.
@@ -672,10 +713,11 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
             }
             Err(WorkerError::Failed(e)) => {
                 backend.abort(session, &mut ctx);
-                ctx.set_link(ConnectionState::Failed, Some(e));
                 if since.elapsed() >= ctx.timing.stable_after {
                     backoff.reset();
+                    ctx.connection_stable();
                 }
+                ctx.set_link(ConnectionState::Failed, Some(e));
                 if !ctx.sleep_until(Instant::now() + backoff.next()) {
                     break;
                 }
@@ -830,7 +872,121 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
+    use tracing::Level;
+
     use super::*;
+    use crate::color::Calibration;
+    use crate::mapping::Rect;
+    use crate::openrgb::protocol::{self, testing::TestController};
+
+    /// Records the events emitted on the current thread.
+    #[derive(Clone, Default)]
+    struct Recorder(Arc<Mutex<Vec<(Level, String)>>>);
+
+    impl Recorder {
+        fn take(&self, level: Level) -> Vec<String> {
+            let mut events = lock(&self.0);
+            let taken = events.iter().filter(|(l, _)| *l == level).map(|(_, m)| m.clone()).collect();
+            events.clear();
+            taken
+        }
+    }
+
+    struct Message<'a>(&'a mut String);
+
+    impl tracing::field::Visit for Message<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            if field.name() == "message" {
+                let _ = write!(self.0, "{value:?}");
+            }
+        }
+    }
+
+    impl tracing::Subscriber for Recorder {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut message = String::new();
+            event.record(&mut Message(&mut message));
+            lock(&self.0).push((*event.metadata().level(), message));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn ctx(key: WorkerKey, specs: Vec<DeviceSpec>) -> Ctx {
+        let settings = Settings { fps: 30, auto_add: false };
+        let shared = Shared::new(key, specs.into(), settings, false, Arc::new(AtomicU64::new(0)));
+        Ctx::new(shared, Timing::default())
+    }
+
+    #[test]
+    fn repeated_failures_are_warned_once() {
+        let recorder = Recorder::default();
+        tracing::subscriber::with_default(recorder.clone(), || {
+            let mut ctx = ctx(WorkerKey::Wled { host: "10.0.0.2".into(), port: 21324 }, Vec::new());
+            let failed = |e: &str| (ConnectionState::Failed, Some(e.to_owned()));
+            let connected = (ConnectionState::Connected, None);
+            for (state, error) in [failed("refused"), failed("refused"), connected.clone()] {
+                ctx.set_link(state, error);
+            }
+            assert_eq!(recorder.take(Level::WARN), ["WLED 10.0.0.2:21324: refused"]);
+            // A flapping connection: the same error and the reconnects are not news.
+            for (state, error) in [failed("refused"), connected.clone(), failed("refused"), connected.clone()] {
+                ctx.set_link(state, error);
+            }
+            assert!(recorder.take(Level::WARN).is_empty());
+            // A different error is; so is the same error once a connection had been stable.
+            ctx.set_link(ConnectionState::Failed, Some("timeout".into()));
+            assert_eq!(recorder.take(Level::WARN), ["WLED 10.0.0.2:21324: timeout"]);
+            ctx.set_link(ConnectionState::Connected, None);
+            assert_eq!(recorder.take(Level::INFO), ["WLED 10.0.0.2:21324: connected"]);
+            ctx.connection_stable();
+            ctx.set_link(ConnectionState::Failed, Some("timeout".into()));
+            assert_eq!(recorder.take(Level::WARN).len(), 1);
+        });
+    }
+
+    #[test]
+    fn device_errors_are_warned_once_across_reconnects() {
+        let recorder = Recorder::default();
+        tracing::subscriber::with_default(recorder.clone(), || {
+            let spec = DeviceSpec {
+                index: 0,
+                name: "Ghost".into(),
+                placement: Placement {
+                    rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    layout: Default::default(),
+                    reverse: false,
+                },
+                calibration: Calibration::NEUTRAL,
+                matcher: "nothing".into(),
+                zone: None,
+                led_count: None,
+                razer: None,
+            };
+            let mut ctx = ctx(WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 }, vec![spec]);
+            let blob = TestController::new("Strip", &[("A", 3)]).encode(3);
+            let controller = Controller::new(protocol::parse_controller_data(&blob, 3).unwrap());
+            ctx.set_discovered(Discovered::OpenRgb(Arc::new([controller])));
+            ctx.set_link(ConnectionState::Connected, None);
+            let warnings = recorder.take(Level::WARN);
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].starts_with("RGB device 'Ghost': no controller"), "{warnings:?}");
+            ctx.set_link(ConnectionState::Failed, Some("lost".into()));
+            ctx.set_link(ConnectionState::Connected, None);
+            assert_eq!(recorder.take(Level::WARN), ["OpenRGB server 127.0.0.1:6742: lost"]);
+            assert_eq!(ctx.shared.statuses()[0].status.state, ConnectionState::Failed);
+        });
+    }
 
     #[test]
     fn backoff_doubles_up_to_the_cap() {

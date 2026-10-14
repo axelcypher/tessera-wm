@@ -27,6 +27,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -277,9 +278,12 @@ impl Session {
         Ok(())
     }
 
-    /// Ends the session (best effort).
-    fn delete(&mut self, ctx: &Ctx) {
-        match self.client.request(Method::Delete, &self.uri, None, ctx.stop_flag()) {
+    /// Ends the session (best effort). This runs while the worker stops, so it must not be cut
+    /// short by the stop request: the connection and I/O timeouts bound it, and the manager's
+    /// shutdown wait bounds the worker as a whole.
+    fn delete(&mut self) {
+        let proceed = AtomicBool::new(false);
+        match self.client.request(Method::Delete, &self.uri, None, &proceed) {
             Ok(r) if r.status == 200 => debug!("Razer Chroma SDK session {} ended", self.uri),
             Ok(r) => debug!("Razer Chroma SDK: ending the session answered HTTP status {}", r.status),
             Err(e) => debug!("Razer Chroma SDK: could not end the session: {e}"),
@@ -404,12 +408,12 @@ impl Backend for Razer {
         Some(warmup.map_or(session.next_heartbeat, |w| w.min(session.next_heartbeat)))
     }
 
-    fn close(&mut self, mut session: Session, ctx: &mut Ctx) {
-        session.delete(ctx);
+    fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {
+        session.delete();
     }
 
-    fn abort(&mut self, mut session: Session, ctx: &mut Ctx) {
-        session.delete(ctx);
+    fn abort(&mut self, mut session: Session, _ctx: &mut Ctx) {
+        session.delete();
     }
 }
 

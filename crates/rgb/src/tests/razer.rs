@@ -151,3 +151,51 @@ fn missing_synapse_and_foreign_session_uris_are_reported() {
     assert!(s.error.unwrap().contains("refusing to use it"));
     assert!(session.requests().is_empty());
 }
+
+#[test]
+fn a_changed_device_set_replaces_the_session_after_the_old_one_ended() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+
+    // One server for the SDK endpoint and the sessions, so the request log shows the order.
+    let port = Arc::new(AtomicU16::new(0));
+    let sessions = Arc::new(AtomicU32::new(0));
+    let (p, n) = (port.clone(), sessions.clone());
+    let server = HttpMock::start(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/razer/chromasdkapp") => {
+            let id = n.fetch_add(1, Ordering::SeqCst) + 1;
+            let uri = format!("http://127.0.0.1:{}/session{id}", p.load(Ordering::SeqCst));
+            (200, format!(r#"{{"sessionid":{id},"uri":"{uri}"}}"#))
+        }
+        ("PUT", _) | ("DELETE", _) => (200, r#"{"result":0}"#.into()),
+        _ => (404, String::new()),
+    });
+    port.store(server.port(), Ordering::SeqCst);
+    let keyboard = json!({ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" });
+    let mouse = json!({ "name": "Mouse", "backend": "razer", "razer_device": "mouse" });
+    let mut timing = fast_timing();
+    timing.razer_url = format!("http://127.0.0.1:{}/razer/chromasdkapp", server.port());
+    let cfg = |devices: Value| {
+        config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }))
+    };
+    let mut m = DeviceManager::with_timing(&cfg(json!([keyboard.clone()])), timing);
+    wait_for("the first session", T, || {
+        m.render(&gradient, 1.0);
+        server.find("PUT", "/session1/keyboard").pop()
+    });
+
+    // Adding a mouse announces a new device list, which needs a new session.
+    m.update_config(&cfg(json!([keyboard, mouse])));
+    wait_for("the second session", T, || {
+        m.render(&gradient, 1.0);
+        server.find("PUT", "/session2/mouse").pop()
+    });
+    let log: Vec<String> = server.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
+    let deleted = log.iter().position(|r| r == "DELETE /session1").unwrap();
+    let created = log.iter().rposition(|r| r == "POST /razer/chromasdkapp").unwrap();
+    assert!(deleted < created, "{log:?}");
+    let info = body(&server.find("POST", "/razer/chromasdkapp")[1]);
+    assert_eq!(info["device_supported"], json!(["keyboard", "mouse"]));
+    drop(m);
+    assert_eq!(server.find("DELETE", "/session2").len(), 1);
+}

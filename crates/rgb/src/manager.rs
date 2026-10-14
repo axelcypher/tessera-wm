@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tessera_config::RgbConfig;
-use tessera_config::fx::RgbBackend;
+use tessera_config::fx::{RgbBackend, RgbSource};
 use tracing::{error, info};
 
 use crate::color::Calibration;
@@ -130,17 +130,28 @@ impl DeviceManager {
     /// turning their LEDs off in the background.
     pub fn update_config(&mut self, config: &RgbConfig) {
         let plan = spec::plan(config);
-        let mut previous = std::mem::take(&mut self.workers);
+        // Keep the workers whose connection is unchanged; retire the others first, so that a
+        // replacement talking to the same peer can wait for its predecessor to finish.
+        let (kept, removed): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
+            .into_iter()
+            .partition(|w| plan.workers.iter().any(|p| p.key == *w.handle.key()));
+        for worker in removed {
+            info!("{}: removed from the configuration", worker.handle.key().label());
+            worker.handle.shared.request_stop();
+            self.retiring.push(worker.handle);
+        }
+        let mut kept: Vec<Option<Worker>> = kept.into_iter().map(Some).collect();
         let mut statuses = plan.statuses;
         for wp in plan.workers {
             let specs: Arc<[DeviceSpec]> = wp.specs.into();
-            if let Some(i) = previous.iter().position(|w| *w.handle.key() == wp.key) {
-                let worker = previous.swap_remove(i);
+            if let Some(worker) =
+                kept.iter_mut().find(|w| w.as_ref().is_some_and(|w| *w.handle.key() == wp.key)).and_then(Option::take)
+            {
                 worker.handle.shared.set_specs(specs, wp.settings);
                 self.workers.push(worker);
                 continue;
             }
-            let predecessor = self.retiring.iter().find(|h| *h.key() == wp.key).map(|h| h.shared.clone());
+            let predecessor = self.retiring.iter().rev().find(|h| h.key().same_peer(&wp.key)).map(|h| h.shared.clone());
             let shared = Shared::new(wp.key.clone(), specs.clone(), wp.settings, self.off, self.counter.clone());
             match Handle::spawn(shared, self.timing.clone(), predecessor) {
                 Ok(handle) => {
@@ -163,11 +174,6 @@ impl DeviceManager {
                 }
             }
         }
-        for worker in previous {
-            info!("{}: removed from the configuration", worker.handle.shared.key().label());
-            worker.handle.shared.request_stop();
-            self.retiring.push(worker.handle);
-        }
         self.statuses = statuses;
         self.config = config.clone();
         self.counter.fetch_add(1, Ordering::Relaxed);
@@ -184,7 +190,17 @@ impl DeviceManager {
     /// `sample` is called exactly once per LED of every connected device; devices that are not
     /// connected are skipped. Workers send at most `RgbConfig::fps` frames per second and skip
     /// devices whose colours did not change. Calling `render` also ends [`all_off`](Self::all_off).
+    ///
+    /// With `source = "off"` nothing is sampled and the LEDs are kept off, as by
+    /// [`all_off`](Self::all_off).
     pub fn render(&mut self, sample: &dyn Fn(f32, f32) -> [f32; 3], brightness: f32) {
+        if self.config.source == RgbSource::Off {
+            if !self.off {
+                self.all_off();
+            }
+            self.reap();
+            return;
+        }
         if self.off {
             self.off = false;
             for worker in &self.workers {

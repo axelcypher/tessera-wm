@@ -88,6 +88,15 @@ impl WorkerKey {
         }
     }
 
+    /// Whether two workers talk to the same peer, so a new one must wait until the old one has
+    /// let go of the devices. All Razer workers share the local Chroma SDK.
+    pub(crate) fn same_peer(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Razer { .. }, Self::Razer { .. }) => true,
+            _ => self == other,
+        }
+    }
+
     /// Name of the worker thread.
     pub(crate) fn thread_name(&self) -> String {
         match self {
@@ -344,6 +353,20 @@ mod tests {
         assert!(errors[3].1.contains("keyboard is already driven by device 'k'"));
         assert!(errors[4].1.contains("razer_device"));
         assert!(plan.statuses.iter().all(|(_, s)| s.state == ConnectionState::Failed));
+    }
+
+    #[test]
+    fn peers() {
+        let openrgb = WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 };
+        let wled = WorkerKey::Wled { host: "127.0.0.1".into(), port: 6742 };
+        let keyboard = WorkerKey::Razer { devices: vec![RazerDevice::Keyboard] };
+        let mouse = WorkerKey::Razer { devices: vec![RazerDevice::Mouse] };
+        assert!(openrgb.same_peer(&openrgb.clone()));
+        assert!(!openrgb.same_peer(&wled));
+        assert!(keyboard.same_peer(&mouse));
+        assert_eq!(keyboard.thread_name(), "rgb-razer");
+        assert_eq!(wled.thread_name(), "rgb-wled-127.0.0.1:6742");
+        assert_eq!(openrgb.backend(), RgbBackend::Openrgb);
     }
 
     #[test]
