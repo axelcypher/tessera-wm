@@ -1,11 +1,16 @@
 //! The media source: the current Windows media session ("System Media Transport Controls")
 //! via WinRT, on a dedicated MTA thread — never on the UI thread.
 //!
-//! The thread subscribes to `CurrentSessionChanged` of the session manager and to
-//! `MediaPropertiesChanged` / `PlaybackInfoChanged` of the current session. The event handlers
-//! run on WinRT threads and only send a signal to this thread, which then re-reads the session
-//! (bursts of events are coalesced). A slow poll at the widget's interval (at least
-//! [`MIN_RESYNC`]) is a safety net for players that do not raise events reliably.
+//! The thread subscribes to `CurrentSessionChanged` and `SessionsChanged` of the session
+//! manager and to `MediaPropertiesChanged` / `PlaybackInfoChanged` of the current session. The
+//! event handlers run on WinRT threads and only send a signal to this thread, which then
+//! re-reads the session (bursts of events are coalesced, see [`crate::media::fold`]).
+//!
+//! A slow poll at the widget's interval (at least [`crate::media::MIN_RESYNC`]) is the safety
+//! net for players that do not raise events reliably and for a failed event registration: it
+//! asks the manager for the current session again and subscribes to it when it is another one
+//! than the subscribed session (compared by `SourceAppUserModelId`, P4-M2) or when the
+//! subscribed session can no longer be read.
 //!
 //! Every asynchronous WinRT call is awaited with a timeout and cancelled when it expires, so an
 //! unresponsive media application cannot hang the thread. Only changed information is posted to
@@ -20,11 +25,13 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows_core::RuntimeType;
 use windows_future::IAsyncOperation;
 
 use super::mailbox::Mailbox;
+use super::util::ComApartment;
+pub(crate) use crate::media::MediaCmd;
+use crate::media::{fold, resync_interval, session_switched};
 use crate::metrics::{MediaInfo, PlaybackState};
 use crate::sources::SourceUpdate;
 
@@ -32,29 +39,8 @@ use crate::sources::SourceUpdate;
 const OP_TIMEOUT: Duration = Duration::from_secs(3);
 /// Delay before retrying when the session manager is unavailable.
 const MANAGER_RETRY: Duration = Duration::from_secs(30);
-/// Shortest safety-net poll interval (events deliver the changes).
-const MIN_RESYNC: Duration = Duration::from_secs(15);
 /// Events arriving within this window are handled with one query.
 const COALESCE: Duration = Duration::from_millis(50);
-
-/// Requests to the media thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MediaCmd {
-    /// Toggle play/pause of the current session.
-    PlayPause,
-    /// Next track.
-    Next,
-    /// Previous track.
-    Previous,
-    /// Change the safety-net poll interval.
-    Interval(Duration),
-    /// The properties or the playback state of the session changed (from an event handler).
-    Changed,
-    /// Another session became the current one (from an event handler).
-    SessionChanged,
-    /// Unregister the event handlers and end the thread.
-    Stop,
-}
 
 /// Handle of the media thread; dropping it stops the thread.
 #[derive(Debug)]
@@ -113,20 +99,11 @@ where
     }
 }
 
-/// Uninitialises COM on drop.
-struct ComGuard;
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        // SAFETY: paired with a successful CoInitializeEx on this thread.
-        unsafe { CoUninitialize() };
-    }
-}
-
-/// The session manager with its `CurrentSessionChanged` registration.
+/// The session manager with its `CurrentSessionChanged` and `SessionsChanged` registrations.
 struct ManagerSub {
     manager: Manager,
-    token: Option<i64>,
+    current: Option<i64>,
+    sessions: Option<i64>,
 }
 
 impl ManagerSub {
@@ -139,27 +116,43 @@ impl ManagerSub {
             }
         };
         let tx = events.clone();
-        let handler = TypedEventHandler::new(move |_, _| {
-            let _ = tx.try_send(MediaCmd::SessionChanged);
-            Ok(())
-        });
-        let token = match manager.CurrentSessionChanged(&handler) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                tracing::debug!("session changes are only polled: {e}");
-                None
-            }
-        };
-        Some(Self { manager, token })
+        let current = manager
+            .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx.try_send(MediaCmd::SessionChanged);
+                Ok(())
+            }))
+            .map_err(|e| tracing::debug!("current session changes are only polled: {e}"))
+            .ok();
+        let tx = events.clone();
+        let sessions = manager
+            .SessionsChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx.try_send(MediaCmd::SessionChanged);
+                Ok(())
+            }))
+            .map_err(|e| tracing::debug!("session list changes are only polled: {e}"))
+            .ok();
+        Some(Self { manager, current, sessions })
+    }
+
+    /// The `SourceAppUserModelId` of the session Windows reports as current.
+    fn current_id(&self) -> Option<String> {
+        // No session is reported as an error (a null object).
+        let session = self.manager.GetCurrentSession().ok()?;
+        session.SourceAppUserModelId().ok().map(|id| id.to_string_lossy())
     }
 }
 
 impl Drop for ManagerSub {
     fn drop(&mut self) {
-        if let Some(token) = self.token.take()
+        if let Some(token) = self.current.take()
             && let Err(e) = self.manager.RemoveCurrentSessionChanged(token)
         {
             tracing::debug!("RemoveCurrentSessionChanged failed: {e}");
+        }
+        if let Some(token) = self.sessions.take()
+            && let Err(e) = self.manager.RemoveSessionsChanged(token)
+        {
+            tracing::debug!("RemoveSessionsChanged failed: {e}");
         }
     }
 }
@@ -167,6 +160,8 @@ impl Drop for ManagerSub {
 /// The current session with its event registrations.
 struct SessionSub {
     session: Session,
+    /// `SourceAppUserModelId` of the session.
+    id: Option<String>,
     properties: Option<i64>,
     playback: Option<i64>,
 }
@@ -175,6 +170,7 @@ impl SessionSub {
     fn new(manager: &Manager, events: &Sender<MediaCmd>) -> Option<Self> {
         // No session is reported as an error (a null object).
         let session = manager.GetCurrentSession().ok()?;
+        let id = session.SourceAppUserModelId().ok().map(|id| id.to_string_lossy());
         let tx = events.clone();
         let properties = session
             .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
@@ -189,7 +185,8 @@ impl SessionSub {
                 Ok(())
             }))
             .ok();
-        Some(Self { session, properties, playback })
+        tracing::debug!(session = id.as_deref().unwrap_or("?"), "media session subscribed");
+        Some(Self { session, id, properties, playback })
     }
 
     fn query(&self) -> Option<MediaInfo> {
@@ -243,59 +240,67 @@ impl Drop for SessionSub {
 }
 
 fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd>, interval: Duration) {
-    // SAFETY: initialises COM (and WinRT) for this thread; uninitialised by `ComGuard`.
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if hr.is_err() {
-        tracing::warn!("CoInitializeEx failed ({hr:?}); the media widget is disabled");
+    let Some(_com) = ComApartment::multithreaded() else {
+        tracing::warn!("COM is not available; the media widget is disabled");
         return;
-    }
-    let _com = ComGuard;
-    let mut resync = interval.max(MIN_RESYNC);
+    };
+    let mut resync = resync_interval(interval);
     let mut manager: Option<ManagerSub> = None;
     let mut session: Option<SessionSub> = None;
     let mut last: Option<Option<MediaInfo>> = None;
     let mut next_manager_try = Instant::now();
+    // Whether the current session must be compared with the subscribed one (safety-net poll).
+    let mut check_current = false;
     loop {
         if manager.is_none() && Instant::now() >= next_manager_try {
             manager = ManagerSub::new(events);
             session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
             next_manager_try = Instant::now() + MANAGER_RETRY;
         }
-        let info = session.as_ref().and_then(SessionSub::query);
+        let mut info = session.as_ref().and_then(SessionSub::query);
+        if check_current && let Some(m) = &manager {
+            // A new session without `CurrentSessionChanged`, or a subscribed session that can no
+            // longer be read (its application ended).
+            let switched = session_switched(session.as_ref().and_then(|s| s.id.as_deref()), m.current_id().as_deref());
+            if switched || (session.is_some() && info.is_none()) {
+                drop(session.take());
+                session = SessionSub::new(&m.manager, events);
+                info = session.as_ref().and_then(SessionSub::query);
+            }
+        }
+        check_current = false;
         if last.as_ref() != Some(&info) {
             mailbox.post_source(SourceUpdate::Media(info.clone()));
             last = Some(info);
         }
         let wait_for = if manager.is_some() { resync } else { MANAGER_RETRY };
-        let mut cmd = rx.recv_timeout(wait_for);
+        let first = match rx.recv_timeout(wait_for) {
+            Ok(cmd) => cmd,
+            Err(RecvTimeoutError::Timeout) => {
+                check_current = true;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         // Coalesce a burst of events (a track change raises several).
-        if matches!(cmd, Ok(MediaCmd::Changed | MediaCmd::SessionChanged)) {
+        let mut rest = Vec::new();
+        if first.is_event() {
             let deadline = Instant::now() + COALESCE;
             while let Ok(next) = rx.recv_deadline(deadline) {
-                match (cmd, next) {
-                    (_, MediaCmd::SessionChanged) | (Ok(MediaCmd::SessionChanged), MediaCmd::Changed) => {
-                        cmd = Ok(MediaCmd::SessionChanged);
-                    }
-                    (_, MediaCmd::Changed) => {}
-                    // Anything else is handled right away (after this re-read).
-                    (_, other) => {
-                        handle(other, &mut resync, session.as_ref());
-                        if other == MediaCmd::Stop {
-                            return;
-                        }
-                    }
-                }
+                rest.push(next);
             }
         }
-        match cmd {
-            Ok(MediaCmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(MediaCmd::SessionChanged) => {
-                // Unregister from the old session before subscribing to the new one.
-                drop(session.take());
-                session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
-            }
-            Ok(MediaCmd::Changed) | Err(RecvTimeoutError::Timeout) => {}
-            Ok(other) => handle(other, &mut resync, session.as_ref()),
+        let burst = fold(first, rest);
+        for cmd in &burst.commands {
+            handle(*cmd, &mut resync, session.as_ref());
+        }
+        if burst.stop {
+            return;
+        }
+        if burst.session_changed {
+            // Unregister from the old session before subscribing to the new one.
+            drop(session.take());
+            session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
         }
     }
 }
@@ -303,7 +308,7 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd
 /// Handles a request that is not an event.
 fn handle(cmd: MediaCmd, resync: &mut Duration, session: Option<&SessionSub>) {
     match cmd {
-        MediaCmd::Interval(i) => *resync = i.max(MIN_RESYNC),
+        MediaCmd::Interval(i) => *resync = resync_interval(i),
         MediaCmd::PlayPause | MediaCmd::Next | MediaCmd::Previous => match session {
             Some(s) => s.control(cmd),
             None => tracing::debug!("no media session for {cmd:?}"),

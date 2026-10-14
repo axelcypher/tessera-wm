@@ -22,6 +22,10 @@ thiserror.workspace = true
 tracing.workspace = true
 regex.workspace = true
 notify = { workspace = true, optional = true }
+# yasb's config.yaml (`tesserac migrate --yasb`). Pure Rust YAML 1.2 parser without unsafe
+# code; the `encoding` feature (BOM sniffing via encoding_rs) is not needed because the CLI
+# decodes the file itself.
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

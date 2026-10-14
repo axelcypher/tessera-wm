@@ -70,10 +70,13 @@ impl BarModel {
     }
 
     /// Layout items for all visible cells. `measure(widget, cell)` returns the natural and the
-    /// minimum width of a cell in DIPs.
+    /// minimum width of a cell in DIPs. A widget's `margin` is put before its first and after
+    /// its last cell.
     pub fn layout_items(&self, mut measure: impl FnMut(usize, usize) -> (f32, f32)) -> Vec<LayoutItem> {
         let mut items = Vec::new();
         for (wi, w) in self.widgets.iter().enumerate() {
+            let margin = w.config().margin.filter(|m| m.is_finite()).unwrap_or(0.0).max(0.0);
+            let last = w.view().cells.len().saturating_sub(1);
             for (ci, cell) in w.view().cells.iter().enumerate() {
                 let (natural, min) = measure(wi, ci);
                 items.push(LayoutItem {
@@ -83,6 +86,8 @@ impl BarModel {
                     natural,
                     min,
                     shrinkable: cell.shrinkable,
+                    lead: if ci == 0 { margin } else { 0.0 },
+                    trail: if ci == last { margin } else { 0.0 },
                 });
             }
         }
@@ -105,6 +110,7 @@ mod tests {
             monitor: None,
             now: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
             layout_cycle: &[],
+            offline: false,
         }
     }
 

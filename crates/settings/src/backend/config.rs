@@ -554,6 +554,8 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         whkdrc,
         ahk,
         bar_json: read_optional(files.bar_json.as_deref())?,
+        yasb_config: None,
+        yasb_styles: None,
         custom_layouts,
     };
     let (config, report) = cfg::migrate::migrate(&input);

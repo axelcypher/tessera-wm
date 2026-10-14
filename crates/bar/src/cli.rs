@@ -1,11 +1,12 @@
 //! Command line of `tessera-bar`.
 //!
 //! ```text
-//! tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>]
+//! tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>] [--stats <seconds>]
 //! ```
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tessera_config::LogLevel;
 
@@ -19,6 +20,7 @@ Options:
       --config <PATH>       Configuration file (default: the standard tessera.toml)
       --parent-pid <PID>    Exit when this process terminates (used by the daemon)
       --log-level <LEVEL>   error | warn | info | debug | trace (default: [daemon] log_level)
+      --stats <SECONDS>     Log the bar's memory and CPU use every SECONDS seconds (at least 10)
   -h, --help                Print this help
   -V, --version             Print the version
 ";
@@ -32,6 +34,8 @@ pub struct Options {
     pub parent_pid: Option<u32>,
     /// Log level overriding the configuration.
     pub log_level: Option<LogLevel>,
+    /// Interval of the resource use log lines (`--stats`).
+    pub stats: Option<Duration>,
 }
 
 /// What the command line asks for.
@@ -53,6 +57,14 @@ fn parse_level(s: &str) -> Result<LogLevel, String> {
         "debug" => Ok(LogLevel::Debug),
         "trace" => Ok(LogLevel::Trace),
         _ => Err(format!("invalid log level '{s}' (expected error, warn, info, debug or trace)")),
+    }
+}
+
+fn parse_stats(s: &str) -> Result<Duration, String> {
+    let min = crate::stats::MIN_INTERVAL.as_secs();
+    match s.parse::<u64>() {
+        Ok(secs) if secs >= min => Ok(Duration::from_secs(secs)),
+        _ => Err(format!("invalid --stats interval '{s}' (expected a number of seconds, at least {min})")),
     }
 }
 
@@ -92,6 +104,7 @@ where
             }
             "--parent-pid" => options.parent_pid = Some(parse_pid(&text(value("--parent-pid")?, "--parent-pid")?)?),
             "--log-level" => options.log_level = Some(parse_level(&text(value("--log-level")?, "--log-level")?)?),
+            "--stats" => options.stats = Some(parse_stats(&text(value("--stats")?, "--stats")?)?),
             other => return Err(format!("unknown argument '{other}' (see --help)")),
         }
     }
@@ -116,18 +129,26 @@ mod tests {
                 config: Some(PathBuf::from("C:\\cfg\\t.toml")),
                 parent_pid: Some(1234),
                 log_level: Some(LogLevel::Debug),
+                stats: None,
             })
         );
         let inv = p(&["--config=a=b.toml", "--parent-pid=7"]).unwrap();
         assert_eq!(
             inv,
-            Invocation::Run(Options { config: Some(PathBuf::from("a=b.toml")), parent_pid: Some(7), log_level: None })
+            Invocation::Run(Options {
+                config: Some(PathBuf::from("a=b.toml")),
+                parent_pid: Some(7),
+                log_level: None,
+                stats: None
+            })
         );
         assert_eq!(
             p(&["--log-level", "x", "-h"]).unwrap_err(),
             "invalid log level 'x' (expected error, warn, info, debug or trace)"
         );
         assert_eq!(p(&["-h"]).unwrap(), Invocation::Help);
+        let Invocation::Run(o) = p(&["--stats", "60"]).unwrap() else { panic!("not a run") };
+        assert_eq!(o.stats, Some(Duration::from_secs(60)));
         assert_eq!(p(&["--version"]).unwrap(), Invocation::Version);
     }
 
@@ -139,6 +160,8 @@ mod tests {
         assert!(p(&["--parent-pid", "-1"]).is_err());
         assert!(p(&["--parent-pid", "abc"]).is_err());
         assert!(p(&["--bogus"]).is_err());
+        assert!(p(&["--stats", "5"]).unwrap_err().contains("at least 10"));
+        assert!(p(&["--stats", "x"]).is_err());
         assert!(p(&["positional"]).is_err());
     }
 }
