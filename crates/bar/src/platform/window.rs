@@ -81,6 +81,8 @@ pub(crate) enum Deferred {
         anchor: POINT,
         /// Open the menu above the anchor (bottom bars).
         upwards: bool,
+        /// The entries.
+        entries: Vec<crate::power::MenuEntry>,
     },
 }
 
@@ -372,6 +374,13 @@ fn reentrant(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
 
 fn run_deferred(work: Deferred) {
     match work {
-        Deferred::PowerMenu { owner, anchor, upwards } => power::show_menu(owner, anchor, upwards),
+        Deferred::PowerMenu { owner, anchor, upwards, entries } => {
+            if let Some(commands) = power::show_menu(owner, anchor, upwards, &entries) {
+                // The borrow of the message that opened the menu has ended.
+                if with_app(|app| app.send_commands(commands)).is_none() {
+                    tracing::warn!("cannot run the commands of the power menu: the bar is busy");
+                }
+            }
+        }
     }
 }

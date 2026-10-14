@@ -527,6 +527,112 @@ impl JsonSchema for WidgetActions {
     }
 }
 
+/// A built-in entry of the power menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerAction {
+    /// Lock the workstation.
+    Lock,
+    /// Sleep (on Modern Standby devices: turn the display off, which lets Windows go to standby).
+    Sleep,
+    /// Hibernate.
+    Hibernate,
+    /// Sign out.
+    SignOut,
+    /// Restart (asks first by default).
+    Restart,
+    /// Shut down (asks first by default).
+    ShutDown,
+    /// Turn the display off.
+    DisplayOff,
+    /// A separator line.
+    Separator,
+}
+
+impl PowerAction {
+    /// All actions.
+    pub const ALL: [Self; 8] = [
+        Self::Lock,
+        Self::Sleep,
+        Self::Hibernate,
+        Self::SignOut,
+        Self::Restart,
+        Self::ShutDown,
+        Self::DisplayOff,
+        Self::Separator,
+    ];
+
+    /// The name used in the configuration.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
+            Self::SignOut => "sign-out",
+            Self::Restart => "restart",
+            Self::ShutDown => "shut-down",
+            Self::DisplayOff => "display-off",
+            Self::Separator => "separator",
+        }
+    }
+}
+
+/// An entry of the power menu given as a table.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PowerMenuEntry {
+    /// The text of the entry (default: the action's English name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// A built-in action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<PowerAction>,
+    /// Command(s) to run instead of a built-in action (any `tesserac` command, e.g. `exec`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::hotkey::Actions>,
+    /// Ask before running the entry (default: only restart and shut down ask).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+}
+
+/// An entry of the power menu: a built-in action by name, or a table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PowerMenuItem {
+    /// A built-in action with its default label (`"lock"`, `"sleep"`, ...).
+    Action(PowerAction),
+    /// An entry with its own label, action or command.
+    Entry(PowerMenuEntry),
+}
+
+impl<'de> Deserialize<'de> for PowerMenuItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PowerMenuItem;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a power action such as \"lock\" or a table { label, action, command, confirm }")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<PowerMenuItem, E> {
+                PowerAction::ALL.into_iter().find(|a| a.name() == v).map(PowerMenuItem::Action).ok_or_else(|| {
+                    let names: Vec<&str> = PowerAction::ALL.iter().map(|a| a.name()).collect();
+                    E::custom(format!("unknown power action \"{v}\" (expected one of: {})", names.join(", ")))
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<PowerMenuItem, A::Error> {
+                PowerMenuEntry::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(PowerMenuItem::Entry)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 /// First day of the week in the calendar popup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -768,6 +874,9 @@ pub struct WidgetConfig {
     /// Volume, microphone, brightness: percentage points per scroll step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<u8>,
+    /// Power widget: the entries of the menu (default: lock, sleep, sign out, restart, shut down).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Vec<PowerMenuItem>>,
 }
 
 impl WidgetConfig {
@@ -1001,6 +1110,25 @@ mod tests {
         for a in BarAction::ALL {
             assert!(Command::parse(a.name()).is_err(), "{} is also a command", a.name());
         }
+    }
+
+    #[test]
+    fn power_menu_entries() {
+        let w: WidgetConfig = toml::from_str(
+            r#"menu = ["lock", { action = "sleep", label = "Energie sparen" }, "separator",
+                       { label = "Firmware", command = "exec shutdown /r /fw /t 0", confirm = true }]"#,
+        )
+        .unwrap();
+        let menu = w.menu.clone().unwrap();
+        assert_eq!(menu[0], PowerMenuItem::Action(PowerAction::Lock));
+        assert!(matches!(&menu[1], PowerMenuItem::Entry(e) if e.label.as_deref() == Some("Energie sparen")));
+        assert!(matches!(&menu[3], PowerMenuItem::Entry(e) if e.confirm == Some(true) && e.command.is_some()));
+        let err = toml::from_str::<WidgetConfig>("menu = [\"reboot\"]").unwrap_err().to_string();
+        assert!(err.contains("unknown power action \"reboot\""), "{err}");
+        let err = toml::from_str::<WidgetConfig>("menu = [{ lable = \"x\" }]").unwrap_err().to_string();
+        assert!(err.contains("lable"), "{err}");
+        let text = toml::to_string(&w).unwrap();
+        assert_eq!(toml::from_str::<WidgetConfig>(&text).unwrap(), w, "{text}");
     }
 
     #[test]

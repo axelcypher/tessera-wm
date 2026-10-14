@@ -976,10 +976,7 @@ impl App {
     ) {
         match action {
             Action::None => {}
-            Action::Commands(commands) => match &self.commands {
-                Some(sender) => sender.send(commands),
-                None => tracing::warn!("cannot run {commands:?}: the command thread is not running"),
-            },
+            Action::Commands(commands) => self.send_commands(commands),
             Action::ToggleAlt => {
                 if let Some(w) = self.bars.get_mut(index).and_then(|b| b.model.widget_mut(widget)) {
                     w.toggle_alt();
@@ -993,9 +990,11 @@ impl App {
             Action::MediaPrevious => self.media_command(MediaCmd::Previous),
             Action::Popup(PopupKind::PowerMenu) => {
                 let Some(bar) = self.bars.get(index) else { return };
+                let items = bar.model.widgets().get(widget).and_then(|w| w.config().menu.as_deref());
+                let entries = crate::power::menu(items, &super::power::capabilities());
                 let upwards = bar.cfg.position == BarPosition::Bottom;
                 let anchor = bar.menu_anchor(widget, bar.cfg.position);
-                *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards });
+                *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards, entries });
             }
             Action::Popup(popup) => self.toggle_popup(index, widget, popup),
             Action::Refresh => {
@@ -1008,6 +1007,14 @@ impl App {
                     self.run_action(index, widget, kind, a, deferred);
                 }
             }
+        }
+    }
+
+    /// Sends commands to the daemon (on the command thread).
+    pub(crate) fn send_commands(&self, commands: Vec<tessera_core::Command>) {
+        match &self.commands {
+            Some(sender) => sender.send(commands),
+            None => tracing::warn!("cannot run {commands:?}: the command thread is not running"),
         }
     }
 

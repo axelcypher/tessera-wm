@@ -372,6 +372,21 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 c.range_f(&format!("{base}.{k}"), f64::from(v), min, max);
             }
         }
+        for (i, item) in w.menu.iter().flatten().enumerate() {
+            let crate::bar::PowerMenuItem::Entry(e) = item else { continue };
+            let path = format!("{base}.menu[{i}]");
+            match (&e.action, &e.command) {
+                (Some(_), Some(_)) => c.error(path, "an entry has either an action or a command, not both"),
+                (None, None) => c.error(path, "an entry needs an action or a command"),
+                (None, Some(_)) if e.label.as_deref().is_none_or(|l| l.trim().is_empty()) => {
+                    c.error(path, "an entry with a command needs a label");
+                }
+                _ => {}
+            }
+        }
+        if w.menu.is_some() && kind != WidgetKind::Power {
+            c.warn(format!("{base}.menu"), "only the power widget has a menu; this option is ignored");
+        }
         if w.font_family.as_deref().is_some_and(|f| f.trim().is_empty()) {
             c.error(format!("{base}.font_family"), "must not be empty (remove it to use bar.font_family)");
         }
@@ -529,6 +544,11 @@ mod tests {
         let w = warnings(text);
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("bar.overrides[1].monitors"), "{w:?}");
+        // Power menu entries.
+        let e = errors(
+            "[bar.widgets.power]\nmenu = [{ action = \"lock\", command = \"retile\" }, { label = \"x\" }, { command = \"retile\" }]",
+        );
+        assert_eq!(e.len(), 3, "{e:?}");
         // Style options have ranges.
         let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
         assert_eq!(e.len(), 4, "{e:?}");

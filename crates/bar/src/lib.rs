@@ -31,6 +31,7 @@
 //! | [`media`] | media requests, coalescing of session events, session identity |
 //! | [`cmdline`] | quoting and program resolution of custom commands |
 //! | [`popup`] | the calendar and slider popups: their drawing operations and clickable areas |
+//! | [`power`] | the entries of the power menu and how the machine sleeps |
 //! | [`stats`] | self-measurement of the bar's memory and CPU use (`--stats`) |
 //!
 //! Data flows in one direction: sources and the window manager produce values, widgets turn
@@ -91,6 +92,7 @@ pub mod metrics;
 pub mod model;
 pub mod monitors;
 pub mod popup;
+pub mod power;
 pub mod scene;
 pub mod schedule;
 pub mod shell;

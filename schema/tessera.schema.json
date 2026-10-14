@@ -1751,6 +1751,107 @@
       },
       "additionalProperties": false
     },
+    "PowerAction": {
+      "description": "A built-in entry of the power menu.",
+      "oneOf": [
+        {
+          "description": "Lock the workstation.",
+          "type": "string",
+          "const": "lock"
+        },
+        {
+          "description": "Sleep (on Modern Standby devices: turn the display off, which lets Windows go to standby).",
+          "type": "string",
+          "const": "sleep"
+        },
+        {
+          "description": "Hibernate.",
+          "type": "string",
+          "const": "hibernate"
+        },
+        {
+          "description": "Sign out.",
+          "type": "string",
+          "const": "sign-out"
+        },
+        {
+          "description": "Restart (asks first by default).",
+          "type": "string",
+          "const": "restart"
+        },
+        {
+          "description": "Shut down (asks first by default).",
+          "type": "string",
+          "const": "shut-down"
+        },
+        {
+          "description": "Turn the display off.",
+          "type": "string",
+          "const": "display-off"
+        },
+        {
+          "description": "A separator line.",
+          "type": "string",
+          "const": "separator"
+        }
+      ]
+    },
+    "PowerMenuEntry": {
+      "description": "An entry of the power menu given as a table.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "A built-in action.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "description": "Command(s) to run instead of a built-in action (any `tesserac` command, e.g. `exec`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirm": {
+          "description": "Ask before running the entry (default: only restart and shut down ask).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The text of the entry (default: the action's English name).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PowerMenuItem": {
+      "description": "An entry of the power menu: a built-in action by name, or a table.",
+      "anyOf": [
+        {
+          "description": "A built-in action with its default label (`\"lock\"`, `\"sleep\"`, ...).",
+          "$ref": "#/$defs/PowerAction"
+        },
+        {
+          "description": "An entry with its own label, action or command.",
+          "$ref": "#/$defs/PowerMenuEntry"
+        }
+      ]
+    },
     "RazerDevice": {
       "description": "Razer Chroma device categories.",
       "oneOf": [
@@ -2782,6 +2883,16 @@
           ],
           "format": "uint",
           "minimum": 0
+        },
+        "menu": {
+          "description": "Power widget: the entries of the menu (default: lock, sleep, sign out, restart, shut down).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PowerMenuItem"
+          }
         },
         "offline_label": {
           "description": "Workspaces, layout and title widgets: text shown while the window manager is not running\n(`\"\"` hides the widget).",

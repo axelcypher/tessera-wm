@@ -118,6 +118,7 @@ fn every_option_is_documented() {
         week_start: _,
         week_numbers: _,
         step: _,
+        menu: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -158,6 +159,7 @@ fn every_option_is_documented() {
         "week_start",
         "week_numbers",
         "step",
+        "menu",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }

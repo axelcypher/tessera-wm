@@ -132,6 +132,7 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `tooltip` | Tooltip format (same placeholders as `format`; a strftime format for clocks). |
 | `on_click`, `on_right_click`, `on_middle_click`, `on_scroll_up`, `on_scroll_down` | Action(s) instead of the built-in behaviour: a [bar action](#bar-actions) such as `"popup"` or any `tesserac` command, e.g. `"cycle-layout next"`, `"exec calc.exe"` or `["toggle-alt", "retile"]`. `[]` disables the button. |
 | `step` | `volume`, `microphone`, `brightness`: percentage points per scroll step (default 2, brightness 5). |
+| `menu` | `power`: the entries of the menu, see [`power`](#power). |
 | `week_start`, `week_numbers` | `clock`: first day of the week in the calendar popup (`"monday"`, `"sunday"` or `"saturday"`) and whether it shows ISO week numbers. |
 | `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk` (reached when the value is at or above) and `battery` (reached at or below). |
 | `hide_empty` | `workspaces`: hide empty workspaces (the focused one stays visible). |
@@ -352,6 +353,28 @@ Runs `command` and shows the first non-blank line of its output.
 
 An icon that opens a menu with **Lock**, **Sleep**, **Sign out**, **Restart…** and
 **Shut down…** on left or right click. Restart and shut down ask for confirmation first.
+
+- **Sleep** uses classic sleep where the computer has it. Computers with *Modern Standby*
+  (most current laptops) have no classic sleep; on them the bar turns the display off, which is
+  how Windows enters Modern Standby. An entry the computer cannot do is shown disabled.
+- When an action fails (for example because a policy forbids it), a message box says why.
+- `menu` replaces the entries. An entry is a built-in action — `lock`, `sleep`, `hibernate`,
+  `sign-out`, `restart`, `shut-down`, `display-off` or `separator` — or a table with a `label`
+  and either an `action` or a `command` (any `tesserac` command, e.g. `exec`), and optionally
+  `confirm = true/false` to ask first (or not):
+
+```toml
+[bar.widgets.power]
+menu = [
+  { action = "lock", label = "Sperren" },
+  { action = "sleep", label = "Energie sparen" },
+  "hibernate",
+  "separator",
+  { action = "restart", label = "Neu starten…" },
+  { action = "shut-down", label = "Herunterfahren…" },
+  { label = "Firmware-Einstellungen", command = "exec shutdown /r /fw /t 0", confirm = true },
+]
+```
 
 ## Mouse actions
 
