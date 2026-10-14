@@ -632,7 +632,7 @@ packages and their parameters.
 | `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
-| `fps` | integer | `30` | Frames per second (lower = less GPU usage). |
+| `fps` | integer | `30` | Frames per second (1–240; lower = less GPU usage). A package's own `fps` can only lower it. |
 | `max_render_height` | integer | `1080` | Upper limit of the internal render height in pixels (240–4320, 0 = no limit); larger monitors render lower and are scaled up. |
 | `monitors` | list of WallpaperMonitor | `[]` | Explicit wallpaper assignments per monitor. |
 | `params` | table of table of ParamValue | `{}` | Parameter overrides per wallpaper name. |
@@ -678,7 +678,7 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | `effect` | string | `"rainbow"` | Effect package used when `source = "effect"`. |
 | `effect_params` | table of ParamValue | `{}` | Parameter overrides of the effect. |
 | `enabled` | bool | `false` | Drive RGB devices. |
-| `fps` | integer | `30` | Update rate of the devices. |
+| `fps` | integer | `30` | Update rate of the devices (1–120). |
 | `off_when_idle` | bool | `true` | Turn LEDs off while the session is locked, the displays sleep or the PC suspends. |
 | `openrgb` | OpenRgbServer | (see template) | Connection to an OpenRGB SDK server. |
 | `sample_monitor` | integer | `0` | Monitor whose wallpaper (`source = "wallpaper"`) or picture (`source = "screen"`) is sampled. |
@@ -699,14 +699,14 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `backend` | `"openrgb"` \| `"wled"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
-| `brightness` | number | `1.0` | Per-device brightness multiplier. |
+| `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
-| `gamma` | number | `1.0` | Gamma correction exponent. |
-| `height` | number | `0.1` | Height on the canvas (0.0–1.0). |
+| `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
+| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). |
 | `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
 | `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
-| `led_count` | integer |  | WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre). |
-| `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle. |
+| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
+| `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `match` | string |  | OpenRGB: controller name to match (defaults to `name`). |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
@@ -715,9 +715,9 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). |
 | `token` | string |  | Nanoleaf: the auth token of the local OpenAPI (see [rgb.md](rgb.md#nanoleaf-panels)). |
 | `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
-| `width` | number | `1.0` | Width on the canvas (0.0–1.0). |
-| `x` | number | `0.0` | Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper). |
-| `y` | number | `0.0` | Vertical position on the canvas (0.0–1.0). |
+| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). |
+| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). |
+| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). |
 | `zone` | string |  | OpenRGB: restrict to one zone of the controller. |
 
 ## Value types

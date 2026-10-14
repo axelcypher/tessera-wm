@@ -467,9 +467,12 @@ A paused wallpaper keeps showing its last frame and is not rendered (its `time` 
 uniform reference). The exception is a wallpaper that RGB devices follow
 (`[rgb] source = "wallpaper"`): it keeps rendering into the small RGB canvas only, so the LEDs
 keep animating while the desktop is covered (see [effects.md](effects.md)). While every
-wallpaper is paused and the LEDs are off (session locked, displays off), the service has no
-periodic work: it only wakes up for the next scheduled wallpaper change, and a Razer Chroma
-session needs its heartbeat every 5 seconds. A service started while the session is locked
+wallpaper is paused and the LEDs are off (session locked, displays off), the service renders
+nothing and sends nothing; it only wakes up for the next scheduled wallpaper change, the end of
+a GPU pause (see [Protection against hanging shaders](#protection-against-hanging-shaders)), a
+Razer Chroma session's heartbeat every 5 seconds and, while the window manager is not running,
+an attempt to connect to it every 5 seconds (a failed pipe open). A service started while the
+session is locked
 starts paused. Each rule can be switched off in `[wallpaper]`:
 
 | Setting (default `true`) | Pauses |
