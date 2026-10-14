@@ -45,7 +45,7 @@ pub const WORKSPACE_CHANGED_NEVER: f32 = 86_400.0;
 /// in the documented order (see `docs/wallpapers.md`); the gaps the HLSL packing rules leave
 /// are explicit `_pad` members here, so the struct can be copied byte for byte into the GPU
 /// buffer. The layout is verified by unit tests against an independent implementation of the
-/// packing rules, and at compile time by [`FIELDS`] offsets being strictly increasing.
+/// packing rules, and at compile time by the offsets in `FIELDS` being strictly increasing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FrameConstants {

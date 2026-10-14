@@ -79,19 +79,32 @@ fn frame_rate_is_capped_per_device() {
         m.render(&gradient, 1.0);
         udp.recv(Duration::from_millis(5))
     });
+    udp.drain();
+    // Packets are counted on another thread, so the render loop below never waits for the
+    // socket (whose timeouts have a granularity of about 16 ms on Windows).
+    let window = Duration::from_millis(500);
     let start = Instant::now();
-    let (mut frames, mut packets) = (0u32, 0u32);
-    while start.elapsed() < Duration::from_millis(500) {
+    let receiver = std::thread::spawn(move || {
+        let mut packets = 0u32;
+        while start.elapsed() < window {
+            if udp.recv(Duration::from_millis(20)).is_some() && start.elapsed() < window {
+                packets += 1;
+            }
+        }
+        packets
+    });
+    let mut frames = 0u32;
+    while start.elapsed() < window {
         frames += 1;
         let v = (frames % 200) as f32 / 255.0;
         m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
-        while udp.recv(Duration::from_millis(1)).is_some() {
-            packets += 1;
-        }
+        std::thread::yield_now();
     }
-    assert!(frames > 20, "{frames} frames rendered");
-    // 10 fps for 0.5 s: about 5 packets; allow for scheduling jitter at the edges.
-    assert!((3..=7).contains(&packets), "{packets} packets in 500 ms at fps = 10");
+    let packets = receiver.join().unwrap();
+    assert!(frames > 100, "{frames} frames rendered");
+    // Every frame differs, but at 10 fps only about 5 packets go out in 0.5 s; allow for
+    // scheduling jitter at the edges (and coarse timers that stretch the gaps).
+    assert!((3..=7).contains(&packets), "{packets} packets in 500 ms at fps = 10 ({frames} frames rendered)");
 }
 
 #[test]

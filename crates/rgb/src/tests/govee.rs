@@ -83,19 +83,29 @@ fn colour_changes_are_rate_limited() {
         m.render(&|_, _| [0.5, 0.0, 0.0], 1.0);
         next(&udp, Duration::from_millis(5)).filter(|(cmd, _)| cmd == "colorwc")
     });
+    // Commands are received on another thread, so the render loop never waits for the socket
+    // (whose timeouts are coarse on Windows).
+    let window = Duration::from_millis(600);
     let start = Instant::now();
-    let mut colours = Vec::new();
+    let receiver = std::thread::spawn(move || {
+        let mut colours = Vec::new();
+        while start.elapsed() < window {
+            if let Some((cmd, data)) = next(&udp, Duration::from_millis(20)) {
+                assert_eq!(cmd, "colorwc");
+                colours.push((Instant::now(), color(&data)));
+            }
+        }
+        (udp, colours)
+    });
     let mut frame = 0u32;
-    while start.elapsed() < Duration::from_millis(600) {
+    while start.elapsed() < window {
         frame += 1;
         let v = (frame % 200) as f32 / 255.0;
         m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
-        while let Some((cmd, data)) = next(&udp, Duration::from_millis(1)) {
-            assert_eq!(cmd, "colorwc");
-            colours.push((Instant::now(), color(&data)));
-        }
+        std::thread::yield_now();
     }
-    assert!(frame > 20, "{frame} frames");
+    let (udp, colours) = receiver.join().unwrap();
+    assert!(frame > 100, "{frame} frames");
     // At most one colour per 100 ms (6 in 600 ms; allow one for the edges).
     assert!((3..=7).contains(&colours.len()), "{} colours in 600 ms", colours.len());
     for pair in colours.windows(2) {
