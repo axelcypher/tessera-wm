@@ -503,8 +503,9 @@ menu = [
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
 
-A configured `on_*` action replaces the built-in behaviour of that button. Commands are sent
-to the daemon; when it is not running, `exec` commands are run by the bar itself. A click counts
+A configured `on_*` action replaces the built-in behaviour of that button. `exec` commands are
+run by the bar itself (with the user's normal rights, also when Tessera runs elevated); all other
+commands are sent to the daemon. A click counts
 when the button is pressed and released over the same widget (for workspaces: the same button).
 The bar never takes the keyboard focus.
 
