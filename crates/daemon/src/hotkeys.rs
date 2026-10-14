@@ -1,4 +1,4 @@
-//! Hotkey bindings and binding modes (like i3/sway modes or whkd's app specific blocks).
+//! Hotkey bindings and binding modes (like i3/sway binding modes).
 //!
 //! The engine decides which key combinations must be registered with the operating system in
 //! the current mode and what a key press does. It is pure logic; the platform layer registers
@@ -14,6 +14,16 @@ struct Mode {
     bindings: BTreeMap<Hotkey, Vec<Command>>,
     exit: Vec<Hotkey>,
     oneshot: bool,
+}
+
+/// A key combination to register with the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyBinding {
+    /// The key combination.
+    pub key: Hotkey,
+    /// Holding the keys repeats the binding (all its commands are incremental, see
+    /// [`Command::is_repeatable`]).
+    pub repeat: bool,
 }
 
 /// What a key press did.
@@ -92,25 +102,38 @@ impl HotkeyEngine {
     /// Key combinations that must be registered in the current state.
     #[must_use]
     pub fn active_keys(&self) -> Vec<Hotkey> {
+        self.registrations().into_iter().map(|b| b.key).collect()
+    }
+
+    /// Key combinations that must be registered in the current state, with their repeat
+    /// behaviour.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<KeyBinding> {
         if !self.enabled {
             return Vec::new();
         }
+        let repeat = |cmds: &[Command]| !cmds.is_empty() && cmds.iter().all(Command::is_repeatable);
+        let mut keys: BTreeMap<Hotkey, bool> = BTreeMap::new();
         match self.current.as_ref().and_then(|m| self.modes.get(m)) {
             Some(mode) => {
-                let mut keys: Vec<Hotkey> = mode.bindings.keys().copied().collect();
-                keys.extend(self.exit_keys(mode));
-                keys.sort();
-                keys.dedup();
-                keys
+                // A oneshot mode is left by the first press; repeating would run base bindings.
+                for (k, cmds) in &mode.bindings {
+                    keys.insert(*k, !mode.oneshot && repeat(cmds));
+                }
+                for k in self.exit_keys(mode) {
+                    keys.entry(k).or_insert(false);
+                }
             }
             None => {
-                let mut keys: Vec<Hotkey> = self.base.keys().copied().collect();
-                keys.extend(self.enter.keys().copied());
-                keys.sort();
-                keys.dedup();
-                keys
+                for (k, cmds) in &self.base {
+                    keys.insert(*k, repeat(cmds));
+                }
+                for k in self.enter.keys() {
+                    keys.entry(*k).or_insert(false);
+                }
             }
         }
+        keys.into_iter().map(|(key, repeat)| KeyBinding { key, repeat }).collect()
     }
 
     fn exit_keys(&self, mode: &Mode) -> Vec<Hotkey> {
@@ -245,6 +268,23 @@ mod tests {
         let (mut e, _) = HotkeyEngine::new(&s);
         assert!(e.active_keys().is_empty());
         assert_eq!(e.press(key("alt+h")), Press::default());
+    }
+
+    #[test]
+    fn only_incremental_bindings_repeat() {
+        let (mut e, _) = HotkeyEngine::new(&settings());
+        let base = e.registrations();
+        let get = |list: &[KeyBinding], k: &str| list.iter().find(|b| b.key == key(k)).unwrap().repeat;
+        assert!(get(&base, "alt+h"), "focus left repeats");
+        assert!(!get(&base, "alt+1"), "workspace switches do not repeat");
+        assert!(!get(&base, "alt+r"), "mode entry keys do not repeat");
+        e.press(key("alt+r"));
+        let resize = e.registrations();
+        assert!(get(&resize, "h"), "resizing repeats inside a mode");
+        assert!(!get(&resize, "escape"));
+        e.press(key("escape"));
+        e.press(key("alt+m"));
+        assert!(!get(&e.registrations(), "1"), "oneshot modes never repeat");
     }
 
     #[test]

@@ -30,7 +30,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::core::{BOOL, w};
 
 use crate::manager::{self, Exit, Manager, Options};
-use crate::msg::Msg;
+use crate::msg::{Msg, StopSignal};
 
 /// Options from the command line.
 #[derive(Debug, Clone)]
@@ -87,10 +87,14 @@ pub fn os_build() -> u32 {
 }
 
 static CTRL_TX: OnceLock<Sender<Msg>> = OnceLock::new();
+static CTRL_STOP: OnceLock<StopSignal> = OnceLock::new();
 static CTRL_DONE: OnceLock<crossbeam_channel::Receiver<()>> = OnceLock::new();
 
 unsafe extern "system" fn console_ctrl(event: u32) -> BOOL {
     if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT) {
+        if let Some(stop) = CTRL_STOP.get() {
+            stop.request("console control event");
+        }
         if let Some(tx) = CTRL_TX.get() {
             let _ = tx.send(Msg::Shutdown("console control event"));
         }
@@ -162,6 +166,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
     options.restore_session = !opts.clean;
     options.companions = opts.companions;
     let mirror = std::sync::Arc::clone(&options.hidden_mirror);
+    let options_stop = options.stop.clone();
     tessera_common::install_panic_hook(move || {
         // Panics on the manager thread are recovered from by the manager itself, panics on
         // the platform thread end the process: in both cases hidden windows must reappear.
@@ -178,6 +183,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
     let ui = match ui::Ui::create(
         msg_tx.clone(),
         done_rx.clone(),
+        options.stop.clone(),
         loaded.config.daemon.tray_icon,
         settings.border.clone(),
         settings.stackbar.clone(),
@@ -188,7 +194,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let platform = match platform::WinPlatform::new(ui.handle(), &settings) {
+    let platform = match platform::WinPlatform::new(ui.handle(), msg_tx.clone(), &settings) {
         Ok(p) => p,
         Err(e) => {
             tracing::error!(error = %e, "cannot start the mover thread");
@@ -205,6 +211,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
     if opts.foreground {
         // Only a foreground run belongs to its terminal (Ctrl+C, closing the window).
         let _ = CTRL_TX.set(msg_tx.clone());
+        let _ = CTRL_STOP.set(options_stop.clone());
         let _ = CTRL_DONE.set(done_rx);
         // SAFETY: registers a static handler function.
         unsafe {

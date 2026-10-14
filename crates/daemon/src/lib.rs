@@ -29,6 +29,7 @@ pub mod ipc;
 pub mod manager;
 pub mod msg;
 pub mod platform;
+pub mod recovery;
 pub mod store;
 pub mod supervisor;
 pub mod timers;

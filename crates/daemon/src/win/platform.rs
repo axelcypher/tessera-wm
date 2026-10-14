@@ -12,13 +12,14 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use tessera_config::Hotkey;
+use crossbeam_channel::Sender;
 use tessera_core::settings::{
     AnimationSettings, BorderImplementation, BorderSettings, HidingBehaviour, StackbarSettings,
 };
 use tessera_core::{BorderKind, Color, Effect, MonitorInfo, Point, Rect, WindowId, WindowInfo, WmSettings};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
@@ -33,6 +34,8 @@ use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
 use super::mover::{MoveCmd, Mover};
 use super::ui::{UiCmd, UiHandle};
 use super::worker::{StyleCmd, StyleWorker};
+use crate::hotkeys::KeyBinding;
+use crate::msg::Msg;
 use crate::platform::{Companion, Platform, TrayStatus};
 
 /// `DWMWA_COLOR_DEFAULT`: let the system draw its own border colour.
@@ -110,6 +113,7 @@ pub struct WinPlatform {
     start: Instant,
     info: InfoCache,
     ui: UiHandle,
+    msg_tx: Sender<Msg>,
     mover: Mover,
     hiding: HidingBehaviour,
     border: BorderSettings,
@@ -142,11 +146,12 @@ impl std::fmt::Debug for WinPlatform {
 
 impl WinPlatform {
     /// Creates the executor.
-    pub fn new(ui: UiHandle, settings: &WmSettings) -> io::Result<Self> {
+    pub fn new(ui: UiHandle, msg_tx: Sender<Msg>, settings: &WmSettings) -> io::Result<Self> {
         Ok(Self {
             start: Instant::now(),
             info: InfoCache::new(),
             ui,
+            msg_tx,
             mover: Mover::spawn()?,
             hiding: settings.general.window_hiding,
             border: settings.border.clone(),
@@ -394,6 +399,36 @@ fn cursor_into(r: Rect) {
     }
 }
 
+/// Sends [`Msg::CompanionExited`] when the process ends (the manager does not poll).
+fn watch_exit(pid: u32, tx: Sender<Msg>) {
+    // SAFETY: opens a handle that only allows waiting. The caller holds the process's own
+    // handle, so the id cannot have been reused yet.
+    let handle = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(h) => h.0 as isize,
+        Err(e) => {
+            tracing::warn!(pid, error = %e, "cannot watch the companion; relying on the periodic check");
+            return;
+        }
+    };
+    let spawned =
+        std::thread::Builder::new().name("tessera-companion-wait".into()).stack_size(64 * 1024).spawn(move || {
+            let h = HANDLE(handle as *mut core::ffi::c_void);
+            // SAFETY: the handle was opened above and is closed exactly once, here.
+            unsafe {
+                WaitForSingleObject(h, INFINITE);
+                let _ = CloseHandle(h);
+            }
+            let _ = tx.send(Msg::CompanionExited);
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot watch the companion; relying on the periodic check");
+        // SAFETY: the handle was not moved to a thread.
+        unsafe {
+            let _ = CloseHandle(HANDLE(handle as *mut core::ffi::c_void));
+        }
+    }
+}
+
 impl Platform for WinPlatform {
     fn now_ms(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -489,7 +524,7 @@ impl Platform for WinPlatform {
         }
     }
 
-    fn set_hotkeys(&mut self, hotkeys: Vec<Hotkey>) {
+    fn set_hotkeys(&mut self, hotkeys: Vec<KeyBinding>) {
         self.ui.send(UiCmd::SetHotkeys(hotkeys));
     }
 
@@ -523,7 +558,12 @@ impl Platform for WinPlatform {
         let path = tessera_common::process::companion_path(name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let child = tessera_common::process::spawn_companion(&path, &args)?;
+        watch_exit(child.id(), self.msg_tx.clone());
         Ok(Box::new(child))
+    }
+
+    fn reset_alpha(&mut self, window: WindowId) {
+        self.style.send(StyleCmd::ResetAlpha { hwnd: hwnd(window).0 as isize });
     }
 
     fn quit(&mut self) {

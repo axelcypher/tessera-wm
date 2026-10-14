@@ -9,6 +9,8 @@ use tessera_core::command::tokenize;
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 #[cfg(windows)]
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -18,10 +20,11 @@ fn detach(cmd: &mut Command, console: bool) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // Console programs launched with `exec` get their own console; Tessera companions run
-        // without any console window.
+        // Console programs launched with `exec` get their own console window (never the
+        // terminal the daemon may run in with `--foreground`); the flag is ignored for GUI
+        // programs. Tessera companions run without any console window.
         let flags = if console {
-            CREATE_NEW_PROCESS_GROUP
+            CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP
         } else {
             DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         };

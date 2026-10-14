@@ -1,8 +1,8 @@
 //! A small keyed timer queue for the manager thread.
 //!
 //! Every timer has a key; scheduling a key again replaces the previous deadline (this is what
-//! debouncing needs). The manager sleeps on its message channel until the next deadline, so no
-//! thread ever wakes up periodically without a reason.
+//! debouncing needs). The manager sleeps on its message channel until the next deadline, so it
+//! only wakes up when a timer is actually due.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -12,7 +12,8 @@ use std::hash::Hash;
 #[derive(Debug)]
 pub struct TimerQueue<K> {
     heap: BinaryHeap<Reverse<(u64, u64, K)>>,
-    live: HashMap<K, u64>,
+    /// Pending keys with the sequence number and deadline of their live entry.
+    live: HashMap<K, (u64, u64)>,
     seq: u64,
 }
 
@@ -26,7 +27,7 @@ impl<K: Clone + Eq + Hash + Ord> TimerQueue<K> {
     /// Schedules (or reschedules) `key` to fire at `at_ms`.
     pub fn schedule(&mut self, key: K, at_ms: u64) {
         self.seq += 1;
-        self.live.insert(key.clone(), self.seq);
+        self.live.insert(key.clone(), (self.seq, at_ms));
         self.heap.push(Reverse((at_ms, self.seq, key)));
         // Replaced entries stay in the heap until they surface; keep it from growing without
         // bound when a key is rescheduled very often (e.g. debounced display changes).
@@ -51,6 +52,12 @@ impl<K: Clone + Eq + Hash + Ord> TimerQueue<K> {
     #[must_use]
     pub fn is_pending(&self, key: &K) -> bool {
         self.live.contains_key(key)
+    }
+
+    /// The deadline of a pending timer.
+    #[must_use]
+    pub fn deadline(&self, key: &K) -> Option<u64> {
+        self.live.get(key).map(|(_, at)| *at)
     }
 
     /// The earliest pending deadline.
@@ -85,7 +92,7 @@ impl<K: Clone + Eq + Hash + Ord> TimerQueue<K> {
 
     fn discard_stale(&mut self) {
         while let Some(Reverse((_, seq, key))) = self.heap.peek() {
-            if self.live.get(key) == Some(seq) {
+            if self.live.get(key).map(|(s, _)| s) == Some(seq) {
                 break;
             }
             self.heap.pop();
@@ -94,7 +101,8 @@ impl<K: Clone + Eq + Hash + Ord> TimerQueue<K> {
 
     fn compact(&mut self) {
         let live = &self.live;
-        self.heap = self.heap.drain().filter(|Reverse((_, seq, key))| live.get(key) == Some(seq)).collect();
+        self.heap =
+            self.heap.drain().filter(|Reverse((_, seq, key))| live.get(key).map(|(s, _)| s) == Some(seq)).collect();
     }
 }
 

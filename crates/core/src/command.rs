@@ -831,6 +831,28 @@ impl fmt::Display for ResizeAxis {
 }
 
 impl Command {
+    /// Whether holding down a hotkey bound to this command should repeat it (incremental
+    /// commands such as resizing or moving focus). Toggles, workspace switches and everything
+    /// with side effects outside the layout are never repeated.
+    #[must_use]
+    pub const fn is_repeatable(&self) -> bool {
+        matches!(
+            self,
+            Self::Focus(_)
+                | Self::Move(_)
+                | Self::CycleStack(_)
+                | Self::CycleStackIndex(_)
+                | Self::CycleFocus(_)
+                | Self::CycleMove(_)
+                | Self::ResizeEdge(..)
+                | Self::ResizeAxis(..)
+                | Self::CycleWorkspace(_)
+                | Self::CycleMonitor(_)
+                | Self::AdjustContainerPadding(..)
+                | Self::AdjustWorkspacePadding(..)
+        )
+    }
+
     /// Parses a command line such as `focus left` or `move-to-named-workspace "web stuff"`.
     pub fn parse(line: &str) -> Result<Self, ParseError> {
         let line = line.trim();

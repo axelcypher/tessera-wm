@@ -17,8 +17,8 @@ const MANAGER_TIMEOUT: Duration = Duration::from_secs(10);
 async fn handle(tx: Sender<Msg>, request: Request) -> Reply {
     match request {
         Request::Subscribe => Reply::Subscribe,
-        // Answered here so that health checks work even while the manager is busy.
-        Request::Ping => Reply::Response(Response::pong()),
+        // Everything else, health checks included, is answered by the manager: a daemon whose
+        // manager thread is stuck or gone must not look healthy.
         request => {
             let (reply, rx) = oneshot::channel();
             if tx.send(Msg::Ipc(IpcCall { request, reply })).is_err() {

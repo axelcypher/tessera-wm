@@ -12,6 +12,7 @@ use tessera_core::{Effect, MonitorInfo, Point, Rect, WindowFlags, WindowId, Wind
 use tessera_ipc::{Request, Response};
 
 use super::*;
+use crate::hotkeys::KeyBinding;
 use crate::msg::{IpcCall, Msg, RawEvent, RawKind, TrayCommand};
 use crate::platform::{Companion, Platform, TrayStatus};
 
@@ -30,7 +31,7 @@ struct Desktop {
     monitors: Vec<MonitorInfo>,
     cursor: Point,
     applied: Vec<Effect>,
-    hotkeys: Vec<Hotkey>,
+    hotkeys: Vec<KeyBinding>,
     ffm: bool,
     watched: Vec<u32>,
     notified: Vec<(String, String)>,
@@ -161,7 +162,7 @@ impl Platform for Desktop {
             _ => {}
         }
     }
-    fn set_hotkeys(&mut self, hotkeys: Vec<Hotkey>) {
+    fn set_hotkeys(&mut self, hotkeys: Vec<KeyBinding>) {
         self.hotkeys = hotkeys;
     }
     fn set_focus_follows_mouse(&mut self, enabled: bool) {
@@ -213,11 +214,12 @@ impl Env {
         Options {
             config_path: Some(self.dir.join("tessera.toml")),
             session_file: self.dir.join("session.json"),
-            hidden_file: self.dir.join("hidden.json"),
+            recovery_file: self.dir.join("recovery.json"),
             quicksave_file: self.dir.join("quicksave.json"),
             restore_session: true,
             companions: false,
             hidden_mirror: Arc::default(),
+            stop: StopSignal::default(),
         }
     }
 
@@ -264,6 +266,23 @@ fn raw(m: &mut Manager<Desktop>, kind: RawKind, w: WindowId) {
     m.flush();
 }
 
+/// The recovery file as written so far.
+fn recovery(m: &Manager<Desktop>) -> RecoveryState {
+    assert!(m.writer.flush(Duration::from_secs(10)));
+    store::load_json(&m.options.recovery_file).unwrap().unwrap_or_default()
+}
+
+fn ids(list: &[SessionWindow]) -> Vec<WindowId> {
+    list.iter().map(|w| w.id).collect()
+}
+
+fn alpha_of(d: &Desktop, w: WindowId) -> Option<Option<u8>> {
+    d.applied.iter().rev().find_map(|e| match e {
+        Effect::SetAlpha { window, alpha } if *window == w => Some(*alpha),
+        _ => None,
+    })
+}
+
 fn advance(m: &mut Manager<Desktop>, ms: u64) {
     let now = m.platform.now.get() + ms;
     m.platform.now.set(now);
@@ -288,7 +307,8 @@ fn startup_manages_existing_windows_and_registers_hotkeys() {
     assert_eq!(m.platform.hotkeys.len(), 3);
     assert_eq!(m.platform.watched, vec![1001, 1002]);
     assert!(m.platform.tray.tooltip.starts_with("Tessera"));
-    assert!(env.dir.join("hidden.json").exists() || m.hidden().is_empty());
+    assert!(m.hidden().is_empty());
+    assert!(m.platform.hotkeys.iter().all(|b| !b.repeat), "workspace switches do not repeat");
 }
 
 #[test]
@@ -303,15 +323,15 @@ fn workspace_switch_hides_and_persists_hidden_windows_immediately() {
     m.flush();
     assert!(!m.platform.visible(a));
     assert!(m.hidden().contains(&a));
-    let saved: Vec<WindowId> = store::load_json(&env.dir.join("hidden.json")).unwrap().unwrap();
-    assert_eq!(saved, vec![a], "the crash recovery list is written without delay");
+    let saved = recovery(&m);
+    assert_eq!(ids(&saved.hidden), vec![a], "the crash recovery list is written without delay");
+    assert_eq!(saved.hidden[0], SessionWindow::of(&m.platform.info(a).unwrap()), "with the window's identity");
     assert!(m.options.hidden_mirror.lock().unwrap().contains(&a));
 
     m.handle(Msg::Hotkey("alt+1".parse().unwrap()));
     m.flush();
     assert!(m.platform.visible(a));
-    let saved: Vec<WindowId> = store::load_json(&env.dir.join("hidden.json")).unwrap().unwrap();
-    assert!(saved.is_empty());
+    assert!(recovery(&m).hidden.is_empty());
 }
 
 #[test]
@@ -322,12 +342,164 @@ fn windows_hidden_by_a_crashed_instance_are_shown_again() {
     let a = d.add(1, "a.exe");
     let lost = d.add(2, "b.exe");
     d.windows.get_mut(&lost).unwrap().info.flags.visible = false;
-    store::save_json(&env.dir.join("hidden.json"), &vec![lost, WindowId(999)]).unwrap();
+    let gone = SessionWindow { id: WindowId(999), exe: "c.exe".into(), pid: 5, process_started: 6 };
+    let state = RecoveryState {
+        version: RecoveryState::VERSION,
+        hidden: vec![SessionWindow::of(&d.info(lost).unwrap()), gone],
+        transparent: Vec::new(),
+    };
+    store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
     let mut m = env.manager(d);
     m.start();
     assert!(m.platform.applied.contains(&Effect::Show(lost)));
     assert!(m.platform.visible(lost));
     assert!(m.wm().is_managed(a));
+    assert!(recovery(&m).hidden.is_empty(), "recovered and vanished windows are dropped from the list");
+}
+
+#[test]
+fn reused_handles_from_a_crashed_instance_are_left_alone() {
+    // After a reboot (or once the application restarted) the handle of a window the crashed
+    // instance hid belongs to another window: an invisible window of another program must stay
+    // invisible and must not be tiled.
+    let env = Env::new("reuse");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let foreign = d.add(2, "helper.exe");
+    d.windows.get_mut(&foreign).unwrap().info.flags.visible = false;
+    let old = SessionWindow { id: foreign, exe: "editor.exe".into(), pid: 4242, process_started: 1 };
+    let same_exe_new_process = SessionWindow { id: a, exe: "a.exe".into(), pid: 1001, process_started: 99 };
+    let state = RecoveryState {
+        version: RecoveryState::VERSION,
+        hidden: vec![old.clone(), same_exe_new_process],
+        transparent: vec![old.clone()],
+    };
+    store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
+    // The session file of the crashed instance names the same handle as a hidden window.
+    let session = SessionState {
+        version: SessionState::VERSION,
+        hidden: vec![foreign],
+        windows: vec![old],
+        ..SessionState::default()
+    };
+    store::save_json(&env.dir.join("session.json"), &session).unwrap();
+    let mut m = env.manager(d);
+    m.start();
+    assert!(!m.platform.visible(foreign), "a foreign invisible window stays invisible");
+    assert!(!m.wm().is_managed(foreign));
+    assert!(!m.platform.applied.contains(&Effect::Show(foreign)));
+    assert!(alpha_of(&m.platform, foreign).is_none(), "its opacity is not touched");
+    assert!(!m.platform.applied.contains(&Effect::Show(a)), "a window of a restarted process is not 'recovered'");
+    let saved = recovery(&m);
+    assert!(saved.hidden.is_empty() && saved.transparent.is_empty(), "stale entries are dropped: {saved:?}");
+}
+
+#[test]
+fn transparency_left_by_a_crashed_instance_is_reset() {
+    let env = Env::new("alpha");
+    env.write_config(&format!("{BASE_CONFIG}[transparency]\nenabled = true\nalpha = 200\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    // b has the focus, a is transparent.
+    assert_eq!(alpha_of(&m.platform, a), Some(Some(200)));
+    assert_eq!(ids(&recovery(&m).transparent), vec![a], "transparent windows are listed with their identity");
+
+    // The process dies without cleaning up; a new instance starts.
+    let Manager { platform: mut desktop, .. } = m;
+    desktop.applied.clear();
+    let mut m = env.manager(desktop);
+    m.start();
+    let first_alpha =
+        m.platform.applied.iter().position(|e| matches!(e, Effect::SetAlpha { window, .. } if *window == a));
+    assert_eq!(
+        first_alpha.map(|i| m.platform.applied[i].clone()),
+        Some(Effect::SetAlpha { window: a, alpha: None }),
+        "the old transparency is reset before anything else"
+    );
+    assert_eq!(alpha_of(&m.platform, a), Some(Some(200)), "and then applied again by the new instance");
+    assert_eq!(b, m.platform.foreground.unwrap());
+}
+
+#[test]
+fn panic_recovery_resets_decorations_of_the_old_state_machine() {
+    let env = Env::new("panic-alpha");
+    env.write_config(&format!("{BASE_CONFIG}[transparency]\nenabled = true\nalpha = 200\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let explode = Arc::clone(&d.explode);
+    let mut m = env.manager(d);
+    m.start();
+    // Focus a: b becomes transparent.
+    m.platform.foreground = Some(a);
+    raw(&mut m, RawKind::Foreground, a);
+    assert_eq!(alpha_of(&m.platform, b), Some(Some(200)));
+    // The user focuses b, and handling that notification fails.
+    m.platform.foreground = Some(b);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    explode.store(true, Ordering::SeqCst);
+    let result =
+        catch_unwind(AssertUnwindSafe(|| m.handle(Msg::Raw(RawEvent { kind: RawKind::Foreground, window: b }))));
+    std::panic::set_hook(previous);
+    assert!(result.is_err());
+    m.recover_from_panic();
+    assert!(m.stopping().is_none());
+    assert_eq!(alpha_of(&m.platform, b), Some(None), "the focused window is opaque again");
+    assert_eq!(alpha_of(&m.platform, a), Some(Some(200)));
+}
+
+#[test]
+fn hotkey_conflicts_are_reported_once() {
+    let env = Env::new("hotkey-errors");
+    env.write_config(&format!(
+        "{BASE_CONFIG}[hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.resize.bindings]\n\"h\" = \"resize-axis horizontal decrease\"\n"
+    ));
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let conflict = vec![("alt+1".parse::<Hotkey>().unwrap(), "in use".to_owned())];
+    for _ in 0..4 {
+        // Every time the base set is registered again (leaving a mode) the conflict is reported.
+        m.handle(Msg::HotkeyErrors(conflict.clone()));
+    }
+    assert_eq!(m.platform.notified.len(), 1, "{:?}", m.platform.notified);
+    let other = vec![("alt+2".parse::<Hotkey>().unwrap(), "in use".to_owned())];
+    m.handle(Msg::HotkeyErrors([conflict.clone(), other].concat()));
+    assert_eq!(m.platform.notified.len(), 2);
+    assert!(m.platform.notified[1].1.contains("alt+2") && !m.platform.notified[1].1.contains("alt+1"));
+    // A changed configuration reports the conflicts again.
+    env.write_config(&format!("{BASE_CONFIG}\"alt+3\" = \"focus-workspace 2\"\n"));
+    m.handle(Msg::ConfigChanged);
+    m.handle(Msg::HotkeyErrors(conflict));
+    assert_eq!(m.platform.notified.len(), 3);
+}
+
+#[test]
+fn a_stop_signal_overtakes_queued_messages() {
+    let env = Env::new("stop-signal");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.handle(Msg::Hotkey("alt+2".parse().unwrap()));
+    m.flush();
+    assert!(!m.platform.visible(a));
+    let (tx, rx) = crossbeam_channel::unbounded();
+    for _ in 0..1_000 {
+        tx.send(Msg::Raw(RawEvent { kind: RawKind::NameChanged, window: a })).unwrap();
+    }
+    m.options.stop.request("session end");
+    tx.send(Msg::Shutdown("session end")).unwrap();
+    let mirror = Arc::clone(&m.options.hidden_mirror);
+    let exit = m.run(&rx);
+    assert_eq!(exit, Exit::Stopped("session end"));
+    assert!(rx.len() > 900, "queued notifications were skipped, {} left", rx.len());
+    assert!(mirror.lock().unwrap().is_empty(), "hidden windows were restored");
 }
 
 #[test]
@@ -498,9 +670,12 @@ fn hotkey_modes_reregister_keys() {
     m.start();
     assert_eq!(m.platform.hotkeys.len(), 4);
     m.handle(Msg::Hotkey("alt+r".parse().unwrap()));
-    let mut expected: Vec<Hotkey> = ["h", "enter", "escape"].iter().map(|k| k.parse().unwrap()).collect();
+    let mut expected: Vec<KeyBinding> = [("h", true), ("enter", false), ("escape", false)]
+        .iter()
+        .map(|(k, repeat)| KeyBinding { key: k.parse().unwrap(), repeat: *repeat })
+        .collect();
     expected.sort();
-    assert_eq!(m.platform.hotkeys, expected);
+    assert_eq!(m.platform.hotkeys, expected, "resizing repeats while the key is held");
     assert!(m.platform.tray.tooltip.contains("[resize]"));
     m.handle(Msg::SessionLocked(true));
     assert_eq!(m.platform.hotkeys.len(), 4, "locking the session leaves the mode");
@@ -558,7 +733,7 @@ fn prune_removes_windows_that_vanished_silently() {
     let mut m = env.manager(d);
     m.start();
     m.platform.windows.remove(&a);
-    advance(&mut m, PRUNE_INTERVAL_MS);
+    advance(&mut m, MAINTENANCE_INTERVAL_MS);
     assert!(!m.wm().is_managed(a));
 }
 
@@ -578,23 +753,31 @@ fn companions_are_supervised() {
     assert_eq!(args[0], "--parent-pid");
     assert!(args.contains(&"--config".to_owned()));
 
+    // Nothing polls the running companion.
+    assert!(!m.timers.is_pending(&TimerKey::Companions));
+
     // Crash → restart after the backoff.
     *m.platform.children[0].lock().unwrap() = Some(1);
-    advance(&mut m, COMPANION_POLL_MS);
+    m.handle(Msg::CompanionExited);
     assert_eq!(m.platform.spawned.len(), 1);
-    advance(&mut m, 1_000);
-    advance(&mut m, COMPANION_POLL_MS);
+    advance(&mut m, 999);
+    assert_eq!(m.platform.spawned.len(), 1);
+    advance(&mut m, 1);
     assert_eq!(m.platform.spawned.len(), 2, "restarted");
 
     // Clean exit → stays stopped.
     *m.platform.children[1].lock().unwrap() = Some(0);
-    advance(&mut m, COMPANION_POLL_MS);
+    m.handle(Msg::CompanionExited);
     advance(&mut m, 120_000);
     assert_eq!(m.platform.spawned.len(), 2);
 
-    // Restart from the tray.
+    // A lost exit notification is noticed by the maintenance check.
     m.handle(Msg::Tray(TrayCommand::RestartCompanions));
     assert_eq!(m.platform.spawned.len(), 3);
+    *m.platform.children[2].lock().unwrap() = Some(1);
+    advance(&mut m, MAINTENANCE_INTERVAL_MS);
+    advance(&mut m, 1_000);
+    assert_eq!(m.platform.spawned.len(), 4, "restarted without a notification");
 }
 
 #[test]

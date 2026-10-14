@@ -8,8 +8,9 @@
 use std::io;
 use std::path::Path;
 
-use tessera_config::Hotkey;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
+
+use crate::hotkeys::KeyBinding;
 
 /// A companion process (bar, FX service) started by the daemon.
 pub trait Companion: Send {
@@ -74,7 +75,7 @@ pub trait Platform {
     fn apply(&mut self, effect: &Effect);
     /// Makes the given hotkeys the registered set. Failures are reported asynchronously with
     /// [`crate::msg::Msg::HotkeyErrors`].
-    fn set_hotkeys(&mut self, hotkeys: Vec<Hotkey>);
+    fn set_hotkeys(&mut self, hotkeys: Vec<KeyBinding>);
     /// Enables or disables mouse tracking for focus follows mouse.
     fn set_focus_follows_mouse(&mut self, enabled: bool);
     /// Processes whose windows are managed (location changes are only observed for these).
@@ -87,10 +88,18 @@ pub trait Platform {
     fn exec(&mut self, command_line: &str) -> io::Result<()>;
     /// Opens a file or directory with its default application.
     fn open_path(&mut self, path: &Path);
-    /// Starts a companion program located next to the daemon executable.
+    /// Starts a companion program located next to the daemon executable. The platform sends
+    /// [`crate::msg::Msg::CompanionExited`] when the process ends (the manager also checks its
+    /// companions once a minute, in case a notification is lost).
     fn spawn_companion(&mut self, name: &str, args: &[String]) -> io::Result<Box<dyn Companion>>;
     /// Asks the platform thread to exit its message loop.
     fn quit(&mut self);
     /// A window was destroyed: drop everything remembered about it (handles are reused).
     fn forget_window(&mut self, _window: WindowId) {}
+    /// Removes the transparency a previous instance of Tessera left on a window (it crashed or
+    /// was killed). The caller verified the window's identity. Must not touch windows that use
+    /// layering for their own purposes (colour keys).
+    fn reset_alpha(&mut self, window: WindowId) {
+        self.apply(&Effect::SetAlpha { window, alpha: None });
+    }
 }

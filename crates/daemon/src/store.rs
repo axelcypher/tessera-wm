@@ -1,29 +1,54 @@
-//! Persistence of the session (window arrangement) and of quick-save layout states.
+//! Persistence of the session (window arrangement), the crash recovery list and quick-save
+//! layout states.
 //!
-//! Files are written atomically (temporary file, flush, rename) so that a crash or power loss
-//! while saving never leaves a truncated file behind.
+//! Files are written atomically (temporary file, rename) so that a crash while saving never
+//! leaves a truncated file behind. Files that must also survive a power loss are flushed to the
+//! disk before the rename ([`Durability::Durable`]).
+//!
+//! The manager thread never waits for the disk: state files are written by a [`Writer`] thread
+//! (only explicit user requests such as `quick-save` write synchronously, to report errors).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crossbeam_channel::{Receiver, Sender};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Upper bound for files read back (a corrupted or foreign file must not exhaust memory).
 const MAX_FILE_SIZE: u64 = 32 * 1024 * 1024;
 
-/// Serializes `value` as JSON and atomically replaces `path`.
+/// Whether a file is flushed to the disk before it replaces the previous version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durability {
+    /// Survives a power loss (`FlushFileBuffers` before the rename).
+    Durable,
+    /// Survives a crash of the process (the operating system still writes it), not necessarily
+    /// a power loss. For files that are only meaningful while the current boot lasts.
+    Process,
+}
+
+/// Serializes `value` as JSON and atomically replaces `path` (durably).
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let data = serde_json::to_vec(value).map_err(io::Error::other)?;
+    write_atomic(path, &data, Durability::Durable)
+}
+
+/// Atomically replaces `path` with `data`.
+pub fn write_atomic(path: &Path, data: &[u8], durability: Durability) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let data = serde_json::to_vec(value).map_err(io::Error::other)?;
     let tmp = temp_path(path);
     {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(&data)?;
-        file.sync_all()?;
+        file.write_all(data)?;
+        if durability == Durability::Durable {
+            file.sync_all()?;
+        }
     }
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
@@ -42,6 +67,102 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
     let data = fs::read(path)?;
     serde_json::from_slice(&data).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+enum Job {
+    Write { path: PathBuf, data: Vec<u8>, durability: Durability },
+    Flush(Sender<()>),
+}
+
+/// Writes files on a background thread. Values are serialized by the caller (cheap); writes of
+/// the same file that queue up while the disk is busy are coalesced to the latest version.
+///
+/// If the thread cannot be started, files are written synchronously instead.
+#[derive(Debug, Clone)]
+pub struct Writer {
+    tx: Option<Sender<Job>>,
+}
+
+impl Writer {
+    /// Starts the writer thread.
+    #[must_use]
+    pub fn spawn() -> Self {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        match std::thread::Builder::new().name("tessera-writer".into()).spawn(move || run(&rx)) {
+            Ok(_) => Self { tx: Some(tx) },
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot start the writer thread; writing files synchronously");
+                Self { tx: None }
+            }
+        }
+    }
+
+    /// Queues `value` to be written to `path` as JSON. Errors are logged.
+    pub fn save<T: Serialize>(&self, path: &Path, value: &T, durability: Durability) {
+        let data = match serde_json::to_vec(value) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "cannot serialize state");
+                return;
+            }
+        };
+        let job = Job::Write { path: path.to_path_buf(), data, durability };
+        let job = match &self.tx {
+            Some(tx) => match tx.send(job) {
+                Ok(()) => return,
+                Err(e) => e.into_inner(),
+            },
+            None => job,
+        };
+        if let Job::Write { path, data, durability } = job {
+            write_logged(&path, &data, durability);
+        }
+    }
+
+    /// Waits until everything queued so far is written (or `timeout` passed). Returns `false` on
+    /// timeout.
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let Some(tx) = &self.tx else { return true };
+        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+        if tx.send(Job::Flush(done_tx)).is_err() {
+            return true;
+        }
+        done_rx.recv_timeout(timeout).is_ok()
+    }
+}
+
+fn write_logged(path: &Path, data: &[u8], durability: Durability) {
+    if let Err(e) = write_atomic(path, data, durability) {
+        tracing::warn!(path = %path.display(), error = %e, "cannot write state file");
+    }
+}
+
+fn run(rx: &Receiver<Job>) {
+    while let Ok(first) = rx.recv() {
+        // Coalesce: only the latest version of each file is written.
+        let mut pending: BTreeMap<PathBuf, (Vec<u8>, Durability)> = BTreeMap::new();
+        let mut waiters = Vec::new();
+        let mut next = Some(first);
+        while let Some(job) = next {
+            match job {
+                Job::Write { path, data, durability } => {
+                    let durability = match pending.get(&path) {
+                        Some((_, Durability::Durable)) => Durability::Durable,
+                        _ => durability,
+                    };
+                    pending.insert(path, (data, durability));
+                }
+                Job::Flush(done) => waiters.push(done),
+            }
+            next = rx.try_recv().ok();
+        }
+        for (path, (data, durability)) in pending {
+            write_logged(&path, &data, durability);
+        }
+        for w in waiters {
+            let _ = w.send(());
+        }
+    }
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -83,6 +204,25 @@ mod tests {
         fs::write(&path, b"{\"a\": tru").unwrap();
         let err = load_json::<BTreeMap<String, bool>>(&path).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn writer_writes_the_latest_version_and_flushes() {
+        let d = dir("writer");
+        let path = d.join("state.json");
+        let w = Writer::spawn();
+        for i in 0..100u32 {
+            w.save(&path, &i, Durability::Process);
+        }
+        assert!(w.flush(Duration::from_secs(10)));
+        assert_eq!(load_json::<u32>(&path).unwrap(), Some(99));
+        assert!(!temp_path(&path).exists());
+
+        let inline = Writer { tx: None };
+        inline.save(&path, &7u32, Durability::Durable);
+        assert!(inline.flush(Duration::from_millis(1)));
+        assert_eq!(load_json::<u32>(&path).unwrap(), Some(7));
         fs::remove_dir_all(d).unwrap();
     }
 }

@@ -6,8 +6,11 @@
 //! publishes state changes to subscribers. It also owns everything that needs the window
 //! manager state: hotkey modes, session persistence, crash recovery and companion supervision.
 //!
-//! The manager never blocks except on its message channel; timers (debounces, rechecks,
-//! periodic maintenance) are kept in a [`TimerQueue`] and wake the loop exactly when due.
+//! The manager never blocks except on its message channel (files are written by a background
+//! [`store::Writer`]); timers (debounces, rechecks, companion restarts) are kept in a
+//! [`TimerQueue`] and wake the loop exactly when due. The only periodic wakeup is a maintenance
+//! check once a minute (windows that vanished without a notification, lost companion exit
+//! notifications).
 
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,16 +20,17 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
-use tessera_core::snapshot::SessionState;
+use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
 use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
 use tessera_ipc::{Notification, Request, Response};
 use tokio::sync::broadcast;
 
 use crate::hotkeys::HotkeyEngine;
-use crate::msg::{IpcCall, Msg, RawEvent, RawKind, TrayCommand};
+use crate::msg::{IpcCall, Msg, RawEvent, RawKind, StopSignal, TrayCommand};
 use crate::platform::{Platform, TrayStatus};
-use crate::store;
+use crate::recovery::{RecoveryState, Tracked};
+use crate::store::{self, Durability};
 use crate::supervisor::{Action, Supervised};
 use crate::timers::TimerQueue;
 
@@ -35,10 +39,11 @@ use crate::timers::TimerQueue;
 const DISPLAY_DEBOUNCE_MS: u64 = 500;
 /// The session file is written at most this often.
 const SESSION_SAVE_DELAY_MS: u64 = 5_000;
-/// Interval of the check for windows that disappeared without a destroy notification.
-const PRUNE_INTERVAL_MS: u64 = 30_000;
-/// Interval of the companion process check.
-const COMPANION_POLL_MS: u64 = 2_000;
+/// Interval of the maintenance check: windows that disappeared without a destroy notification,
+/// companions whose exit notification was lost.
+const MAINTENANCE_INTERVAL_MS: u64 = 60_000;
+/// How long a stop waits for pending file writes.
+const WRITE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// More panics than this within [`PANIC_WINDOW_MS`] stop the daemon.
 const MAX_PANICS: usize = 3;
 const PANIC_WINDOW_MS: u64 = 10 * 60_000;
@@ -53,7 +58,7 @@ enum TimerKey {
     Recheck(WindowId),
     DisplayChange,
     SaveSession,
-    Prune,
+    Maintenance,
     Companions,
 }
 
@@ -64,8 +69,8 @@ pub struct Options {
     pub config_path: Option<PathBuf>,
     /// Session file (window arrangement).
     pub session_file: PathBuf,
-    /// File with the windows currently hidden by Tessera (crash recovery).
-    pub hidden_file: PathBuf,
+    /// File with the windows Tessera currently hides or made transparent (crash recovery).
+    pub recovery_file: PathBuf,
     /// Quick save file.
     pub quicksave_file: PathBuf,
     /// Restore the previous session (`false` with `--clean`). The configuration can disable it too.
@@ -74,6 +79,8 @@ pub struct Options {
     pub companions: bool,
     /// Windows hidden by Tessera, shared with the panic hook.
     pub hidden_mirror: Arc<Mutex<BTreeSet<WindowId>>>,
+    /// Stop requests that overtake queued messages (session end).
+    pub stop: StopSignal,
 }
 
 impl Options {
@@ -84,11 +91,12 @@ impl Options {
         Self {
             config_path,
             session_file: tessera_config::paths::session_file(),
-            hidden_file: data.join("hidden.json"),
+            recovery_file: data.join("recovery.json"),
             quicksave_file: tessera_config::paths::quicksave_file(),
             restore_session: true,
             companions: true,
             hidden_mirror: Arc::default(),
+            stop: StopSignal::default(),
         }
     }
 }
@@ -142,8 +150,14 @@ pub struct Manager<P: Platform> {
     watcher: Option<Box<dyn std::any::Any + Send>>,
     bar: Supervised,
     fx: Supervised,
-    hidden: BTreeSet<WindowId>,
-    hidden_saved: BTreeSet<WindowId>,
+    /// Windows hidden or made transparent by Tessera (crash recovery).
+    tracked: Tracked,
+    /// The recovery state last handed to the writer.
+    tracked_saved: RecoveryState,
+    tracked_dirty: bool,
+    writer: store::Writer,
+    /// Hotkeys whose registration failure was already reported.
+    reported_hotkey_errors: BTreeSet<Hotkey>,
     monitors: Vec<MonitorInfo>,
     moving: Option<WindowId>,
     watched: Vec<u32>,
@@ -155,7 +169,10 @@ pub struct Manager<P: Platform> {
 
 impl<P: Platform> std::fmt::Debug for Manager<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Manager").field("options", &self.options).field("hidden", &self.hidden).finish_non_exhaustive()
+        f.debug_struct("Manager")
+            .field("options", &self.options)
+            .field("tracked", &self.tracked)
+            .finish_non_exhaustive()
     }
 }
 
@@ -192,8 +209,11 @@ impl<P: Platform> Manager<P> {
             watcher: None,
             bar: Supervised::new("tessera-bar"),
             fx: Supervised::new("tessera-fx"),
-            hidden: BTreeSet::new(),
-            hidden_saved: BTreeSet::new(),
+            tracked: Tracked::default(),
+            tracked_saved: RecoveryState::default(),
+            tracked_dirty: false,
+            writer: store::Writer::spawn(),
+            reported_hotkey_errors: BTreeSet::new(),
             monitors: Vec::new(),
             moving: None,
             watched: Vec::new(),
@@ -217,8 +237,8 @@ impl<P: Platform> Manager<P> {
 
     /// Windows currently hidden by Tessera.
     #[must_use]
-    pub const fn hidden(&self) -> &BTreeSet<WindowId> {
-        &self.hidden
+    pub fn hidden(&self) -> BTreeSet<WindowId> {
+        self.tracked.hidden.keys().copied().collect()
     }
 
     /// Why the manager is stopping, once it is.
@@ -236,11 +256,29 @@ impl<P: Platform> Manager<P> {
     // ----------------------------------------------------------------------------------------
 
     /// Takes over the desktop: restores the previous session, manages the existing windows,
-    /// recovers windows left hidden by a crashed instance, registers hotkeys and starts the
-    /// companions.
+    /// undoes what a crashed instance left behind (hidden or transparent windows), registers
+    /// hotkeys and starts the companions.
     pub fn start(&mut self) {
         self.wm.set_elevated(self.platform.elevated());
         self.platform.configure(self.wm.settings());
+
+        // What a previous instance that did not stop cleanly left behind. Transparency is reset
+        // before anything else so that it cannot override the opacity applied from now on.
+        match store::load_json::<RecoveryState>(&self.options.recovery_file) {
+            Ok(Some(state)) => self.tracked.merge(state),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "ignoring unreadable recovery file"),
+        }
+        let transparent: Vec<SessionWindow> = self.tracked.transparent.values().cloned().collect();
+        for identity in transparent {
+            if self.platform.window_info(identity.id).is_some_and(|info| identity.matches(&info)) {
+                self.platform.reset_alpha(identity.id);
+            } else {
+                // Gone, or the handle now belongs to another window.
+                self.tracked.transparent.remove(&identity.id);
+            }
+        }
+
         self.monitors = self.platform.monitors();
         let now = self.now();
         self.wm.handle_event(Event::MonitorsChanged(self.monitors.clone()), now);
@@ -253,15 +291,14 @@ impl<P: Platform> Manager<P> {
                 None
             }
         };
-        let mut recover: BTreeSet<WindowId> = match store::load_json::<Vec<WindowId>>(&self.options.hidden_file) {
-            Ok(v) => v.unwrap_or_default().into_iter().collect(),
-            Err(e) => {
-                tracing::warn!(error = %e, "ignoring unreadable hidden window list");
-                BTreeSet::new()
-            }
-        };
         if let Some(session) = &previous {
-            recover.extend(session.hidden.iter().copied());
+            // Windows the session hid count as hidden by Tessera if they are still the same
+            // windows (the recovery file may be older than the session after a power loss).
+            for w in &session.hidden {
+                if let Some(identity) = session.identity(*w) {
+                    self.tracked.hidden.entry(*w).or_insert_with(|| identity.clone());
+                }
+            }
             if self.options.restore_session && self.config.daemon.restore_session {
                 let alive = session
                     .windows
@@ -277,7 +314,6 @@ impl<P: Platform> Manager<P> {
                     orphans = orphans.len(),
                     "previous session restored"
                 );
-                recover.extend(orphans);
             }
         }
 
@@ -299,17 +335,36 @@ impl<P: Platform> Manager<P> {
             }
         }
 
-        // Windows hidden by a previous instance that did not shut down cleanly.
+        // Windows hidden by a previous instance. Those taken over again by the session stay
+        // hidden (on their workspace); the others are shown. Only windows whose identity still
+        // matches are touched: a handle can belong to an unrelated window by now (after a reboot
+        // almost certainly), which must stay as it is.
+        let entries: Vec<SessionWindow> = self.tracked.hidden.values().cloned().collect();
         let mut recovered = 0;
-        for w in recover {
-            if self.wm.is_managed(w) {
-                continue;
-            }
-            if let Some(info) = self.platform.window_info(w)
-                && (!info.flags.visible || info.flags.minimized)
-            {
-                self.platform.apply(&Effect::Show(w));
-                recovered += 1;
+        for identity in entries {
+            let w = identity.id;
+            let keep = match self.platform.window_info(w) {
+                Some(info) if identity.matches(&info) => {
+                    let hidden = !info.flags.visible || info.flags.minimized;
+                    if self.wm.is_managed(w) {
+                        hidden
+                    } else {
+                        if hidden {
+                            self.platform.apply(&Effect::Show(w));
+                            recovered += 1;
+                        }
+                        false
+                    }
+                }
+                Some(_) => {
+                    tracing::info!(window = %w, exe = %identity.exe, "not touching a reused window handle");
+                    false
+                }
+                None => false,
+            };
+            if !keep {
+                self.tracked.hidden.remove(&w);
+                self.tracked_dirty = true;
             }
         }
         if recovered > 0 {
@@ -319,15 +374,15 @@ impl<P: Platform> Manager<P> {
         let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
         let now = self.now();
         self.wm.handle_event(Event::WindowFocused(fg), now);
+        self.tracked_dirty = true;
         self.flush();
-        self.save_hidden();
 
-        self.platform.set_hotkeys(self.hotkeys.active_keys());
+        self.platform.set_hotkeys(self.hotkeys.registrations());
         self.sync_runtime_state();
         self.watch_config();
         self.update_companions();
         let now = self.now();
-        self.timers.schedule(TimerKey::Prune, now + PRUNE_INTERVAL_MS);
+        self.timers.schedule(TimerKey::Maintenance, now + MAINTENANCE_INTERVAL_MS);
         tracing::info!(
             monitors = self.monitors.len(),
             managed = self.wm.managed_windows().count(),
@@ -340,23 +395,39 @@ impl<P: Platform> Manager<P> {
     pub fn shutdown(&mut self) {
         tracing::info!(reason = ?self.stopping, "stopping window management");
         self.save_session();
-        let effects = catch_unwind(AssertUnwindSafe(|| self.wm.shutdown_effects())).unwrap_or_default();
-        for e in &effects {
-            self.platform.apply(e);
-        }
-        for w in std::mem::take(&mut self.hidden) {
-            // Covers windows the state machine lost track of after an internal error.
-            if !effects.contains(&Effect::Show(w)) {
-                self.platform.apply(&Effect::Show(w));
-            }
-        }
-        self.mirror_hidden();
-        self.save_hidden();
+        self.restore_desktop();
         self.platform.set_hotkeys(Vec::new());
         self.platform.set_focus_follows_mouse(false);
         self.platform.set_watched_processes(Vec::new());
         self.watcher = None;
+        if !self.writer.flush(WRITE_FLUSH_TIMEOUT) {
+            tracing::warn!("state files were not written in time");
+        }
         self.platform.quit();
+    }
+
+    /// Undoes everything Tessera changed on foreign windows: shows hidden windows, removes
+    /// transparency, borders and stackbars. Works even if the state machine is broken (after an
+    /// internal error): what it cannot report is covered by the recovery list.
+    fn restore_desktop(&mut self) {
+        let effects = catch_unwind(AssertUnwindSafe(|| self.wm.shutdown_effects())).unwrap_or_default();
+        for e in &effects {
+            self.platform.apply(e);
+        }
+        for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
+            if !effects.contains(&Effect::Show(w)) {
+                self.platform.apply(&Effect::Show(w));
+            }
+        }
+        for w in self.tracked.transparent.keys().copied().collect::<Vec<_>>() {
+            if !effects.contains(&Effect::SetAlpha { window: w, alpha: None }) {
+                self.platform.apply(&Effect::SetAlpha { window: w, alpha: None });
+            }
+        }
+        // The windows stay layered (at full opacity) and stay listed: resetting them again
+        // after a crash does nothing.
+        self.mirror_hidden();
+        self.save_recovery();
     }
 
     // ----------------------------------------------------------------------------------------
@@ -366,6 +437,9 @@ impl<P: Platform> Manager<P> {
     /// Processes messages until a stop is requested, then shuts down.
     pub fn run(mut self, rx: &Receiver<Msg>) -> Exit {
         while self.stopping.is_none() {
+            if self.check_stop_signal() {
+                break;
+            }
             let first = match self.timers.next_deadline() {
                 Some(deadline) => {
                     let wait = deadline.saturating_sub(self.now());
@@ -394,6 +468,10 @@ impl<P: Platform> Manager<P> {
                     self.flush();
                 }
                 for _ in 0..MAX_BATCH {
+                    // A stop is not delayed by the rest of the batch.
+                    if self.stopping.is_some() || self.check_stop_signal() {
+                        return;
+                    }
                     match rx.try_recv() {
                         Ok(m) => {
                             self.handle(m);
@@ -408,8 +486,24 @@ impl<P: Platform> Manager<P> {
                 self.recover_from_panic();
             }
         }
-        self.shutdown();
+        if catch_unwind(AssertUnwindSafe(|| self.shutdown())).is_err() {
+            tracing::error!("internal error while stopping; showing hidden windows");
+            for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
+                self.platform.apply(&Effect::Show(w));
+            }
+            self.mirror_hidden();
+            self.platform.quit();
+        }
         self.stopping.unwrap_or(Exit::Stopped("unknown"))
+    }
+
+    /// Takes over a stop request that overtook the queued messages. Returns `true` if the
+    /// manager is stopping.
+    fn check_stop_signal(&mut self) -> bool {
+        if let Some(reason) = self.options.stop.requested() {
+            self.stopping.get_or_insert(Exit::Stopped(reason));
+        }
+        self.stopping.is_some()
     }
 
     /// Handles one message. Effects are applied by [`Self::flush`].
@@ -432,7 +526,7 @@ impl<P: Platform> Manager<P> {
             Msg::SessionLocked(locked) => {
                 tracing::debug!(locked, "session lock state changed");
                 if self.hotkeys.reset() {
-                    self.platform.set_hotkeys(self.hotkeys.active_keys());
+                    self.platform.set_hotkeys(self.hotkeys.registrations());
                 }
                 if !locked {
                     let now = self.now();
@@ -442,7 +536,7 @@ impl<P: Platform> Manager<P> {
             Msg::Resumed => {
                 let now = self.now();
                 self.timers.schedule(TimerKey::DisplayChange, now + DISPLAY_DEBOUNCE_MS);
-                self.timers.schedule(TimerKey::Prune, now + DISPLAY_DEBOUNCE_MS);
+                self.timers.schedule(TimerKey::Maintenance, now + DISPLAY_DEBOUNCE_MS);
             }
             Msg::MouseEntered(w) => {
                 let now = self.now();
@@ -455,6 +549,7 @@ impl<P: Platform> Manager<P> {
                     tracing::debug!(error = %e, "stackbar click ignored");
                 }
             }
+            Msg::CompanionExited => self.poll_companions(),
             Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
         }
     }
@@ -472,6 +567,9 @@ impl<P: Platform> Manager<P> {
     pub fn flush(&mut self) {
         let effects = self.wm.take_effects();
         if effects.is_empty() {
+            if self.tracked_dirty {
+                self.save_recovery();
+            }
             return;
         }
         let mut reason = None;
@@ -490,20 +588,36 @@ impl<P: Platform> Manager<P> {
                 }
                 Effect::StateChanged(r) => reason = Some(*r),
                 Effect::Hide(w) => {
-                    hidden_changed |= self.hidden.insert(*w);
+                    // Recorded before the window is hidden: a crash in between must not lose it.
+                    if !self.tracked.hidden.contains_key(w) {
+                        let identity = self.identity(*w);
+                        self.tracked.hidden.insert(*w, identity);
+                        hidden_changed = true;
+                    }
                     self.platform.apply(e);
                 }
                 Effect::Show(w) => {
-                    hidden_changed |= self.hidden.remove(w);
+                    hidden_changed |= self.tracked.hidden.remove(w).is_some();
+                    self.platform.apply(e);
+                }
+                Effect::SetAlpha { window, alpha: Some(_) } => {
+                    if !self.tracked.transparent.contains_key(window) {
+                        let identity = self.identity(*window);
+                        self.tracked.transparent.insert(*window, identity);
+                        self.tracked_dirty = true;
+                    }
                     self.platform.apply(e);
                 }
                 _ => self.platform.apply(e),
             }
         }
         if hidden_changed {
-            self.prune_hidden();
+            self.prune_tracked();
             self.mirror_hidden();
-            self.save_hidden();
+            self.tracked_dirty = true;
+        }
+        if self.tracked_dirty {
+            self.save_recovery();
         }
         if let Some(r) = reason {
             self.state_changed(r);
@@ -527,7 +641,12 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
-                if managed || self.hidden.contains(&w) {
+                let tracked = self.tracked.forget(w);
+                if tracked {
+                    self.tracked_dirty = true;
+                    self.mirror_hidden();
+                }
+                if managed || tracked {
                     self.platform.forget_window(w);
                 }
                 Some(Event::WindowDestroyed(w))
@@ -579,7 +698,7 @@ impl<P: Platform> Manager<P> {
     fn on_hotkey(&mut self, key: Hotkey) {
         let press = self.hotkeys.press(key);
         if press.mode_changed {
-            self.platform.set_hotkeys(self.hotkeys.active_keys());
+            self.platform.set_hotkeys(self.hotkeys.registrations());
             self.sync_tray();
         }
         for command in press.commands {
@@ -594,16 +713,23 @@ impl<P: Platform> Manager<P> {
     }
 
     fn on_hotkey_errors(&mut self, errors: &[(Hotkey, String)]) {
-        if errors.is_empty() {
+        // Every registration of a key set (e.g. when a mode is left) fails again for a key
+        // another program holds; each conflict is reported once per configuration.
+        let new: Vec<&(Hotkey, String)> =
+            errors.iter().filter(|(k, _)| self.reported_hotkey_errors.insert(*k)).collect();
+        if new.is_empty() {
+            if !errors.is_empty() {
+                tracing::debug!(count = errors.len(), "hotkey conflicts persist");
+            }
             return;
         }
-        let list: Vec<String> = errors.iter().map(|(k, e)| format!("{k} ({e})")).collect();
+        let list: Vec<String> = new.iter().map(|(k, e)| format!("{k} ({e})")).collect();
         tracing::warn!(hotkeys = %list.join(", "), "some hotkeys could not be registered");
         self.report_error(
             "Tessera: hotkeys unavailable",
             &format!(
                 "Already used by another program: {}",
-                errors.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", ")
+                new.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", ")
             ),
         );
     }
@@ -694,13 +820,15 @@ impl<P: Platform> Manager<P> {
                 }
             }
             TimerKey::SaveSession => self.save_session(),
-            TimerKey::Prune => {
+            TimerKey::Maintenance => {
                 let gone: Vec<WindowId> = self.wm.managed_windows().filter(|w| !self.platform.is_window(*w)).collect();
                 for w in gone {
                     tracing::debug!(window = %w, "pruning window that disappeared without notification");
                     self.wm.handle_event(Event::WindowDestroyed(w), now);
                 }
-                self.timers.schedule(TimerKey::Prune, now + PRUNE_INTERVAL_MS);
+                self.prune_tracked();
+                self.poll_companions();
+                self.timers.schedule(TimerKey::Maintenance, now + MAINTENANCE_INTERVAL_MS);
             }
             TimerKey::Companions => self.poll_companions(),
         }
@@ -782,7 +910,8 @@ impl<P: Platform> Manager<P> {
         }
         if hotkeys != self.hotkeys {
             self.hotkeys = hotkeys;
-            self.platform.set_hotkeys(self.hotkeys.active_keys());
+            self.reported_hotkey_errors.clear();
+            self.platform.set_hotkeys(self.hotkeys.registrations());
         }
         let mut files = loaded.files.clone();
         if !files.contains(&loaded.path) {
@@ -873,37 +1002,54 @@ impl<P: Platform> Manager<P> {
     fn save_session(&mut self) {
         self.timers.cancel(&TimerKey::SaveSession);
         let session = self.wm.session();
-        if let Err(e) = store::save_json(&self.options.session_file, &session) {
-            tracing::warn!(error = %e, "cannot save the session");
-        }
+        self.writer.save(&self.options.session_file, &session, Durability::Durable);
     }
 
-    /// Persists the hidden window list immediately (crash recovery must not depend on the
-    /// debounced session file).
-    fn save_hidden(&mut self) {
-        if self.hidden == self.hidden_saved {
+    /// Persists the recovery list immediately (crash recovery must not depend on the debounced
+    /// session file). It only matters while this boot lasts, so it is not flushed to the disk.
+    fn save_recovery(&mut self) {
+        self.tracked_dirty = false;
+        let state = self.tracked.to_state();
+        if state == self.tracked_saved {
             return;
         }
-        let list: Vec<WindowId> = self.hidden.iter().copied().collect();
-        match store::save_json(&self.options.hidden_file, &list) {
-            Ok(()) => self.hidden_saved.clone_from(&self.hidden),
-            Err(e) => tracing::warn!(error = %e, "cannot save the hidden window list"),
-        }
+        self.writer.save(&self.options.recovery_file, &state, Durability::Process);
+        self.tracked_saved = state;
     }
 
-    fn prune_hidden(&mut self) {
-        // Destroyed windows never need to be shown again.
-        let gone: Vec<WindowId> = self.hidden.iter().copied().filter(|w| !self.wm.is_managed(*w)).collect();
-        for w in gone {
-            if !self.platform.is_window(w) {
-                self.hidden.remove(&w);
+    /// The identity of a window, recorded when Tessera changes it.
+    fn identity(&mut self, w: WindowId) -> SessionWindow {
+        if let Some(info) = self.wm.window_info(w) {
+            return SessionWindow::of(info);
+        }
+        self.platform.window_info(w).map_or_else(
+            // Never matches a live window: an unknown window is not touched after a crash.
+            || SessionWindow { id: w, exe: String::new(), pid: 0, process_started: 0 },
+            |info| SessionWindow::of(&info),
+        )
+    }
+
+    fn prune_tracked(&mut self) {
+        // Destroyed windows never need to be restored.
+        let candidates: Vec<WindowId> = self
+            .tracked
+            .hidden
+            .keys()
+            .chain(self.tracked.transparent.keys())
+            .copied()
+            .filter(|w| !self.wm.is_managed(*w))
+            .collect();
+        for w in candidates {
+            if !self.platform.is_window(w) && self.tracked.forget(w) {
+                self.tracked_dirty = true;
             }
         }
+        self.mirror_hidden();
     }
 
     fn mirror_hidden(&self) {
         if let Ok(mut m) = self.options.hidden_mirror.lock() {
-            m.clone_from(&self.hidden);
+            *m = self.tracked.hidden.keys().copied().collect();
         }
     }
 
@@ -966,14 +1112,11 @@ impl<P: Platform> Manager<P> {
                     }
                 }
             }
-            Action::RetryAt(_) => {}
-        }
-        let running = self.bar.pid().is_some()
-            || self.fx.pid().is_some()
-            || matches!(self.bar.state(), crate::supervisor::State::Backoff { .. })
-            || matches!(self.fx.state(), crate::supervisor::State::Backoff { .. });
-        if running {
-            self.timers.schedule_if_idle(TimerKey::Companions, now + COMPANION_POLL_MS);
+            Action::RetryAt(at) => {
+                // Both companions share the timer; it fires at the earlier restart time.
+                let due = self.timers.deadline(&TimerKey::Companions).map_or(at, |d| d.min(at));
+                self.timers.schedule(TimerKey::Companions, due.max(now));
+            }
         }
     }
 
@@ -991,11 +1134,9 @@ impl<P: Platform> Manager<P> {
             count = self.panics.len(),
             "internal error; restoring windows and restarting the window manager"
         );
-        for w in std::mem::take(&mut self.hidden) {
-            self.platform.apply(&Effect::Show(w));
-        }
-        self.mirror_hidden();
-        self.save_hidden();
+        // Undo the decorations of the old state machine too (transparency, borders, stackbars):
+        // the new one starts from a clean desktop.
+        self.restore_desktop();
         if self.panics.len() > MAX_PANICS {
             self.stopping = Some(Exit::Failed(format!("{} internal errors within 10 minutes", self.panics.len())));
             return;

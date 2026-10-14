@@ -45,7 +45,8 @@ use super::border::Border;
 use super::info::window_id;
 use super::stackbar::Stackbars;
 use super::tray::{Tray, WM_TRAY};
-use crate::msg::{Msg, RawEvent, RawKind, TrayCommand};
+use crate::hotkeys::KeyBinding;
+use crate::msg::{Msg, RawEvent, RawKind, StopSignal, TrayCommand};
 use crate::platform::TrayStatus;
 
 /// Posted to wake the platform thread when commands are queued.
@@ -66,7 +67,7 @@ const END_SESSION_WAIT: Duration = Duration::from_secs(4);
 #[derive(Debug, Clone)]
 pub enum UiCmd {
     /// Replace the registered hotkeys.
-    SetHotkeys(Vec<Hotkey>),
+    SetHotkeys(Vec<KeyBinding>),
     /// Enable or disable focus follows mouse tracking.
     FocusFollowsMouse(bool),
     /// Observe location changes of these processes.
@@ -130,6 +131,7 @@ thread_local! {
     static MSG_TX: OnceCell<Sender<Msg>> = const { OnceCell::new() };
     static CMD_RX: OnceCell<Receiver<UiCmd>> = const { OnceCell::new() };
     static DONE_RX: OnceCell<Receiver<()>> = const { OnceCell::new() };
+    static STOP: OnceCell<StopSignal> = const { OnceCell::new() };
     static BORDER: RefCell<Option<Border>> = const { RefCell::new(None) };
     static STACKBARS: RefCell<Option<Stackbars>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
@@ -170,6 +172,7 @@ impl Ui {
     pub fn create(
         msg_tx: Sender<Msg>,
         manager_done: Receiver<()>,
+        stop: StopSignal,
         tray: bool,
         border: BorderSettings,
         stackbar: StackbarSettings,
@@ -183,6 +186,9 @@ impl Ui {
         });
         DONE_RX.with(|c| {
             let _ = c.set(manager_done);
+        });
+        STOP.with(|c| {
+            let _ = c.set(stop);
         });
         // SAFETY: class registration and creation of our own window with static strings.
         let window = unsafe {
@@ -392,7 +398,7 @@ unsafe extern "system" fn win_event(
     send(Msg::Raw(RawEvent { kind, window: window_id(hwnd) }));
 }
 
-fn set_hotkeys(window: HWND, keys: Vec<Hotkey>) -> Vec<(Hotkey, String)> {
+fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
     let mut errors = Vec::new();
     HOTKEYS.with(|cell| {
         let Ok(mut current) = cell.try_borrow_mut() else { return };
@@ -403,9 +409,12 @@ fn set_hotkeys(window: HWND, keys: Vec<Hotkey>) -> Vec<(Hotkey, String)> {
             }
         }
         current.clear();
-        for key in keys {
+        for KeyBinding { key, repeat } in keys {
             let id = i32::try_from(current.len() + 1).unwrap_or(i32::MAX);
-            let modifiers = HOT_KEY_MODIFIERS(key.modifiers.bits()) | MOD_NOREPEAT;
+            let mut modifiers = HOT_KEY_MODIFIERS(key.modifiers.bits());
+            if !repeat {
+                modifiers |= MOD_NOREPEAT;
+            }
             // SAFETY: registration for our own window.
             match unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(key.key.vk)) } {
                 Ok(()) => current.push(key),
@@ -647,7 +656,13 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wparam.0 != 0 {
-                // The process is terminated after this message returns: restore the windows now.
+                // The process is terminated after this message returns: restore the windows now,
+                // ahead of the notifications still queued.
+                STOP.with(|s| {
+                    if let Some(s) = s.get() {
+                        s.request("session end");
+                    }
+                });
                 send(Msg::Shutdown("session end"));
                 DONE_RX.with(|rx| {
                     if let Some(rx) = rx.get() {

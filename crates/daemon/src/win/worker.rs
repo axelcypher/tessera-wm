@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use crossbeam_channel::{Receiver, Sender};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow, LWA_ALPHA, SW_SHOWMINNOACTIVE,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED,
-    WS_EX_LAYERED,
+    GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SW_SHOWMINNOACTIVE, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED,
 };
 
 /// Requests for the style worker. Windows are identified by their raw handle value.
@@ -25,6 +25,11 @@ pub enum StyleCmd {
         hwnd: isize,
         /// Opacity, `None` for fully opaque.
         alpha: Option<u8>,
+    },
+    /// Remove transparency a previous (crashed) instance set on the window.
+    ResetAlpha {
+        /// Window handle.
+        hwnd: isize,
     },
     /// Make a minimized window restore to its normal (not maximized) size.
     RestoreToNormal {
@@ -67,6 +72,7 @@ fn run(rx: &Receiver<StyleCmd>) {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StyleCmd::Alpha { hwnd: raw, alpha } => set_alpha(&mut layered, raw, alpha),
+            StyleCmd::ResetAlpha { hwnd: raw } => reset_alpha(&mut layered, raw),
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
             StyleCmd::Forget(raw) => {
                 layered.remove(&raw);
@@ -104,6 +110,32 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) {
                 }
             }
         }
+    }
+}
+
+/// Makes a window that a crashed instance layered opaque again and adopts it (so that later
+/// opacity changes apply). Windows that use colour keys or per-pixel alpha
+/// (`UpdateLayeredWindow`, where the attributes cannot be read) are left alone.
+fn reset_alpha(layered: &mut HashSet<isize>, raw: isize) {
+    let h = hwnd(raw);
+    // SAFETY: style and attribute queries with valid out pointers; the window may be stale, the
+    // calls then fail harmlessly.
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0 {
+            return;
+        }
+        let mut alpha = 255u8;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        if GetLayeredWindowAttributes(h, None, Some(&raw mut alpha), Some(&raw mut flags)).is_err()
+            || !flags.contains(LWA_ALPHA)
+            || flags.contains(LWA_COLORKEY)
+        {
+            return;
+        }
+        if alpha < 255 {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        }
+        layered.insert(raw);
     }
 }
 

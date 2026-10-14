@@ -5,6 +5,8 @@
 //! the only thread that touches the window manager state. This keeps the state machine
 //! single-threaded and the order of events well defined.
 
+use std::sync::{Arc, OnceLock};
+
 use tessera_config::Hotkey;
 use tessera_core::WindowId;
 use tessera_ipc::{Request, Response};
@@ -100,6 +102,30 @@ pub enum Msg {
     Tray(TrayCommand),
     /// A stackbar tab was clicked.
     StackbarClicked(WindowId),
+    /// A companion process (bar, FX service) exited.
+    CompanionExited,
     /// Stop the daemon (logoff, shutdown, console close).
     Shutdown(&'static str),
+}
+
+/// A stop request that overtakes the messages already queued.
+///
+/// When the session ends, Windows terminates the process a few seconds after
+/// `WM_ENDSESSION`; restoring the windows must not wait behind a flood of desktop notifications.
+/// The requester sets the signal *and* sends [`Msg::Shutdown`] (to wake the manager); the
+/// manager checks the signal before every message.
+#[derive(Debug, Clone, Default)]
+pub struct StopSignal(Arc<OnceLock<&'static str>>);
+
+impl StopSignal {
+    /// Requests the stop (the first reason wins).
+    pub fn request(&self, reason: &'static str) {
+        let _ = self.0.set(reason);
+    }
+
+    /// The reason, once a stop was requested.
+    #[must_use]
+    pub fn requested(&self) -> Option<&'static str> {
+        self.0.get().copied()
+    }
 }
