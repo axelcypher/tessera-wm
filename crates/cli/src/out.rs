@@ -1,9 +1,9 @@
 //! Output that never panics.
 //!
 //! `println!` panics when stdout is a pipe whose reader has gone away (`tesserac schema | head`,
-//! `tesserac subscribe | Select-Object -First 1`). [`outln!`] and [`out!`] return
+//! `tesserac subscribe | Select-Object -First 1`). `outln!` and `out!` return
 //! [`StdoutClosed`] instead, which `main` turns into a quiet exit with code 0; other write errors
-//! (a full disk) are reported as errors. [`errln!`] ignores failures to write to stderr.
+//! (a full disk) are reported as errors. `errln!` ignores failures to write to stderr.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -31,13 +31,13 @@ pub(crate) fn stdout_error(e: io::Error) -> anyhow::Error {
     if is_closed_pipe(&e) { anyhow::Error::new(StdoutClosed) } else { anyhow::Error::new(e) }
 }
 
-/// Writes to stdout (used by [`outln!`] and [`out!`]).
+/// Writes to stdout (used by `outln!` and `out!`).
 pub(crate) fn stdout(args: fmt::Arguments<'_>) -> anyhow::Result<()> {
     let mut lock = io::stdout().lock();
     lock.write_fmt(args).and_then(|()| lock.flush()).map_err(stdout_error)
 }
 
-/// Writes to stderr, ignoring failures (used by [`errln!`]).
+/// Writes to stderr, ignoring failures (used by `errln!`).
 pub(crate) fn stderr(args: fmt::Arguments<'_>) {
     let _ = io::stderr().lock().write_fmt(args);
 }
