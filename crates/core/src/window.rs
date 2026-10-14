@@ -74,6 +74,9 @@ pub struct WindowInfo {
     pub exe: String,
     /// Full path of the executable.
     pub path: String,
+    /// Creation time of the owning process (platform specific ticks, `0` if unknown). Together
+    /// with `pid` it identifies the process across window handle reuse.
+    pub process_started: u64,
     /// Visible frame rectangle (excluding invisible resize borders).
     pub rect: Rect,
     /// Window style information.

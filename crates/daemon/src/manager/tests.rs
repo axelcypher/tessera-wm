@@ -86,6 +86,7 @@ impl Desktop {
             path: format!("C:\\Apps\\{exe}"),
             rect: Rect::new(100, 100, 400, 300),
             flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+            process_started: id * 10,
         };
         self.windows.insert(w, OsWindow { info });
         self.z.insert(0, w);

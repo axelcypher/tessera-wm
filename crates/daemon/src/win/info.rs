@@ -9,12 +9,12 @@ use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use tessera_core::{Rect, WindowFlags, WindowId, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
@@ -59,6 +59,8 @@ struct ProcessEntry {
     path: String,
     exe: String,
     elevated: bool,
+    /// Process creation time (FILETIME ticks), `0` if unknown.
+    started: u64,
     at: Instant,
 }
 
@@ -137,6 +139,7 @@ impl InfoCache {
                 class,
                 exe: process.exe,
                 path: process.path,
+                process_started: process.started,
                 rect: frame_rect(h).unwrap_or_default(),
                 flags,
             })
@@ -170,7 +173,7 @@ fn query_process(pid: u32, now: Instant) -> ProcessEntry {
     // to QueryFullProcessImageNameW are valid for the given length.
     unsafe {
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return ProcessEntry { path: String::new(), exe: String::new(), elevated: false, at: now };
+            return ProcessEntry { path: String::new(), exe: String::new(), elevated: false, started: 0, at: now };
         };
         let handle = OwnedHandle(handle);
         let mut buf = vec![0u16; 1024];
@@ -185,7 +188,15 @@ fn query_process(pid: u32, now: Instant) -> ProcessEntry {
         }
         let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().to_owned();
         let elevated = token_elevated(handle.0).unwrap_or(true);
-        ProcessEntry { path, exe, elevated, at: now }
+        let (mut created, mut exited, mut kernel, mut user) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let started =
+            if GetProcessTimes(handle.0, &raw mut created, &raw mut exited, &raw mut kernel, &raw mut user).is_ok() {
+                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+            } else {
+                0
+            };
+        ProcessEntry { path, exe, elevated, started, at: now }
     }
 }
 

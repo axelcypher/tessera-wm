@@ -172,13 +172,37 @@ pub struct SessionMonitor {
     pub workspaces: Vec<SessionWorkspace>,
 }
 
-/// Executable recorded for a window id, used to detect handle reuse after a restart.
+/// Identity recorded for a window id. Window handles are reused (after a reboot almost
+/// certainly), so a handle only refers to the same window if its process is the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionWindow {
     /// Window handle.
     pub id: WindowId,
     /// Executable file name.
     pub exe: String,
+    /// Owning process id (`0` if unknown).
+    #[serde(default)]
+    pub pid: u32,
+    /// Creation time of the owning process (`0` if unknown).
+    #[serde(default)]
+    pub process_started: u64,
+}
+
+impl SessionWindow {
+    /// The identity of a window as recorded now.
+    #[must_use]
+    pub fn of(info: &crate::window::WindowInfo) -> Self {
+        Self { id: info.id, exe: info.exe.clone(), pid: info.pid, process_started: info.process_started }
+    }
+
+    /// Whether `info` describes the same window (same handle, executable and process).
+    #[must_use]
+    pub fn matches(&self, info: &crate::window::WindowInfo) -> bool {
+        self.id == info.id
+            && self.exe.eq_ignore_ascii_case(&info.exe)
+            && (self.pid == 0 || self.pid == info.pid)
+            && (self.process_started == 0 || info.process_started == 0 || self.process_started == info.process_started)
+    }
 }
 
 /// Everything needed to restore the window arrangement after a restart or crash.
@@ -205,7 +229,7 @@ pub struct SessionState {
 
 impl SessionState {
     /// Current format version; session files with another version are ignored.
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
     /// Every window id referenced by the session.
     #[must_use]
@@ -221,5 +245,11 @@ impl SessionState {
     #[must_use]
     pub fn exe_of(&self, id: WindowId) -> Option<&str> {
         self.windows.iter().find(|w| w.id == id).map(|w| w.exe.as_str())
+    }
+
+    /// The recorded identity of a window.
+    #[must_use]
+    pub fn identity(&self, id: WindowId) -> Option<&SessionWindow> {
+        self.windows.iter().find(|w| w.id == id)
     }
 }

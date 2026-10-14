@@ -156,8 +156,10 @@ impl WindowManager {
         if self.consume(w, PendingKind::Hide) {
             return false;
         }
-        if info.flags.visible {
-            // Stale notification: the window is visible again.
+        if info.flags.visible && !info.flags.cloaked {
+            // Stale notification: the window is visible again. (A cloaked window keeps its
+            // visible style but is not shown, e.g. because it was moved to another virtual
+            // desktop; Tessera never cloaks windows itself.)
             return false;
         }
         if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == w) {

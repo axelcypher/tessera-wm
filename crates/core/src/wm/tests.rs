@@ -337,6 +337,7 @@ impl Harness {
             path: format!("C:\\Apps\\{exe}"),
             rect: Rect::new(100, 100, 400, 300),
             flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+            process_started: 0,
         };
         f(&mut info);
         // A reused handle: the notifications about the previous window (its destruction) were
@@ -1321,13 +1322,22 @@ fn session_ignores_reused_handles_and_reports_orphans() {
     h.cmd("focus-workspace 1").unwrap();
     let session = h.wm.session();
     assert!(session.hidden.contains(&a));
-    // After a crash the handle now belongs to a different program, and the monitor is new.
+    // The handle now belongs to a different program: it is neither adopted nor shown.
     let mut h2 = Harness::new(settings(), vec![monitor("Z", 0, 1000, 800)]);
     let mut info = h.info(a);
     info.exe = "other.exe".into();
     let alive = BTreeMap::from([(a, info)]);
     let orphans = h2.wm.restore_session(&session, &alive);
     assert!(!h2.wm.is_managed(a));
+    assert!(orphans.is_empty(), "a window of another program is never shown");
+    // The same window, but the new configuration ignores it: it must be shown again.
+    let mut s = settings();
+    s.rules =
+        vec![Rule { exe: Some(Matcher::Equals("a.exe".into())), action: Some(RuleAction::Ignore), ..Rule::default() }];
+    let mut h3 = Harness::new(s, vec![monitor("Z", 0, 1000, 800)]);
+    let alive = BTreeMap::from([(a, h.info(a))]);
+    let orphans = h3.wm.restore_session(&session, &alive);
+    assert!(!h3.wm.is_managed(a));
     assert_eq!(orphans, vec![a], "a hidden window that cannot be restored must be shown again");
 }
 
@@ -2718,4 +2728,73 @@ fn promote_window_in_direction() {
     assert!(h.cmd("promote-window left").is_err(), "nothing left of the main container");
     let _ = (a, c);
     h.assert_consistent();
+}
+
+/// Phase 3 review M5: a window moved to another virtual desktop is cloaked (it keeps its
+/// visible style); it leaves the layout and is managed again when it comes back.
+#[test]
+fn cloaked_windows_leave_the_layout() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.os.get_mut(&b).unwrap().info.flags.cloaked = true;
+    let info = h.info(b);
+    h.event(Event::WindowHidden(info));
+    assert!(!h.wm.is_managed(b));
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800), "a takes the whole monitor");
+    h.os.get_mut(&b).unwrap().info.flags.cloaked = false;
+    let info = h.info(b);
+    h.event(Event::WindowShown(info));
+    assert!(h.wm.is_managed(b));
+    h.assert_consistent();
+}
+
+/// Phase 3 review H3: session restore only takes over windows whose handle still belongs to the
+/// same process, that pass the management heuristics and that were visible or hidden by Tessera.
+#[test]
+fn session_restore_verifies_window_identity() {
+    use crate::snapshot::SessionWindow;
+    let mut h = Harness::single();
+    let a = h.spawn_with(1, "a.exe", |i| i.process_started = 100);
+    let b = h.spawn_with(2, "b.exe", |i| i.process_started = 200);
+    h.cmd("send-to-workspace 1").unwrap(); // b hidden by Tessera
+    let session = h.wm.session();
+    assert!(session.hidden.contains(&b));
+    assert_eq!(session.identity(a), Some(&SessionWindow { id: a, exe: "a.exe".into(), pid: 1, process_started: 100 }));
+
+    // "Reboot": handle 1 now belongs to another instance of a.exe, handle 2 to an invisible
+    // helper window of b.exe started later, handle 3 does not exist.
+    let mut alive = BTreeMap::new();
+    let mut a_new = h.info(a);
+    a_new.pid = 77;
+    a_new.process_started = 900;
+    alive.insert(a, a_new);
+    let mut b_new = h.info(b);
+    b_new.process_started = 901;
+    alive.insert(b, b_new);
+    let mut wm = WindowManager::new(settings()).unwrap();
+    wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), 0);
+    let orphans = wm.restore_session(&session, &alive);
+    assert!(wm.managed_windows().next().is_none(), "nothing from another boot is adopted");
+    assert!(orphans.is_empty(), "nothing from another boot is shown");
+
+    // Same boot: everything is restored, b stays hidden on workspace 2.
+    let mut alive = BTreeMap::new();
+    alive.insert(a, h.info(a));
+    alive.insert(b, h.info(b));
+    let mut wm = WindowManager::new(settings()).unwrap();
+    wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), 0);
+    let orphans = wm.restore_session(&session, &alive);
+    assert!(orphans.is_empty());
+    assert_eq!(wm.locate(b).and_then(|l| l.workspace()), Some((0, 1)));
+
+    // An invisible window that Tessera did not hide is never adopted.
+    let mut alive = BTreeMap::new();
+    let mut a_hidden = h.info(a);
+    a_hidden.flags.visible = false;
+    alive.insert(a, a_hidden);
+    let mut wm = WindowManager::new(settings()).unwrap();
+    wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), 0);
+    let _ = wm.restore_session(&session, &alive);
+    assert!(!wm.is_managed(a));
 }

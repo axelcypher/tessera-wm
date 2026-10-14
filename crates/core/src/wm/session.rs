@@ -1,6 +1,6 @@
 //! State snapshots for IPC subscribers and session persistence/restoration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Container, FloatingWindow, Workspace};
 use crate::snapshot::{
@@ -102,28 +102,31 @@ impl WindowManager {
             sticky: self.sticky.clone(),
             scratchpad: self.scratchpad.clone(),
             hidden: self.hidden_windows().collect(),
-            windows: self.windows.iter().map(|(id, m)| SessionWindow { id: *id, exe: m.info.exe.clone() }).collect(),
+            windows: self.windows.values().map(|m| SessionWindow::of(&m.info)).collect(),
         }
     }
 
     /// Restores a saved session. Must be called after the first [`crate::event::Event::MonitorsChanged`]
     /// and before the initial window enumeration.
     ///
-    /// `alive` contains up-to-date information about every window of the session that still
-    /// exists. Windows whose executable changed (handle reuse) are ignored. Returns the windows
-    /// that were hidden by the previous session but could not be restored; the caller must show
-    /// them again (crash recovery).
+    /// `alive` contains up-to-date information about the windows of the session that still
+    /// exist. A window is only taken over if its handle still belongs to the same process
+    /// ([`SessionWindow::matches`]: handles are reused, after a reboot almost certainly), if it
+    /// passes the normal management heuristics, and if it is visible or was hidden by the previous
+    /// session. Returns the windows that were hidden by the previous session, verifiably still
+    /// exist and could not be restored; the caller must show them again (crash recovery).
     pub fn restore_session(&mut self, state: &SessionState, alive: &BTreeMap<WindowId, WindowInfo>) -> Vec<WindowId> {
+        let same_window = |w: &WindowId| -> Option<WindowInfo> {
+            let info = alive.get(w)?;
+            state.identity(*w).filter(|id| id.matches(info)).map(|_| info.clone())
+        };
         if state.version != SessionState::VERSION {
             tracing::warn!(version = state.version, "ignoring session file with unsupported version");
-            return state.hidden.iter().copied().filter(|w| alive.contains_key(w)).collect();
+            return state.hidden.iter().copied().filter(|w| same_window(w).is_some()).collect();
         }
-        let valid = |w: &WindowId| -> Option<WindowInfo> {
-            let info = alive.get(w)?;
-            match state.exe_of(*w) {
-                Some(exe) if !exe.eq_ignore_ascii_case(&info.exe) => None,
-                _ => Some(info.clone()),
-            }
+        let hidden_before: BTreeSet<WindowId> = state.hidden.iter().copied().collect();
+        let valid = |w: &WindowId| -> Option<(WindowInfo, bool)> {
+            same_window(w).map(|info| (info, hidden_before.contains(w)))
         };
 
         let connected: Vec<String> = self.monitors.iter().map(|m| m.info.id.clone()).collect();
@@ -139,7 +142,7 @@ impl WindowManager {
                 let mut containers = Vec::new();
                 for sc in &sw.containers {
                     let windows: Vec<WindowId> =
-                        sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
+                        sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w))).collect();
                     if let Some(c) = Container::from_windows(windows, sc.focused) {
                         containers.push(c);
                     }
@@ -148,7 +151,7 @@ impl WindowManager {
                     .floating
                     .iter()
                     .copied()
-                    .filter(|w| self.adopt(*w, valid(w).as_ref()))
+                    .filter(|w| self.adopt(*w, valid(w)))
                     .map(|id| FloatingWindow { id, pending_rect: None })
                     .collect();
                 let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { continue };
@@ -188,11 +191,11 @@ impl WindowManager {
                         .iter()
                         .filter_map(|sc| {
                             let windows: Vec<WindowId> =
-                                sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
+                                sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w))).collect();
                             Container::from_windows(windows, sc.focused)
                         })
                         .collect();
-                    let floating = sw.floating.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
+                    let floating = sw.floating.iter().copied().filter(|w| self.adopt(*w, valid(w))).collect();
                     (containers, floating)
                 })
                 .collect();
@@ -201,29 +204,44 @@ impl WindowManager {
         }
 
         for w in &state.sticky {
-            if self.adopt(*w, valid(w).as_ref()) {
+            if self.adopt(*w, valid(w)) {
                 self.sticky.push(*w);
             }
         }
         for w in &state.scratchpad {
-            if self.adopt(*w, valid(w).as_ref()) {
+            if self.adopt(*w, valid(w)) {
                 self.scratchpad.push(*w);
             }
         }
         self.applied.clear();
         self.force_decorations = true;
         self.changed("session-restored");
-        state.hidden.iter().copied().filter(|w| alive.contains_key(w) && !self.windows.contains_key(w)).collect()
+        state.hidden.iter().copied().filter(|w| same_window(w).is_some() && !self.windows.contains_key(w)).collect()
     }
 
     /// Registers a window from a restored session. Returns `false` if it cannot be adopted.
-    fn adopt(&mut self, w: WindowId, info: Option<&WindowInfo>) -> bool {
-        let Some(info) = info else { return false };
+    /// `found` is the window's current information and whether the previous session hid it.
+    fn adopt(&mut self, w: WindowId, found: Option<(WindowInfo, bool)>) -> bool {
+        let Some((info, hidden_before)) = found else { return false };
         if self.windows.contains_key(&w) || self.unmanaged.contains(&w) {
             return false;
         }
-        let rule = self.rules.evaluate(info);
-        if rule.action == Some(crate::rules::RuleAction::Ignore) {
+        if !info.flags.visible && !hidden_before {
+            // Invisible and not hidden by Tessera: not a window the previous session managed.
+            return false;
+        }
+        let rule = self.rules.evaluate(&info);
+        // Judge it as it looks when shown (hidden windows fail the visibility check).
+        let mut probe = info.clone();
+        probe.flags.visible = true;
+        let opts = crate::rules::ClassifyOptions {
+            float_override: self.float_override,
+            float_non_resizable: self.settings.general.float_non_resizable,
+            elevated: self.elevated,
+            forced: false,
+        };
+        if let crate::rules::Eligibility::Ignore(reason) = crate::rules::classify(&probe, &rule, opts) {
+            tracing::debug!(window = %info.describe(), reason, "not restoring window from the session");
             return false;
         }
         let visible = info.flags.visible && !info.flags.minimized;
