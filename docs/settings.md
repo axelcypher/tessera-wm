@@ -263,6 +263,8 @@ Other details:
   first line). Line breaks inside multi-line strings are part of the value and never change.
   A UTF-8 byte order mark is kept. Files saved as UTF-16 (for example by Windows PowerShell 5)
   are read and written back as UTF-8 with a byte order mark.
+* Special numbers that TOML allows (`nan`, `inf`) are values like any other: a file containing
+  them can be edited and saved, and they are written back as they were.
 * When another program changes the file while there are no unsaved changes, the settings reload
   it and say so; with unsaved changes a bar offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.

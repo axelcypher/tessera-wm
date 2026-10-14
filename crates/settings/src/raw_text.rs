@@ -71,7 +71,7 @@ impl RawText {
     /// page, undo, a merge) since it was taken: applying it would undo those changes.
     #[must_use]
     pub fn is_stale(&self, doc: &Document) -> bool {
-        self.edited && value::normalized(doc.user()) != value::normalized(&self.rendered_from)
+        self.edited && !value::same_table(&value::normalized(doc.user()), &value::normalized(&self.rendered_from))
     }
 
     /// The syntax and structure check of the text, like the loader's (cached).

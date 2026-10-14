@@ -155,6 +155,26 @@ impl KeyPath {
     }
 }
 
+/// Whether two values are the same configuration value. Unlike `==`, a float that is not a
+/// number (`nan`, which TOML allows) is the same as itself: otherwise a file containing `nan`
+/// would never be "unchanged" and could not be verified after saving. Tables compare their keys
+/// in any order.
+#[must_use]
+pub fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b)),
+        (Value::Table(x), Value::Table(y)) => same_table(x, y),
+        _ => a == b,
+    }
+}
+
+/// [`same`] for tables.
+#[must_use]
+pub fn same_table(a: &Table, b: &Table) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+}
+
 /// One difference between two tables.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
@@ -165,7 +185,7 @@ pub struct Change {
     pub value: Option<Value>,
 }
 
-/// The differences that turn `from` into `to`.
+/// The differences that turn `from` into `to` (values compared with [`same`]).
 #[must_use]
 pub fn diff(from: &Table, to: &Table) -> Vec<Change> {
     fn go(from: &Table, to: &Table, prefix: &KeyPath, out: &mut Vec<Change>) {
@@ -174,7 +194,7 @@ pub fn diff(from: &Table, to: &Table) -> Vec<Change> {
             match (a, to.get(k)) {
                 (_, None) => out.push(Change { path, value: None }),
                 (Value::Table(x), Some(Value::Table(y))) => go(x, y, &path, out),
-                (a, Some(b)) if a != b => out.push(Change { path, value: Some(b.clone()) }),
+                (a, Some(b)) if !same(a, b) => out.push(Change { path, value: Some(b.clone()) }),
                 _ => {}
             }
         }
@@ -382,6 +402,18 @@ mod tests {
         let mut c = a.clone();
         assert!(apply(&mut c, &changes).is_empty());
         assert_eq!(c, b);
+    }
+
+    #[test]
+    fn nan_is_the_same_as_itself() {
+        let a = table("x = nan\ny = [1.5, nan]\n[t]\nz = -nan\nw = 0.0\n");
+        let b = table("[t]\nw = -0.0\nz = nan\n\n[root]\n");
+        assert!(same_table(&a, &a.clone()));
+        assert!(diff(&a, &a.clone()).is_empty());
+        assert!(!same_table(&a, &b));
+        assert!(same(&a["t"], &b["t"]), "nan in any sign, 0.0 and -0.0 compare like numbers");
+        assert!(!same(&Value::Float(f64::NAN), &Value::Float(1.0)));
+        assert!(!same(&Value::Float(1.0), &Value::Integer(1)));
     }
 
     #[test]

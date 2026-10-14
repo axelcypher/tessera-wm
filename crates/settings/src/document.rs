@@ -455,7 +455,7 @@ impl Document {
     pub fn set(&mut self, path: &KeyPath, v: Value) -> Result<(), EditError> {
         self.check_editable(path)?;
         let path = self.user_path(path);
-        if value::get(&self.edited, &path) == Some(&v) {
+        if value::get(&self.edited, &path).is_some_and(|old| value::same(old, &v)) {
             return Ok(());
         }
         let (before, last_edit) = (self.edited.clone(), self.last_edit.clone());
@@ -621,7 +621,7 @@ impl Document {
     /// Whether saving would change something.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        if value::normalized(&self.edited) != value::normalized(&self.base) {
+        if !value::same_table(&value::normalized(&self.edited), &value::normalized(&self.base)) {
             return true;
         }
         match self.origin {
@@ -1135,6 +1135,25 @@ workspace = "chat"
         assert!(out.contains("[bar.widgets.weather]\ntype = \"custom\""), "{out}");
         assert!(out.contains("[hotkeys.modes.resize]\nenter = \"alt+r\""), "{out}");
         assert!(out.contains("[[rgb.devices]]\nname = \"Strip\""), "{out}");
+    }
+
+    /// P6-N15: `nan` is a valid TOML float; a file containing it is unchanged after loading and
+    /// can be saved (also reformatted).
+    #[test]
+    fn nan_values_do_not_block_saving() {
+        let text = "[wallpaper.params.aurora]\nspeed = nan   # keep\nglow = -nan\n\n[general]\nresize_delta = 30\n";
+        let mut d = doc(text);
+        assert!(!d.is_dirty());
+        assert!(d.changes().is_empty());
+        assert_eq!(d.render().unwrap(), text);
+        d.set(&p("wallpaper.params.aurora.speed"), Value::Float(f64::NAN)).unwrap();
+        assert!(!d.is_dirty(), "setting nan again changes nothing");
+        d.set(&p("general.resize_delta"), Value::Integer(31)).unwrap();
+        let out = d.render().unwrap();
+        assert!(out.contains("speed = nan   # keep\nglow = -nan\n") && out.contains("resize_delta = 31"), "{out}");
+        assert!(d.render_reformatted().unwrap().contains("nan"));
+        d.saved(&out, disk(&out));
+        assert!(!d.is_dirty());
     }
 
     #[test]

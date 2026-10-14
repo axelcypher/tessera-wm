@@ -32,7 +32,7 @@ use toml::{Table, Value};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table as ETable, Value as EValue};
 
 use crate::keypath::KeyPath;
-use crate::value::{diff, normalized};
+use crate::value::{diff, normalized, same, same_table};
 
 /// Distance between the positions of existing tables after spreading (room for insertions).
 const GAP: isize = 1024;
@@ -85,7 +85,7 @@ struct Ctx<'a> {
 pub fn render(text: &str, to: &Table, hint: StyleHint<'_>) -> Result<String, PatchError> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| PatchError::Parse(e.to_string()))?;
     let from: Table = toml::from_str(text).map_err(|e| PatchError::Parse(e.to_string()))?;
-    if from == *to {
+    if same_table(&from, to) {
         return Ok(text.to_owned());
     }
     patch_document(&mut doc, &from, to, hint)?;
@@ -94,11 +94,12 @@ pub fn render(text: &str, to: &Table, hint: StyleHint<'_>) -> Result<String, Pat
     Ok(out)
 }
 
-/// Checks that `text` parses to `expected` (modulo empty tables).
+/// Checks that `text` parses to `expected` (modulo empty tables; compared with
+/// [`same_table`], so `nan` matches itself).
 pub fn verify(text: &str, expected: &Table) -> Result<(), PatchError> {
     let back: Table = toml::from_str(text).map_err(|e| PatchError::Internal(format!("result does not parse: {e}")))?;
     let (a, b) = (normalized(&back), normalized(expected));
-    if a != b {
+    if !same_table(&a, &b) {
         let paths = diff(&a, &b).into_iter().map(|c| c.path.to_string()).collect();
         return Err(PatchError::Mismatch(paths));
     }
@@ -234,7 +235,10 @@ fn key_moves<'a>(from: &'a Table, to: &'a Table) -> (Vec<(&'a str, &'a str)>, Ve
     let mut used: HashSet<&str> = HashSet::new();
     let mut renames = Vec::new();
     for a in added {
-        if let Some(r) = removed.iter().find(|r| !used.contains(**r) && from.get(**r) == to.get(a)) {
+        if let Some(r) = removed
+            .iter()
+            .find(|r| !used.contains(**r) && from.get(**r).zip(to.get(a)).is_some_and(|(x, y)| same(x, y)))
+        {
             used.insert(r);
             renames.push((*r, a));
         }
@@ -308,7 +312,7 @@ fn patch_table(
         }
         let child_path = path.key(k.clone());
         match from.get(k) {
-            Some(fv) if fv == tv => {}
+            Some(fv) if same(fv, tv) => {}
             Some(fv) => {
                 let item = t.get_mut(k).ok_or_else(|| PatchError::Internal(format!("'{child_path}' is missing")))?;
                 patch_item(item, fv, tv, child_place, &child_path, ctx)?;
@@ -350,7 +354,7 @@ fn patch_inline(t: &mut InlineTable, from: &Table, to: &Table, path: &KeyPath) -
         }
         let child_path = path.key(k.clone());
         match from.get(k) {
-            Some(fv) if fv == tv => {}
+            Some(fv) if same(fv, tv) => {}
             Some(fv) => {
                 let v = t.get_mut(k).ok_or_else(|| PatchError::Internal(format!("'{child_path}' is missing")))?;
                 patch_value(v, fv, tv, &child_path)?;
@@ -416,7 +420,7 @@ fn similarity(a: &Value, b: &Value) -> (usize, usize) {
     match (a, b) {
         (Value::Table(x), Value::Table(y)) => {
             let shared: Vec<(&Value, &Value)> = x.iter().filter_map(|(k, v)| Some((v, y.get(k)?))).collect();
-            (shared.iter().filter(|(v, w)| v == w).count(), shared.len())
+            (shared.iter().filter(|(v, w)| same(v, w)).count(), shared.len())
         }
         _ => (0, 0),
     }
@@ -429,8 +433,8 @@ fn align(from: &[Value], to: &[Value]) -> Vec<Op> {
     let mut matched: Vec<Option<usize>> = vec![None; to.len()];
     for (ei, e) in to.iter().enumerate() {
         // Prefer the same index, then the first unused equal element.
-        let same = from.get(ei).filter(|b| !used[ei] && *b == e).map(|_| ei);
-        if let Some(bi) = same.or_else(|| (0..from.len()).find(|&bi| !used[bi] && from[bi] == *e)) {
+        let here = from.get(ei).filter(|b| !used[ei] && same(b, e)).map(|_| ei);
+        if let Some(bi) = here.or_else(|| (0..from.len()).find(|&bi| !used[bi] && same(&from[bi], e))) {
             used[bi] = true;
             matched[ei] = Some(bi);
         }
