@@ -18,8 +18,13 @@
 //! * New values are appended to their table. New sections become `[section]` tables, large or
 //!   map-like tables become standard tables, small ones inline tables; inside `[[array]]`
 //!   elements new tables are always inline (so they cannot end up under the wrong element).
-//! * After patching, the result is parsed again and compared with the intended values; any
-//!   difference is reported as [`PatchError::Mismatch`] instead of writing a wrong file.
+//! * Comments after an element of a multi-line array (`"memory", # RAM usage`) stay with that
+//!   element when elements are added, removed or moved.
+//! * New strings with line breaks are written as one-line strings with escapes (`"a\nb"`).
+//! * The line endings of the original text are restored ([`crate::line_endings`]).
+//! * After patching and restoring the line endings, the result is parsed again and compared
+//!   with the intended values; any difference is reported as [`PatchError::Mismatch`] instead of
+//!   writing a wrong file.
 
 use std::collections::HashSet;
 
@@ -75,12 +80,16 @@ struct Ctx<'a> {
 }
 
 /// Applies the changes from `from` to `to` to `text` (whose values are `from`) and returns the
-/// new text. The result is verified to contain exactly the values `to` (modulo empty tables).
+/// new text with the line endings of `text`. The final text is verified to contain exactly the
+/// values `to` (modulo empty tables). Without changes, `text` is returned unchanged.
 pub fn render(text: &str, to: &Table, hint: StyleHint<'_>) -> Result<String, PatchError> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| PatchError::Parse(e.to_string()))?;
     let from: Table = toml::from_str(text).map_err(|e| PatchError::Parse(e.to_string()))?;
+    if from == *to {
+        return Ok(text.to_owned());
+    }
     patch_document(&mut doc, &from, to, hint)?;
-    let out = doc.to_string();
+    let out = crate::line_endings::restore(text, &doc.to_string());
     verify(&out, to)?;
     Ok(out)
 }
@@ -167,7 +176,7 @@ fn shift_positions(t: &mut ETable, delta: isize) {
 #[must_use]
 pub fn to_edit_value(v: &Value) -> EValue {
     match v {
-        Value::String(s) => EValue::from(s.as_str()),
+        Value::String(s) => string_value(s),
         Value::Integer(i) => EValue::from(*i),
         Value::Float(f) => EValue::from(*f),
         Value::Boolean(b) => EValue::from(*b),
@@ -189,6 +198,32 @@ pub fn to_edit_value(v: &Value) -> EValue {
             EValue::InlineTable(it)
         }
     }
+}
+
+/// A string value. A string with line breaks is written as a one-line basic string with escape
+/// sequences (`"two\nlines"`): a multi-line string would contain raw line breaks, which belong to
+/// the value and therefore could not follow the line endings of the file.
+fn string_value(s: &str) -> EValue {
+    if !s.contains(['\n', '\r']) {
+        return EValue::from(s);
+    }
+    let mut quoted = String::with_capacity(s.len() + 8);
+    quoted.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            '\u{8}' => quoted.push_str("\\b"),
+            '\u{c}' => quoted.push_str("\\f"),
+            c if c.is_control() => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted.parse::<EValue>().unwrap_or_else(|_| EValue::from(s))
 }
 
 /// Renames and removals that turn the keys of `from` into the keys of `to`. A removed and an
@@ -439,6 +474,30 @@ fn first_line_prefix(v: &EValue) -> Option<String> {
     Some(format!("\n{}", &prefix[idx + 1..]))
 }
 
+/// Splits decoration text at its first line break: the rest of the current line (e.g. the
+/// comment after an element's comma) and everything from the line break on.
+fn split_first_line(text: &str) -> (&str, &str) {
+    match text.find('\n') {
+        Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => text.split_at(i - 1),
+        Some(i) => text.split_at(i),
+        None => (text, ""),
+    }
+}
+
+/// `tail` (the rest of a line, possibly a comment) followed by `rest`; a comment always ends
+/// with a line break so that it cannot swallow what follows.
+fn join_decor(tail: &str, rest: &str, newline: &str) -> String {
+    if tail.contains('#') && !rest.starts_with(['\n', '\r']) {
+        format!("{tail}{newline}{rest}")
+    } else {
+        format!("{tail}{rest}")
+    }
+}
+
+fn raw_prefix(v: &EValue) -> &str {
+    v.decor().prefix().and_then(|p| p.as_str()).unwrap_or("")
+}
+
 fn patch_array(arr: &mut Array, from: &[Value], to: &[Value], path: &KeyPath) -> Result<(), PatchError> {
     let old: Vec<EValue> = arr.iter().cloned().collect();
     if old.len() != from.len() {
@@ -447,8 +506,8 @@ fn patch_array(arr: &mut Array, from: &[Value], to: &[Value], path: &KeyPath) ->
     let multiline_prefix = old.iter().find_map(first_line_prefix);
     let ops = align(from, to);
     let mut values = Vec::with_capacity(ops.len());
-    for op in ops {
-        let v = match op {
+    for op in &ops {
+        let v = match *op {
             Op::Keep(b) => old[b].clone(),
             Op::Patch(b, e) => {
                 let mut v = old[b].clone();
@@ -457,30 +516,49 @@ fn patch_array(arr: &mut Array, from: &[Value], to: &[Value], path: &KeyPath) ->
             }
             Op::New(e) => {
                 let mut v = to_edit_value(&to[e]);
-                if let Some(p) = &multiline_prefix {
-                    v.decor_mut().set_prefix(p.as_str());
-                    v.decor_mut().set_suffix("");
-                }
+                v.decor_mut().set_suffix("");
                 v
             }
         };
         values.push(v);
     }
-    arr.clear();
-    for mut v in values {
-        if multiline_prefix.is_none() {
-            // Single line arrays get canonical spacing (they cannot contain comments).
+    let Some(new_prefix) = multiline_prefix else {
+        // Single line arrays get canonical spacing (they cannot contain comments): `[a, b]`.
+        arr.clear();
+        for (i, mut v) in values.into_iter().enumerate() {
             v.decor_mut().clear();
+            v.decor_mut().set_prefix(if i == 0 { "" } else { " " });
+            arr.push_formatted(v);
         }
+        return Ok(());
+    };
+    // Multi-line arrays: the text after an element's comma up to the end of its line (its
+    // comment) is stored before the next element (or in the array's trailing text after the
+    // last one). Every element takes that comment along, wherever it ends up.
+    let trailing = arr.trailing().as_str().unwrap_or("").to_owned();
+    let (open_tail, first_rest) = split_first_line(raw_prefix(&old[0]));
+    let mut tails: Vec<&str> = Vec::with_capacity(old.len());
+    let mut rests: Vec<&str> = vec![first_rest];
+    for v in &old[1..] {
+        let (tail, rest) = split_first_line(raw_prefix(v));
+        tails.push(tail);
+        rests.push(rest);
+    }
+    let (last_tail, trailing_rest) = split_first_line(&trailing);
+    tails.push(last_tail);
+    let newline = if new_prefix.contains('\r') || trailing.contains('\r') { "\r\n" } else { "\n" };
+    let mut previous_tail = open_tail.to_owned();
+    arr.clear();
+    for (op, mut v) in ops.iter().zip(values) {
+        let (tail, rest) = match *op {
+            Op::Keep(b) | Op::Patch(b, _) => (tails[b], rests[b]),
+            Op::New(_) => ("", new_prefix.as_str()),
+        };
+        v.decor_mut().set_prefix(join_decor(&previous_tail, rest, newline));
+        previous_tail = tail.to_owned();
         arr.push_formatted(v);
     }
-    if multiline_prefix.is_none() {
-        // Canonical spacing for single line arrays: `[a, b]`.
-        for (i, v) in arr.iter_mut().enumerate() {
-            v.decor_mut().set_prefix(if i == 0 { "" } else { " " });
-            v.decor_mut().set_suffix("");
-        }
-    }
+    arr.set_trailing(join_decor(&previous_tail, trailing_rest, newline));
     Ok(())
 }
 

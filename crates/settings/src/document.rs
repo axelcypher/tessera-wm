@@ -556,21 +556,23 @@ impl Document {
         None
     }
 
-    /// The text to save: the working text with the edits applied, keeping its formatting.
+    /// The text to save: the working text with the edits applied, keeping its formatting and
+    /// its line endings (verified, see [`patch::render`]).
     pub fn render(&self) -> Result<String, PatchError> {
         if let Some(e) = &self.syntax_error {
             return Err(PatchError::Parse(e.clone()));
         }
         let hint = |p: &KeyPath| self.style_hint(p);
-        let text = patch::render(&self.base_text, &self.edited, &hint)?;
-        Ok(if self.base_text.contains("\r\n") { to_crlf(&text) } else { text })
+        patch::render(&self.base_text, &self.edited, &hint)
     }
 
     /// The edited values as a freshly formatted file (fallback if [`Document::render`] fails;
-    /// comments are lost).
+    /// comments are lost). Uses the line endings of the working text; verified like
+    /// [`Document::render`].
     pub fn render_reformatted(&self) -> Result<String, String> {
         let body = toml::to_string_pretty(&self.edited).map_err(|e| e.to_string())?;
         let text = format!("# Tessera configuration (reformatted by the settings app)\n\n{body}");
+        let text = crate::line_endings::restore(&self.base_text, &text);
         patch::verify(&text, &self.edited).map_err(|e| e.to_string())?;
         Ok(text)
     }
@@ -673,10 +675,6 @@ impl Document {
     pub fn worst_under(&self, path: &KeyPath) -> Option<Severity> {
         self.problems.worst_under(path)
     }
-}
-
-fn to_crlf(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 #[cfg(test)]
