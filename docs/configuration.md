@@ -662,7 +662,7 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 | `interval_minutes` | integer |  | How long each playlist entry is shown, in minutes (1–10080). |
 | `monitor` | integer |  | Monitor index this entry applies to (every monitor when omitted). |
 | `playlist` | list of string | `[]` | Wallpapers shown in turn, each for `interval_minutes` (or use `wallpaper`). |
-| `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor). |
+| `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor; two wallpapers alternate). |
 | `to` | `"HH:MM"` |  | End of the daily time range (exclusive); may be earlier than `from` for a range across midnight. Needs `from`. |
 | `wallpaper` | string |  | The wallpaper to show (or use `playlist`). |
 

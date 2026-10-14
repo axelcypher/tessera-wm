@@ -516,7 +516,7 @@ shuffle = true
 | `wallpaper` | string | The wallpaper to show. |
 | `playlist` | list of strings | Wallpapers shown in turn (instead of `wallpaper`). |
 | `interval_minutes` | integer 1–10080 | How long each playlist entry is shown; required for a playlist with two or more wallpapers. |
-| `shuffle` | bool | A new random order in every round (never the same wallpaper twice in a row at the boundary between rounds). |
+| `shuffle` | bool | A new random order in every round (never the same wallpaper twice in a row at the boundary between rounds). Two wallpapers simply alternate, the only order without a repeat. |
 
 How the wallpaper of a monitor is chosen, highest priority first:
 
@@ -529,7 +529,11 @@ How the wallpaper of a monitor is chosen, highest priority first:
 Playlists follow the wall clock, not the start of the service: with `interval_minutes = 60`
 the wallpaper changes on the full hour, with 30 on the full and half hour, and every monitor
 and every restart agrees on the current entry (the shuffled order is the same everywhere too).
-Times are local and follow daylight saving changes and manual clock changes. The service
+Times are local and follow daylight saving changes and manual clock changes. A time the
+clock skips when daylight saving time starts (02:30 when the clock jumps from 02:00 to 03:00)
+takes effect at the jump. In the hour that repeats when daylight saving time ends, a change
+is due the next time the clock shows its time, so changes happen in the first pass, and the
+one after the last of them comes after the repeated hour. The service
 sleeps until the next change instead of polling; `tesserac fx status` shows the entry that
 chose each monitor's wallpaper (`schedule`, its index) and the seconds until the next change
 (`next_schedule_change_s`). Parameters work as usual: `[wallpaper.params.<name>]` applies to
