@@ -12,8 +12,9 @@
 //! A new program then renders one test frame into a 16×16 target and is only shown at full
 //! size once the GPU finished it ([`crate::gpu_guard`]); until then a surface keeps showing the
 //! previous program (or the fallback colour), so hot reload never flashes. Device losses are
-//! attributed to programs by the [`GpuGuard`], which quarantines culprits and disables GPU work
-//! after repeated losses.
+//! attributed to programs by the [`GpuGuard`], which quarantines culprits, restarts suspects one
+//! at a time and stops GPU work for a while after repeated losses. On the software rasterizer
+//! wallpapers and the canvas are throttled, and a hardware GPU is looked for again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -32,12 +33,15 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::capture::ScreenCapture;
 use super::compile::{PrepareJob, Prepared, ShaderCache, spawn_worker};
-use super::gpu::{Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN, SwapTarget};
+use super::gpu::{
+    AdapterId, Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN, SwapTarget,
+    hardware_adapters,
+};
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
-use crate::gpu_guard::{self, GpuGuard, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
+use crate::gpu_guard::{self, GpuGuard, HardwareRecheck, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
@@ -47,7 +51,7 @@ use crate::plan::{
 use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
 use crate::schedule::{
-    DeviceState, FrameStats, Pacer, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
+    DeviceState, FrameStats, Pacer, Retry, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
 };
 use crate::service::Input;
 use crate::shader::FrameConstants;
@@ -63,8 +67,10 @@ const RGB_KEEPALIVE_FPS: u32 = 2;
 const TELEMETRY_INTERVAL: Duration = Duration::from_secs(1);
 const GPU_RETRY_MIN: Duration = Duration::from_secs(1);
 const GPU_RETRY_MAX: Duration = Duration::from_secs(30);
-/// Delay before retrying a failed swap chain creation.
+/// First delay before retrying a failed swap chain (doubles up to [`GPU_RETRY_MAX`]).
 const SWAP_RETRY: Duration = Duration::from_secs(2);
+/// First delay before retrying a canvas target that could not be created.
+const CANVAS_RETRY: Duration = Duration::from_secs(1);
 /// First gap between two checks of a probe frame; doubles up to [`PROBE_CHECK_MAX`].
 const PROBE_CHECK_MIN: Duration = Duration::from_millis(1);
 const PROBE_CHECK_MAX: Duration = Duration::from_millis(100);
@@ -101,6 +107,9 @@ pub(crate) enum RenderCommand {
     Suspend(Arc<Event>),
     /// The PC resumed.
     Resume,
+    /// The display configuration changed (also during a driver installation): look for a
+    /// hardware GPU while rendering in software, and end a GPU lockout if the GPUs changed.
+    DisplayChanged,
     /// Turn the LEDs off, release everything and exit.
     Shutdown,
 }
@@ -183,6 +192,9 @@ struct GpuProgram {
 
 #[derive(Debug)]
 enum ProgramState {
+    /// Suspected of a GPU timeout together with another program: waits until no other suspect
+    /// is on trial ([`GpuGuard::admit`]).
+    Held,
     /// Being prepared by the worker.
     Pending,
     /// Its test frame was submitted; not shown until the GPU finished it.
@@ -211,11 +223,12 @@ enum Show {
 }
 
 /// Picks the program to show for `hash`, keeping the current one while a new one is pending
-/// or on probation.
+/// or on probation (a held suspect shows the fallback colour if there is nothing to keep).
 fn resolve(programs: &HashMap<u64, ProgramEntry>, hash: u64, current: Option<&Rc<GpuProgram>>) -> Show {
     match programs.get(&hash).map(|e| &e.state) {
         Some(ProgramState::Ready { program, .. }) => Show::Program(Rc::clone(program)),
         Some(ProgramState::Failed) => Show::Fallback,
+        Some(ProgramState::Held) => current.map_or(Show::Fallback, |p| Show::Program(Rc::clone(p))),
         Some(ProgramState::Pending | ProgramState::Probing { .. }) | None => match current {
             Some(p) => Show::Program(Rc::clone(p)),
             None => Show::Keep,
@@ -243,7 +256,8 @@ struct FrameInputs<'a> {
 struct Surface {
     window: SurfaceWindow,
     swap: Option<SwapTarget>,
-    swap_retry: Option<Instant>,
+    /// Retries of a swap chain that failed (created, resized or presented).
+    swap_retry: Retry,
     offscreen: Option<RenderTexture>,
     shown: Option<Rc<GpuProgram>>,
     showing_fallback: bool,
@@ -264,7 +278,7 @@ impl Surface {
         Self {
             window,
             swap: None,
-            swap_retry: None,
+            swap_retry: Retry::new(SWAP_RETRY, GPU_RETRY_MAX),
             offscreen: None,
             shown: None,
             showing_fallback: false,
@@ -285,8 +299,19 @@ impl Surface {
             paused,
             needs_frame: self.needs_frame,
             has_swap_chain: self.swap.is_some(),
-            swap_retry: self.swap_retry,
+            swap_retry: self.swap_retry.next(),
             deadline: self.pacer.deadline(),
+        }
+    }
+
+    /// The swap chain failed: drop it and try again later (warning once per series).
+    fn swap_failed(&mut self, now: Instant, error: &str) {
+        self.drop_swap_chain();
+        let (delay, first) = self.swap_retry.failed(now);
+        if first {
+            tracing::warn!(key = ?self.window.key, "{error}; recreating the swap chain in {delay:?}");
+        } else {
+            tracing::debug!(key = ?self.window.key, "{error}; recreating the swap chain in {delay:?}");
         }
     }
 
@@ -348,9 +373,11 @@ impl Surface {
         self.needs_frame = true;
     }
 
-    /// Drops every object of the device (the device is gone or being released).
+    /// Drops every object of the device (the device is gone or being released); a new device
+    /// creates its swap chain right away.
     fn release(&mut self) {
         self.drop_swap_chain();
+        self.swap_retry.succeeded();
         self.shown = None;
         self.timer = None;
     }
@@ -364,7 +391,7 @@ struct Canvas {
 }
 
 /// A shader rendered into the RGB canvas: the effect, or a covered wallpaper (proxy).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct CanvasShader {
     shown: Option<Rc<GpuProgram>>,
     showing_fallback: bool,
@@ -375,14 +402,37 @@ struct CanvasShader {
     pacer: Option<Pacer>,
     /// The offscreen target of a proxy (the wallpaper's aspect ratio).
     proxy_target: Option<RenderTexture>,
+    /// Retries of a proxy target that could not be created.
+    proxy_retry: Retry,
+    /// The last frame could not be drawn (warned about once).
+    draw_failed: bool,
     timer: Option<GpuTimer>,
     stats: FrameStats,
+}
+
+impl Default for CanvasShader {
+    fn default() -> Self {
+        Self {
+            shown: None,
+            showing_fallback: false,
+            needs_frame: false,
+            clock: ShaderClock::default(),
+            continued: false,
+            pacer: None,
+            proxy_target: None,
+            proxy_retry: Retry::new(CANVAS_RETRY, GPU_RETRY_MAX),
+            draw_failed: false,
+            timer: None,
+            stats: FrameStats::default(),
+        }
+    }
 }
 
 impl CanvasShader {
     fn release(&mut self) {
         self.shown = None;
         self.proxy_target = None;
+        self.proxy_retry.succeeded();
         self.timer = None;
         self.needs_frame = true;
     }
@@ -433,10 +483,18 @@ struct Renderer {
     device_losses: u32,
     /// Names of quarantined programs (`kind/name`) for the status.
     quarantined: BTreeMap<u64, String>,
+    /// Names of suspected programs (`kind/name`) for the status.
+    suspects: BTreeMap<u64, String>,
+    /// The hardware adapters when GPU work was stopped (a change ends the lockout).
+    lockout_adapters: Option<Vec<AdapterId>>,
+    /// When to look for a hardware GPU while rendering in software.
+    recheck: HardwareRecheck,
     programs: HashMap<u64, ProgramEntry>,
     probe_target: Option<RenderTexture>,
     surfaces: Vec<Surface>,
     canvas: Option<Canvas>,
+    /// Retries of a canvas target that could not be created.
+    canvas_retry: Retry,
     shader: CanvasShader,
     capture: Option<ScreenCapture>,
     rgb: Option<Rgb>,
@@ -477,10 +535,14 @@ impl Renderer {
             gpu_epoch: 0,
             device_losses: 0,
             quarantined: BTreeMap::new(),
+            suspects: BTreeMap::new(),
+            lockout_adapters: None,
+            recheck: HardwareRecheck::default(),
             programs: HashMap::new(),
             probe_target: None,
             surfaces: Vec::new(),
             canvas: None,
+            canvas_retry: Retry::new(CANVAS_RETRY, GPU_RETRY_MAX),
             shader: CanvasShader::default(),
             capture: None,
             rgb: None,
@@ -505,7 +567,9 @@ impl Renderer {
             }
             let now = Instant::now();
             self.local = SystemClock.now();
+            self.check_guard(now);
             self.ensure_gpu(now);
+            self.check_trial(now);
             if let Err(e) = self.check_probes(now).and_then(|()| self.render_due(now)) {
                 self.handle_gpu_error(e);
             }
@@ -537,6 +601,7 @@ impl Renderer {
                     rgb.pacer.reset();
                 }
             }
+            RenderCommand::DisplayChanged => self.display_changed(Instant::now()),
             RenderCommand::Shutdown => {}
         }
         self.telemetry_dirty = true;
@@ -562,11 +627,14 @@ impl Renderer {
     fn apply_plan(&mut self, plan: RenderPlan) {
         if plan.gpu_epoch != self.gpu_epoch {
             self.gpu_epoch = plan.gpu_epoch;
-            if self.guard.disabled().is_some() || !self.quarantined.is_empty() {
+            if self.guard.disabled().is_some() || !self.quarantined.is_empty() || !self.suspects.is_empty() {
                 tracing::info!("trying the GPU and the quarantined programs again");
             }
             self.guard.reset();
             self.quarantined.clear();
+            self.suspects.clear();
+            self.lockout_adapters = None;
+            // Failed programs are prepared again; held ones are admitted by `check_trial`.
             self.programs.retain(|_, e| !matches!(e.state, ProgramState::Failed));
             self.gpu_retry = None;
             self.gpu_backoff = GPU_RETRY_MIN;
@@ -610,6 +678,9 @@ impl Renderer {
         if !matches!(plan.canvas(), Some(CanvasSource::Effect { .. } | CanvasSource::Proxy(_))) {
             self.shader.pacer = None;
             self.shader.proxy_target = None;
+        }
+        if !matches!(plan.canvas(), Some(CanvasSource::Proxy(_))) {
+            self.shader.proxy_retry.succeeded();
         }
         self.plan = plan;
         self.request_programs();
@@ -735,16 +806,87 @@ impl Renderer {
                     if let Some(message) = self.guard.quarantined(program.hash) {
                         self.report(program.kind, &program.name, program.hash, Some(message.to_owned()));
                         ProgramState::Failed
-                    } else if self.jobs.send(PrepareJob { program: Arc::clone(&program), skip_cache: false }).is_err() {
-                        tracing::error!("the shader worker is not running");
-                        ProgramState::Failed
+                    } else if !self.guard.admit(program.hash) {
+                        tracing::info!(
+                            kind = program.kind.as_str(),
+                            name = %program.name,
+                            "suspected of a GPU timeout together with another program: waiting until that one ran \
+                             cleanly"
+                        );
+                        ProgramState::Held
                     } else {
-                        ProgramState::Pending
+                        self.prepare(&program)
                     }
                 }
             };
             self.programs.insert(program.hash, ProgramEntry { program, state, recompiled: false });
         }
+    }
+
+    /// Sends a program to the worker (it is pending until prepared).
+    fn prepare(&self, program: &Arc<Program>) -> ProgramState {
+        if self.guard.is_suspect(program.hash) {
+            tracing::info!(
+                kind = program.kind.as_str(),
+                name = %program.name,
+                "trying a program suspected of a GPU timeout on its own"
+            );
+        }
+        if self.jobs.send(PrepareJob { program: Arc::clone(program), skip_cache: false }).is_err() {
+            tracing::error!("the shader worker is not running");
+            return ProgramState::Failed;
+        }
+        ProgramState::Pending
+    }
+
+    /// A program the render thread prepares or runs, for the GPU guard.
+    fn run_of(hash: u64, entry: &ProgramEntry) -> Option<ProgramRun> {
+        let (probing, since) = match &entry.state {
+            ProgramState::Pending => (false, None),
+            ProgramState::Probing { .. } => (true, None),
+            ProgramState::Ready { since, .. } => (false, Some(*since)),
+            ProgramState::Held | ProgramState::Failed => return None,
+        };
+        Some(ProgramRun { hash, probing, since, builtin: entry.program.origin == Some(Origin::Builtin) })
+    }
+
+    /// Every program the render thread prepares or runs.
+    fn runs(&self) -> Vec<ProgramRun> {
+        self.programs.iter().filter_map(|(&hash, e)| Self::run_of(hash, e)).collect()
+    }
+
+    /// The suspect on trial, if it is prepared or runs (without allocating: checked every loop).
+    fn trial_run(&self) -> Option<ProgramRun> {
+        let hash = self.guard.trial()?;
+        Self::run_of(hash, self.programs.get(&hash)?)
+    }
+
+    /// Clears a suspect that ran cleanly long enough, and starts the next one.
+    fn check_trial(&mut self, now: Instant) {
+        if self.gpu.is_none() {
+            return;
+        }
+        let run = self.trial_run();
+        if let Some(hash) = self.guard.check_trial(now, run.as_slice())
+            && let Some(name) = self.suspects.remove(&hash)
+        {
+            tracing::info!(program = %name, "ran cleanly after a GPU timeout; no longer suspected");
+            self.telemetry_dirty = true;
+        }
+        let held: Vec<u64> =
+            self.programs.iter().filter(|(_, e)| matches!(e.state, ProgramState::Held)).map(|(&h, _)| h).collect();
+        for hash in held {
+            if self.guard.admit(hash) {
+                let Some(program) = self.programs.get(&hash).map(|e| Arc::clone(&e.program)) else { continue };
+                let state = self.prepare(&program);
+                if let Some(entry) = self.programs.get_mut(&hash) {
+                    entry.state = state;
+                }
+            }
+        }
+        // A suspect cleared by `tesserac fx resume` is no longer listed.
+        let guard = &self.guard;
+        self.suspects.retain(|hash, _| guard.is_suspect(*hash));
     }
 
     fn evict_programs(&mut self) {
@@ -967,9 +1109,13 @@ impl Renderer {
                 if gpu.software {
                     tracing::warn!(
                         adapter = %gpu.adapter,
-                        "rendering in software (no GPU driver): only built-in packages run, and slowly"
+                        "rendering in software (no GPU driver): only built-in packages run, wallpapers at most \
+                         {} fps and {} pixels high; looking for a GPU again from time to time",
+                        gpu_guard::SOFTWARE_WALLPAPER_FPS,
+                        gpu_guard::SOFTWARE_RENDER_HEIGHT
                     );
                 }
+                self.recheck.device_created(now, gpu.software);
                 self.gpu = Some(gpu);
                 self.gpu_error = None;
                 self.gpu_retry = None;
@@ -992,6 +1138,7 @@ impl Renderer {
             s.release();
         }
         self.canvas = None;
+        self.canvas_retry.succeeded();
         self.shader.release();
         self.probe_target = None;
         self.programs.clear();
@@ -999,33 +1146,90 @@ impl Renderer {
             gpu.flush();
         }
         self.gpu = None;
+        self.recheck.device_released();
         self.telemetry_dirty = true;
+    }
+
+    /// Ends a GPU lockout whose time is up, and looks for a hardware GPU when it is time to.
+    fn check_guard(&mut self, now: Instant) {
+        if self.guard.expire(now) {
+            tracing::info!("the GPU lockout is over; resuming GPU work");
+            self.gpu_enabled();
+        }
+        if self.gpu.as_ref().is_some_and(|g| g.software) && self.recheck.due(now) {
+            self.look_for_hardware(now);
+        }
+    }
+
+    /// Tells the service that GPU work may resume (after a lockout).
+    fn gpu_enabled(&mut self) {
+        self.lockout_adapters = None;
+        self.gpu_retry = None;
+        self.gpu_backoff = GPU_RETRY_MIN;
+        self.telemetry_dirty = true;
+        let notice = GpuNotice::Enabled { epoch: self.gpu_epoch };
+        let _ = self.control.send(ControlEvent::Input(Input::Gpu(notice)));
+    }
+
+    /// The display configuration changed: a driver installation, a new or removed GPU.
+    fn display_changed(&mut self, now: Instant) {
+        if self.guard.disabled().is_some()
+            && let Some(before) = &self.lockout_adapters
+        {
+            match hardware_adapters() {
+                Ok(adapters) if &adapters != before => {
+                    if self.guard.adapters_changed(now) {
+                        tracing::info!("the GPUs changed (driver update or new adapter); resuming GPU work");
+                        self.gpu_enabled();
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::debug!("cannot list the GPUs: {e}"),
+            }
+        }
+        if self.gpu.as_ref().is_some_and(|g| g.software) {
+            self.look_for_hardware(now);
+        }
+    }
+
+    /// While rendering in software: recreates the device if a hardware adapter is listed.
+    fn look_for_hardware(&mut self, now: Instant) {
+        match hardware_adapters() {
+            Ok(adapters) if !adapters.is_empty() => {
+                tracing::info!(adapters = adapters.len(), "a GPU is available; leaving the software renderer");
+                self.release_gpu();
+                self.recheck.switching();
+                self.gpu_retry = None;
+                self.gpu_backoff = GPU_RETRY_MIN;
+            }
+            Ok(_) => self.recheck.none_found(now),
+            Err(e) => {
+                tracing::debug!("cannot list the GPUs: {e}");
+                self.recheck.none_found(now);
+            }
+        }
     }
 
     fn handle_gpu_error(&mut self, error: GpuError) {
         match error {
             GpuError::Lost(message) => {
                 let now = Instant::now();
-                let (reason, cause) = self
+                let (mut reason, mut cause) = self
                     .gpu
                     .as_ref()
                     .and_then(Gpu::removed_reason)
                     .unwrap_or_else(|| ("unknown".to_owned(), LossCause::Other));
+                // A driver update gives the adapter a new id; whatever the driver reports, the
+                // loss is not caused by a program then.
+                if cause != LossCause::Removed && self.gpu.as_ref().and_then(Gpu::adapter_gone) == Some(true) {
+                    reason.push_str("; the GPU adapter changed (driver update or removal)");
+                    cause = LossCause::Removed;
+                }
                 tracing::error!("{message} (reason: {reason}); recreating the device");
                 self.device_losses = self.device_losses.saturating_add(1);
-                let runs: Vec<ProgramRun> = self
-                    .programs
-                    .iter()
-                    .filter_map(|(&hash, e)| match &e.state {
-                        ProgramState::Probing { .. } => Some(ProgramRun { hash, probing: true, since: None }),
-                        ProgramState::Ready { since, .. } => {
-                            Some(ProgramRun { hash, probing: false, since: Some(*since) })
-                        }
-                        ProgramState::Pending | ProgramState::Failed => None,
-                    })
-                    .collect();
-                let verdict = self.guard.device_lost(now, cause, &runs);
+                let verdict = self.guard.device_lost(now, cause, &self.runs());
                 for (hash, message) in verdict.quarantine {
+                    self.suspects.remove(&hash);
                     if let Some(entry) = self.programs.get(&hash) {
                         let (kind, name) = (entry.program.kind, entry.program.name.clone());
                         tracing::error!(kind = kind.as_str(), name = %name, "{message}");
@@ -1033,8 +1237,22 @@ impl Renderer {
                         self.report(kind, &name, hash, Some(message));
                     }
                 }
+                for hash in verdict.suspects {
+                    if let Some(entry) = self.programs.get(&hash) {
+                        let (kind, name) = (entry.program.kind, &entry.program.name);
+                        tracing::warn!(
+                            kind = kind.as_str(),
+                            name = %name,
+                            "suspected of the GPU timeout together with another program; the suspects start again \
+                             one at a time"
+                        );
+                        self.suspects.insert(hash, format!("{}/{name}", kind.as_str()));
+                    }
+                }
                 if let Some(reason) = verdict.disable {
-                    let _ = self.control.send(ControlEvent::Input(Input::Gpu(GpuNotice::Disabled(reason))));
+                    self.lockout_adapters = hardware_adapters().ok();
+                    let notice = GpuNotice::Disabled { reason, epoch: self.gpu_epoch };
+                    let _ = self.control.send(ControlEvent::Input(Input::Gpu(notice)));
                 }
                 // Repeated losses shortly after creation back off; an isolated one (driver
                 // update, TDR) recovers immediately.
@@ -1071,24 +1289,43 @@ impl Renderer {
                 other => other,
             }
         }
-        contain(self.update_canvas_target())?;
+        self.update_canvas_target(now)?;
         for i in 0..self.surfaces.len() {
             contain(self.render_surface(i, now))?;
         }
         contain(self.render_canvas(now))
     }
 
-    /// Creates or drops the GPU side of the RGB canvas (screen capture has its own).
-    fn update_canvas_target(&mut self) -> Result<(), GpuError> {
+    /// Creates or drops the GPU side of the RGB canvas (screen capture has its own). A target
+    /// that cannot be created is retried with a growing delay (warned about once); only the
+    /// loss of the device is returned.
+    fn update_canvas_target(&mut self, now: Instant) -> Result<(), GpuError> {
         let wanted = self.plan.canvas().is_some_and(|c| !matches!(c, CanvasSource::Screen { .. }));
         match (&self.gpu, wanted, &self.canvas) {
-            (Some(gpu), true, None) => {
-                let target = gpu.render_texture(CANVAS_WIDTH, CANVAS_HEIGHT)?;
-                let readback = gpu.readback(CANVAS_WIDTH, CANVAS_HEIGHT)?;
-                gpu.clear(&target.rtv, EFFECT_FALLBACK);
-                self.canvas = Some(Canvas { target, readback });
+            (Some(gpu), true, None) if self.canvas_retry.ready(now) => {
+                let created = gpu.render_texture(CANVAS_WIDTH, CANVAS_HEIGHT).and_then(|target| {
+                    let readback = gpu.readback(CANVAS_WIDTH, CANVAS_HEIGHT)?;
+                    gpu.clear(&target.rtv, EFFECT_FALLBACK);
+                    Ok(Canvas { target, readback })
+                });
+                match created {
+                    Ok(canvas) => {
+                        self.canvas = Some(canvas);
+                        self.canvas_retry.succeeded();
+                    }
+                    Err(GpuError::Failed(e)) => {
+                        let (delay, first) = self.canvas_retry.failed(now);
+                        if first {
+                            tracing::warn!("cannot create the RGB canvas ({e}); retrying in {delay:?}");
+                        } else {
+                            tracing::debug!("cannot create the RGB canvas ({e}); retrying in {delay:?}");
+                        }
+                    }
+                    Err(lost) => return Err(lost),
+                }
             }
             (_, false, Some(_)) | (None, _, Some(_)) => self.canvas = None,
+            (_, false, None) => self.canvas_retry.succeeded(),
             _ => {}
         }
         Ok(())
@@ -1111,7 +1348,9 @@ impl Renderer {
                 surface.pacer.reset();
             }
         }
-        surface.pacer.set_fps(sp.fps);
+        // The software rasterizer renders on the CPU: fewer, smaller frames.
+        let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height);
+        surface.pacer.set_fps(fps);
         surface.clock.set_interval(surface.pacer.interval());
 
         // Program switches.
@@ -1142,7 +1381,7 @@ impl Renderer {
 
         // Swap chain.
         if surface.swap.is_none() {
-            if surface.swap_retry.is_some_and(|t| now < t) {
+            if !surface.swap_retry.ready(now) {
                 return Ok(());
             }
             match gpu.swap_chain(hwnd_from_isize(surface.window.hwnd), surface.window.width, surface.window.height) {
@@ -1154,11 +1393,9 @@ impl Renderer {
                         post_to_ui(msg::BITBLT, surface.window.hwnd as usize, 0);
                     }
                     surface.swap = Some(swap);
-                    surface.swap_retry = None;
                 }
                 Err(GpuError::Failed(e)) => {
-                    tracing::warn!(key = ?surface.window.key, "{e}; retrying in {SWAP_RETRY:?}");
-                    surface.swap_retry = Some(now + SWAP_RETRY);
+                    surface.swap_failed(now, &e);
                     return Ok(());
                 }
                 Err(lost) => return Err(lost),
@@ -1169,9 +1406,7 @@ impl Renderer {
             match swap.resize(gpu, surface.window.width, surface.window.height) {
                 Ok(()) => {}
                 Err(GpuError::Failed(e)) => {
-                    tracing::warn!(key = ?surface.window.key, "{e}; recreating the swap chain");
-                    surface.drop_swap_chain();
-                    surface.swap_retry = Some(now + SWAP_RETRY);
+                    surface.swap_failed(now, &e);
                     return Ok(());
                 }
                 Err(lost) => return Err(lost),
@@ -1209,7 +1444,7 @@ impl Renderer {
             }
             _ => None,
         };
-        let scale = effective_scale(plan.render_scale, plan.max_render_height, surface.window.height);
+        let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
         if surface.timer.is_none() && surface.shown.is_some() {
             surface.timer = GpuTimer::new(gpu).inspect_err(|e| tracing::debug!("no GPU timing: {e}")).ok();
         }
@@ -1223,11 +1458,9 @@ impl Renderer {
         // The frame slot is used up whether or not the frame made it.
         surface.token = false;
         match result {
-            Ok(()) => {}
+            Ok(()) => surface.swap_retry.succeeded(),
             Err(GpuError::Failed(e)) => {
-                tracing::warn!(key = ?surface.window.key, "{e}; recreating the swap chain");
-                surface.drop_swap_chain();
-                surface.swap_retry = Some(now + SWAP_RETRY);
+                surface.swap_failed(now, &e);
                 return Ok(());
             }
             Err(lost) => return Err(lost),
@@ -1257,6 +1490,7 @@ impl Renderer {
             }
             _ => return Ok(()),
         };
+        let (fps, proxy_max) = gpu_guard::canvas_limits(gpu.software, fps, PROXY_MAX);
         let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
         pacer.set_fps(fps);
         shader.clock.set_interval(pacer.interval());
@@ -1295,10 +1529,33 @@ impl Renderer {
         let started = Instant::now();
         let target = &canvas.target;
         if let Some((surface, region)) = proxy {
-            let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), PROXY_MAX);
+            let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), proxy_max);
             if shader.proxy_target.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
                 shader.proxy_target = None;
-                shader.proxy_target = Some(gpu.render_texture(w, h)?);
+                if !shader.proxy_retry.ready(now) {
+                    // The canvas wakes up for the retry (see `wakeups`).
+                    return Ok(());
+                }
+                match gpu.render_texture(w, h) {
+                    Ok(t) => {
+                        shader.proxy_target = Some(t);
+                        shader.proxy_retry.succeeded();
+                    }
+                    Err(GpuError::Failed(e)) => {
+                        let (delay, first) = shader.proxy_retry.failed(now);
+                        if first {
+                            tracing::warn!(
+                                "cannot create the target for the LEDs' wallpaper ({e}); retrying in {delay:?}"
+                            );
+                        } else {
+                            tracing::debug!(
+                                "cannot create the target for the LEDs' wallpaper ({e}); retrying in {delay:?}"
+                            );
+                        }
+                        return Ok(());
+                    }
+                    Err(lost) => return Err(lost),
+                }
             }
         }
         let result = match shader.shown.clone() {
@@ -1352,18 +1609,30 @@ impl Renderer {
             // Still preparing the first program.
             None => return Ok(()),
         };
-        if result.is_ok() {
-            canvas.readback.copy_from(gpu, &target.texture);
-            shader.stats.record(now, started.elapsed());
-        }
         // Rescheduled even after a failure, so a broken shader cannot keep the thread busy.
         shader.needs_frame = false;
         pacer.frame_done(now);
+        match result {
+            Ok(()) => {
+                canvas.readback.copy_from(gpu, &target.texture);
+                shader.stats.record(now, started.elapsed());
+                shader.draw_failed = false;
+            }
+            Err(GpuError::Failed(e)) => {
+                if shader.draw_failed {
+                    tracing::debug!("cannot draw the RGB canvas: {e}");
+                } else {
+                    tracing::warn!("cannot draw the RGB canvas: {e}");
+                }
+                shader.draw_failed = true;
+            }
+            Err(lost) => return Err(lost),
+        }
         if let Some(timer) = shader.timer.as_mut() {
             let stats = &mut shader.stats;
             timer.collect(gpu, |ms| stats.record_gpu(ms))?;
         }
-        result
+        Ok(())
     }
 
     /// Reads the canvas (or the screen capture) and feeds the devices.
@@ -1462,7 +1731,11 @@ impl Renderer {
                     swap_retry: None,
                     deadline: pacer.deadline(),
                 };
-                frame.next_due(now).map(Some)
+                // A proxy target that could not be created waits for its retry.
+                let retry = matches!(self.plan.canvas(), Some(CanvasSource::Proxy(_)))
+                    .then(|| self.shader.proxy_retry.next())
+                    .flatten();
+                frame.next_due(now).map(|t| Some(retry.map_or(t, |r| r.max(t))))
             }
             _ => None,
         };
@@ -1473,7 +1746,11 @@ impl Renderer {
                 ProgramState::Probing { next_check, .. } => Some(*next_check),
                 _ => None,
             })
+            .chain(self.guard.trial_ends(self.trial_run().as_slice()))
             .min();
+        let retry = (self.canvas.is_none()).then(|| self.canvas_retry.next()).flatten();
+        let lookout = self.gpu.as_ref().filter(|g| g.software).and_then(|_| self.recheck.next());
+        let guard = [self.guard.lockout_ends(), lookout].into_iter().flatten().min();
         let devices = match (&self.rgb, self.plan.canvas()) {
             (Some(rgb), Some(_)) if !rgb.suspended => Some(rgb.pacer.deadline()),
             _ => None,
@@ -1483,6 +1760,8 @@ impl Renderer {
             surfaces,
             canvas,
             probes,
+            retry,
+            guard,
             capture: self.capture.as_ref().and_then(|c| c.next_due(now)).map(Some),
             devices,
         }
@@ -1554,6 +1833,7 @@ impl Renderer {
             device_losses: self.device_losses,
             disabled: self.guard.disabled().map(str::to_owned),
             quarantined: self.quarantined.values().cloned().collect(),
+            suspects: self.suspects.values().cloned().collect(),
         };
         let canvas = (self.shader.pacer.is_some() && self.canvas.is_some())
             .then_some(CanvasTelemetry { fps: self.shader.stats.fps, gpu_ms: self.shader.stats.gpu_ms });

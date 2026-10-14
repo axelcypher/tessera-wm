@@ -6,6 +6,7 @@
 //! * [`SurfaceFrame`] — whether a wallpaper surface renders now and when it next needs the
 //!   thread; [`frame_slot`] — the swap chain's frame latency slot; [`next_deadline`] — when the
 //!   render thread wakes up next (`None` = only for a command).
+//! * [`Retry`] — backoff (and one warning) for GPU objects that cannot be created.
 //! * [`FrameStats`] — measured frame rate, CPU and GPU frame times.
 
 use std::time::{Duration, Instant};
@@ -266,9 +267,15 @@ pub struct Wakeups {
     /// A shader rendered into the RGB canvas (an effect, or a wallpaper while its surface is
     /// paused): its pacer deadline (`Some(None)` = due now).
     pub canvas: Option<Option<Instant>>,
-    /// Programs on probation (see [`crate::gpu_guard`]): when their test frame is checked
-    /// next.
+    /// Programs on probation and suspects on trial (see [`crate::gpu_guard`]): when a test
+    /// frame is checked next or a trial ends.
     pub probes: Option<Instant>,
+    /// Objects of the render device that could not be created (the RGB canvas target): when
+    /// they are tried again (see [`Retry`]).
+    pub retry: Option<Instant>,
+    /// GPU work stopped or on the software rasterizer (independent of the device): when the
+    /// lockout ends or the next look for a hardware GPU is due.
+    pub guard: Option<Instant>,
     /// Screen capture for the RGB canvas (it uses its own device): its pacer deadline.
     pub capture: Option<Option<Instant>>,
     /// RGB device updates: their pacer deadline.
@@ -296,10 +303,13 @@ pub fn next_deadline(w: &Wakeups, now: Instant) -> Option<Instant> {
             if let Some(d) = w.canvas {
                 consider(d.unwrap_or(now));
             }
-            if let Some(t) = w.probes {
+            for t in [w.probes, w.retry].into_iter().flatten() {
                 consider(t);
             }
         }
+    }
+    if let Some(t) = w.guard {
+        consider(t);
     }
     if let Some(d) = w.capture {
         consider(d.unwrap_or(now));
@@ -308,6 +318,54 @@ pub fn next_deadline(w: &Wakeups, now: Instant) -> Option<Instant> {
         consider(d.unwrap_or(now));
     }
     next
+}
+
+/// Retries of something that keeps failing (a GPU object that cannot be created): the delay
+/// starts at `min` and doubles with every failure in a row up to `max`, and only the first
+/// failure of a series is worth a warning, so a lasting failure neither keeps the render thread
+/// busy nor fills the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Retry {
+    min: Duration,
+    max: Duration,
+    failures: u32,
+    next: Option<Instant>,
+}
+
+impl Retry {
+    /// A retry schedule starting at `min`, doubling up to `max`.
+    #[must_use]
+    pub const fn new(min: Duration, max: Duration) -> Self {
+        Self { min, max, failures: 0, next: None }
+    }
+
+    /// Whether an attempt may be made at `now`.
+    #[must_use]
+    pub fn ready(&self, now: Instant) -> bool {
+        self.next.is_none_or(|t| now >= t)
+    }
+
+    /// When the next attempt may be made (`None` = now, nothing failed).
+    #[must_use]
+    pub const fn next(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// Records a failed attempt at `now` and returns the delay until the next one, and whether
+    /// this is the first failure in a row (log it as a warning; the others are repeats).
+    pub fn failed(&mut self, now: Instant) -> (Duration, bool) {
+        let first = self.failures == 0;
+        let delay = self.min.saturating_mul(1 << self.failures.min(16)).min(self.max);
+        self.failures = self.failures.saturating_add(1);
+        self.next = Some(now + delay);
+        (delay, first)
+    }
+
+    /// Records a successful attempt: the next failure starts a new series.
+    pub fn succeeded(&mut self) {
+        self.failures = 0;
+        self.next = None;
+    }
 }
 
 /// Measured frame rate, CPU and GPU frame time, averaged over about a second.
@@ -553,6 +611,8 @@ mod tests {
             surfaces: vec![s, surface(Showing::Program, true, false)],
             canvas: Some(Some(at(20))),
             probes: None,
+            retry: None,
+            guard: None,
             capture: None,
             devices: Some(Some(at(50))),
         };
@@ -562,9 +622,15 @@ mod tests {
         w.canvas = None;
         w.probes = Some(at(5));
         assert_eq!(next_deadline(&w, t0), Some(at(5)), "a probe is checked soon");
+        w.retry = Some(at(3));
+        assert_eq!(next_deadline(&w, t0), Some(at(3)), "a failed canvas target is retried");
+        w.probes = None;
+        w.retry = None;
 
         // Without a device only its re-creation (and the device-free consumers) count.
         w.device = DeviceState::Missing(Some(at(1000)));
+        w.probes = Some(at(5));
+        w.retry = Some(at(3));
         assert_eq!(next_deadline(&w, t0), Some(at(50)));
         w.devices = None;
         assert_eq!(next_deadline(&w, t0), Some(at(1000)));
@@ -573,6 +639,8 @@ mod tests {
         w.capture = None;
         w.device = DeviceState::Missing(None);
         assert_eq!(next_deadline(&w, t0), None, "nothing to do: sleep until a command arrives");
+        w.guard = Some(at(600_000));
+        assert_eq!(next_deadline(&w, t0), Some(at(600_000)), "the end of a GPU lockout");
 
         // Everything paused: no timer at all.
         let idle = Wakeups {
@@ -580,10 +648,37 @@ mod tests {
             surfaces: vec![surface(Showing::Program, true, false), surface(Showing::Fallback, false, false)],
             canvas: None,
             probes: None,
+            retry: None,
+            guard: None,
             capture: None,
             devices: None,
         };
         assert_eq!(next_deadline(&idle, t0), None);
+    }
+
+    #[test]
+    fn retries_back_off_and_warn_once() {
+        let t0 = Instant::now();
+        let mut r = Retry::new(MS(1000), MS(30_000));
+        assert!(r.ready(t0) && r.next().is_none());
+        assert_eq!(r.failed(t0), (MS(1000), true));
+        assert!(!r.ready(t0 + MS(999)) && r.ready(t0 + MS(1000)));
+        assert_eq!(r.next(), Some(t0 + MS(1000)));
+        let delays: Vec<(Duration, bool)> = (0..6).map(|_| r.failed(t0)).collect();
+        assert_eq!(
+            delays,
+            [
+                (MS(2000), false),
+                (MS(4000), false),
+                (MS(8000), false),
+                (MS(16_000), false),
+                (MS(30_000), false),
+                (MS(30_000), false)
+            ]
+        );
+        r.succeeded();
+        assert!(r.ready(t0) && r.next().is_none());
+        assert_eq!(r.failed(t0), (MS(1000), true), "a new series warns again");
     }
 
     #[test]

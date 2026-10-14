@@ -169,7 +169,8 @@ pub struct RenderPlan {
     /// `None` when RGB is disabled.
     pub rgb: Option<RgbPlan>,
     /// Incremented when the user asks to try the GPU again (`tesserac fx resume`): the render
-    /// thread lifts its GPU lockout and quarantine ([`crate::gpu_guard::GpuGuard::reset`]).
+    /// thread lifts its GPU lockout, quarantine and suspicions
+    /// ([`crate::gpu_guard::GpuGuard::reset`]).
     pub gpu_epoch: u64,
 }
 
@@ -252,11 +253,23 @@ pub struct DesktopState {
     pub covered: Vec<String>,
 }
 
-/// What the render thread reports about the GPU besides program statuses.
+/// What the render thread reports about the GPU besides program statuses. `epoch` is the
+/// [`RenderPlan::gpu_epoch`] the render thread had applied: a notice sent before it applied a
+/// later epoch (`tesserac fx resume` reset everything meanwhile) is outdated and ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuNotice {
-    /// Repeated device losses: GPU work is disabled until `tesserac fx resume` (the reason).
-    Disabled(String),
+    /// Repeated device losses: GPU work is stopped for a while (see [`crate::gpu_guard`]).
+    Disabled {
+        /// Why, and for how long.
+        reason: String,
+        /// The render thread's epoch.
+        epoch: u64,
+    },
+    /// The lockout ended (its time was up, or the GPUs of the PC changed): GPU work resumes.
+    Enabled {
+        /// The render thread's epoch.
+        epoch: u64,
+    },
 }
 
 /// A change of machine state reported by the UI thread.
@@ -316,10 +329,13 @@ pub struct GpuTelemetry {
     pub error: Option<String>,
     /// Device losses since the service started.
     pub device_losses: u32,
-    /// GPU work is disabled after repeated device losses (the reason).
+    /// GPU work is stopped for a while after repeated device losses (the reason).
     pub disabled: Option<String>,
     /// Programs stopped for a GPU timeout (`kind/name`).
     pub quarantined: Vec<String>,
+    /// Programs suspected of a GPU timeout together with others: they start again one at a
+    /// time (`kind/name`).
+    pub suspects: Vec<String>,
 }
 
 /// Measurements of the canvas shader.

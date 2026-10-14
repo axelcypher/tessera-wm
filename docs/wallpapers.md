@@ -406,24 +406,44 @@ that, so the service guards against it:
   the service waits for the GPU to finish it (without blocking anything else) before the shader
   is shown at full size. A probe that does not finish within 3 seconds or needs more than 100 ms
   of GPU time fails the shader.
-* **Quarantine.** When the GPU device is lost, the shaders that were on probation are blamed, and
-  so is a shader that started within 15 seconds before a hang Windows attributes to Tessera
-  (`DXGI_ERROR_DEVICE_HUNG`), or one that was running at two device losses within 10 minutes. A
-  blamed shader shows the fallback colour with the error `GPU timeout: …` in
-  `tesserac fx status` (and a `shader-error` notification). It is not run again until its files
-  change or you run `tesserac fx resume`.
-* **Stop after repeated losses.** Three device losses within 10 minutes stop all GPU work: the
-  wallpaper windows are removed (Windows shows its normal wallpaper), the LEDs are switched off
-  (except with `[rgb] source = "screen"`, which runs no package shaders), `gpu.disabled` in
-  `tesserac fx status` says why, and a `gpu-disabled` notification is sent. `tesserac fx resume`
-  (or a restart of the service) enables the GPU again.
+* **Quarantine.** When the GPU device is lost, a shader is suspected if it was on probation, if
+  it started within 15 seconds before a hang Windows attributes to Tessera
+  (`DXGI_ERROR_DEVICE_HUNG`), or if it was running at two device losses within 10 minutes. The
+  built-in wallpapers and effects are never suspected, and neither is anything when Windows
+  reports a driver update or a removed adapter (`DXGI_ERROR_DEVICE_REMOVED`, or the adapter the
+  device was created on is gone). A single suspect is blamed: it shows the fallback colour with
+  the error `GPU timeout: …` in `tesserac fx status` (and a `shader-error` notification) and is
+  not run again until its files change or you run `tesserac fx resume`.
+* **One at a time.** When several shaders are suspected at once (typically the wallpaper and
+  the effect, which start together), none is blamed yet: they start again one after the other,
+  the others showing the fallback colour meanwhile. A shader that then runs for 15 seconds
+  without a device loss is cleared; one that is suspected again is blamed. So the effect next to
+  a hanging wallpaper keeps running. Waiting shaders are listed under `gpu.suspects`.
+* **Pause after repeated losses.** Three device losses within 10 minutes that may have been
+  caused by Tessera (hangs, resets and unknown causes; not driver updates or removed adapters)
+  stop all GPU work for 10 minutes: the wallpaper windows are removed (Windows shows its normal
+  wallpaper), the LEDs are switched off (except with `[rgb] source = "screen"`, which runs no
+  package shaders), `gpu.disabled` in `tesserac fx status` says why and for how long, and a
+  `gpu-disabled` notification is sent. GPU work resumes by itself afterwards (a `gpu-enabled`
+  notification), earlier when the GPUs of the PC change (a driver update or a new adapter,
+  noticed at the next display change), or right away with `tesserac fx resume` (or a restart
+  of the service). If the device is lost again within 10 minutes after GPU work resumed, it
+  stops again for twice as long (20 minutes, 40 minutes, … up to 4 hours), so a real hang loop
+  costs one more reset per pause, at growing intervals; quarantined shaders stay quarantined.
 * **No package shaders without a GPU.** Direct3D's software rasterizer (WARP, used in virtual
   machines or without a working GPU driver) has no timeout, so an endless loop would block the
   service forever. On WARP only the built-in wallpapers and effects run; installed packages show
   the fallback colour with an explanation.
+* **Software rendering is throttled.** WARP renders on the CPU, so there wallpapers render at
+  most 5 frames per second and at most 540 pixels high (scaled up to the monitor), and the RGB
+  canvas at most 15 frames per second. When the hardware device could not be created (during a
+  driver installation, for example), the service looks for a GPU again after a minute and at
+  every display change, and switches back to it as soon as one is listed (if that ends on WARP
+  again, the next look waits twice as long, up to 30 minutes).
 
-`tesserac fx status` lists device losses (`gpu.device_losses`) and quarantined shaders
-(`gpu.quarantined`).
+`tesserac fx status` lists device losses (`gpu.device_losses`), quarantined shaders
+(`gpu.quarantined`), suspects waiting for their turn (`gpu.suspects`) and whether WARP is used
+(`gpu.software`).
 
 ## Built-in wallpapers
 
@@ -550,7 +570,7 @@ tesserac fx wallpaper <name> [--monitor N]
 tesserac fx pause | resume               resume also retries shaders stopped for a GPU timeout
                                          and re-enables the GPU after repeated device losses
 tesserac subscribe --fx                  notifications: wallpaper-changed, effect-changed,
-                                         paused, shader-error, gpu-disabled
+                                         paused, shader-error, gpu-disabled, gpu-enabled
 ```
 
 `tesserac fx wallpaper`, `tesserac fx effect` and `tesserac fx pause` are **runtime only**: they

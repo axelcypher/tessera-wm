@@ -321,10 +321,21 @@ impl Service {
                 tracing::warn!("configuration not applied: {e}");
                 self.config_error = Some(e);
             }
-            Input::Gpu(GpuNotice::Disabled(reason)) => {
+            // Notices from before the last `resume` (the render thread had not applied it yet)
+            // are outdated.
+            Input::Gpu(GpuNotice::Disabled { epoch, .. } | GpuNotice::Enabled { epoch }) if epoch != self.gpu_epoch => {
+                tracing::debug!(epoch, current = self.gpu_epoch, "outdated GPU notice ignored");
+            }
+            Input::Gpu(GpuNotice::Disabled { reason, .. }) => {
                 tracing::error!("{reason}");
                 notes.push(notification("gpu-disabled", json!({ "reason": reason })));
                 self.gpu_disabled = Some(reason);
+            }
+            Input::Gpu(GpuNotice::Enabled { .. }) => {
+                if self.gpu_disabled.take().is_some() {
+                    tracing::info!("GPU work resumes after the lockout");
+                    notes.push(notification("gpu-enabled", json!({})));
+                }
             }
             Input::Tick => {}
         }
