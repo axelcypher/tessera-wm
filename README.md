@@ -20,8 +20,9 @@ commands, and able to migrate a komorebi setup in one step.
   hot-reloaded, an invalid configuration is never applied.
 * **Status bar** (`tessera-bar`): workspaces, layout, title, clock, CPU, memory, network,
   battery, volume, media and custom command widgets.
-* **Animated wallpapers and RGB** (`tessera-fx`): shader wallpapers and OpenRGB, WLED and Razer
-  Chroma devices, optionally synchronized with the wallpaper.
+* **Animated wallpapers and RGB** (`tessera-fx`): shader wallpapers with schedules and
+  playlists, and OpenRGB, WLED, Razer Chroma, Nanoleaf and Govee devices, optionally
+  synchronized with the wallpaper or the screen.
 * **komorebi compatible:** `tesserac` accepts komorebic's commands, and `tesserac migrate`
   converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk` and
   `komorebi.bar.json` with a detailed report.

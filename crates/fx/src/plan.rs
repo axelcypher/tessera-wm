@@ -353,7 +353,7 @@ pub struct CaptureTelemetry {
 pub struct SurfaceTelemetry {
     /// The surface.
     pub key: SurfaceKey,
-    /// Render target size in pixels (after `render_scale`).
+    /// Render target size in pixels (after `render_scale` and `max_render_height`).
     pub width: u32,
     /// See `width`.
     pub height: u32,

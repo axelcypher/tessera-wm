@@ -604,6 +604,7 @@ packages and their parameters.
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
 | `fps` | integer | `30` | Frames per second (lower = less GPU usage). |
+| `max_render_height` | integer | `1080` | Upper limit of the internal render height in pixels (240–4320, 0 = no limit); larger monitors render lower and are scaled up. |
 | `monitors` | list of WallpaperMonitor | `[]` | Explicit wallpaper assignments per monitor. |
 | `params` | table of table of ParamValue | `{}` | Parameter overrides per wallpaper name. |
 | `pause_on_battery` | bool | `true` | Pause while running on battery power. |
@@ -611,6 +612,7 @@ packages and their parameters.
 | `pause_on_lock` | bool | `true` | Pause while the session is locked. |
 | `pause_when_covered` | bool | `true` | Pause monitors whose wallpaper is completely covered by windows. |
 | `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
+| `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
 | `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
 
 ### [[wallpaper.monitors]]
@@ -621,9 +623,24 @@ packages and their parameters.
 | `params` | table of ParamValue |  | Parameter overrides. |
 | `wallpaper` | string |  | Name of the wallpaper package. |
 
+### [[wallpaper.schedule]]
+
+See [wallpapers.md](wallpapers.md#schedules-and-playlists).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `from` | `"HH:MM"` |  | Start of the daily time range (local time, inclusive). Needs `to`. |
+| `interval_minutes` | integer |  | How long each playlist entry is shown, in minutes (1–10080). |
+| `monitor` | integer |  | Monitor index this entry applies to (every monitor when omitted). |
+| `playlist` | list of string | `[]` | Wallpapers shown in turn, each for `interval_minutes` (or use `wallpaper`). |
+| `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor). |
+| `to` | `"HH:MM"` |  | End of the daily time range (exclusive); may be earlier than `from` for a range across midnight. Needs `from`. |
+| `wallpaper` | string |  | The wallpaper to show (or use `playlist`). |
+
 ## [rgb]
 
-RGB device control (OpenRGB, WLED, Razer Chroma) by `tessera-fx`; see [rgb.md](rgb.md).
+RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+[rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -633,10 +650,10 @@ RGB device control (OpenRGB, WLED, Razer Chroma) by `tessera-fx`; see [rgb.md](r
 | `effect_params` | table of ParamValue | `{}` | Parameter overrides of the effect. |
 | `enabled` | bool | `false` | Drive RGB devices. |
 | `fps` | integer | `30` | Update rate of the devices. |
-| `off_when_idle` | bool | `true` | Turn LEDs off while the session is locked or the displays sleep. |
+| `off_when_idle` | bool | `true` | Turn LEDs off while the session is locked, the displays sleep or the PC suspends. |
 | `openrgb` | OpenRgbServer | (see template) | Connection to an OpenRGB SDK server. |
-| `sample_monitor` | integer | `0` | Monitor whose wallpaper is sampled when `source = "wallpaper"`. |
-| `source` | `"effect"` \| `"wallpaper"` \| `"off"` | `"effect"` | Where the colours come from. |
+| `sample_monitor` | integer | `0` | Monitor whose wallpaper (`source = "wallpaper"`) or picture (`source = "screen"`) is sampled. |
+| `source` | `"effect"` \| `"wallpaper"` \| `"screen"` \| `"off"` | `"effect"` | Where the colours come from. |
 | `workspace_colors` | list of colour (`"#rrggbb"` / `"#rrggbbaa"`) | `[]` | Flash this colour per workspace index when switching workspaces (empty = disabled). |
 
 ### [rgb.openrgb]
@@ -652,19 +669,22 @@ RGB device control (OpenRGB, WLED, Razer Chroma) by `tessera-fx`; see [rgb.md](r
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"razer"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier. |
 | `enabled` | bool | `true` | Drive this device. |
 | `gamma` | number | `1.0` | Gamma correction exponent. |
 | `height` | number | `0.1` | Height on the canvas (0.0–1.0). |
-| `host` | string |  | Host of a WLED controller or OpenRGB server. |
-| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` | `"auto"` | How the LEDs are laid out within the rectangle. |
-| `led_count` | integer |  | WLED: number of LEDs (queried from the controller when omitted). |
+| `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
+| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
+| `led_count` | integer |  | WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre). |
+| `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle. |
 | `match` | string |  | OpenRGB: controller name to match (defaults to `name`). |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
-| `port` | integer |  | Port of a WLED controller or OpenRGB server (default: the backend's standard port). |
+| `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |
 | `reverse` | bool | `false` | Reverse the LED order. |
+| `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). |
+| `token` | string |  | Nanoleaf: the auth token of the local OpenAPI (see [rgb.md](rgb.md#nanoleaf-panels)). |
 | `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
 | `width` | number | `1.0` | Width on the canvas (0.0–1.0). |
 | `x` | number | `0.0` | Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper). |

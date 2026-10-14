@@ -508,6 +508,39 @@ mod tests {
         assert!(validate(&Config::default()).is_empty());
     }
 
+    /// Every `[wallpaper]` / `[rgb]` configuration example in the wallpaper, effect and RGB
+    /// documentation parses (unknown keys are errors) and has no validation errors.
+    #[test]
+    fn fx_docs_examples_are_valid() {
+        let block = regex::Regex::new(r"(?m)^( *)```toml\n((?s:.*?))^ *```").unwrap();
+        let mut checked = 0;
+        for doc in ["wallpapers.md", "effects.md", "rgb.md"] {
+            let path = format!("{}/../../docs/{doc}", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            for c in block.captures_iter(&text) {
+                let indent = c[1].len();
+                let body: String =
+                    c[2].lines().map(|l| format!("{}\n", l.get(indent..).unwrap_or(l.trim_start()))).collect();
+                // Package manifests (`[params.…]`, `[textures.…]`) are not configuration.
+                let first = body.lines().find(|l| l.starts_with('[')).unwrap_or_default();
+                if !(first.starts_with("[wallpaper") || first.starts_with("[rgb") || first.starts_with("[[wallpaper"))
+                    && !first.starts_with("[[rgb")
+                {
+                    continue;
+                }
+                let cfg = parse_str(&body, doc).unwrap_or_else(|e| panic!("{doc}:\n{body}\n{e}"));
+                let errors: Vec<String> = validate(&cfg)
+                    .into_iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .map(|d| d.to_string())
+                    .collect();
+                assert!(errors.is_empty(), "{doc}:\n{body}\n{errors:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 15, "only {checked} examples found");
+    }
+
     #[test]
     fn ranges() {
         assert_eq!(errors("[layout]\ncontainer_padding = -1").len(), 1);
