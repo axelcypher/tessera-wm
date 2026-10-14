@@ -37,7 +37,7 @@ pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
 pub const MENU_FILE: &str = "File";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
 pub const OPEN_LOGS: &str = "Open logs";
-pub const IMPORT_KOMOREBI: &str = "Import from komorebi…";
+pub const IMPORT_KOMOREBI: &str = "Import from komorebi / yasb…";
 pub const RELOAD_FROM_DISK: &str = "Reload from disk";
 pub const QUIT: &str = "Quit";
 pub const UNSAVED: &str = "⏺ unsaved changes";
@@ -57,6 +57,9 @@ pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 pub const LOCKED: &str = "🔒";
 pub const LOCKED_HINT: &str = "Locked by your administrator";
 pub const LOCKED_LABEL: &str = "locked";
+pub const PARTLY_LOCKED_LABEL: &str = "partly locked";
+pub const PARTLY_LOCKED_HINT: &str = "Some values inside are set by your administrator's policy. The others can be \
+                                      changed, but this cannot be replaced or removed as a whole.";
 pub const MACHINE_LABEL: &str = "admin default";
 pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
@@ -79,6 +82,8 @@ pub const WARNINGS: &str = "warning(s)";
 // Dialogs.
 pub const CLOSE_TITLE: &str = "Unsaved changes";
 pub const CLOSE_TEXT: &str = "Save your changes to tessera.toml before closing?";
+pub const CLOSE_TEXT_RAW: &str =
+    "This includes the text typed into the TOML editor (Advanced), which was not applied yet.";
 pub const SAVE_AND_CLOSE: &str = "Save and close";
 pub const CLOSE_WITHOUT_SAVING: &str = "Close without saving";
 pub const CANCEL: &str = "Cancel";
@@ -98,17 +103,36 @@ pub const SAVE_REFORMATTED: &str = "Save reformatted file";
 
 // Advanced page.
 pub const RAW_INTRO: &str = "The complete tessera.toml. Changes made here replace the values of all other pages when you \
-                             apply them; saving keeps exactly this text.";
+                             apply them; saving applies typed text first and keeps exactly this text.";
 pub const RAW_APPLY: &str = "Apply text";
 pub const RAW_REVERT: &str = "Revert text";
 pub const RAW_SYNTAX_OK: &str = "✔ Valid TOML";
+pub const RAW_IN_SYNC: &str = "The text shows the current values.";
+pub const RAW_UNAPPLIED: &str = "Not applied yet: Apply text, or save (saving applies it first).";
+pub const RAW_STALE: &str = "⚠ Values were changed on other pages after you started typing here. Applying this text \
+                             replaces those changes; Revert text shows the current values.";
 
-// komorebi import.
-pub const IMPORT_TITLE: &str = "Import from komorebi";
-pub const IMPORT_INTRO: &str = "Converts komorebi.json, applications.json, whkdrc or komorebi.ahk and komorebi.bar.json. \
-                                Nothing is written until you save.";
+// Saving with text in the TOML editor.
+pub const STALE_TITLE: &str = "Text in the TOML editor is out of date";
+pub const STALE_TEXT: &str = "You typed into the TOML editor (Advanced) and changed values on other pages afterwards. \
+                              Applying the text replaces those later changes.";
+pub const STALE_APPLY: &str = "Apply the text and save";
+pub const STALE_LEAVE: &str = "Save without the text (it stays in the editor)";
+pub const NOTHING_TO_SAVE: &str = "Nothing to save: tessera.toml already has this content.";
+pub const TEXT_INVALID: &str = "Not saved: the text in the TOML editor (Advanced) is not valid";
+pub const WAIT_FOR_SAVE: &str = "Wait until saving has finished.";
+
+// komorebi / yasb import.
+pub const IMPORT_TITLE: &str = "Import from komorebi / yasb";
+pub const IMPORT_INTRO: &str = "Converts komorebi.json, applications.json, whkdrc or komorebi.ahk and komorebi.bar.json, \
+                                and a yasb bar (config.yaml with its styles.css). Nothing is written until you save.";
+pub const IMPORT_YASB_HINT: &str = "The yasb bar is used instead of komorebi.bar.json. Without a styles.css, the one next to \
+                                    config.yaml is used (yasb usually keeps both in %USERPROFILE%\\.config\\yasb).";
 pub const IMPORT_PREVIEW: &str = "Preview";
 pub const IMPORT_LOAD: &str = "Load into editor (replaces the current content)";
+pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the editor. Review it and save to write \
+                                 tessera.toml; the previous file is kept as tessera.toml.bak (the four versions before \
+                                 it as tessera.toml.bak.1 to .bak.4).";
 
 // Pages without daemon.
 pub const NEEDS_DAEMON: &str = "Start Tessera to list the monitors and open windows.";

@@ -16,7 +16,9 @@
 //! | [`schema`] | Field descriptors from the JSON schema; structural check with exact paths. |
 //! | [`document`] | The model: user layer, machine defaults, policy locks, effective values, validation, undo. |
 //! | [`patch`] | Applies the edits to the original `toml_edit` document (format preserving, verified). |
-//! | [`storage`] | Fingerprints, atomic save with backup, conflict detection. |
+//! | [`line_endings`] | Keeps the line endings of the file (outside of string values). |
+//! | [`storage`] | Fingerprints, atomic save with backups, symbolic/hard links, conflict detection. |
+//! | [`raw_text`] | The text of the TOML editor and how saving treats text that was not applied. |
 //! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
 //! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
 //! | [`packages`] | Wallpaper/effect packages and their parameters. |
@@ -26,13 +28,16 @@
 //!
 //! ## Saving
 //!
-//! The editor keeps the *user layer*: exactly the keys written in the file. Saving diffs the
-//! values the file had when it was loaded against the edited values and applies only those
-//! changes to the original document ([`patch`]); the result is re-parsed and compared with the
-//! intended values before anything is written. The daemon's own loader then checks the new text
-//! together with the machine files; only then the file is written atomically (temporary file +
-//! rename) after the previous version was copied to `tessera.toml.bak`. A file that changed on
-//! disk since it was loaded is never overwritten silently.
+//! The editor keeps the *user layer*: exactly the keys written in the file. Saving first takes
+//! unapplied text of the TOML editor along ([`raw_text::plan_save`]), then diffs the values the
+//! file had when it was loaded against the edited values and applies only those changes to the
+//! original document ([`patch`]); the line endings are restored and the result is re-parsed and
+//! compared with the intended values before anything is written. The daemon's own loader then
+//! checks the new text together with the machine files; only then the file is written
+//! ([`storage`]: atomically through a temporary file, following symbolic links, in place for
+//! hard links) after the previous version was kept as `tessera.toml.bak` (five generations). A
+//! file that changed on disk since it was loaded is never overwritten silently, and content the
+//! file already has is not written at all.
 
 pub mod backend;
 pub mod cli;
@@ -40,9 +45,11 @@ pub mod document;
 pub mod hotkeys;
 pub mod icon;
 pub mod keypath;
+pub mod line_endings;
 pub mod packages;
 pub mod patch;
 pub mod platform;
+pub mod raw_text;
 pub mod rules;
 pub mod schema;
 pub mod storage;
@@ -68,13 +75,14 @@ const INSTANCE: &str = "tessera-settings";
 /// Runs the application (the `main` of `tessera-settings`).
 #[must_use]
 pub fn run() -> ExitCode {
-    let console = platform::attach_parent_console();
     let args = match cli::Args::try_parse() {
         Ok(a) => a,
         Err(e) => {
-            // Help and version are printed to the console of the parent (if any).
-            let _ = e.print();
-            return if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS };
+            // Help, version and errors are printed to the console of the parent (if any).
+            return platform::with_parent_console(|| {
+                let _ = e.print();
+                if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS }
+            });
         }
     };
     let _instance = match tessera_common::instance::acquire(INSTANCE) {
@@ -82,12 +90,14 @@ pub fn run() -> ExitCode {
         Err(tessera_common::instance::InstanceError::AlreadyRunning(_)) => {
             // Bring the open window to the front instead of starting a second editor.
             if !platform::activate_existing_window(strings::APP_TITLE) {
-                write_stderr("tessera-settings is already running");
+                platform::with_parent_console(|| write_stderr("tessera-settings is already running"));
             }
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            write_stderr(&format!("warning: {e}; continuing without the single instance check"));
+            platform::with_parent_console(|| {
+                write_stderr(&format!("warning: {e}; continuing without the single instance check"));
+            });
             None
         }
     };
@@ -103,7 +113,9 @@ pub fn run() -> ExitCode {
         ),
     };
     let document = Document::open(disk, schema, layers);
-    let _log = adapter::init_logging(document.effective(), console && cfg!(debug_assertions));
+    // Debug builds also log to their own console; the window never stays attached to the
+    // console it was started from (see `platform::with_parent_console`).
+    let _log = adapter::init_logging(document.effective(), cfg!(debug_assertions) && platform::has_console());
     // Panics are written to the log file (release builds have no console).
     tessera_common::install_panic_hook(|| {});
     tracing::info!(version = %tessera_common::version(), file = %path.display(), "tessera-settings starting");
