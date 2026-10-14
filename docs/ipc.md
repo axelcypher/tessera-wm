@@ -1,0 +1,214 @@
+# IPC protocol
+
+Tessera processes talk to each other over a local, per-user channel: `tesserac`, the bar and the
+settings application send requests to the window manager daemon (`tessera`) and to the
+wallpaper/RGB service (`tessera-fx`). Scripts can use the same protocol. The Rust implementation
+is the `tessera-ipc` crate (`Client`, `serve`, `serve_with_peer`).
+
+## Transport
+
+| | Windows | Other platforms (development) |
+|---|---|---|
+| Endpoint | named pipe `\\.\pipe\tessera-<service>-<session id>-<user SID>` | Unix socket `$XDG_RUNTIME_DIR/tessera-<service>-<uid>.sock` (mode `0600`) |
+| Services | `wm` (daemon), `fx` (wallpapers and RGB) | same |
+
+Security on Windows:
+
+* The pipe's DACL grants access only to the current user and `SYSTEM`; remote clients are
+  rejected. It carries a medium integrity label, so an elevated daemon is reachable from normal
+  processes of the same user, but not from sandboxed (low integrity) processes.
+* The daemon creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`: it never serves a pipe name
+  that another process created first.
+* Clients open the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (the server may
+  identify the client but cannot impersonate it) and verify that the server process runs as the
+  same user (`GetNamedPipeServerProcessId` and the process token; for an elevated server whose
+  token cannot be read, the pipe's owner must be the user, `Administrators` or `SYSTEM`).
+* The server learns the client's process id, elevation and integrity level
+  (`GetNamedPipeClientProcessId` and the client's token). While the daemon runs elevated it
+  refuses `exec`, `reload-configuration`, `load` and `save` from clients that are not elevated.
+
+PowerShell example:
+
+```powershell
+$sid  = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$sess = (Get-Process -Id $PID).SessionId
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "tessera-wm-$sess-$sid", 'InOut')
+$pipe.Connect(2000)
+$w = New-Object System.IO.StreamWriter($pipe); $w.AutoFlush = $true
+$r = New-Object System.IO.StreamReader($pipe)
+$w.WriteLine('{"type":"command","command":"focus left"}')
+$r.ReadLine()    # {"status":"ok"}
+```
+
+## Framing
+
+* One JSON document per line (UTF-8, terminated by `\n`; a preceding `\r` is ignored).
+* Requests are limited to **64 KiB**. A longer request is answered with an `error` response and
+  the connection is closed.
+* Responses and notifications are limited to 16 MiB.
+* Every request gets exactly one response, in order. A connection can carry any number of
+  requests.
+
+## Timeouts
+
+| Who | Limit |
+|---|---|
+| Server | The first complete request must arrive within **5 s** after connecting. |
+| Server | A connection without a request for **60 s** is closed (subscriptions are exempt). |
+| Client (`tessera-ipc`) | A response must arrive within **15 s** (`Client::set_timeout`). Connections idle for longer than 50 s are re-established before the next request. |
+| Daemon | A command that the window manager does not answer within 10 s gets an `error` response. |
+
+## Requests to the window manager (`wm`)
+
+Requests are objects with a `type`:
+
+| Request | Response |
+|---|---|
+| `{"type":"command","command":"<command line>"}` | `ok` (optionally with a `message`) or `error` |
+| `{"type":"query","what":"<key>"}` | `text` or `error` |
+| `{"type":"state"}` | `state` |
+| `{"type":"subscribe"}` | `ok`, then notifications |
+| `{"type":"ping"}` | `pong` |
+
+`command` takes every command of `tesserac commands` in komorebic syntax, e.g.
+`"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
+change a setting locked by the machine policy are refused with an `error` (see
+[configuration.md](configuration.md#locked-keys)).
+
+`query` keys: `focused-monitor-index`, `focused-workspace-index`, `focused-workspace-name`,
+`focused-workspace-layout`, `focused-container-index`, `focused-window-index`,
+`focused-window-title`, `focused-window-exe`, `monitor-count`, `workspace-count`,
+`managed-window-count`, `paused` (`tesserac query list`).
+
+Examples:
+
+```json
+→ {"type":"command","command":"focus left"}
+← {"status":"ok"}
+
+→ {"type":"command","command":"focuss left"}
+← {"status":"error","message":"unknown command 'focuss' (did you mean 'focus'?)"}
+
+→ {"type":"command","command":"focus-follows-mouse enable"}
+← {"status":"error","message":"'focus-follows-mouse enable' was refused: the setting general.focus_follows_mouse is locked by the machine policy"}
+
+→ {"type":"query","what":"focused-workspace-name"}
+← {"status":"text","text":"code"}
+
+→ {"type":"ping"}
+← {"status":"pong","version":"0.1.0","protocol":1}
+
+→ {"type":"bogus"}
+← {"status":"error","message":"invalid request: unknown variant `bogus`, expected one of `command`, `query`, `state`, `subscribe`, `ping` ..."}
+```
+
+## Requests to the FX service (`fx`)
+
+| Request | Response |
+|---|---|
+| `{"type":"set-wallpaper","monitor":0,"name":"aurora"}` (`monitor: null` = all) | `ok` / `error` |
+| `{"type":"list-wallpapers"}` | `json` |
+| `{"type":"set-effect","name":"rainbow"}` | `ok` / `error` |
+| `{"type":"list-effects"}` | `json` |
+| `{"type":"list-devices"}` | `json` |
+| `{"type":"set-paused","paused":true}` | `ok` |
+| `{"type":"status"}` | `json` |
+| `{"type":"subscribe"}` | `ok`, then notifications |
+| `{"type":"ping"}` | `pong` |
+
+The content of the `json` responses is described in [wallpapers.md](wallpapers.md) and
+[rgb.md](rgb.md).
+
+## Responses
+
+Every response has a `status`:
+
+| `status` | Fields |
+|---|---|
+| `ok` | `message` (optional string) |
+| `error` | `message` |
+| `state` | `state`: the complete window manager state (below) |
+| `text` | `text` |
+| `json` | `value` (any JSON) |
+| `pong` | `version` (of the answering process), `protocol` (currently `1`) |
+
+## The state
+
+`{"type":"state"}` and notifications carry a snapshot of the window manager:
+
+```json
+{
+  "status": "state",
+  "state": {
+    "paused": false,
+    "focus_follows_mouse": false,
+    "mouse_follows_focus": true,
+    "focused_monitor": 0,
+    "monitors": [
+      {
+        "index": 0,
+        "id": "DEL4310-5&1a6c0954&0&UID209155",
+        "name": "DELL U2720Q",
+        "alias": "main",
+        "rect": { "x": 0, "y": 0, "width": 3840, "height": 2160 },
+        "work_area": { "x": 0, "y": 0, "width": 3840, "height": 2100 },
+        "dpi": 144,
+        "focused_workspace": 0,
+        "workspaces": [
+          {
+            "index": 0,
+            "name": "code",
+            "layout": "bsp",
+            "monocle": false,
+            "tiling": true,
+            "focused_container": 0,
+            "containers": [
+              { "windows": [ { "id": 263362, "title": "main.rs - Visual Studio Code", "exe": "Code.exe", "class": "Chrome_WidgetWin_1" } ], "focused": 0 }
+            ],
+            "floating": []
+          }
+        ]
+      }
+    ],
+    "focused_window": { "id": 263362, "title": "main.rs - Visual Studio Code", "exe": "Code.exe", "class": "Chrome_WidgetWin_1" },
+    "foreground": null,
+    "sticky": [],
+    "scratchpad": [],
+    "scratchpad_visible": false
+  }
+}
+```
+
+(`tesserac state --json` prints the same; the JSON schema of all types is part of
+`tessera-core`. Fields may be added in later versions; clients should ignore unknown fields.)
+
+## Notifications
+
+After `{"type":"subscribe"}` is answered with `ok`, the connection only carries notifications,
+one per line, until either side closes it:
+
+```json
+{"event":"focus","state":{ ... },"data":null}
+{"event":"workspace","state":{ ... },"data":null}
+```
+
+| Field | Meaning |
+|---|---|
+| `event` | What happened: `focus`, `workspace`, `layout`, `stack`, `float`, `sticky`, `maximize`, `resize`, `retile`, `lock`, `scratchpad`, `title`, `window-managed`, `window-unmanaged`, `window-moved`, `window-minimized`, `window-restored`, `window-destroyed`, `rule-enforced`, `monitors`, `pause`, `settings`, `session-restored`. New events may be added. |
+| `state` | The window manager state after the change (`null` for FX notifications). |
+| `data` | Service specific payload (`null` or absent if none). |
+
+Each notification is serialized once and sent to every subscriber. A subscriber that reads too
+slowly misses notifications; it then receives
+
+```json
+{"event":"lagged","state":null,"data":{"skipped":12}}
+```
+
+and should request the full state if it needs it. The daemon only builds state snapshots while
+at least one client is subscribed.
+
+## Versioning
+
+`protocol` in `pong` is incremented on incompatible changes. New request types, response fields
+and notification events can be added without a new protocol version.
