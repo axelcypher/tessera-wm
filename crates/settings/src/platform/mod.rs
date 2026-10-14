@@ -7,13 +7,28 @@ mod windows;
 use std::io;
 use std::path::Path;
 
-/// Attaches to the console of the parent process (release builds use the GUI subsystem, so
-/// `--help` would otherwise print nowhere). Returns whether output goes to a console.
-#[must_use]
-pub fn attach_parent_console() -> bool {
+/// Runs `f` (which prints command line output: `--help`, `--version`, errors) with the console
+/// of the parent process attached, and detaches it again afterwards. Release builds use the GUI
+/// subsystem, so the output would otherwise go nowhere; staying attached would end the settings
+/// window without asking when the user presses Ctrl+C in that console or closes it.
+pub fn with_parent_console<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(windows)]
     {
-        windows::attach_parent_console()
+        windows::with_parent_console(f)
+    }
+    #[cfg(not(windows))]
+    {
+        f()
+    }
+}
+
+/// Whether the process has a console of its own for log output (debug builds on Windows; on
+/// other platforms the terminal it was started from).
+#[must_use]
+pub fn has_console() -> bool {
+    #[cfg(windows)]
+    {
+        windows::has_console()
     }
     #[cfg(not(windows))]
     {

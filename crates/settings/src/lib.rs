@@ -72,13 +72,14 @@ const INSTANCE: &str = "tessera-settings";
 /// Runs the application (the `main` of `tessera-settings`).
 #[must_use]
 pub fn run() -> ExitCode {
-    let console = platform::attach_parent_console();
     let args = match cli::Args::try_parse() {
         Ok(a) => a,
         Err(e) => {
-            // Help and version are printed to the console of the parent (if any).
-            let _ = e.print();
-            return if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS };
+            // Help, version and errors are printed to the console of the parent (if any).
+            return platform::with_parent_console(|| {
+                let _ = e.print();
+                if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS }
+            });
         }
     };
     let _instance = match tessera_common::instance::acquire(INSTANCE) {
@@ -86,12 +87,14 @@ pub fn run() -> ExitCode {
         Err(tessera_common::instance::InstanceError::AlreadyRunning(_)) => {
             // Bring the open window to the front instead of starting a second editor.
             if !platform::activate_existing_window(strings::APP_TITLE) {
-                write_stderr("tessera-settings is already running");
+                platform::with_parent_console(|| write_stderr("tessera-settings is already running"));
             }
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            write_stderr(&format!("warning: {e}; continuing without the single instance check"));
+            platform::with_parent_console(|| {
+                write_stderr(&format!("warning: {e}; continuing without the single instance check"));
+            });
             None
         }
     };
@@ -107,7 +110,9 @@ pub fn run() -> ExitCode {
         ),
     };
     let document = Document::open(disk, schema, layers);
-    let _log = adapter::init_logging(document.effective(), console && cfg!(debug_assertions));
+    // Debug builds also log to their own console; the window never stays attached to the
+    // console it was started from (see `platform::with_parent_console`).
+    let _log = adapter::init_logging(document.effective(), cfg!(debug_assertions) && platform::has_console());
     // Panics are written to the log file (release builds have no console).
     tessera_common::install_panic_hook(|| {});
     tracing::info!(version = %tessera_common::version(), file = %path.display(), "tessera-settings starting");
