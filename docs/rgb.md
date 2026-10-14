@@ -128,7 +128,11 @@ When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devi
 black, WLED strips get a final black frame and return to their own effect after one second, the
 Razer session is ended (Synapse takes over again), Nanoleaf panels get the effect they showed
 before Tessera took over (or black, if that was a solid colour or a temporary effect from the
-app), and Govee lights are switched off.
+app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
+(a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
+Only after an unclean exit of `tessera-fx` (a crash, a forced restart) the effect from before is
+unknown: the panels still show Tessera's stream when it starts again, and they are set to black
+on the next exit.
 
 ## Reference
 
@@ -462,7 +466,8 @@ More tips:
   and `CHROMA_CUSTOM2` (mouse). Only plain `http` on the local machine is used.
 * **Nanoleaf OpenAPI**, external control version 2 (older firmware that only offers version 1
   is not supported). `GET /api/v1/{token}/panelLayout/layout` for
-  the panels, `GET …/effects/select` to remember the current effect, `PUT …/effects` with
+  the panels, `GET …/effects/select` to remember the current effect (unless it is
+  `*ExtControl*`, Tessera's own stream after a reconnect), `PUT …/effects` with
   `"animType": "extControl", "extControlVersion": "v2"` to take over, then UDP frames to port
   60222 (per panel: id, R, G, B, W, transition time 100 ms). Unchanged frames are not sent; the
   panels keep the last frame. On exit the remembered effect is selected again.
