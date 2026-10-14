@@ -1,0 +1,254 @@
+//! Manager behaviour across backends: configuration changes, rate limits, status, blocking.
+
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::support::*;
+use crate::ConnectionState;
+use crate::openrgb::protocol::testing::TestController;
+
+const T: Duration = Duration::from_secs(5);
+
+#[test]
+fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
+    let server = MockOpenRgb::start(vec![TestController::new("Ram", &[("A", 2)])], Some(3));
+    let (udp1, udp2) = (UdpMock::new(), UdpMock::new());
+    let cfg = |openrgb: bool, wled_port: u16, brightness: f32, x: f32| {
+        config(json!({
+            "enabled": true,
+            "fps": 120,
+            "openrgb": { "enabled": openrgb, "host": "127.0.0.1", "port": server.port() },
+            "devices": [{
+                "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": wled_port,
+                "led_count": 2, "brightness": brightness, "x": x
+            }]
+        }))
+    };
+    let mut m = manager(&cfg(true, udp1.port(), 1.0, 0.0));
+    wait_for("both devices streaming", T, || {
+        m.render(&gradient, 1.0);
+        (server.last_update(0).is_some() && udp1.recv(Duration::from_millis(5)).is_some()).then_some(())
+    });
+
+    // Placement and calibration changes are applied to the running connections.
+    m.update_config(&cfg(true, udp1.port(), 0.5, 0.2));
+    assert_eq!(status(&m, "Strip").state, ConnectionState::Connected, "no reconnect flicker");
+    // LEDs at x = 0.45 and 0.95, y = 0.05, all at half brightness.
+    let expected = [vec![2, 2], vec![57, 6, 51, 121, 6, 51]].concat();
+    let mut seen = Vec::new();
+    wait_for("the new placement", T, || {
+        m.render(&gradient, 1.0);
+        let p = udp1.recv(Duration::from_millis(5))?;
+        seen.push(p.clone());
+        (p == expected).then_some(())
+    });
+    assert!(seen.iter().all(|p| p[1] == 2), "the strip was released in between: {seen:?}");
+    assert_eq!(server.state().connections, 1);
+
+    // Another port is another controller: the old one is released, the new one takes over.
+    m.update_config(&cfg(true, udp2.port(), 0.5, 0.2));
+    wait_for("the release of the old controller", T, || {
+        udp1.recv(Duration::from_millis(5)).filter(|p| *p == [vec![2, 1], vec![0; 6]].concat())
+    });
+    wait_for("frames on the new controller", T, || {
+        m.render(&gradient, 1.0);
+        udp2.recv(Duration::from_millis(5)).filter(|p| *p == expected)
+    });
+    assert_eq!(server.state().connections, 1);
+
+    // Disabling the OpenRGB connection turns its controller off and disconnects.
+    m.update_config(&cfg(false, udp2.port(), 0.5, 0.2));
+    wait_for("the OpenRGB disconnect", T, || (server.events().last() == Some(&Event::Disconnected)).then_some(()));
+    assert_eq!(server.last_update(0), Some(vec![[0, 0, 0]; 2]));
+    assert_eq!(m.devices().len(), 1, "the auto-added controller is gone");
+    assert_eq!(server.state().connections, 1);
+}
+
+#[test]
+fn frame_rate_is_capped_per_device() {
+    let udp = UdpMock::new();
+    let mut m = manager(&config(json!({
+        "enabled": true,
+        "fps": 10,
+        "openrgb": { "enabled": false },
+        "devices": [{ "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "led_count": 1 }]
+    })));
+    wait_for("a frame", T, || {
+        m.render(&gradient, 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    let start = Instant::now();
+    let (mut frames, mut packets) = (0u32, 0u32);
+    while start.elapsed() < Duration::from_millis(500) {
+        frames += 1;
+        let v = (frames % 200) as f32 / 255.0;
+        m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
+        while udp.recv(Duration::from_millis(1)).is_some() {
+            packets += 1;
+        }
+    }
+    assert!(frames > 20, "{frames} frames rendered");
+    // 10 fps for 0.5 s: about 5 packets; allow for scheduling jitter at the edges.
+    assert!((3..=7).contains(&packets), "{packets} packets in 500 ms at fps = 10");
+}
+
+#[test]
+fn devices_are_listed_in_configuration_order_with_positions() {
+    let udp = UdpMock::new();
+    let mut m = manager(&config(json!({
+        "enabled": true,
+        "openrgb": { "enabled": false },
+        "devices": [
+            { "name": "Off", "backend": "wled", "host": "127.0.0.1", "enabled": false },
+            { "name": "No host", "backend": "wled" },
+            { "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "led_count": 2 },
+            { "name": "Ram", "backend": "openrgb" }
+        ]
+    })));
+    let generation = m.status_generation();
+    wait_state(&m, "Strip", ConnectionState::Connected);
+    assert!(m.status_generation() > generation);
+    let list: Vec<(String, ConnectionState)> = m.devices().into_iter().map(|d| (d.name, d.state)).collect();
+    assert_eq!(
+        list,
+        [
+            ("Off".into(), ConnectionState::Disabled),
+            ("No host".into(), ConnectionState::Failed),
+            ("Strip".into(), ConnectionState::Connected),
+            ("Ram".into(), ConnectionState::Disabled),
+        ]
+    );
+    assert_eq!(m.devices()[1].error.as_deref(), Some("WLED devices need a host"));
+
+    let leds = m.led_positions();
+    assert_eq!(leds.len(), 1);
+    assert_eq!(leds[0].name, "Strip");
+    assert_eq!(leds[0].positions, [[0.25, 0.05], [0.75, 0.05]]);
+
+    // The aspect ratio only matters for rings.
+    m.set_canvas_aspect(f32::NAN);
+    m.set_canvas_aspect(1.0);
+    assert_eq!(m.led_positions()[0].positions, [[0.25, 0.05], [0.75, 0.05]]);
+    let g = m.status_generation();
+    m.update_config(&config(json!({ "enabled": true, "openrgb": { "enabled": false } })));
+    assert!(m.status_generation() > g);
+    assert!(m.devices().is_empty());
+}
+
+#[test]
+fn disabled_configurations_open_no_sockets() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let udp = UdpMock::new();
+    let devices = |enabled: bool| {
+        json!([
+            { "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "led_count": 3, "enabled": enabled },
+            { "name": "Ram", "backend": "openrgb", "enabled": enabled },
+            { "name": "Keyboard", "backend": "razer", "razer_device": "keyboard", "enabled": enabled }
+        ])
+    };
+    let mut timing = fast_timing();
+    timing.razer_sdk = format!("http://127.0.0.1:{port}");
+    let managers = [
+        // RGB disabled as a whole.
+        config(json!({ "enabled": false, "openrgb": { "host": "127.0.0.1", "port": port }, "devices": devices(true) })),
+        // Every device disabled, OpenRGB auto-add off.
+        config(json!({
+            "enabled": true, "openrgb": { "host": "127.0.0.1", "port": port, "auto_add": false }, "devices": devices(false)
+        })),
+        // The OpenRGB connection disabled.
+        config(json!({ "enabled": true, "openrgb": { "enabled": false, "host": "127.0.0.1", "port": port } })),
+    ]
+    .map(|cfg| crate::DeviceManager::with_timing(&cfg, timing.clone()));
+    for mut m in managers {
+        for _ in 0..10 {
+            m.render(&gradient, 1.0);
+        }
+        m.all_off();
+        assert!(m.devices().iter().all(|d| d.state == ConnectionState::Disabled), "{:?}", m.devices());
+        drop(m);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(listener.accept().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+    assert!(udp.recv(Duration::from_millis(20)).is_none());
+}
+
+#[test]
+fn render_and_update_config_never_wait_for_the_network() {
+    // A server that accepts connections and never answers.
+    let silent = RawServer::start(hold);
+    let cfg = config(json!({
+        "enabled": true,
+        "openrgb": { "host": "127.0.0.1", "port": silent.port(), "auto_add": false },
+        "devices": [{ "name": "Ram", "backend": "openrgb" }]
+    }));
+    let mut m = manager(&cfg);
+    wait_for("the connection", T, || (silent.connections() > 0).then_some(()));
+    let start = Instant::now();
+    for _ in 0..100 {
+        m.render(&gradient, 1.0);
+    }
+    m.all_off();
+    m.update_config(&cfg);
+    let _ = m.devices();
+    assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
+    let s = wait_state(&m, "Ram", ConnectionState::Failed);
+    assert_eq!(
+        s.error.as_deref(),
+        Some(
+            format!("OpenRGB server 127.0.0.1:{} did not answer the controller count request", silent.port()).as_str()
+        )
+    );
+    // Shutdown is bounded even while a worker waits for a reply.
+    let start = Instant::now();
+    m.shutdown();
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+#[test]
+fn the_manager_can_move_to_the_render_thread() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<crate::DeviceManager>();
+    assert_send_sync::<crate::DeviceStatus>();
+}
+
+#[test]
+fn source_off_keeps_the_leds_off_without_sampling() {
+    let udp = UdpMock::new();
+    let cfg = |source: &str| {
+        config(json!({
+            "enabled": true,
+            "fps": 120,
+            "source": source,
+            "openrgb": { "enabled": false },
+            "devices": [{ "name": "Strip", "backend": "wled", "host": "127.0.0.1", "port": udp.port(), "led_count": 2 }]
+        }))
+    };
+    let mut m = manager(&cfg("off"));
+    wait_state(&m, "Strip", ConnectionState::Connected);
+    let sampled = std::cell::Cell::new(0);
+    let sample = |x: f32, y: f32| {
+        sampled.set(sampled.get() + 1);
+        gradient(x, y)
+    };
+    let black = [vec![2, 2], vec![0; 6]].concat();
+    wait_for("black", T, || {
+        m.render(&sample, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| *p == black)
+    });
+    for _ in 0..10 {
+        m.render(&sample, 1.0);
+    }
+    assert_eq!(sampled.get(), 0);
+
+    // Switching the source back resumes rendering on the same connection.
+    m.update_config(&cfg("effect"));
+    wait_for("colours", T, || {
+        m.render(&sample, 1.0);
+        udp.recv(Duration::from_millis(5)).filter(|p| p[2..] != black[2..])
+    });
+    assert!(sampled.get() > 0);
+}

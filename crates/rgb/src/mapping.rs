@@ -1,0 +1,368 @@
+//! Where each LED sits on the canvas.
+//!
+//! Every device occupies a rectangle on the normalized canvas and its LEDs are distributed
+//! inside it according to the configured [`LedLayout`]. Positions are LED *centres*: `n` LEDs
+//! on a line of length `l` sit at `(i + 0.5) / n * l`. Positions are computed only when the
+//! layout or the LED count changes; rendering reuses them.
+
+use tessera_config::fx::{LedLayout, RgbDevice};
+
+use crate::color::unit;
+
+/// Canvas aspect ratio (width / height) assumed until the caller sets the real one. Only the
+/// `ring` layout depends on it: LEDs are spread evenly along the *physical* perimeter, so a
+/// 16:9 monitor gets more LEDs on its top edge than on its sides.
+pub(crate) const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
+
+/// Matrix cell without an LED (OpenRGB uses `0xFFFFFFFF`).
+pub(crate) const NO_LED: u32 = u32::MAX;
+
+/// A rectangle on the normalized canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    /// Creates a rectangle, replacing non-finite values by the configuration defaults and
+    /// negative sizes by zero.
+    pub(crate) fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        let finite = |v: f32, default: f32| if v.is_finite() { v } else { default };
+        Self { x: finite(x, 0.0), y: finite(y, 0.0), w: finite(w, 1.0).max(0.0), h: finite(h, 0.1).max(0.0) }
+    }
+
+    fn center(&self) -> [f32; 2] {
+        [self.x + self.w / 2.0, self.y + self.h / 2.0]
+    }
+}
+
+/// Where and how a device is placed on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placement {
+    pub rect: Rect,
+    pub layout: LedLayout,
+    pub reverse: bool,
+}
+
+impl Placement {
+    pub(crate) fn from_device(d: &RgbDevice) -> Self {
+        Self { rect: Rect::new(d.x, d.y, d.width, d.height), layout: d.layout, reverse: d.reverse }
+    }
+}
+
+/// A rectangular LED map (OpenRGB matrix zone, Razer grid).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Matrix {
+    width: usize,
+    height: usize,
+    /// Row-major cells holding zone-relative LED indices or [`NO_LED`].
+    map: Vec<u32>,
+}
+
+impl Matrix {
+    /// Returns `None` for empty or inconsistent maps.
+    pub(crate) fn new(width: usize, height: usize, map: Vec<u32>) -> Option<Self> {
+        (width > 0 && height > 0 && width.checked_mul(height) == Some(map.len())).then_some(Self { width, height, map })
+    }
+
+    /// A full grid whose LEDs are numbered row by row.
+    pub(crate) fn grid(rows: usize, cols: usize) -> Option<Self> {
+        let cells = u32::try_from(rows.checked_mul(cols)?).ok()?;
+        Self::new(cols, rows, (0..cells).collect())
+    }
+}
+
+/// One zone of a device, in LED order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ZoneGeometry {
+    pub leds: usize,
+    pub matrix: Option<Matrix>,
+}
+
+/// The geometry a device reports for itself, used by [`LedLayout::Auto`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum AutoGeometry {
+    /// No geometry: the LEDs form a horizontal line.
+    #[default]
+    Line,
+    /// The zones of the device in LED order. If at least one has a matrix, every non-empty zone
+    /// gets its own horizontal band (top to bottom, matrix zones as tall as their row count,
+    /// other zones one row) and matrix LEDs sit at their cell centres. Otherwise this is a line.
+    Zones(Vec<ZoneGeometry>),
+}
+
+impl AutoGeometry {
+    /// A single full grid (`rows × cols`, row-major).
+    pub(crate) fn grid(rows: usize, cols: usize) -> Self {
+        Self::Zones(vec![ZoneGeometry { leds: rows * cols, matrix: Matrix::grid(rows, cols) }])
+    }
+
+    fn has_matrix(&self) -> bool {
+        matches!(self, Self::Zones(z) if z.iter().any(|z| z.leds > 0 && z.matrix.is_some()))
+    }
+}
+
+/// Computes the canvas position of each of `count` LEDs. The result is clamped to the canvas
+/// (`0.0..=1.0`), so devices that stick out of it sample its edge.
+pub(crate) fn positions(placement: &Placement, count: usize, auto: &AutoGeometry, aspect: f32) -> Vec<[f32; 2]> {
+    let r = placement.rect;
+    let mut out = match placement.layout {
+        LedLayout::Horizontal => horizontal(r, count),
+        LedLayout::Vertical => vertical(r, count),
+        LedLayout::Ring => ring(r, count, aspect),
+        LedLayout::Auto => match auto {
+            AutoGeometry::Zones(zones) if auto.has_matrix() => banded(r, count, zones),
+            _ => horizontal(r, count),
+        },
+    };
+    if placement.reverse {
+        out.reverse();
+    }
+    for p in &mut out {
+        *p = [unit(p[0]), unit(p[1])];
+    }
+    out
+}
+
+/// Centre of LED `i` of `n` on a line of length `len`.
+fn along(i: usize, n: usize, len: f32) -> f32 {
+    (i as f32 + 0.5) / n as f32 * len
+}
+
+fn horizontal(r: Rect, n: usize) -> Vec<[f32; 2]> {
+    (0..n).map(|i| [r.x + along(i, n, r.w), r.y + r.h / 2.0]).collect()
+}
+
+fn vertical(r: Rect, n: usize) -> Vec<[f32; 2]> {
+    (0..n).map(|i| [r.x + r.w / 2.0, r.y + along(i, n, r.h)]).collect()
+}
+
+/// Clockwise around the rectangle edge, starting at the top-left corner, evenly spaced along
+/// the physical perimeter.
+fn ring(r: Rect, n: usize, aspect: f32) -> Vec<[f32; 2]> {
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.1, 10.0) } else { DEFAULT_ASPECT };
+    // Edge lengths in canvas-height units.
+    let top = r.w * aspect;
+    let side = r.h;
+    let perimeter = 2.0 * (top + side);
+    if perimeter <= 0.0 {
+        return vec![[r.x, r.y]; n];
+    }
+    (0..n)
+        .map(|i| {
+            let d = along(i, n, perimeter);
+            if d < top {
+                [r.x + d / aspect, r.y]
+            } else if d < top + side {
+                [r.x + r.w, r.y + (d - top)]
+            } else if d < 2.0 * top + side {
+                [r.x + r.w - (d - top - side) / aspect, r.y + r.h]
+            } else {
+                [r.x, r.y + r.h - (d - 2.0 * top - side)]
+            }
+        })
+        .collect()
+}
+
+/// Zones stacked as horizontal bands; see [`AutoGeometry::Zones`].
+fn banded(r: Rect, n: usize, zones: &[ZoneGeometry]) -> Vec<[f32; 2]> {
+    let weight = |z: &ZoneGeometry| z.matrix.as_ref().map_or(1, |m| m.height) as f32;
+    let total: f32 = zones.iter().filter(|z| z.leds > 0).map(weight).sum();
+    let mut out = vec![[f32::NAN; 2]; n];
+    let mut end = 0usize;
+    let mut y = r.y;
+    for zone in zones {
+        let start = end;
+        end = end.saturating_add(zone.leds);
+        if zone.leds == 0 {
+            continue;
+        }
+        let band = Rect { x: r.x, y, w: r.w, h: r.h * weight(zone) / total };
+        y += band.h;
+        // The zone's LEDs that exist on the device (defensive against inconsistent counts).
+        let leds = start.min(n)..end.min(n);
+        match &zone.matrix {
+            Some(m) => {
+                for (cell, &index) in m.map.iter().enumerate() {
+                    if index == NO_LED {
+                        continue;
+                    }
+                    let index = index as usize;
+                    if index >= zone.leds || start + index >= leds.end {
+                        continue; // an index outside the zone
+                    }
+                    let p = &mut out[start + index];
+                    if p[0].is_nan() {
+                        let (row, col) = (cell / m.width, cell % m.width);
+                        *p = [band.x + along(col, m.width, band.w), band.y + along(row, m.height, band.h)];
+                    }
+                }
+            }
+            None => {
+                let k = leds.len();
+                for (j, p) in out[leds].iter_mut().enumerate() {
+                    *p = [band.x + along(j, k, band.w), band.y + band.h / 2.0];
+                }
+            }
+        }
+    }
+    // LEDs missing from their matrix (or not covered by any zone) sample the centre.
+    let center = r.center();
+    for p in &mut out {
+        if p[0].is_nan() {
+            *p = center;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(x: f32, y: f32, w: f32, h: f32, layout: LedLayout, reverse: bool) -> Placement {
+        Placement { rect: Rect::new(x, y, w, h), layout, reverse }
+    }
+
+    fn assert_close(actual: &[[f32; 2]], expected: &[[f32; 2]]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a[0] - e[0]).abs() < 1e-5 && (a[1] - e[1]).abs() < 1e-5, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn horizontal_and_vertical_use_led_centres() {
+        let p = place(0.0, 0.5, 1.0, 0.2, LedLayout::Horizontal, false);
+        assert_close(
+            &positions(&p, 4, &AutoGeometry::Line, 1.0),
+            &[[0.125, 0.6], [0.375, 0.6], [0.625, 0.6], [0.875, 0.6]],
+        );
+        let p = place(0.2, 0.0, 0.4, 1.0, LedLayout::Vertical, false);
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[0.4, 0.25], [0.4, 0.75]]);
+        // A single LED sits in the middle; zero LEDs give no positions.
+        assert_close(&positions(&p, 1, &AutoGeometry::Line, 1.0), &[[0.4, 0.5]]);
+        assert!(positions(&p, 0, &AutoGeometry::Line, 1.0).is_empty());
+    }
+
+    #[test]
+    fn reverse_inverts_the_order() {
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Horizontal, true);
+        assert_close(
+            &positions(&p, 4, &AutoGeometry::Line, 1.0),
+            &[[0.875, 0.5], [0.625, 0.5], [0.375, 0.5], [0.125, 0.5]],
+        );
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, true);
+        let forward = positions(&place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, false), 8, &AutoGeometry::Line, 1.0);
+        let mut backward = positions(&p, 8, &AutoGeometry::Line, 1.0);
+        backward.reverse();
+        assert_close(&backward, &forward);
+    }
+
+    #[test]
+    fn ring_runs_clockwise_from_the_top_left_corner() {
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, false);
+        assert_close(
+            &positions(&p, 8, &AutoGeometry::Line, 1.0),
+            &[
+                [0.25, 0.0], // top, left to right
+                [0.75, 0.0],
+                [1.0, 0.25], // right, top to bottom
+                [1.0, 0.75],
+                [0.75, 1.0], // bottom, right to left
+                [0.25, 1.0],
+                [0.0, 0.75], // left, bottom to top
+                [0.0, 0.25],
+            ],
+        );
+    }
+
+    #[test]
+    fn ring_spreads_leds_along_the_physical_perimeter() {
+        // A 16:9 monitor backlight with 50 LEDs: 16 + 9 + 16 + 9.
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, false);
+        let pos = positions(&p, 50, &AutoGeometry::Line, 16.0 / 9.0);
+        let count = |f: &dyn Fn(&[f32; 2]) -> bool| pos.iter().filter(|p| f(p)).count();
+        assert_eq!(count(&|p| p[1] == 0.0), 16);
+        assert_eq!(count(&|p| p[0] == 1.0), 9);
+        assert_eq!(count(&|p| p[1] == 1.0), 16);
+        assert_eq!(count(&|p| p[0] == 0.0), 9);
+        // Neighbouring LEDs are equally far apart in physical units (except around corners).
+        let dx = (pos[1][0] - pos[0][0]) * 16.0 / 9.0;
+        let dy = pos[17][1] - pos[16][1];
+        assert!((dx - dy).abs() < 1e-4, "{dx} vs {dy}");
+        // An invalid aspect falls back to 16:9.
+        assert_close(&positions(&p, 50, &AutoGeometry::Line, f32::NAN), &pos);
+    }
+
+    #[test]
+    fn auto_without_a_matrix_is_a_horizontal_line() {
+        let p = place(0.0, 0.0, 1.0, 0.5, LedLayout::Auto, false);
+        let line = positions(&place(0.0, 0.0, 1.0, 0.5, LedLayout::Horizontal, false), 3, &AutoGeometry::Line, 1.0);
+        assert_close(&positions(&p, 3, &AutoGeometry::Line, 1.0), &line);
+        let zones =
+            AutoGeometry::Zones(vec![ZoneGeometry { leds: 1, matrix: None }, ZoneGeometry { leds: 2, matrix: None }]);
+        assert_close(&positions(&p, 3, &zones, 1.0), &line);
+    }
+
+    #[test]
+    fn auto_lays_out_matrix_zones_in_bands() {
+        // Zone 0: 2 rows x 3 columns, 5 LEDs with a gap at row 1 col 1 and a stray index.
+        // Zone 1: a linear zone with 2 LEDs.
+        let map = vec![0, 1, 2, 3, NO_LED, 4];
+        let zones = AutoGeometry::Zones(vec![
+            ZoneGeometry { leds: 5, matrix: Matrix::new(3, 2, map) },
+            ZoneGeometry { leds: 0, matrix: None },
+            ZoneGeometry { leds: 2, matrix: None },
+        ]);
+        let p = place(0.0, 0.0, 1.0, 0.3, LedLayout::Auto, false);
+        // Bands: the matrix gets 2/3 of the height (0.0..0.2), the line 1/3 (0.2..0.3).
+        let third = 1.0 / 3.0;
+        assert_close(
+            &positions(&p, 7, &zones, 1.0),
+            &[
+                [third / 2.0, 0.05],
+                [0.5, 0.05],
+                [1.0 - third / 2.0, 0.05],
+                [third / 2.0, 0.15],
+                [1.0 - third / 2.0, 0.15],
+                [0.25, 0.25],
+                [0.75, 0.25],
+            ],
+        );
+    }
+
+    #[test]
+    fn auto_matrix_leds_missing_from_the_map_sample_the_centre() {
+        let zones = AutoGeometry::Zones(vec![ZoneGeometry { leds: 3, matrix: Matrix::new(2, 1, vec![1, 99]) }]);
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Auto, false);
+        assert_close(&positions(&p, 3, &zones, 1.0), &[[0.5, 0.5], [0.25, 0.5], [0.5, 0.5]]);
+        // An explicit layout ignores the device geometry.
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Vertical, false);
+        assert_close(&positions(&p, 3, &zones, 1.0), &[[0.5, 1.0 / 6.0], [0.5, 0.5], [0.5, 5.0 / 6.0]]);
+    }
+
+    #[test]
+    fn grid_is_row_major() {
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Auto, false);
+        let pos = positions(&p, 6, &AutoGeometry::grid(2, 3), 1.0);
+        assert_close(&pos[..4], &[[1.0 / 6.0, 0.25], [0.5, 0.25], [5.0 / 6.0, 0.25], [1.0 / 6.0, 0.75]]);
+        assert!(Matrix::new(0, 3, vec![]).is_none());
+        assert!(Matrix::new(2, 2, vec![0; 3]).is_none());
+    }
+
+    #[test]
+    fn positions_are_clamped_and_rects_sanitized() {
+        let p = place(-0.5, 0.95, 2.0, 0.1, LedLayout::Horizontal, false);
+        let pos = positions(&p, 4, &AutoGeometry::Line, 1.0);
+        assert_close(&pos, &[[0.0, 1.0], [0.25, 1.0], [0.75, 1.0], [1.0, 1.0]]);
+        let r = Rect::new(f32::NAN, f32::INFINITY, -1.0, f32::NAN);
+        assert_eq!(r, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.1 });
+        // A degenerate ring collapses to a point instead of dividing by zero.
+        let p = Placement { rect: Rect::new(0.3, 0.3, 0.0, 0.0), layout: LedLayout::Ring, reverse: false };
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[0.3, 0.3], [0.3, 0.3]]);
+    }
+}
