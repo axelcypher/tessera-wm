@@ -40,8 +40,8 @@
 //!    rules ([`Effect::Restore`], [`Effect::Unmaximize`], [`Effect::Maximize`],
 //!    [`Effect::Minimize`], [`Effect::Close`]),
 //!    [`Effect::Recheck`] requests and positions of floating windows;
-//! 2. the reconciliation diff: positions of tiled windows, then shows, then hides, then focus,
-//!    then decorations (borders, transparency, stackbars);
+//! 2. the reconciliation diff: positions of tiled windows, then the stackbars, then shows, then
+//!    hides, then focus, then decorations (borders, title bars, transparency);
 //! 3. [`Effect::StateChanged`] last.
 //!
 //! [`Effect::Restore`] ends the native maximized or minimized state of a window; it is only
@@ -162,8 +162,8 @@ enum MinimizedFrom {
     },
     /// The sticky windows (visible on every workspace).
     Sticky,
-    /// The scratchpad.
-    Scratchpad,
+    /// The scratchpad; `visible`: it was the visible scratchpad window.
+    Scratchpad { visible: bool },
 }
 
 /// Progress of the `slow-start` delay of a window.
@@ -817,26 +817,57 @@ impl WindowManager {
         self.applied.remove(&w);
     }
 
-    /// A natively maximized (or fullscreen) window belongs to the monitor of its workspace. When
-    /// its workspace moved to another monitor (`move-workspace-to-monitor`, swaps, hot-plug) or
-    /// the window was dragged away while Tessera was paused, the maximization is ended and the
-    /// window is tiled where its workspace is.
-    fn release_misplaced_maximized(&mut self) {
-        let mut misplaced = Vec::new();
+    /// Keeps the maximize markers of the workspaces in line with the windows' native state, so
+    /// that Tessera never positions a window that is still maximized (or fullscreen):
+    /// * a marked window that lies on another monitor than its workspace (the workspace moved,
+    ///   hot-plug, dragged away while paused) loses the marker and its maximization ends;
+    /// * the front window of a container whose last known state is maximized or fullscreen
+    ///   gets the marker when it is on the monitor of its workspace and the workspace has none.
+    ///   This covers every way a window gets back into the tree (restored from the taskbar,
+    ///   back from another virtual desktop, adopted after a restart), also while it is hidden;
+    /// * a visible, natively maximized window that cannot get the marker (another window has
+    ///   it, or it is on another monitor) is asked to leave the maximized state, after which it
+    ///   is tiled. A fullscreen window cannot be asked; it is tiled.
+    fn sync_maximized(&mut self) {
+        let now = self.now_ms;
+        let mut release: Vec<(usize, usize, WindowId, bool)> = Vec::new();
+        let mut mark: Vec<(usize, usize, WindowId)> = Vec::new();
+        let mut unmaximize: Vec<WindowId> = Vec::new();
         for (mi, m) in self.monitors.iter().enumerate() {
             for (wi, ws) in m.workspaces.iter().enumerate() {
-                let Some(w) = ws.maximized else { continue };
-                let Some(info) = self.windows.get(&w).map(|mw| &mw.info) else { continue };
-                if info.rect.is_empty() {
+                let on_own = |info: &WindowInfo| info.rect.is_empty() || self.monitor_for_rect(&info.rect) == Some(mi);
+                let mut marked = ws.maximized;
+                if let Some(w) = marked
+                    && let Some(info) = self.windows.get(&w).map(|mw| &mw.info)
+                    && !on_own(info)
+                {
+                    release.push((mi, wi, w, info.flags.maximized));
+                    marked = None;
+                }
+                if !ws.tiling {
                     continue;
                 }
-                // On another monitor, or on none at all (left on a monitor that was removed).
-                if self.monitor_for_rect(&info.rect) != Some(mi) {
-                    misplaced.push((mi, wi, w, info.flags.maximized));
+                for c in ws.containers() {
+                    let w = c.focused_window();
+                    if marked == Some(w) {
+                        continue;
+                    }
+                    let Some(info) = self.windows.get(&w).map(|mw| &mw.info) else { continue };
+                    let pending = self.unmaximizing.get(&w).is_some_and(|until| *until >= now);
+                    let maximized = info.flags.maximized && !pending;
+                    if !(maximized || info.flags.fullscreen) {
+                        continue;
+                    }
+                    if marked.is_none() && on_own(info) {
+                        marked = Some(w);
+                        mark.push((mi, wi, w));
+                    } else if maximized && info.flags.visible && !info.flags.minimized {
+                        unmaximize.push(w);
+                    }
                 }
             }
         }
-        for (mi, wi, w, natively_maximized) in misplaced {
+        for (mi, wi, w, natively_maximized) in release {
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
                 ws.maximized = None;
             }
@@ -846,6 +877,14 @@ impl WindowManager {
                 // Fullscreen: positioned like any tiled window.
                 self.applied.remove(&w);
             }
+        }
+        for (mi, wi, w) in mark {
+            if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
+                ws.maximized = Some(w);
+            }
+        }
+        for w in unmaximize {
+            self.restore_native(w);
         }
     }
 
@@ -898,7 +937,12 @@ impl WindowManager {
         self.applied.remove(&w);
         self.alpha_state.remove(&w);
         self.border_state.remove(&w);
-        self.titlebar_state.remove(&w);
+        // A removed title bar stays recorded while the window lives (it may be managed again,
+        // e.g. after its application hid and showed it: the platform then reports no caption).
+        // `release` and `on_destroyed` drop the entry; shutdown restores what is left.
+        if self.titlebar_state.get(&w) != Some(&true) {
+            self.titlebar_state.remove(&w);
+        }
         self.pending.remove(&w);
         self.slow_start.remove(&w);
         self.placed_hidden.remove(&w);
@@ -938,6 +982,7 @@ impl WindowManager {
             self.effects.push(Effect::SetTitlebar { window: w, visible: true });
         }
         self.forget(w);
+        self.titlebar_state.remove(&w);
     }
 
     /// `hidden_by`: how Tessera hid the window (the hiding behaviour may have changed since).
@@ -1233,7 +1278,7 @@ impl WindowManager {
         }
 
         if !self.paused {
-            self.release_misplaced_maximized();
+            self.sync_maximized();
             self.release_app_hidden();
             let DesiredLayout { visible, positions, bars } = self.desired_layout();
             self.apply_positions(positions);

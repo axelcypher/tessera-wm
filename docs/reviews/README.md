@@ -13,7 +13,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
-| 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | nicht bestanden | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
+| 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
@@ -21,3 +21,19 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
+
+## Offene Punkte (Stand 14.10.2026)
+
+- **Phase 1:** Die Korrekturen für Versuch 5 sind umgesetzt (alle 19 Tests des Reviewers aus
+  Versuch 4 sind grün); der Review von Versuch 5 steht aus. Der erweiterte Property-Test des
+  Reviewers (`rv4_random_sessions_ext_*`) ist vorerst `#[ignore]`: Er findet bei 50 000+ Fällen
+  noch seltene Fälle, z. B. Vollbild → native Maximierung → `toggle-maximize` (ein maximiertes
+  Fenster wird in eine Kachel gesetzt).
+- **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
+  Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
+  und die niedrigen Befunde N1–N10.
+- **Phase 3:** Review Versuch 2 angehalten (wird fortgesetzt).
+- **Phase 4:** Review Versuch 3 angehalten (wird fortgesetzt). Migrationsbefunde (yasb,
+  komorebi-bar) sind laut Auftraggeber nachrangig und zählen höchstens als „Niedrig“.
+- **Phase 6:** Korrekturen für Versuch 3 angehalten (der Agent war fast fertig; wird
+  fortgesetzt), danach Review.

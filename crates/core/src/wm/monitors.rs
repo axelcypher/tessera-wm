@@ -7,7 +7,7 @@ use crate::settings::{MonitorMatch, MonitorSettings};
 use crate::snapshot::{SessionContainer, SessionMonitor, SessionWorkspace};
 use crate::window::WindowId;
 
-use super::{Detached, Origin, WindowManager};
+use super::{Detached, MinimizedFrom, Origin, WindowManager};
 
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
@@ -98,6 +98,15 @@ impl WindowManager {
         let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
         let focused_id = infos.get(self.focused_monitor).map(|i| i.id.clone());
         let default_layout = self.settings.layout.default.clone();
+        // Workspaces that minimized or parked windows return to.
+        let referenced: std::collections::BTreeSet<u64> = self
+            .windows
+            .values()
+            .filter_map(|m| match m.minimized.as_ref().or(m.parked.as_ref()) {
+                Some(MinimizedFrom::Workspace { workspace_uid, .. }) => Some(*workspace_uid),
+                _ => None,
+            })
+            .collect();
         for (ii, ci) in order {
             let Some(mut m) = old.get_mut(ii).and_then(Option::take) else { continue };
             let cfg = ci.and_then(|i| self.settings.monitors.get(i)).cloned();
@@ -115,7 +124,7 @@ impl WindowManager {
                     .collect(),
             };
             if !wanted.is_empty() {
-                reconcile_workspaces(&mut m, &wanted, &default_layout);
+                reconcile_workspaces(&mut m, &wanted, &default_layout, &referenced);
             }
             m.focused_workspace = m.focused_workspace.min(m.workspaces.len() - 1);
             if m.last_focused_workspace.is_some_and(|l| l >= m.workspaces.len()) {
@@ -317,21 +326,35 @@ impl WindowManager {
         let default_layout = self.settings.layout.default.clone();
 
         // Pass 1: pull every window that still belongs here out of the live tree (wherever it
-        // is, including this monitor after a migration).
+        // is, including this monitor after a migration). Windows that are out of the tree
+        // (minimized by the user, or parked on another virtual desktop) stay out; they return
+        // to their workspace here when they come back (`away` below).
+        let mut away: Vec<(WindowId, usize, usize, bool)> = Vec::new();
         let restored: Vec<(Vec<Container>, Vec<WindowId>)> = blueprint
             .workspaces
             .iter()
-            .map(|bw| {
-                let containers = bw
-                    .containers
-                    .iter()
-                    .filter_map(|sc| {
-                        let windows: Vec<WindowId> =
-                            sc.windows.iter().copied().filter(|w| self.take_if_origin(*w, &monitor_id)).collect();
-                        Container::from_windows(windows, sc.focused)
-                    })
-                    .collect();
-                let floating = bw.floating.iter().copied().filter(|w| self.take_if_origin(*w, &monitor_id)).collect();
+            .enumerate()
+            .map(|(wi, bw)| {
+                let mut containers = Vec::new();
+                for sc in &bw.containers {
+                    let mut windows = Vec::new();
+                    for w in &sc.windows {
+                        if self.away_from_origin(*w, &monitor_id) {
+                            away.push((*w, wi, containers.len(), false));
+                        } else if self.take_if_origin(*w, &monitor_id) {
+                            windows.push(*w);
+                        }
+                    }
+                    containers.extend(Container::from_windows(windows, sc.focused));
+                }
+                let mut floating = Vec::new();
+                for w in &bw.floating {
+                    if self.away_from_origin(*w, &monitor_id) {
+                        away.push((*w, wi, 0, true));
+                    } else if self.take_if_origin(*w, &monitor_id) {
+                        floating.push(*w);
+                    }
+                }
                 (containers, floating)
             })
             .collect();
@@ -380,14 +403,41 @@ impl WindowManager {
         m.workspaces = workspaces;
         m.focused_workspace = blueprint.focused_workspace.min(m.workspaces.len() - 1);
         m.last_focused_workspace = None;
+
+        // Minimized and parked windows of this monitor return to its restored workspaces.
+        let uids: Vec<u64> = m.workspaces.iter().map(|ws| ws.uid.get()).collect();
+        for (w, wi, container, floating) in away {
+            let Some(workspace_uid) = uids.get(wi).copied() else { continue };
+            let Some(mw) = self.windows.get_mut(&w) else { continue };
+            let spot = MinimizedFrom::Workspace {
+                workspace_uid,
+                monitor_id: monitor_id.clone(),
+                workspace: wi,
+                container,
+                floating,
+            };
+            if mw.minimized.is_some() {
+                mw.minimized = Some(spot);
+            } else if mw.parked.is_some() {
+                mw.parked = Some(spot);
+            }
+            mw.origin = None;
+        }
+    }
+
+    /// Whether `w` is out of the tree (minimized or parked) and its origin is `monitor_id`.
+    fn away_from_origin(&self, w: WindowId, monitor_id: &str) -> bool {
+        self.windows.get(&w).is_some_and(|m| {
+            (m.minimized.is_some() || m.parked.is_some())
+                && m.origin.as_ref().is_some_and(|o| o.monitor_id == monitor_id)
+        })
     }
 
     /// Detaches `w` from its current location if its origin is `monitor_id`.
     fn take_if_origin(&mut self, w: WindowId, monitor_id: &str) -> bool {
-        let is_origin = self
-            .windows
-            .get(&w)
-            .is_some_and(|m| m.minimized.is_none() && m.origin.as_ref().is_some_and(|o| o.monitor_id == monitor_id));
+        let is_origin = self.windows.get(&w).is_some_and(|m| {
+            m.minimized.is_none() && m.parked.is_none() && m.origin.as_ref().is_some_and(|o| o.monitor_id == monitor_id)
+        });
         if !is_origin {
             return false;
         }
@@ -409,6 +459,7 @@ fn reconcile_workspaces(
     m: &mut Monitor,
     wanted: &[crate::settings::WorkspaceSettings],
     default_layout: &crate::layout::Layout,
+    referenced: &std::collections::BTreeSet<u64>,
 ) {
     let mut existing: Vec<Option<Workspace>> = std::mem::take(&mut m.workspaces).into_iter().map(Some).collect();
     let uid_at = |list: &[Option<Workspace>], i: Option<usize>| {
@@ -438,7 +489,9 @@ fn reconcile_workspaces(
     }
     m.workspaces = result;
     for mut ws in existing.into_iter().flatten() {
-        if ws.is_empty() {
+        // Kept while it has windows, also windows that are away (minimized by the user or on
+        // another virtual desktop) and return to it.
+        if ws.is_empty() && !referenced.contains(&ws.uid.get()) {
             continue;
         }
         ws.name = m.unique_workspace_name(&ws.name, None);
