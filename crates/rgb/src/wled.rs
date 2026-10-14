@@ -12,6 +12,12 @@
 //! seconds after Tessera disappears. On shutdown a final black frame with a 1 s timeout hands
 //! the strip back quickly.
 //!
+//! "All off" (session locked, displays off, the PC suspending) sends black with the timeout
+//! 255, which WLED documents as "stay in realtime mode until the next packet": the strip stays
+//! dark without keepalives, also while the PC sleeps. The black is sent three times
+//! ([`OFF_REPEATS`] extra copies, [`OFF_REPEAT_INTERVAL`] apart) because UDP may drop a
+//! datagram; after that the worker sends nothing until the next frame.
+//!
 //! If `led_count` is not configured, it is read from `GET http://host/json/info` (`leds.count`)
 //! on every (re)connect.
 
@@ -44,6 +50,12 @@ pub(crate) const DNRGB_MAX_LEDS: usize = 489;
 pub(crate) const TIMEOUT_ACTIVE: u8 = 2;
 /// Realtime timeout of the final frame (seconds).
 pub(crate) const TIMEOUT_RELEASE: u8 = 1;
+/// Realtime "timeout" of black while off: 255 = no timeout (stay in realtime mode).
+pub(crate) const TIMEOUT_OFF: u8 = 255;
+/// Extra copies of the "off" packet (UDP may lose one).
+pub(crate) const OFF_REPEATS: u8 = 2;
+/// Gap between the copies of the "off" packet.
+pub(crate) const OFF_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Encodes `colors` into realtime packets (reusing `buf`) and passes each to `send`.
 pub(crate) fn for_each_packet(
@@ -132,6 +144,10 @@ pub(crate) struct Session {
     next: Vec<Rgb>,
     last_send: Option<Instant>,
     keepalive: Duration,
+    /// The strip shows "off" (black with [`TIMEOUT_OFF`]): no keepalive, only the remaining
+    /// redundant copies.
+    off: bool,
+    off_repeats: u8,
 }
 
 /// The WLED backend of one controller.
@@ -214,6 +230,8 @@ impl Backend for Wled {
             next: Vec::new(),
             last_send: None,
             keepalive: ctx.timing.wled_keepalive,
+            off: false,
+            off_repeats: 0,
         })
     }
 
@@ -228,25 +246,40 @@ impl Backend for Wled {
             Some(_) => return Ok(()), // rendered for an outdated LED count
             None => session.next.resize(target.led_count, BLACK),
         }
-        if session.last_send.is_some() && session.next == session.last {
-            return Ok(()); // unchanged; the keepalive refreshes it
+        let off = frame.is_none();
+        // The timeout byte changes with the mode, so a mode change is always sent.
+        if session.last_send.is_some() && session.next == session.last && session.off == off {
+            return Ok(()); // unchanged; the keepalive refreshes it (or nothing does, while off)
         }
         std::mem::swap(&mut session.next, &mut session.last);
-        self.transmit(session, TIMEOUT_ACTIVE)
+        session.off = off;
+        session.off_repeats = if off { OFF_REPEATS } else { 0 };
+        self.transmit(session, if off { TIMEOUT_OFF } else { TIMEOUT_ACTIVE })
     }
 
     fn tick(&mut self, session: &mut Session, ctx: &mut Ctx, specs_changed: bool) -> Result<(), WorkerError> {
         if specs_changed && Self::led_count_unknown(ctx) && !matches!(ctx.discovered(), Discovered::Wled(_)) {
             self.query_led_count(ctx)?;
         }
-        if session.last_send.is_some_and(|t| t.elapsed() >= session.keepalive) {
-            self.transmit(session, TIMEOUT_ACTIVE)?;
+        if self.next_tick(session).is_some_and(|at| Instant::now() >= at) {
+            if session.off {
+                session.off_repeats = session.off_repeats.saturating_sub(1);
+                self.transmit(session, TIMEOUT_OFF)?;
+            } else {
+                self.transmit(session, TIMEOUT_ACTIVE)?;
+            }
         }
         Ok(())
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {
-        session.last_send.map(|t| t + session.keepalive)
+        let last = session.last_send?;
+        if session.off {
+            // Black with "no timeout" needs no keepalive; only the redundant copies are left.
+            (session.off_repeats > 0).then(|| last + OFF_REPEAT_INTERVAL)
+        } else {
+            Some(last + session.keepalive)
+        }
     }
 
     fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {

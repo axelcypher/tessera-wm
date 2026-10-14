@@ -234,7 +234,8 @@ fn source_off_keeps_the_leds_off_without_sampling() {
         sampled.set(sampled.get() + 1);
         gradient(x, y)
     };
-    let black = [vec![2, 2], vec![0; 6]].concat();
+    // Black that WLED holds without keepalives (realtime timeout 255).
+    let black = [vec![2, 255], vec![0; 6]].concat();
     wait_for("black", T, || {
         m.render(&sample, 1.0);
         udp.recv(Duration::from_millis(5)).filter(|p| *p == black)
