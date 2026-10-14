@@ -1,1 +1,36 @@
+//! # tessera-daemon
+//!
+//! The Tessera window manager process (`tessera.exe`).
+//!
+//! ## Threads
+//!
+//! * **Platform thread** (the main thread, Windows only): owns a hidden window and runs the
+//!   message loop. It receives WinEvent notifications (window shown, hidden, destroyed,
+//!   minimized, focused, moved, renamed), hotkeys, tray icon clicks, raw mouse input for focus
+//!   follows mouse and system broadcasts (display changes, session lock, resume). It also owns
+//!   the overlay border window. Its callbacks do no real work: they forward a [`msg::Msg`] to the
+//!   manager.
+//! * **Manager thread** ([`manager`]): owns the [`tessera_core::WindowManager`] state machine and
+//!   applies its effects through the [`platform::Platform`] implementation. All window
+//!   management decisions happen here, one message at a time.
+//! * **IPC thread** ([`ipc`]): a single threaded tokio runtime serving the named pipe used by
+//!   `tesserac`, the bar and the settings application. Requests are forwarded to the manager.
+//! * **Mover thread** (Windows only): window animations and delayed position fix-ups after moves
+//!   between monitors with different DPI.
+//!
+//! Everything except the platform glue in `win` is portable and covered by tests that run the
+//! manager against a simulated desktop.
 
+#![warn(missing_docs)]
+
+pub mod hotkeys;
+pub mod icon;
+pub mod ipc;
+pub mod manager;
+pub mod msg;
+pub mod platform;
+pub mod store;
+pub mod supervisor;
+pub mod timers;
+#[cfg(windows)]
+pub mod win;

@@ -1,0 +1,94 @@
+//! The operating system interface used by the manager.
+//!
+//! The manager is written against this trait so that the complete daemon logic (event
+//! translation, command dispatch, session handling, crash recovery, hotkey modes, companion
+//! supervision) can be tested on any platform with a simulated desktop. The Windows
+//! implementation lives in `crate::win`.
+
+use std::io;
+use std::path::Path;
+
+use tessera_config::Hotkey;
+use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
+
+/// A companion process (bar, FX service) started by the daemon.
+pub trait Companion: Send {
+    /// Exit code if the process has exited (`Some(-1)` when it was killed without a code).
+    fn try_wait(&mut self) -> io::Result<Option<i32>>;
+    /// Terminates the process.
+    fn kill(&mut self);
+    /// Process id.
+    fn id(&self) -> u32;
+}
+
+impl Companion for std::process::Child {
+    fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        Ok(std::process::Child::try_wait(self)?.map(|s| s.code().unwrap_or(-1)))
+    }
+
+    fn kill(&mut self) {
+        let _ = std::process::Child::kill(self);
+        let _ = self.wait();
+    }
+
+    fn id(&self) -> u32 {
+        std::process::Child::id(self)
+    }
+}
+
+/// Status shown by the tray icon.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TrayStatus {
+    /// Window management is paused.
+    pub paused: bool,
+    /// Tooltip text.
+    pub tooltip: String,
+}
+
+/// Operating system services needed by the manager.
+pub trait Platform {
+    /// Monotonic time in milliseconds.
+    fn now_ms(&self) -> u64;
+    /// Current information about a top level window; `None` if it does not exist (any more) or
+    /// is not a top level window.
+    fn window_info(&mut self, window: WindowId) -> Option<WindowInfo>;
+    /// Whether the handle still refers to a window.
+    fn is_window(&mut self, window: WindowId) -> bool;
+    /// Whether the window is maximized (cheap check used for location change notifications).
+    fn is_maximized(&mut self, window: WindowId) -> bool;
+    /// All top level windows in z-order (topmost first).
+    fn top_level_windows(&mut self) -> Vec<WindowId>;
+    /// The foreground window.
+    fn foreground_window(&mut self) -> Option<WindowId>;
+    /// The connected monitors.
+    fn monitors(&mut self) -> Vec<MonitorInfo>;
+    /// Mouse cursor position.
+    fn cursor_position(&mut self) -> Point;
+    /// Whether the daemon runs elevated.
+    fn elevated(&self) -> bool;
+
+    /// Applies new settings to the effect executor (hiding behaviour, borders, animation).
+    fn configure(&mut self, settings: &WmSettings);
+    /// Applies an effect. `Recheck`, `Exec` and `StateChanged` are handled by the manager and
+    /// never passed here.
+    fn apply(&mut self, effect: &Effect);
+    /// Makes the given hotkeys the registered set. Failures are reported asynchronously with
+    /// [`crate::msg::Msg::HotkeyErrors`].
+    fn set_hotkeys(&mut self, hotkeys: Vec<Hotkey>);
+    /// Enables or disables mouse tracking for focus follows mouse.
+    fn set_focus_follows_mouse(&mut self, enabled: bool);
+    /// Processes whose windows are managed (location changes are only observed for these).
+    fn set_watched_processes(&mut self, pids: Vec<u32>);
+    /// Updates the tray icon.
+    fn set_tray_status(&mut self, status: &TrayStatus);
+    /// Shows a desktop notification (tray balloon).
+    fn notify(&mut self, title: &str, body: &str);
+    /// Launches a program from a command line.
+    fn exec(&mut self, command_line: &str) -> io::Result<()>;
+    /// Opens a file or directory with its default application.
+    fn open_path(&mut self, path: &Path);
+    /// Starts a companion program located next to the daemon executable.
+    fn spawn_companion(&mut self, name: &str, args: &[String]) -> io::Result<Box<dyn Companion>>;
+    /// Asks the platform thread to exit its message loop.
+    fn quit(&mut self);
+}

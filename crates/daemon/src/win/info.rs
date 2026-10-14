@@ -1,0 +1,319 @@
+//! Gathering information about windows and processes.
+//!
+//! Only functions that never send messages to the inspected window are used
+//! (`InternalGetWindowText` instead of `GetWindowTextW`), so a hung application can never block
+//! the window manager.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use tessera_core::{Rect, WindowFlags, WindowId, WindowInfo};
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+};
+use windows::core::{BOOL, PWSTR};
+
+/// Process information is cached briefly: bursts of events for the same application are common,
+/// while process ids can be reused after a process exits.
+const PROCESS_TTL: Duration = Duration::from_secs(5);
+/// Upper bound of cached processes.
+const MAX_CACHED_PROCESSES: usize = 512;
+
+/// Converts a window id into a handle.
+#[must_use]
+pub fn hwnd(w: WindowId) -> HWND {
+    HWND(w.0 as usize as *mut c_void)
+}
+
+/// Converts a handle into a window id.
+#[must_use]
+pub fn window_id(h: HWND) -> WindowId {
+    WindowId(h.0 as usize as u64)
+}
+
+/// Closes a handle when dropped.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle was returned by OpenProcess/OpenProcessToken and is closed once.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProcessEntry {
+    path: String,
+    exe: String,
+    elevated: bool,
+    at: Instant,
+}
+
+/// Window information provider with a small process cache.
+#[derive(Debug)]
+pub struct InfoCache {
+    processes: HashMap<u32, ProcessEntry>,
+    own_pid: u32,
+    self_elevated: bool,
+}
+
+impl InfoCache {
+    /// Creates the cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { processes: HashMap::new(), own_pid: std::process::id(), self_elevated: current_process_elevated() }
+    }
+
+    /// Whether the daemon itself runs elevated.
+    #[must_use]
+    pub const fn self_elevated(&self) -> bool {
+        self.self_elevated
+    }
+
+    /// Information about a top level window of another process.
+    pub fn window_info(&mut self, w: WindowId) -> Option<WindowInfo> {
+        let h = hwnd(w);
+        // SAFETY: all calls below accept arbitrary (even stale) window handles and only read
+        // window state; none of them sends a message to the window.
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() {
+                return None;
+            }
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            if style & WS_CHILD.0 != 0 {
+                return None;
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&raw mut pid));
+            if pid == 0 || pid == self.own_pid {
+                return None;
+            }
+            let class = class_name(h);
+            let title = window_text(h);
+            let mut process = self.process(pid);
+            if class == "ApplicationFrameWindow"
+                && let Some(app_pid) = uwp_app_pid(h, pid)
+            {
+                // UWP apps are hosted by ApplicationFrameHost.exe; rules should see the app.
+                process = self.process(app_pid);
+            }
+            let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            let flags = WindowFlags {
+                visible: IsWindowVisible(h).as_bool(),
+                minimized: IsIconic(h).as_bool(),
+                maximized: IsZoomed(h).as_bool(),
+                cloaked: is_cloaked(h),
+                caption: style & WS_CAPTION.0 == WS_CAPTION.0,
+                resizable: style & WS_THICKFRAME.0 != 0,
+                popup: style & WS_POPUP.0 != 0,
+                child: false,
+                tool_window: ex & WS_EX_TOOLWINDOW.0 != 0,
+                app_window: ex & WS_EX_APPWINDOW.0 != 0,
+                no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
+                layered: ex & WS_EX_LAYERED.0 != 0,
+                topmost: ex & WS_EX_TOPMOST.0 != 0,
+                dialog_frame: ex & WS_EX_DLGMODALFRAME.0 != 0,
+                owned,
+                elevated: process.elevated && !self.self_elevated,
+            };
+            Some(WindowInfo {
+                id: w,
+                pid,
+                title,
+                class,
+                exe: process.exe,
+                path: process.path,
+                rect: frame_rect(h).unwrap_or_default(),
+                flags,
+            })
+        }
+    }
+
+    fn process(&mut self, pid: u32) -> ProcessEntry {
+        let now = Instant::now();
+        if let Some(e) = self.processes.get(&pid)
+            && now.duration_since(e.at) < PROCESS_TTL
+        {
+            return e.clone();
+        }
+        if self.processes.len() >= MAX_CACHED_PROCESSES {
+            self.processes.retain(|_, e| now.duration_since(e.at) < PROCESS_TTL);
+        }
+        let entry = query_process(pid, now);
+        self.processes.insert(pid, entry.clone());
+        entry
+    }
+}
+
+impl Default for InfoCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn query_process(pid: u32, now: Instant) -> ProcessEntry {
+    // SAFETY: OpenProcess returns an owned handle (closed by OwnedHandle); the buffers passed
+    // to QueryFullProcessImageNameW are valid for the given length.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return ProcessEntry { path: String::new(), exe: String::new(), elevated: false, at: now };
+        };
+        let handle = OwnedHandle(handle);
+        let mut buf = vec![0u16; 1024];
+        let mut path = String::new();
+        for _ in 0..2 {
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut len).is_ok() {
+                path = String::from_utf16_lossy(&buf[..len as usize]);
+                break;
+            }
+            buf.resize(32 * 1024, 0);
+        }
+        let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().to_owned();
+        let elevated = token_elevated(handle.0).unwrap_or(true);
+        ProcessEntry { path, exe, elevated, at: now }
+    }
+}
+
+/// Whether the process behind `process` runs elevated. `None` if the token cannot be inspected
+/// (callers treat that as elevated: such windows cannot be moved by a non-elevated process).
+fn token_elevated(process: HANDLE) -> Option<bool> {
+    // SAFETY: `process` is a valid process handle; the token handle is owned and closed; the
+    // output buffer is a TOKEN_ELEVATION of the size passed.
+    unsafe {
+        let mut token = HANDLE::default();
+        if let Err(e) = OpenProcessToken(process, TOKEN_QUERY, &raw mut token) {
+            return if e.code() == E_ACCESSDENIED { None } else { Some(false) };
+        }
+        let token = OwnedHandle(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &raw mut len,
+        )
+        .ok()?;
+        Some(elevation.TokenIsElevated != 0)
+    }
+}
+
+/// Whether the daemon process runs elevated.
+#[must_use]
+pub fn current_process_elevated() -> bool {
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+    token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false)
+}
+
+fn class_name(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: the buffer is valid for its length.
+    let n = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0).min(buf.len())])
+}
+
+fn window_text(h: HWND) -> String {
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: the buffer is valid for its length; InternalGetWindowText does not send messages.
+    let n = unsafe { InternalGetWindowText(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0).min(buf.len())])
+}
+
+fn is_cloaked(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: the output buffer is a u32 of the size passed.
+    unsafe {
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32).is_ok()
+            && cloaked != 0
+    }
+}
+
+fn to_rect(r: &RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right.saturating_sub(r.left), r.bottom.saturating_sub(r.top))
+}
+
+/// The visible frame of a window (without the invisible resize borders of Windows 10/11).
+pub fn frame_rect(h: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    // SAFETY: the output buffer is a RECT of the size passed.
+    unsafe {
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_ok()
+        {
+            return Some(to_rect(&r));
+        }
+        GetWindowRect(h, &raw mut r).ok()?;
+    }
+    Some(to_rect(&r))
+}
+
+/// The window rectangle including invisible borders.
+pub fn window_rect(h: HWND) -> Option<Rect> {
+    let mut r = RECT::default();
+    // SAFETY: the output buffer is a valid RECT.
+    unsafe { GetWindowRect(h, &raw mut r).ok()? };
+    Some(to_rect(&r))
+}
+
+struct UwpSearch {
+    frame_pid: u32,
+    found: Option<u32>,
+}
+
+unsafe extern "system" fn uwp_child(h: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam points to the UwpSearch owned by `uwp_app_pid` for the duration of the
+    // enumeration.
+    let search = unsafe { &mut *(lparam.0 as *mut UwpSearch) };
+    if class_name(h) == "Windows.UI.Core.CoreWindow" {
+        let mut pid = 0u32;
+        // SAFETY: valid output pointer.
+        unsafe { GetWindowThreadProcessId(h, Some(&raw mut pid)) };
+        if pid != 0 && pid != search.frame_pid {
+            search.found = Some(pid);
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
+fn uwp_app_pid(frame: HWND, frame_pid: u32) -> Option<u32> {
+    let mut search = UwpSearch { frame_pid, found: None };
+    // SAFETY: the callback only dereferences `search`, which outlives the call.
+    unsafe {
+        let _ = EnumChildWindows(Some(frame), Some(uwp_child), LPARAM((&raw mut search) as isize));
+    }
+    search.found
+}
+
+unsafe extern "system" fn collect_window(h: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam points to the Vec owned by `top_level_windows` during the enumeration.
+    let list = unsafe { &mut *(lparam.0 as *mut Vec<WindowId>) };
+    list.push(window_id(h));
+    BOOL(1)
+}
+
+/// All top level windows in z-order (topmost first).
+#[must_use]
+pub fn top_level_windows() -> Vec<WindowId> {
+    let mut list: Vec<WindowId> = Vec::with_capacity(256);
+    // SAFETY: the callback only pushes into `list`, which outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(collect_window), LPARAM((&raw mut list) as isize));
+    }
+    list
+}

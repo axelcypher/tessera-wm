@@ -33,13 +33,13 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::command::Command;
-use crate::event::{BorderKind, Effect, Event};
+use crate::event::{BorderKind, Effect, Event, Stackbar, StackbarTab};
 use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
 use crate::rules::{ClassifyOptions, RuleError, RuleOutcome, RuleSet};
-use crate::settings::NewWindowBehaviour;
 use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
+use crate::settings::{NewWindowBehaviour, StackbarMode};
 use crate::snapshot::SessionMonitor;
 use crate::window::{WindowId, WindowInfo};
 
@@ -52,6 +52,16 @@ const PENDING_TTL_MS: u64 = 2_500;
 const FOCUS_HISTORY: usize = 64;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
 const DRAG_NOISE_PX: i32 = 3;
+
+/// Result of the layout pass of a reconciliation.
+struct DesiredLayout {
+    /// Windows that must be visible.
+    visible: BTreeSet<WindowId>,
+    /// Target frames: window, rectangle, whether it is tiled.
+    positions: Vec<(WindowId, Rect, bool)>,
+    /// Stackbars of the visible containers.
+    bars: Vec<Stackbar>,
+}
 
 /// Where a managed window currently lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +238,8 @@ pub struct WindowManager {
     focus_request: Option<FocusRequest>,
     dragging: Option<WindowId>,
     state_reason: Option<&'static str>,
+    /// Stackbars as last emitted.
+    stackbars: Vec<Stackbar>,
     effects: Vec<Effect>,
     now_ms: u64,
 }
@@ -268,6 +280,7 @@ impl WindowManager {
             focus_request: None,
             dragging: None,
             state_reason: None,
+            stackbars: Vec::new(),
             effects: Vec::new(),
             now_ms: 0,
         })
@@ -339,6 +352,34 @@ impl WindowManager {
             .and_then(crate::model::Workspace::focused_window)
     }
 
+    /// The stackbars as last emitted by [`Self::take_effects`].
+    #[must_use]
+    pub fn stackbars(&self) -> &[Stackbar] {
+        &self.stackbars
+    }
+
+    /// Whether focus follows mouse is enabled (it can be toggled at runtime).
+    #[must_use]
+    pub const fn focus_follows_mouse(&self) -> bool {
+        self.focus_follows_mouse
+    }
+
+    /// Focuses a managed window wherever it is: switches its monitor to its workspace, focuses
+    /// its container and brings it to the front of its stack (used for stackbar clicks).
+    pub fn activate_window(&mut self, w: WindowId, now_ms: u64) -> Result<(), CommandError> {
+        self.now_ms = now_ms;
+        self.expire_pending();
+        if self.paused {
+            return Err(CommandError::Invalid("window management is paused".into()));
+        }
+        if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) || !self.focus_location_of(w) {
+            return Err(CommandError::Invalid(format!("window {w} is not on a workspace")));
+        }
+        self.dirty = true;
+        self.request_focus(Some(w), false);
+        Ok(())
+    }
+
     /// Replaces the settings (configuration hot reload). On error the old settings stay active.
     pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
         let rules = validate_settings(&settings)?;
@@ -404,6 +445,10 @@ impl WindowManager {
         }
         for w in self.border_state.keys() {
             out.push(Effect::SetBorder { window: *w, kind: None });
+        }
+        if !self.stackbars.is_empty() {
+            self.stackbars.clear();
+            out.push(Effect::Stackbars(Vec::new()));
         }
         self.known_visible.values_mut().for_each(|v| *v = true);
         self.alpha_state.clear();
@@ -935,8 +980,9 @@ impl WindowManager {
         }
 
         if !self.paused {
-            let (visible, positions) = self.desired_layout();
+            let DesiredLayout { visible, positions, bars } = self.desired_layout();
             self.apply_positions(positions);
+            self.apply_stackbars(bars);
             self.apply_visibility(&visible);
             self.apply_focus();
             self.apply_decorations(&visible);
@@ -945,6 +991,7 @@ impl WindowManager {
         } else {
             // While paused, focus requests are dropped and layouts are not touched.
             self.focus_request = None;
+            self.apply_stackbars(Vec::new());
         }
 
         if let Some(reason) = self.state_reason.take() {
@@ -952,14 +999,19 @@ impl WindowManager {
         }
     }
 
-    /// Computes the visible set and the target rectangles of all visible tiled/floating windows.
-    fn desired_layout(&mut self) -> (BTreeSet<WindowId>, Vec<(WindowId, Rect, bool)>) {
+    /// Computes the visible set, the target rectangles of all visible tiled/floating windows and
+    /// the stackbars of the visible containers.
+    fn desired_layout(&mut self) -> DesiredLayout {
         let mut visible = BTreeSet::new();
         let mut positions: Vec<(WindowId, Rect, bool)> = Vec::new();
+        let mut bars = Vec::new();
+        let mode = self.settings.stackbar.mode;
         for mi in 0..self.monitors.len() {
             let wi = self.monitors[mi].focused_workspace;
             let rects = self.arrange_workspace(mi, wi);
             let (area, cp) = self.workspace_geometry(mi, wi);
+            let bar_height = scale_i32(self.settings.stackbar.height.max(0), self.scale_for(mi));
+            let monitor_focused = mi == self.focused_monitor;
             let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { continue };
             for f in &mut ws.floating {
                 visible.insert(f.id);
@@ -976,19 +1028,48 @@ impl WindowManager {
                 }
                 let rect =
                     if ws.monocle { (ci == focused).then(|| area.pad(cp)) } else { rects.get(ci).copied().flatten() };
-                if let Some(r) = rect {
-                    visible.insert(w);
-                    if ws.maximized != Some(w) {
-                        positions.push((w, r, true));
-                    }
+                let Some(mut r) = rect else { continue };
+                visible.insert(w);
+                if ws.maximized == Some(w) {
+                    continue;
                 }
+                let wants_bar = match mode {
+                    StackbarMode::Never => false,
+                    StackbarMode::OnStack => c.len() > 1,
+                    StackbarMode::Always => true,
+                };
+                if wants_bar && bar_height > 0 && r.height > bar_height * 3 {
+                    let tabs = c
+                        .windows()
+                        .iter()
+                        .map(|t| StackbarTab {
+                            window: *t,
+                            title: self.windows.get(t).map(|m| m.info.title.clone()).unwrap_or_default(),
+                        })
+                        .collect();
+                    bars.push(Stackbar {
+                        rect: Rect::new(r.x, r.y, r.width, bar_height),
+                        tabs,
+                        focused: c.focused_index(),
+                        active: monitor_focused && ci == focused,
+                    });
+                    r = Rect::new(r.x, r.y + bar_height, r.width, r.height - bar_height);
+                }
+                positions.push((w, r, true));
             }
         }
         visible.extend(self.sticky.iter().copied());
         if let Some(w) = self.scratchpad_visible {
             visible.insert(w);
         }
-        (visible, positions)
+        DesiredLayout { visible, positions, bars }
+    }
+
+    fn apply_stackbars(&mut self, bars: Vec<Stackbar>) {
+        if bars != self.stackbars {
+            self.stackbars.clone_from(&bars);
+            self.effects.push(Effect::Stackbars(bars));
+        }
     }
 
     fn apply_positions(&mut self, positions: Vec<(WindowId, Rect, bool)>) {

@@ -1,0 +1,1011 @@
+//! The manager thread: owns the [`WindowManager`] and drives it.
+//!
+//! The manager receives [`Msg`]s from the other threads, turns raw desktop notifications into
+//! [`Event`]s (gathering the window information *when the event is processed*, as the core
+//! requires), executes commands, applies the resulting effects through the [`Platform`] and
+//! publishes state changes to subscribers. It also owns everything that needs the window
+//! manager state: hotkey modes, session persistence, crash recovery and companion supervision.
+//!
+//! The manager never blocks except on its message channel; timers (debounces, rechecks,
+//! periodic maintenance) are kept in a [`TimerQueue`] and wake the loop exactly when due.
+
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
+use tessera_core::snapshot::SessionState;
+use tessera_core::wm::WorkspaceLayoutState;
+use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
+use tessera_ipc::{Notification, Request, Response};
+use tokio::sync::broadcast;
+
+use crate::hotkeys::HotkeyEngine;
+use crate::msg::{IpcCall, Msg, RawEvent, RawKind, TrayCommand};
+use crate::platform::{Platform, TrayStatus};
+use crate::store;
+use crate::supervisor::{Action, Supervised};
+use crate::timers::TimerQueue;
+
+/// Monitor changes are applied after the display configuration has been quiet this long
+/// (connecting a monitor produces a burst of notifications).
+const DISPLAY_DEBOUNCE_MS: u64 = 500;
+/// The session file is written at most this often.
+const SESSION_SAVE_DELAY_MS: u64 = 5_000;
+/// Interval of the check for windows that disappeared without a destroy notification.
+const PRUNE_INTERVAL_MS: u64 = 30_000;
+/// Interval of the companion process check.
+const COMPANION_POLL_MS: u64 = 2_000;
+/// More panics than this within [`PANIC_WINDOW_MS`] stop the daemon.
+const MAX_PANICS: usize = 3;
+const PANIC_WINDOW_MS: u64 = 10 * 60_000;
+/// Upper bound of messages handled before effects are flushed.
+const MAX_BATCH: usize = 256;
+
+/// Name of the manager thread (the panic hook restores windows for panics on this thread).
+pub const THREAD_NAME: &str = "tessera-manager";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum TimerKey {
+    Recheck(WindowId),
+    DisplayChange,
+    SaveSession,
+    Prune,
+    Companions,
+}
+
+/// Static options of the manager.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Explicit configuration file (`--config`).
+    pub config_path: Option<PathBuf>,
+    /// Session file (window arrangement).
+    pub session_file: PathBuf,
+    /// File with the windows currently hidden by Tessera (crash recovery).
+    pub hidden_file: PathBuf,
+    /// Quick save file.
+    pub quicksave_file: PathBuf,
+    /// Restore the previous session (`false` with `--clean`). The configuration can disable it too.
+    pub restore_session: bool,
+    /// Start the bar and the FX service.
+    pub companions: bool,
+    /// Windows hidden by Tessera, shared with the panic hook.
+    pub hidden_mirror: Arc<Mutex<BTreeSet<WindowId>>>,
+}
+
+impl Options {
+    /// Options with the standard file locations.
+    #[must_use]
+    pub fn standard(config_path: Option<PathBuf>) -> Self {
+        let data = tessera_config::paths::data_dir();
+        Self {
+            config_path,
+            session_file: tessera_config::paths::session_file(),
+            hidden_file: data.join("hidden.json"),
+            quicksave_file: tessera_config::paths::quicksave_file(),
+            restore_session: true,
+            companions: true,
+            hidden_mirror: Arc::default(),
+        }
+    }
+}
+
+/// Loads the configuration. If the user file is broken, the machine defaults and policy are used
+/// and the error is returned alongside.
+#[must_use]
+pub fn load_config(path: Option<&Path>) -> (LoadedConfig, Option<String>) {
+    match tessera_config::load(path) {
+        Ok(loaded) => (loaded, None),
+        Err(e) => {
+            let mut sources = Sources::standard(path);
+            let user = sources.user.clone();
+            sources.user = user.with_extension("tessera-unavailable");
+            let fallback = tessera_config::load_from(&sources).unwrap_or_else(|_| LoadedConfig {
+                config: Config::default(),
+                path: user.clone(),
+                user_file_exists: false,
+                files: Vec::new(),
+                locked_keys: Vec::new(),
+                warnings: Vec::new(),
+            });
+            let mut fallback = fallback;
+            fallback.path = user.clone();
+            fallback.files.push(user);
+            (fallback, Some(e.to_string()))
+        }
+    }
+}
+
+/// Why the manager stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    /// Normal stop (command, tray, logoff).
+    Stopped(&'static str),
+    /// Too many internal errors.
+    Failed(String),
+}
+
+/// The manager state.
+pub struct Manager<P: Platform> {
+    platform: P,
+    wm: WindowManager,
+    config: Config,
+    config_files: Vec<PathBuf>,
+    options: Options,
+    hotkeys: HotkeyEngine,
+    timers: TimerQueue<TimerKey>,
+    notifications: broadcast::Sender<Notification>,
+    msg_tx: Option<Sender<Msg>>,
+    watcher: Option<Box<dyn std::any::Any + Send>>,
+    bar: Supervised,
+    fx: Supervised,
+    hidden: BTreeSet<WindowId>,
+    hidden_saved: BTreeSet<WindowId>,
+    monitors: Vec<MonitorInfo>,
+    moving: Option<WindowId>,
+    watched: Vec<u32>,
+    ffm: bool,
+    tray: TrayStatus,
+    panics: Vec<u64>,
+    stopping: Option<Exit>,
+}
+
+impl<P: Platform> std::fmt::Debug for Manager<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Manager").field("options", &self.options).field("hidden", &self.hidden).finish_non_exhaustive()
+    }
+}
+
+impl<P: Platform> Manager<P> {
+    /// Creates the manager. Nothing on the desktop changes until [`Self::start`].
+    ///
+    /// `msg_tx` is used to watch the configuration files (pass `None` to disable watching).
+    pub fn new(
+        platform: P,
+        loaded: LoadedConfig,
+        options: Options,
+        notifications: broadcast::Sender<Notification>,
+        msg_tx: Option<Sender<Msg>>,
+    ) -> Result<Self, String> {
+        let wm = WindowManager::new(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
+        let mut files = loaded.files.clone();
+        if !files.contains(&loaded.path) {
+            files.push(loaded.path.clone());
+        }
+        let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
+        for e in errors {
+            tracing::warn!("{e}");
+        }
+        Ok(Self {
+            platform,
+            wm,
+            config: loaded.config,
+            config_files: files,
+            options,
+            hotkeys,
+            timers: TimerQueue::default(),
+            notifications,
+            msg_tx,
+            watcher: None,
+            bar: Supervised::new("tessera-bar"),
+            fx: Supervised::new("tessera-fx"),
+            hidden: BTreeSet::new(),
+            hidden_saved: BTreeSet::new(),
+            monitors: Vec::new(),
+            moving: None,
+            watched: Vec::new(),
+            ffm: false,
+            tray: TrayStatus::default(),
+            panics: Vec::new(),
+            stopping: None,
+        })
+    }
+
+    /// The window manager (for tests and diagnostics).
+    #[must_use]
+    pub const fn wm(&self) -> &WindowManager {
+        &self.wm
+    }
+
+    /// The platform (for tests).
+    pub const fn platform_mut(&mut self) -> &mut P {
+        &mut self.platform
+    }
+
+    /// Windows currently hidden by Tessera.
+    #[must_use]
+    pub const fn hidden(&self) -> &BTreeSet<WindowId> {
+        &self.hidden
+    }
+
+    /// Why the manager is stopping, once it is.
+    #[must_use]
+    pub const fn stopping(&self) -> Option<&Exit> {
+        self.stopping.as_ref()
+    }
+
+    fn now(&self) -> u64 {
+        self.platform.now_ms()
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Startup and shutdown
+    // ----------------------------------------------------------------------------------------
+
+    /// Takes over the desktop: restores the previous session, manages the existing windows,
+    /// recovers windows left hidden by a crashed instance, registers hotkeys and starts the
+    /// companions.
+    pub fn start(&mut self) {
+        self.wm.set_elevated(self.platform.elevated());
+        self.platform.configure(self.wm.settings());
+        self.monitors = self.platform.monitors();
+        let now = self.now();
+        self.wm.handle_event(Event::MonitorsChanged(self.monitors.clone()), now);
+
+        let previous: Option<SessionState> = match store::load_json(&self.options.session_file) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "ignoring unreadable session file");
+                None
+            }
+        };
+        let mut recover: BTreeSet<WindowId> = match store::load_json::<Vec<WindowId>>(&self.options.hidden_file) {
+            Ok(v) => v.unwrap_or_default().into_iter().collect(),
+            Err(e) => {
+                tracing::warn!(error = %e, "ignoring unreadable hidden window list");
+                BTreeSet::new()
+            }
+        };
+        if let Some(session) = &previous {
+            recover.extend(session.hidden.iter().copied());
+            if self.options.restore_session && self.config.daemon.restore_session {
+                let alive = session
+                    .windows
+                    .iter()
+                    .map(|w| w.id)
+                    .chain(session.hidden.iter().copied())
+                    .filter_map(|w| self.platform.window_info(w).map(|i| (w, i)))
+                    .collect();
+                let orphans = self.wm.restore_session(session, &alive);
+                tracing::info!(
+                    restored = self.wm.managed_windows().count(),
+                    orphans = orphans.len(),
+                    "previous session restored"
+                );
+                recover.extend(orphans);
+            }
+        }
+
+        let mut windows = self.platform.top_level_windows();
+        // Enumerate bottom-up so that the topmost window is inserted last (and keeps focus).
+        windows.reverse();
+        for w in windows {
+            if self.wm.is_managed(w) {
+                continue;
+            }
+            if let Some(info) = self.platform.window_info(w)
+                && info.flags.visible
+                && !info.flags.minimized
+                && !info.flags.cloaked
+            {
+                let now = self.now();
+                self.wm.handle_event(Event::WindowShown(info), now);
+            }
+        }
+
+        // Windows hidden by a previous instance that did not shut down cleanly.
+        let mut recovered = 0;
+        for w in recover {
+            if self.wm.is_managed(w) {
+                continue;
+            }
+            if let Some(info) = self.platform.window_info(w)
+                && (!info.flags.visible || info.flags.minimized)
+            {
+                self.platform.apply(&Effect::Show(w));
+                recovered += 1;
+            }
+        }
+        if recovered > 0 {
+            tracing::warn!(recovered, "showed windows left hidden by a previous instance");
+        }
+
+        let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
+        let now = self.now();
+        self.wm.handle_event(Event::WindowFocused(fg), now);
+        self.flush();
+        self.save_hidden();
+
+        self.platform.set_hotkeys(self.hotkeys.active_keys());
+        self.sync_runtime_state();
+        self.watch_config();
+        self.update_companions();
+        let now = self.now();
+        self.timers.schedule(TimerKey::Prune, now + PRUNE_INTERVAL_MS);
+        tracing::info!(
+            monitors = self.monitors.len(),
+            managed = self.wm.managed_windows().count(),
+            elevated = self.platform.elevated(),
+            "window management started"
+        );
+    }
+
+    /// Restores every window to a normal state and persists the session.
+    pub fn shutdown(&mut self) {
+        tracing::info!(reason = ?self.stopping, "stopping window management");
+        self.save_session();
+        let effects = catch_unwind(AssertUnwindSafe(|| self.wm.shutdown_effects())).unwrap_or_default();
+        for e in &effects {
+            self.platform.apply(e);
+        }
+        for w in std::mem::take(&mut self.hidden) {
+            // Covers windows the state machine lost track of after an internal error.
+            if !effects.contains(&Effect::Show(w)) {
+                self.platform.apply(&Effect::Show(w));
+            }
+        }
+        self.mirror_hidden();
+        self.save_hidden();
+        self.platform.set_hotkeys(Vec::new());
+        self.platform.set_focus_follows_mouse(false);
+        self.platform.set_watched_processes(Vec::new());
+        self.watcher = None;
+        self.platform.quit();
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Main loop
+    // ----------------------------------------------------------------------------------------
+
+    /// Processes messages until a stop is requested, then shuts down.
+    pub fn run(mut self, rx: &Receiver<Msg>) -> Exit {
+        while self.stopping.is_none() {
+            let first = match self.timers.next_deadline() {
+                Some(deadline) => {
+                    let wait = deadline.saturating_sub(self.now());
+                    match rx.recv_timeout(Duration::from_millis(wait)) {
+                        Ok(m) => Some(m),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => {
+                            self.stopping = Some(Exit::Stopped("all senders closed"));
+                            None
+                        }
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => {
+                        self.stopping = Some(Exit::Stopped("all senders closed"));
+                        None
+                    }
+                },
+            };
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                if let Some(m) = first {
+                    self.handle(m);
+                }
+                for _ in 0..MAX_BATCH {
+                    match rx.try_recv() {
+                        Ok(m) => self.handle(m),
+                        Err(_) => break,
+                    }
+                }
+                self.fire_timers();
+                self.flush();
+            }));
+            if outcome.is_err() {
+                self.recover_from_panic();
+            }
+        }
+        self.shutdown();
+        self.stopping.unwrap_or(Exit::Stopped("unknown"))
+    }
+
+    /// Handles one message. Effects are applied by [`Self::flush`].
+    pub fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Raw(raw) => self.on_raw(raw),
+            Msg::Hotkey(key) => self.on_hotkey(key),
+            Msg::HotkeyErrors(errors) => self.on_hotkey_errors(&errors),
+            Msg::Ipc(call) => self.on_ipc(call),
+            Msg::ConfigChanged => {
+                tracing::info!("configuration file changed");
+                if let Err(e) = self.reload() {
+                    self.report_error("Tessera: configuration not applied", &e);
+                }
+            }
+            Msg::DisplayChanged => {
+                let now = self.now();
+                self.timers.schedule(TimerKey::DisplayChange, now + DISPLAY_DEBOUNCE_MS);
+            }
+            Msg::SessionLocked(locked) => {
+                tracing::debug!(locked, "session lock state changed");
+                if self.hotkeys.reset() {
+                    self.platform.set_hotkeys(self.hotkeys.active_keys());
+                }
+                if !locked {
+                    let now = self.now();
+                    self.timers.schedule(TimerKey::DisplayChange, now + DISPLAY_DEBOUNCE_MS);
+                }
+            }
+            Msg::Resumed => {
+                let now = self.now();
+                self.timers.schedule(TimerKey::DisplayChange, now + DISPLAY_DEBOUNCE_MS);
+                self.timers.schedule(TimerKey::Prune, now + DISPLAY_DEBOUNCE_MS);
+            }
+            Msg::MouseEntered(w) => {
+                let now = self.now();
+                self.wm.handle_event(Event::MouseEnteredWindow(w), now);
+            }
+            Msg::Tray(cmd) => self.on_tray(cmd),
+            Msg::StackbarClicked(w) => {
+                let now = self.now();
+                if let Err(e) = self.wm.activate_window(w, now) {
+                    tracing::debug!(error = %e, "stackbar click ignored");
+                }
+            }
+            Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
+        }
+    }
+
+    /// Fires every due timer.
+    pub fn fire_timers(&mut self) {
+        let now = self.now();
+        while let Some(key) = self.timers.pop_due(now) {
+            self.on_timer(key);
+        }
+    }
+
+    /// Applies the pending effects of the window manager.
+    pub fn flush(&mut self) {
+        let effects = self.wm.take_effects();
+        if effects.is_empty() {
+            return;
+        }
+        let mut reason = None;
+        let mut hidden_changed = false;
+        for e in &effects {
+            match e {
+                Effect::Recheck { window, delay_ms } => {
+                    let now = self.now();
+                    self.timers.schedule(TimerKey::Recheck(*window), now + delay_ms);
+                }
+                Effect::Exec(command) => {
+                    if let Err(err) = self.platform.exec(command) {
+                        tracing::warn!(%command, error = %err, "cannot launch program");
+                        self.report_error("Tessera: cannot launch program", &format!("{command}: {err}"));
+                    }
+                }
+                Effect::StateChanged(r) => reason = Some(*r),
+                Effect::Hide(w) => {
+                    hidden_changed |= self.hidden.insert(*w);
+                    self.platform.apply(e);
+                }
+                Effect::Show(w) => {
+                    hidden_changed |= self.hidden.remove(w);
+                    self.platform.apply(e);
+                }
+                _ => self.platform.apply(e),
+            }
+        }
+        if hidden_changed {
+            self.prune_hidden();
+            self.mirror_hidden();
+            self.save_hidden();
+        }
+        if let Some(r) = reason {
+            self.state_changed(r);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Message handlers
+    // ----------------------------------------------------------------------------------------
+
+    fn on_raw(&mut self, raw: RawEvent) {
+        let w = raw.window;
+        let managed = self.wm.is_managed(w);
+        let event = match raw.kind {
+            RawKind::Shown | RawKind::Uncloaked => self.platform.window_info(w).map(Event::WindowShown),
+            RawKind::MinimizeEnd => self.platform.window_info(w).map(Event::WindowRestored),
+            RawKind::Hidden | RawKind::Cloaked if managed => {
+                Some(self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::WindowHidden))
+            }
+            RawKind::Destroyed => {
+                if self.moving == Some(w) {
+                    self.moving = None;
+                }
+                Some(Event::WindowDestroyed(w))
+            }
+            RawKind::MinimizeStart if managed => {
+                Some(self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::WindowMinimized))
+            }
+            RawKind::Foreground => Some(Event::WindowFocused(self.platform.window_info(w))),
+            RawKind::MoveSizeStart if managed => {
+                self.moving = Some(w);
+                Some(Event::MoveResizeStarted(w))
+            }
+            RawKind::MoveSizeEnd => {
+                if self.moving == Some(w) {
+                    self.moving = None;
+                }
+                if managed {
+                    let cursor = self.platform.cursor_position();
+                    self.platform.window_info(w).map(|info| Event::MoveResizeEnded {
+                        window: w,
+                        rect: info.rect,
+                        cursor,
+                    })
+                } else {
+                    None
+                }
+            }
+            RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
+            RawKind::LocationChanged if managed && self.moving != Some(w) => {
+                let known = self.wm.window_info(w).map(|i| i.flags.maximized);
+                if known == Some(self.platform.is_maximized(w)) {
+                    None
+                } else {
+                    self.platform.window_info(w).map(Event::WindowStateChanged)
+                }
+            }
+            RawKind::Hidden
+            | RawKind::Cloaked
+            | RawKind::MinimizeStart
+            | RawKind::MoveSizeStart
+            | RawKind::LocationChanged => None,
+        };
+        if let Some(event) = event {
+            let now = self.now();
+            self.wm.handle_event(event, now);
+        }
+    }
+
+    fn on_hotkey(&mut self, key: Hotkey) {
+        let press = self.hotkeys.press(key);
+        if press.mode_changed {
+            self.platform.set_hotkeys(self.hotkeys.active_keys());
+            self.sync_tray();
+        }
+        for command in press.commands {
+            match self.run_command(&command) {
+                Ok(_) => {}
+                // Commands from hotkeys commonly have nothing to act on (e.g. no window).
+                Err(e) => tracing::debug!(hotkey = %key, %command, error = %e, "hotkey command not executed"),
+            }
+        }
+    }
+
+    fn on_hotkey_errors(&mut self, errors: &[(Hotkey, String)]) {
+        if errors.is_empty() {
+            return;
+        }
+        let list: Vec<String> = errors.iter().map(|(k, e)| format!("{k} ({e})")).collect();
+        tracing::warn!(hotkeys = %list.join(", "), "some hotkeys could not be registered");
+        self.report_error(
+            "Tessera: hotkeys unavailable",
+            &format!(
+                "Already used by another program: {}",
+                errors.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", ")
+            ),
+        );
+    }
+
+    fn on_ipc(&mut self, call: IpcCall) {
+        let response = match call.request {
+            Request::Ping => Response::pong(),
+            Request::State => Response::State { state: Box::new(self.wm.snapshot()) },
+            Request::Query { what } => match self.wm.query(&what) {
+                Ok(text) => Response::Text { text },
+                Err(e) => Response::error(e.to_string()),
+            },
+            Request::Command { command } => match Command::parse(&command) {
+                Ok(c) => match self.run_command(&c) {
+                    Ok(message) => Response::Ok { message },
+                    Err(e) => Response::error(e),
+                },
+                Err(e) => Response::error(e.to_string()),
+            },
+            Request::Subscribe => Response::error("subscriptions are handled by the IPC server"),
+        };
+        // Apply the effects before answering so that scripts observe the new state.
+        self.flush();
+        let _ = call.reply.send(response);
+    }
+
+    fn on_tray(&mut self, cmd: TrayCommand) {
+        match cmd {
+            TrayCommand::TogglePause => {
+                if let Err(e) = self.run_command(&Command::TogglePause) {
+                    tracing::warn!(error = %e, "cannot toggle pause");
+                }
+            }
+            TrayCommand::Reload => match self.reload() {
+                Ok(()) => self.platform.notify("Tessera", "Configuration reloaded"),
+                Err(e) => self.report_error("Tessera: configuration not applied", &e),
+            },
+            TrayCommand::OpenConfig => {
+                let path = self.options.config_path.clone().unwrap_or_else(tessera_config::paths::config_file);
+                if !path.exists() {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if let Err(e) = std::fs::write(&path, tessera_config::DEFAULT_CONFIG_TEMPLATE) {
+                        tracing::warn!(path = %path.display(), error = %e, "cannot create configuration file");
+                    }
+                    self.watch_config();
+                }
+                self.platform.open_path(&path);
+            }
+            TrayCommand::OpenLogs => {
+                let dir = tessera_config::paths::log_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                self.platform.open_path(&dir);
+            }
+            TrayCommand::OpenSettings => {
+                let mut args = Vec::new();
+                if let Some(p) = &self.options.config_path {
+                    args.push("--config".to_owned());
+                    args.push(p.display().to_string());
+                }
+                if let Err(e) = self.platform.spawn_companion("tessera-settings", &args) {
+                    self.report_error("Tessera: cannot open the settings", &e.to_string());
+                }
+            }
+            TrayCommand::RestartCompanions => {
+                self.bar.kill();
+                self.fx.kill();
+                self.update_companions();
+            }
+            TrayCommand::Quit => self.stopping = Some(Exit::Stopped("tray menu")),
+        }
+    }
+
+    fn on_timer(&mut self, key: TimerKey) {
+        let now = self.now();
+        match key {
+            TimerKey::Recheck(w) => {
+                let event = self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::Recheck);
+                self.wm.handle_event(event, now);
+            }
+            TimerKey::DisplayChange => {
+                let monitors = self.platform.monitors();
+                if monitors != self.monitors {
+                    tracing::info!(count = monitors.len(), "display configuration changed");
+                    self.monitors.clone_from(&monitors);
+                    self.wm.handle_event(Event::MonitorsChanged(monitors), now);
+                }
+            }
+            TimerKey::SaveSession => self.save_session(),
+            TimerKey::Prune => {
+                let gone: Vec<WindowId> = self.wm.managed_windows().filter(|w| !self.platform.is_window(*w)).collect();
+                for w in gone {
+                    tracing::debug!(window = %w, "pruning window that disappeared without notification");
+                    self.wm.handle_event(Event::WindowDestroyed(w), now);
+                }
+                self.timers.schedule(TimerKey::Prune, now + PRUNE_INTERVAL_MS);
+            }
+            TimerKey::Companions => self.poll_companions(),
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Commands
+    // ----------------------------------------------------------------------------------------
+
+    /// Executes a command (window manager or daemon level). Returns an optional message.
+    pub fn run_command(&mut self, command: &Command) -> Result<Option<String>, String> {
+        let now = self.now();
+        let result = match command {
+            Command::ReloadConfiguration => self.reload().map(|()| Some("configuration reloaded".to_owned())),
+            Command::Stop => {
+                self.stopping = Some(Exit::Stopped("stop command"));
+                Ok(None)
+            }
+            Command::QuickSave => self.save_layout(&self.options.quicksave_file.clone()),
+            Command::QuickLoad => self.load_layout(&self.options.quicksave_file.clone()),
+            Command::Save(path) => self.save_layout(Path::new(path)),
+            Command::Load(path) => self.load_layout(Path::new(path)),
+            Command::FocusMonitorAtCursor => {
+                let cursor = self.platform.cursor_position();
+                match self.wm.monitor_at(cursor) {
+                    Some(i) => {
+                        self.wm.execute(&Command::FocusMonitor(i), now).map(|()| None).map_err(|e| e.to_string())
+                    }
+                    None => Err("there is no monitor under the cursor".to_owned()),
+                }
+            }
+            other => self.wm.execute(other, now).map(|()| None).map_err(|e| e.to_string()),
+        };
+        if matches!(
+            command,
+            Command::TogglePause
+                | Command::ToggleFocusFollowsMouse
+                | Command::FocusFollowsMouse(_)
+                | Command::QuickLoad
+        ) {
+            self.sync_runtime_state();
+        }
+        result
+    }
+
+    fn save_layout(&mut self, path: &Path) -> Result<Option<String>, String> {
+        let state = self.wm.layout_state();
+        store::save_json(path, &state).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        Ok(Some(format!("layout saved to {}", path.display())))
+    }
+
+    fn load_layout(&mut self, path: &Path) -> Result<Option<String>, String> {
+        let state: Vec<WorkspaceLayoutState> = store::load_json(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+            .ok_or_else(|| format!("{} does not exist", path.display()))?;
+        self.wm.apply_layout_state(&state);
+        Ok(None)
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Configuration
+    // ----------------------------------------------------------------------------------------
+
+    /// Reloads the configuration files. On error the running configuration stays active.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let loaded = tessera_config::load(self.options.config_path.as_deref()).map_err(|e| e.to_string())?;
+        for w in &loaded.warnings {
+            tracing::warn!("{w}");
+        }
+        self.apply_config(loaded)
+    }
+
+    fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
+        self.wm.update_settings(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
+        self.platform.configure(self.wm.settings());
+        let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
+        for e in errors {
+            tracing::warn!("{e}");
+        }
+        if hotkeys != self.hotkeys {
+            self.hotkeys = hotkeys;
+            self.platform.set_hotkeys(self.hotkeys.active_keys());
+        }
+        let mut files = loaded.files.clone();
+        if !files.contains(&loaded.path) {
+            files.push(loaded.path.clone());
+        }
+        let rewatch =
+            files != self.config_files || loaded.config.daemon.watch_config != self.config.daemon.watch_config;
+        self.config_files = files;
+        self.config = loaded.config;
+        if rewatch {
+            self.watch_config();
+        }
+        self.sync_runtime_state();
+        self.update_companions();
+        tracing::info!("configuration applied");
+        Ok(())
+    }
+
+    fn watch_config(&mut self) {
+        self.watcher = None;
+        if !self.config.daemon.watch_config {
+            return;
+        }
+        let Some(tx) = self.msg_tx.clone() else { return };
+        match tessera_config::watch::watch_files(&self.config_files, move || {
+            let _ = tx.send(Msg::ConfigChanged);
+        }) {
+            Ok(w) => self.watcher = Some(Box::new(w)),
+            Err(e) => tracing::warn!(error = %e, "cannot watch the configuration files; hot reload is disabled"),
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // State publication and persistence
+    // ----------------------------------------------------------------------------------------
+
+    fn state_changed(&mut self, reason: &'static str) {
+        if reason != "title" {
+            let now = self.now();
+            self.timers.schedule_if_idle(TimerKey::SaveSession, now + SESSION_SAVE_DELAY_MS);
+        }
+        let mut pids: Vec<u32> =
+            self.wm.managed_windows().filter_map(|w| self.wm.window_info(w)).map(|i| i.pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        if pids != self.watched {
+            self.watched.clone_from(&pids);
+            self.platform.set_watched_processes(pids);
+        }
+        if reason == "pause" || reason == "settings" {
+            self.sync_runtime_state();
+        }
+        if self.notifications.receiver_count() > 0 {
+            let _ = self.notifications.send(Notification {
+                event: reason.to_owned(),
+                state: Some(self.wm.snapshot()),
+                data: None,
+            });
+        }
+    }
+
+    /// Mirrors runtime toggles that the platform layer implements (focus follows mouse, tray).
+    fn sync_runtime_state(&mut self) {
+        let snapshot_ffm = self.wm.focus_follows_mouse();
+        if snapshot_ffm != self.ffm {
+            self.ffm = snapshot_ffm;
+            self.platform.set_focus_follows_mouse(snapshot_ffm);
+        }
+        self.sync_tray();
+    }
+
+    fn sync_tray(&mut self) {
+        let paused = self.wm.is_paused();
+        let mut tooltip = format!("Tessera {}", env!("CARGO_PKG_VERSION"));
+        if paused {
+            tooltip.push_str(" (paused)");
+        }
+        if let Some(mode) = self.hotkeys.mode() {
+            tooltip.push_str(&format!(" [{mode}]"));
+        }
+        let status = TrayStatus { paused, tooltip };
+        if status != self.tray {
+            self.platform.set_tray_status(&status);
+            self.tray = status;
+        }
+    }
+
+    fn save_session(&mut self) {
+        self.timers.cancel(&TimerKey::SaveSession);
+        let session = self.wm.session();
+        if let Err(e) = store::save_json(&self.options.session_file, &session) {
+            tracing::warn!(error = %e, "cannot save the session");
+        }
+    }
+
+    /// Persists the hidden window list immediately (crash recovery must not depend on the
+    /// debounced session file).
+    fn save_hidden(&mut self) {
+        if self.hidden == self.hidden_saved {
+            return;
+        }
+        let list: Vec<WindowId> = self.hidden.iter().copied().collect();
+        match store::save_json(&self.options.hidden_file, &list) {
+            Ok(()) => self.hidden_saved.clone_from(&self.hidden),
+            Err(e) => tracing::warn!(error = %e, "cannot save the hidden window list"),
+        }
+    }
+
+    fn prune_hidden(&mut self) {
+        // Destroyed windows never need to be shown again.
+        let gone: Vec<WindowId> = self.hidden.iter().copied().filter(|w| !self.wm.is_managed(*w)).collect();
+        for w in gone {
+            if !self.platform.is_window(w) {
+                self.hidden.remove(&w);
+            }
+        }
+    }
+
+    fn mirror_hidden(&self) {
+        if let Ok(mut m) = self.options.hidden_mirror.lock() {
+            m.clone_from(&self.hidden);
+        }
+    }
+
+    /// Logs an error and shows it as a desktop notification (if enabled).
+    pub fn report(&mut self, title: &str, body: &str) {
+        self.report_error(title, body);
+    }
+
+    fn report_error(&mut self, title: &str, body: &str) {
+        tracing::warn!("{title}: {body}");
+        if self.config.daemon.notify_errors {
+            self.platform.notify(title, body);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Companions
+    // ----------------------------------------------------------------------------------------
+
+    fn companion_args(&self) -> Vec<String> {
+        let mut args = vec!["--parent-pid".to_owned(), std::process::id().to_string()];
+        if let Some(p) = &self.options.config_path {
+            args.push("--config".to_owned());
+            args.push(p.display().to_string());
+        }
+        args
+    }
+
+    fn update_companions(&mut self) {
+        let now = self.now();
+        let c = &self.config;
+        let bar = self.options.companions && c.daemon.start_bar && c.bar.enabled;
+        let fx = self.options.companions && c.daemon.start_fx && (c.wallpaper.enabled || c.rgb.enabled);
+        let a = self.bar.set_wanted(bar, now);
+        self.companion_action(true, a);
+        let a = self.fx.set_wanted(fx, now);
+        self.companion_action(false, a);
+    }
+
+    fn poll_companions(&mut self) {
+        let now = self.now();
+        let a = self.bar.poll(now);
+        self.companion_action(true, a);
+        let a = self.fx.poll(now);
+        self.companion_action(false, a);
+    }
+
+    fn companion_action(&mut self, bar: bool, action: Action) {
+        let now = self.now();
+        match action {
+            Action::None => {}
+            Action::Start => {
+                let args = self.companion_args();
+                let sup = if bar { &mut self.bar } else { &mut self.fx };
+                match self.platform.spawn_companion(sup.name, &args) {
+                    Ok(child) => sup.started(child, now),
+                    Err(e) => {
+                        tracing::warn!(companion = sup.name, error = %e, "cannot start companion");
+                        let _ = sup.start_failed(now);
+                    }
+                }
+            }
+            Action::RetryAt(_) => {}
+        }
+        let running = self.bar.pid().is_some()
+            || self.fx.pid().is_some()
+            || matches!(self.bar.state(), crate::supervisor::State::Backoff { .. })
+            || matches!(self.fx.state(), crate::supervisor::State::Backoff { .. });
+        if running {
+            self.timers.schedule_if_idle(TimerKey::Companions, now + COMPANION_POLL_MS);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Crash recovery
+    // ----------------------------------------------------------------------------------------
+
+    /// Called after a panic while handling a message: restores the desktop and starts over with
+    /// a fresh state machine. Stops the daemon after repeated failures.
+    fn recover_from_panic(&mut self) {
+        let now = self.now();
+        self.panics.retain(|t| now.saturating_sub(*t) < PANIC_WINDOW_MS);
+        self.panics.push(now);
+        tracing::error!(
+            count = self.panics.len(),
+            "internal error; restoring windows and restarting the window manager"
+        );
+        for w in std::mem::take(&mut self.hidden) {
+            self.platform.apply(&Effect::Show(w));
+        }
+        self.mirror_hidden();
+        self.save_hidden();
+        if self.panics.len() > MAX_PANICS {
+            self.stopping = Some(Exit::Failed(format!("{} internal errors within 10 minutes", self.panics.len())));
+            return;
+        }
+        match WindowManager::new(self.config.wm_settings()) {
+            Ok(wm) => {
+                // Keep the windows that were alive; the arrangement starts from scratch.
+                self.wm = wm;
+                self.moving = None;
+                self.timers = TimerQueue::default();
+                self.options.restore_session = false;
+                let result = catch_unwind(AssertUnwindSafe(|| self.start()));
+                if result.is_err() {
+                    self.stopping = Some(Exit::Failed("window manager could not be restarted".into()));
+                }
+            }
+            Err(e) => self.stopping = Some(Exit::Failed(e.to_string())),
+        }
+        self.report_error(
+            "Tessera recovered from an internal error",
+            "Windows were restored and re-arranged. Please report the log file.",
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

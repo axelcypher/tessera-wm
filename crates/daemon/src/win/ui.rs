@@ -1,0 +1,653 @@
+//! The platform thread: hidden window, WinEvent hooks, hotkeys, tray icon, raw mouse input and
+//! system broadcasts.
+//!
+//! All callbacks are cheap: they translate the notification into a [`Msg`] for the manager.
+//! The thread is re-entrant (modal menu loops and cross-process sends dispatch WinEvent
+//! callbacks while another callback is running), so state is kept in separate thread locals that
+//! are only borrowed for short, non-reentrant operations, and every borrow is a `try_borrow`.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender};
+use tessera_config::Hotkey;
+use tessera_core::Color;
+use tessera_core::Stackbar;
+use tessera_core::settings::{BorderSettings, StackbarSettings};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_MBUTTON,
+    VK_RBUTTON,
+};
+use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
+    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GetAncestor, GetCursorPos, GetMessageW, KillTimer,
+    MSG, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SPI_SETWORKAREA, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_HOTKEY, WM_INPUT, WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
+};
+use windows::core::w;
+
+use super::border::Border;
+use super::info::window_id;
+use super::stackbar::Stackbars;
+use super::tray::{Tray, WM_TRAY};
+use crate::msg::{Msg, RawEvent, RawKind, TrayCommand};
+use crate::platform::TrayStatus;
+
+/// Posted to wake the platform thread when commands are queued.
+const WM_UI_COMMAND: u32 = WM_APP + 1;
+/// Timer used to re-check the window under the cursor after throttled mouse input.
+const FFM_TIMER: usize = 1;
+/// Minimum interval between focus follows mouse checks.
+const FFM_INTERVAL_MS: u64 = 40;
+const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
+const DBT_DEVNODES_CHANGED: usize = 0x0007;
+/// Upper bound for waiting on the manager when the session ends.
+const END_SESSION_WAIT: Duration = Duration::from_secs(4);
+
+/// Commands for the platform thread.
+#[derive(Debug, Clone)]
+pub enum UiCmd {
+    /// Replace the registered hotkeys.
+    SetHotkeys(Vec<Hotkey>),
+    /// Enable or disable focus follows mouse tracking.
+    FocusFollowsMouse(bool),
+    /// Observe location changes of these processes.
+    WatchProcesses(Vec<u32>),
+    /// Update the tray icon.
+    Tray(TrayStatus),
+    /// Show a notification.
+    Notify {
+        /// Title.
+        title: String,
+        /// Text.
+        body: String,
+    },
+    /// Draw the overlay border around a window.
+    BorderShow {
+        /// Target window.
+        window: tessera_core::WindowId,
+        /// Colour.
+        color: Color,
+    },
+    /// Remove the overlay border from a window.
+    BorderHide {
+        /// Target window.
+        window: tessera_core::WindowId,
+    },
+    /// New border settings.
+    BorderSettings(BorderSettings),
+    /// Display exactly these stackbars.
+    Stackbars(Vec<Stackbar>),
+    /// New stackbar appearance.
+    StackbarSettings(StackbarSettings),
+    /// Leave the message loop.
+    Quit,
+}
+
+/// Handle used by other threads to send commands to the platform thread.
+#[derive(Debug, Clone)]
+pub struct UiHandle {
+    window: isize,
+    tx: Sender<UiCmd>,
+}
+
+impl UiHandle {
+    /// Queues a command and wakes the platform thread.
+    pub fn send(&self, cmd: UiCmd) {
+        if self.tx.send(cmd).is_ok() {
+            // SAFETY: posting to our own window from any thread is allowed.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.window as *mut core::ffi::c_void)),
+                    WM_UI_COMMAND,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
+thread_local! {
+    static MSG_TX: OnceCell<Sender<Msg>> = const { OnceCell::new() };
+    static CMD_RX: OnceCell<Receiver<UiCmd>> = const { OnceCell::new() };
+    static DONE_RX: OnceCell<Receiver<()>> = const { OnceCell::new() };
+    static BORDER: RefCell<Option<Border>> = const { RefCell::new(None) };
+    static STACKBARS: RefCell<Option<Stackbars>> = const { RefCell::new(None) };
+    static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
+    static LOCATION_HOOKS: RefCell<HashMap<u32, isize>> = RefCell::new(HashMap::new());
+    static GLOBAL_HOOKS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    static FFM: Cell<bool> = const { Cell::new(false) };
+    static FFM_LAST_CHECK: Cell<u64> = const { Cell::new(0) };
+    static FFM_LAST_WINDOW: Cell<isize> = const { Cell::new(0) };
+    static FFM_TIMER_PENDING: Cell<bool> = const { Cell::new(false) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static SESSION_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    static START: std::time::Instant = std::time::Instant::now();
+}
+
+fn send(msg: Msg) {
+    MSG_TX.with(|tx| {
+        if let Some(tx) = tx.get() {
+            let _ = tx.send(msg);
+        }
+    });
+}
+
+fn tick_ms() -> u64 {
+    START.with(|s| u64::try_from(s.elapsed().as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The platform thread's window and hooks.
+#[derive(Debug)]
+pub struct Ui {
+    window: HWND,
+    handle: UiHandle,
+}
+
+impl Ui {
+    /// Creates the hidden window, installs the hooks and (optionally) the tray icon. Must be
+    /// called on the thread that will run [`Self::run`].
+    pub fn create(
+        msg_tx: Sender<Msg>,
+        manager_done: Receiver<()>,
+        tray: bool,
+        border: BorderSettings,
+        stackbar: StackbarSettings,
+    ) -> windows::core::Result<Self> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        MSG_TX.with(|c| {
+            let _ = c.set(msg_tx);
+        });
+        CMD_RX.with(|c| {
+            let _ = c.set(rx);
+        });
+        DONE_RX.with(|c| {
+            let _ = c.set(manager_done);
+        });
+        // SAFETY: class registration and creation of our own window with static strings.
+        let window = unsafe {
+            let instance = GetModuleHandleW(None)?;
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance.into(),
+                lpszClassName: w!("TesseraDaemon"),
+                ..Default::default()
+            };
+            RegisterClassW(&raw const class);
+            // A hidden top level window (not message-only: those miss broadcasts such as
+            // WM_DISPLAYCHANGE and TaskbarCreated).
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("TesseraDaemon"),
+                w!("Tessera"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )?
+        };
+        // SAFETY: plain registration calls for our own window.
+        unsafe {
+            TASKBAR_CREATED.with(|c| c.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+            if WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION).is_ok() {
+                SESSION_REGISTERED.with(|c| c.set(true));
+            }
+        }
+        install_global_hooks();
+        // Windows 11 (build 22000) draws rounded window corners.
+        let rounded = super::os_build() >= 22_000;
+        match Border::create(border, rounded) {
+            Ok(b) => BORDER.with(|c| *c.borrow_mut() = Some(b)),
+            Err(e) => tracing::warn!(error = %e, "cannot create the overlay border window"),
+        }
+        let mut bars = Stackbars::default();
+        bars.set_settings(stackbar);
+        Stackbars::set_click_handler(send);
+        STACKBARS.with(|c| *c.borrow_mut() = Some(bars));
+        if tray {
+            // SAFETY: GetSystemMetricsForDpi has no preconditions.
+            let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, super::system_dpi()) }.max(16);
+            TRAY.with(|c| *c.borrow_mut() = Some(Tray::new(window, size)));
+        }
+        Ok(Self { window, handle: UiHandle { window: window.0 as isize, tx } })
+    }
+
+    /// A handle for other threads.
+    #[must_use]
+    pub fn handle(&self) -> UiHandle {
+        self.handle.clone()
+    }
+
+    /// Runs the message loop until [`UiCmd::Quit`] or the end of the session.
+    pub fn run(self) {
+        let mut msg = MSG::default();
+        // SAFETY: standard message loop on the thread that owns the window.
+        unsafe {
+            while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&raw const msg);
+                DispatchMessageW(&raw const msg);
+            }
+        }
+        self.cleanup();
+    }
+
+    fn cleanup(&self) {
+        GLOBAL_HOOKS.with(|h| {
+            for hook in h.borrow_mut().drain(..) {
+                // SAFETY: hooks installed by this thread.
+                unsafe {
+                    let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut core::ffi::c_void));
+                }
+            }
+        });
+        set_location_hooks(&[]);
+        set_hotkeys(self.window, Vec::new());
+        set_ffm(self.window, false);
+        TRAY.with(|c| c.borrow_mut().take());
+        BORDER.with(|c| c.borrow_mut().take());
+        STACKBARS.with(|c| c.borrow_mut().take());
+        if SESSION_REGISTERED.with(Cell::get) {
+            // SAFETY: registered for this window in `create`.
+            unsafe {
+                let _ = WTSUnRegisterSessionNotification(self.window);
+            }
+        }
+    }
+}
+
+fn install_global_hooks() {
+    let ranges = [
+        (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+        (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+        (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+        (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+        (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+        (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+    ];
+    let mut hooks = Vec::new();
+    for (min, max) in ranges {
+        // SAFETY: out-of-context hook with a static callback, called on this thread.
+        let hook = unsafe {
+            SetWinEventHook(min, max, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+        };
+        if hook.is_invalid() {
+            tracing::error!(min, max, "cannot install a WinEvent hook");
+        } else {
+            hooks.push(hook.0 as isize);
+        }
+    }
+    GLOBAL_HOOKS.with(|h| *h.borrow_mut() = hooks);
+}
+
+/// Location changes are frequent (every caret and window move on the desktop); they are only
+/// observed for processes that own managed windows.
+fn set_location_hooks(pids: &[u32]) {
+    LOCATION_HOOKS.with(|cell| {
+        let Ok(mut hooks) = cell.try_borrow_mut() else { return };
+        hooks.retain(|pid, hook| {
+            if pids.contains(pid) {
+                return true;
+            }
+            // SAFETY: hook installed by this thread.
+            unsafe {
+                let _ = UnhookWinEvent(HWINEVENTHOOK(*hook as *mut core::ffi::c_void));
+            }
+            false
+        });
+        for pid in pids {
+            if hooks.contains_key(pid) {
+                continue;
+            }
+            // SAFETY: out-of-context hook restricted to one process.
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    None,
+                    Some(win_event),
+                    *pid,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if !hook.is_invalid() {
+                hooks.insert(*pid, hook.0 as isize);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.is_invalid() || id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 {
+        return;
+    }
+    let kind = match event {
+        EVENT_OBJECT_SHOW => RawKind::Shown,
+        EVENT_OBJECT_UNCLOAKED => RawKind::Uncloaked,
+        EVENT_OBJECT_HIDE => RawKind::Hidden,
+        EVENT_OBJECT_CLOAKED => RawKind::Cloaked,
+        EVENT_OBJECT_DESTROY => RawKind::Destroyed,
+        EVENT_SYSTEM_MINIMIZESTART => RawKind::MinimizeStart,
+        EVENT_SYSTEM_MINIMIZEEND => RawKind::MinimizeEnd,
+        EVENT_SYSTEM_FOREGROUND => RawKind::Foreground,
+        EVENT_SYSTEM_MOVESIZESTART => RawKind::MoveSizeStart,
+        EVENT_SYSTEM_MOVESIZEEND => RawKind::MoveSizeEnd,
+        EVENT_OBJECT_NAMECHANGE => RawKind::NameChanged,
+        EVENT_OBJECT_LOCATIONCHANGE => RawKind::LocationChanged,
+        _ => return,
+    };
+    BORDER.with(|cell| {
+        if let Ok(mut border) = cell.try_borrow_mut()
+            && let Some(b) = border.as_mut()
+        {
+            b.on_event(kind, hwnd);
+        }
+    });
+    send(Msg::Raw(RawEvent { kind, window: window_id(hwnd) }));
+}
+
+fn set_hotkeys(window: HWND, keys: Vec<Hotkey>) -> Vec<(Hotkey, String)> {
+    let mut errors = Vec::new();
+    HOTKEYS.with(|cell| {
+        let Ok(mut current) = cell.try_borrow_mut() else { return };
+        for id in 1..=current.len() {
+            // SAFETY: ids registered by this thread for this window.
+            unsafe {
+                let _ = UnregisterHotKey(Some(window), i32::try_from(id).unwrap_or(i32::MAX));
+            }
+        }
+        current.clear();
+        for key in keys {
+            let id = i32::try_from(current.len() + 1).unwrap_or(i32::MAX);
+            let modifiers = HOT_KEY_MODIFIERS(key.modifiers.bits()) | MOD_NOREPEAT;
+            // SAFETY: registration for our own window.
+            match unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(key.key.vk)) } {
+                Ok(()) => current.push(key),
+                Err(e) => {
+                    errors.push((key, e.message()));
+                    // Keep the id slot so that ids stay aligned with the list.
+                    current.push(key);
+                }
+            }
+        }
+    });
+    errors
+}
+
+fn set_ffm(window: HWND, enabled: bool) {
+    if FFM.with(Cell::get) == enabled {
+        return;
+    }
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x02,
+        dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if enabled { window } else { HWND::default() },
+    };
+    // SAFETY: one valid RAWINPUTDEVICE.
+    match unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) } {
+        Ok(()) => FFM.with(|c| c.set(enabled)),
+        Err(e) => tracing::warn!(error = %e, "cannot register for mouse input (focus follows mouse)"),
+    }
+}
+
+fn mouse_button_down() -> bool {
+    // SAFETY: GetAsyncKeyState has no preconditions.
+    unsafe {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|vk| (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0)
+    }
+}
+
+fn ffm_check() {
+    FFM_LAST_CHECK.with(|c| c.set(tick_ms()));
+    if mouse_button_down() {
+        return;
+    }
+    let mut p = POINT::default();
+    // SAFETY: valid output pointer; WindowFromPoint/GetAncestor only read window state.
+    let root = unsafe {
+        if GetCursorPos(&raw mut p).is_err() {
+            return;
+        }
+        GetAncestor(WindowFromPoint(p), GA_ROOT)
+    };
+    if root.is_invalid() {
+        return;
+    }
+    let raw = root.0 as isize;
+    if FFM_LAST_WINDOW.with(Cell::get) == raw {
+        return;
+    }
+    FFM_LAST_WINDOW.with(|c| c.set(raw));
+    let is_border =
+        BORDER.with(|cell| cell.try_borrow().ok().and_then(|b| b.as_ref().map(Border::window)) == Some(root));
+    let is_stackbar =
+        STACKBARS.with(|cell| cell.try_borrow().ok().is_some_and(|b| b.as_ref().is_some_and(|b| b.contains(root))));
+    if !is_border && !is_stackbar {
+        send(Msg::MouseEntered(window_id(root)));
+    }
+}
+
+fn on_mouse_input(window: HWND) {
+    let now = tick_ms();
+    if now.saturating_sub(FFM_LAST_CHECK.with(Cell::get)) >= FFM_INTERVAL_MS {
+        ffm_check();
+    } else if !FFM_TIMER_PENDING.with(Cell::get) {
+        // Make sure the final position is evaluated once the mouse stops.
+        // SAFETY: timer on our own window.
+        unsafe {
+            SetTimer(Some(window), FFM_TIMER, u32::try_from(FFM_INTERVAL_MS).unwrap_or(40), None);
+        }
+        FFM_TIMER_PENDING.with(|c| c.set(true));
+    }
+}
+
+fn process_commands(window: HWND) {
+    let commands: Vec<UiCmd> = CMD_RX.with(|rx| rx.get().map(|rx| rx.try_iter().collect()).unwrap_or_default());
+    for cmd in commands {
+        match cmd {
+            UiCmd::SetHotkeys(keys) => {
+                let errors = set_hotkeys(window, keys);
+                if !errors.is_empty() {
+                    send(Msg::HotkeyErrors(errors));
+                }
+            }
+            UiCmd::FocusFollowsMouse(enabled) => set_ffm(window, enabled),
+            UiCmd::WatchProcesses(pids) => set_location_hooks(&pids),
+            UiCmd::Tray(status) => TRAY.with(|cell| {
+                if let Ok(mut tray) = cell.try_borrow_mut()
+                    && let Some(t) = tray.as_mut()
+                {
+                    t.set_status(status.paused, &status.tooltip);
+                }
+            }),
+            UiCmd::Notify { title, body } => TRAY.with(|cell| {
+                if let Ok(tray) = cell.try_borrow()
+                    && let Some(t) = tray.as_ref()
+                {
+                    t.notify(&title, &body, true);
+                }
+            }),
+            UiCmd::BorderShow { window: target, color } => with_border(|b| b.show(target, color)),
+            UiCmd::BorderHide { window: target } => with_border(|b| b.hide_for(target)),
+            UiCmd::BorderSettings(settings) => with_border(|b| b.set_settings(settings)),
+            UiCmd::Stackbars(bars) => STACKBARS.with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut()
+                    && let Some(s) = s.as_mut()
+                {
+                    s.set(bars);
+                }
+            }),
+            UiCmd::StackbarSettings(settings) => STACKBARS.with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut()
+                    && let Some(s) = s.as_mut()
+                {
+                    s.set_settings(settings);
+                }
+            }),
+            UiCmd::Quit => {
+                // SAFETY: destroying our own window ends the message loop (WM_DESTROY).
+                unsafe {
+                    let _ = DestroyWindow(window);
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn with_border(f: impl FnOnce(&mut Border)) {
+    BORDER.with(|cell| {
+        if let Ok(mut border) = cell.try_borrow_mut()
+            && let Some(b) = border.as_mut()
+        {
+            f(b);
+        }
+    });
+}
+
+fn show_tray_menu(window: HWND) {
+    let paused = TRAY.with(|cell| cell.try_borrow().ok().and_then(|t| t.as_ref().map(Tray::paused)).unwrap_or(false));
+    // No borrow is held while the modal menu loop runs.
+    if let Some(cmd) = Tray::menu(window, paused) {
+        send(Msg::Tray(cmd));
+    }
+}
+
+unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_UI_COMMAND => {
+            process_commands(window);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let id = wparam.0;
+            let key = HOTKEYS
+                .with(|cell| cell.try_borrow().ok().and_then(|k| id.checked_sub(1).and_then(|i| k.get(i).copied())));
+            if let Some(key) = key {
+                send(Msg::Hotkey(key));
+            }
+            LRESULT(0)
+        }
+        WM_INPUT => {
+            on_mouse_input(window);
+            // SAFETY: default processing releases the raw input buffer.
+            unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+        }
+        WM_TIMER if wparam.0 == FFM_TIMER => {
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(window), FFM_TIMER);
+            }
+            FFM_TIMER_PENDING.with(|c| c.set(false));
+            ffm_check();
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            // NOTIFYICON_VERSION_4: the event is in the low word of lparam.
+            let event = (lparam.0 & 0xffff) as u32;
+            match event {
+                WM_CONTEXTMENU | WM_RBUTTONUP => show_tray_menu(window),
+                WM_LBUTTONDBLCLK => send(Msg::Tray(TrayCommand::OpenSettings)),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            send(Msg::DisplayChanged);
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            if u32::try_from(wparam.0).ok() == Some(SPI_SETWORKAREA.0) {
+                send(Msg::DisplayChanged);
+            }
+            LRESULT(0)
+        }
+        WM_DEVICECHANGE => {
+            if wparam.0 == DBT_DEVNODES_CHANGED {
+                send(Msg::DisplayChanged);
+            }
+            LRESULT(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            match wparam.0 {
+                WTS_SESSION_LOCK => send(Msg::SessionLocked(true)),
+                WTS_SESSION_UNLOCK => send(Msg::SessionLocked(false)),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            let event = u32::try_from(wparam.0).unwrap_or(0);
+            if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                send(Msg::Resumed);
+            }
+            LRESULT(1)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                // The process is terminated after this message returns: restore the windows now.
+                send(Msg::Shutdown("session end"));
+                DONE_RX.with(|rx| {
+                    if let Some(rx) = rx.get() {
+                        let _ = rx.recv_timeout(END_SESSION_WAIT);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => LRESULT(0),
+        WM_DESTROY => {
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        _ => {
+            if msg != 0 && msg == TASKBAR_CREATED.with(Cell::get) {
+                // Explorer restarted: the tray icon must be added again.
+                TRAY.with(|cell| {
+                    if let Ok(mut tray) = cell.try_borrow_mut()
+                        && let Some(t) = tray.as_mut()
+                    {
+                        t.add();
+                    }
+                });
+                send(Msg::DisplayChanged);
+                return LRESULT(0);
+            }
+            // SAFETY: default processing.
+            unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+        }
+    }
+}

@@ -67,6 +67,29 @@ pub enum BorderKind {
     Unfocused,
 }
 
+/// One tab of a [`Stackbar`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackbarTab {
+    /// The window shown by the tab.
+    pub window: WindowId,
+    /// Its title.
+    pub title: String,
+}
+
+/// A tab bar drawn above a container with several windows (see the `[stackbar]` settings).
+/// The space is reserved by the layout: the windows of the container start below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stackbar {
+    /// Screen rectangle of the bar.
+    pub rect: Rect,
+    /// Tabs in stack order.
+    pub tabs: Vec<StackbarTab>,
+    /// Index of the visible (focused) tab.
+    pub focused: usize,
+    /// The container has the focus.
+    pub active: bool,
+}
+
 /// An operation the platform layer must perform. Effects are emitted in the order they must be
 /// applied: positions, then shows, then hides, then focus.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +155,8 @@ pub enum Effect {
     },
     /// Launch a program.
     Exec(String),
+    /// Replace the displayed stackbars with this set (empty: remove all).
+    Stackbars(Vec<Stackbar>),
     /// The observable state changed (subscribers should be notified).
     StateChanged(&'static str),
 }

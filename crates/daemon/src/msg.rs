@@ -1,0 +1,105 @@
+//! Messages exchanged between the daemon's threads.
+//!
+//! Everything that happens — desktop notifications, hotkeys, IPC requests, configuration
+//! changes, tray menu clicks — is turned into a [`Msg`] and sent to the manager thread, which is
+//! the only thread that touches the window manager state. This keeps the state machine
+//! single-threaded and the order of events well defined.
+
+use tessera_config::Hotkey;
+use tessera_core::WindowId;
+use tessera_ipc::{Request, Response};
+
+/// Kind of a raw desktop notification (a WinEvent on Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RawKind {
+    /// `EVENT_OBJECT_SHOW`.
+    Shown,
+    /// `EVENT_OBJECT_UNCLOAKED`.
+    Uncloaked,
+    /// `EVENT_OBJECT_HIDE`.
+    Hidden,
+    /// `EVENT_OBJECT_CLOAKED`.
+    Cloaked,
+    /// `EVENT_OBJECT_DESTROY`.
+    Destroyed,
+    /// `EVENT_SYSTEM_MINIMIZESTART`.
+    MinimizeStart,
+    /// `EVENT_SYSTEM_MINIMIZEEND`.
+    MinimizeEnd,
+    /// `EVENT_SYSTEM_FOREGROUND`.
+    Foreground,
+    /// `EVENT_SYSTEM_MOVESIZESTART`.
+    MoveSizeStart,
+    /// `EVENT_SYSTEM_MOVESIZEEND`.
+    MoveSizeEnd,
+    /// `EVENT_OBJECT_NAMECHANGE`.
+    NameChanged,
+    /// `EVENT_OBJECT_LOCATIONCHANGE` (only delivered for processes with managed windows).
+    LocationChanged,
+}
+
+/// A raw desktop notification about a top level window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawEvent {
+    /// What happened.
+    pub kind: RawKind,
+    /// The window it happened to.
+    pub window: WindowId,
+}
+
+/// Commands from the tray icon menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayCommand {
+    /// Pause or resume window management.
+    TogglePause,
+    /// Reload the configuration.
+    Reload,
+    /// Open the configuration file in the default editor.
+    OpenConfig,
+    /// Open the log directory.
+    OpenLogs,
+    /// Launch the settings application.
+    OpenSettings,
+    /// Restart the bar and the FX service.
+    RestartCompanions,
+    /// Stop Tessera.
+    Quit,
+}
+
+/// An IPC request waiting for its response.
+#[derive(Debug)]
+pub struct IpcCall {
+    /// The request.
+    pub request: Request,
+    /// Where the response goes.
+    pub reply: tokio::sync::oneshot::Sender<Response>,
+}
+
+/// A message for the manager thread.
+#[derive(Debug)]
+pub enum Msg {
+    /// A desktop notification.
+    Raw(RawEvent),
+    /// A registered hotkey was pressed.
+    Hotkey(Hotkey),
+    /// Result of a hotkey registration request (failed registrations only).
+    HotkeyErrors(Vec<(Hotkey, String)>),
+    /// A request from a client.
+    Ipc(IpcCall),
+    /// A configuration file changed.
+    ConfigChanged,
+    /// Monitors, resolution, DPI or the work area changed (debounced by the manager).
+    DisplayChanged,
+    /// The session was locked (`true`) or unlocked (`false`).
+    SessionLocked(bool),
+    /// The system resumed from sleep or hibernation.
+    Resumed,
+    /// The mouse moved onto another top level window (focus follows mouse).
+    MouseEntered(WindowId),
+    /// A tray menu command.
+    Tray(TrayCommand),
+    /// A stackbar tab was clicked.
+    StackbarClicked(WindowId),
+    /// Stop the daemon (logoff, shutdown, console close).
+    Shutdown(&'static str),
+}

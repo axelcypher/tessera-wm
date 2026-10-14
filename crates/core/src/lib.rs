@@ -25,7 +25,7 @@ pub mod wm;
 
 pub use color::Color;
 pub use command::Command;
-pub use event::{BorderKind, Effect, Event};
+pub use event::{BorderKind, Effect, Event, Stackbar, StackbarTab};
 pub use geometry::{Direction, Point, Rect, Sides};
 pub use layout::Layout;
 pub use model::MonitorInfo;

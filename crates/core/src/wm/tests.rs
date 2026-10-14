@@ -277,7 +277,11 @@ impl Harness {
                     self.queue.push_back(Echo::Recheck(*window));
                 }
             }
-            Effect::SetAlpha { .. } | Effect::SetBorder { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {}
+            Effect::SetAlpha { .. }
+            | Effect::SetBorder { .. }
+            | Effect::Exec(_)
+            | Effect::StateChanged(_)
+            | Effect::Stackbars(_) => {}
         }
     }
 
@@ -647,7 +651,7 @@ fn stacks() {
     h.cmd("stack left").unwrap();
     assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 1);
     assert!(h.os_visible(b) && !h.os_visible(a), "only the focused stack window is visible");
-    assert_eq!(h.rect(b), Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.rect(b), Rect::new(0, 28, 1000, 772), "the stackbar takes the top of the container");
     h.cmd("cycle-stack next").unwrap();
     assert!(h.os_visible(a) && !h.os_visible(b));
     assert_eq!(h.focused(), Some(a));
@@ -658,6 +662,84 @@ fn stacks() {
     assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 1);
     h.cmd("unstack-all").unwrap();
     assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 2);
+    h.assert_consistent();
+}
+
+#[test]
+fn stackbars_follow_stacks_titles_and_focus() {
+    use crate::settings::StackbarMode;
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    let c = h.spawn(3, "c.exe");
+    assert!(h.wm.stackbars().is_empty(), "single windows have no stackbar in on-stack mode");
+    h.cmd("stack left").unwrap();
+    let bars = h.wm.stackbars().to_vec();
+    assert_eq!(bars.len(), 1);
+    let bar = &bars[0];
+    assert_eq!(bar.tabs.iter().map(|t| t.window).collect::<Vec<_>>().len(), 2);
+    assert!(bar.tabs.iter().any(|t| t.window == c));
+    assert_eq!(bar.tabs[bar.focused].window, c);
+    assert!(bar.active);
+    assert_eq!(bar.rect.height, 28);
+    assert_eq!(bar.rect.y + bar.rect.height, h.rect(c).y, "the bar sits directly above the window");
+
+    // Title changes update the tab.
+    let mut info = h.info(c);
+    info.title = "renamed".into();
+    h.os.get_mut(&c).unwrap().info.title = "renamed".into();
+    h.event(Event::WindowTitleChanged(info));
+    assert!(h.wm.stackbars()[0].tabs.iter().any(|t| t.title == "renamed"));
+
+    // Focusing the other container deactivates the bar.
+    h.cmd("cycle-focus next").unwrap();
+    assert!(!h.wm.stackbars()[0].active);
+    assert!(h.focused() == Some(a) || h.focused() == Some(b));
+
+    // Pausing hides the bars, resuming brings them back.
+    h.cmd("toggle-pause").unwrap();
+    assert!(h.wm.stackbars().is_empty());
+    h.cmd("toggle-pause").unwrap();
+    assert_eq!(h.wm.stackbars().len(), 1);
+
+    // "never" mode gives the full container to the window.
+    let mut s = settings();
+    s.stackbar.mode = StackbarMode::Never;
+    h.wm.update_settings(s).unwrap();
+    h.settle();
+    assert!(h.wm.stackbars().is_empty());
+    let r = h.rect(h.wm.focused_window().unwrap());
+    assert_eq!(r.y, 0);
+
+    // "always" mode draws bars on single windows too.
+    let mut s = settings();
+    s.stackbar.mode = StackbarMode::Always;
+    h.wm.update_settings(s).unwrap();
+    h.settle();
+    assert_eq!(h.wm.stackbars().len(), 2);
+
+    let effects = h.wm.shutdown_effects();
+    assert!(effects.contains(&Effect::Stackbars(Vec::new())));
+    assert!(h.wm.stackbars().is_empty());
+    h.assert_consistent();
+}
+
+#[test]
+fn activate_window_switches_workspace_and_stack() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("stack left").unwrap();
+    h.cmd("send-to-workspace 1").unwrap();
+    assert!(!h.os_visible(a) && !h.os_visible(b));
+    h.tick();
+    let now = h.now;
+    h.wm.activate_window(a, now).unwrap();
+    h.settle();
+    assert_eq!(h.wm.monitors()[0].focused_workspace, 1);
+    assert!(h.os_visible(a) && !h.os_visible(b));
+    assert_eq!(h.focused(), Some(a));
+    assert!(h.wm.activate_window(WindowId(99), now).is_err());
     h.assert_consistent();
 }
 
