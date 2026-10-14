@@ -148,6 +148,47 @@ fn text_applied_while_saving_stays_when_the_save_completes() {
 }
 
 // =============================================================================================
+// P6-N12: three-way merge.
+// =============================================================================================
+
+/// The other program turned a per-application binding into a plain one; the user had added an
+/// application entry. The merge lists the path as "changed both here and in the file (your
+/// value was kept)", and the user's value is really in the merged values (with the user's whole
+/// binding, which is listed too).
+#[test]
+fn merge_keeps_the_value_it_reports_as_kept() {
+    let loaded = "[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"a.exe\" = \"pass\" }\n";
+    let mut d = doc(loaded);
+    let mine = p("hotkeys.bindings.\"alt+h\".apps.\"b.exe\"");
+    d.set(&mine, Value::String("pass".into())).unwrap();
+    let theirs = "[hotkeys.bindings]\n\"alt+h\" = \"close\"\n";
+    let conflicts = d.rebase(disk(theirs)).unwrap();
+    assert!(conflicts.contains(&mine), "{conflicts:?}");
+    assert!(conflicts.contains(&p("hotkeys.bindings.\"alt+h\"")), "{conflicts:?}");
+    assert_eq!(
+        d.user_value(&mine).and_then(Value::as_str),
+        Some("pass"),
+        "reported as kept, but the merged values are {:?}",
+        d.user().get("hotkeys")
+    );
+}
+
+/// A merge with non-conflicting changes on both sides keeps both, also in arrays of tables
+/// whose other elements the other program did not touch; comments of the new file stay.
+#[test]
+fn merge_keeps_both_sides() {
+    let mut d = doc(COMMENTED);
+    d.set(&p("general.focus_follows_mouse"), Value::Boolean(true)).unwrap();
+    let theirs =
+        COMMENTED.replace("default = \"columns\"", "default = \"rows\"") + "\n# their bar\n[bar]\nheight = 30\n";
+    let conflicts = d.rebase(disk(&theirs)).unwrap();
+    assert!(conflicts.is_empty(), "{conflicts:?}");
+    let out = d.render().unwrap();
+    assert!(out.contains("focus_follows_mouse = true") && out.contains("default = \"rows\""), "{out}");
+    assert!(out.contains("# their bar") && out.contains("# I like columns"), "{out}");
+}
+
+// =============================================================================================
 // P6-N15: `nan`.
 // =============================================================================================
 

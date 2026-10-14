@@ -835,7 +835,10 @@ impl Document {
     /// edits made here into it (three-way merge): the base is what the edits started from (the
     /// file as it was loaded, or the template if there was no file), "theirs" is the new version
     /// and "mine" are the values changed here since the base. Returns the values that were
-    /// changed both here and there (the value from here wins).
+    /// changed both here and there; the value from here wins. If their version turned a table
+    /// into another kind of value (e.g. a binding with application entries into a plain
+    /// command), a value of mine inside it cannot be set: my whole table replaces theirs there
+    /// and is returned as well.
     pub fn rebase(&mut self, disk: DiskState) -> Result<Vec<KeyPath>, String> {
         let theirs = if disk.exists() { parse(&disk.text)? } else { Table::new() };
         let working = Self::working_for(&disk, &self.layers);
@@ -845,14 +848,22 @@ impl Document {
         let base = working.values.clone();
         let mine = value::diff(&value::normalized(&self.loaded), &value::normalized(&self.edited));
         let their_changes = value::diff(&value::normalized(&self.disk_values), &value::normalized(&theirs));
-        let conflicts: Vec<KeyPath> = mine
+        let mut conflicts: Vec<KeyPath> = mine
             .iter()
             .filter(|m| their_changes.iter().any(|t| t.path.overlaps(&m.path)))
             .map(|m| m.path.clone())
             .collect();
         // Without a file the template is the new base; my values go on top of it.
         let mut merged = base.clone();
-        value::apply(&mut merged, &mine);
+        for failed in value::apply(&mut merged, &mine) {
+            if let Some(table) = Self::non_table_parent(&merged, &failed.path)
+                && let Some(own) = value::get(&self.edited, &table).cloned()
+                && value::set(&mut merged, &table, own).is_ok()
+                && !conflicts.contains(&table)
+            {
+                conflicts.push(table);
+            }
+        }
         self.snapshot(None);
         self.working = working;
         self.loaded = base;
@@ -861,6 +872,15 @@ impl Document {
         self.disk = disk;
         self.touch();
         Ok(conflicts)
+    }
+
+    /// The outermost parent of `path` that is in `values` but not a table (so no value can be set
+    /// at `path`).
+    fn non_table_parent(values: &Table, path: &KeyPath) -> Option<KeyPath> {
+        let segs = path.segments();
+        (1..segs.len())
+            .map(|n| KeyPath::from_segments(&segs[..n]))
+            .find(|parent| value::get(values, parent).is_some_and(|v| !v.is_table()))
     }
 
     /// Discards all edits and loads `disk`.
@@ -1262,6 +1282,25 @@ workspace = "chat"
         d.saved(&sent, disk(&sent));
         assert!(!d.is_dirty());
         assert_eq!(d.base_text(), sent);
+    }
+
+    /// P6-N12: their version turned the table that holds my new value into a plain value: my
+    /// table is kept (and reported), so the value reported as kept is really there.
+    #[test]
+    fn merge_keeps_my_table_that_they_turned_into_a_value() {
+        let loaded = "[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"a.exe\" = \"pass\" }\n";
+        let mut d = doc(loaded);
+        let mine = p("hotkeys.bindings.\"alt+h\".apps.\"b.exe\"");
+        d.set(&mine, Value::String("pass".into())).unwrap();
+        d.set(&p("general.resize_delta"), Value::Integer(9)).unwrap();
+        let theirs = "[hotkeys.bindings]\n\"alt+h\" = \"close\"\n\"alt+j\" = \"focus down\"\n";
+        let conflicts = d.rebase(disk(theirs)).unwrap();
+        assert_eq!(conflicts, vec![mine.clone(), p("hotkeys.bindings.\"alt+h\"")]);
+        assert_eq!(d.user_value(&mine).and_then(Value::as_str), Some("pass"));
+        assert_eq!(d.user_value(&p("hotkeys.bindings.\"alt+h\".default")).and_then(Value::as_str), Some("focus left"));
+        assert_eq!(d.user_value(&p("hotkeys.bindings.\"alt+j\"")).and_then(Value::as_str), Some("focus down"));
+        assert_eq!(d.user_value(&p("general.resize_delta")), Some(&Value::Integer(9)));
+        assert!(toml::from_str::<Table>(&d.render().unwrap()).is_ok());
     }
 
     #[test]
