@@ -20,13 +20,50 @@ pub enum BarPosition {
 }
 
 /// Which monitors show a bar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// Deserialization is implemented by hand so that a typo gets a precise message instead of
+/// "data did not match any variant of untagged enum".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum BarMonitors {
     /// `"all"` or `"primary"`.
     Keyword(BarMonitorKeyword),
     /// Monitor indices.
     List(Vec<usize>),
+}
+
+impl<'de> Deserialize<'de> for BarMonitors {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = BarMonitors;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("\"all\", \"primary\" or a list of monitor indices")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitors, E> {
+                match v {
+                    "all" => Ok(BarMonitors::Keyword(BarMonitorKeyword::All)),
+                    "primary" => Ok(BarMonitors::Keyword(BarMonitorKeyword::Primary)),
+                    other => Err(E::custom(format!(
+                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices such as [0, 1])"
+                    ))),
+                }
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<BarMonitors, A::Error> {
+                let mut list = Vec::new();
+                while let Some(i) = seq.next_element::<usize>()? {
+                    list.push(i);
+                }
+                Ok(BarMonitors::List(list))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 /// Keyword values of [`BarMonitors`].
@@ -397,6 +434,17 @@ mod tests {
         assert_eq!(bar.widget("cpu").unwrap().0, WidgetKind::Cpu);
         assert!(bar.widget("unknown").is_none());
         assert!(WidgetKind::ALL.iter().all(|k| WidgetKind::from_name(k.name()) == Some(*k)));
+    }
+
+    #[test]
+    fn monitor_selection_errors_are_precise() {
+        let parse = |v: &str| toml::from_str::<BarConfig>(&format!("monitors = {v}"));
+        assert_eq!(parse("\"primary\"").unwrap().monitors, BarMonitors::Keyword(BarMonitorKeyword::Primary));
+        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::List(vec![0, 2]));
+        let err = parse("\"primry\"").unwrap_err().to_string();
+        assert!(err.contains("unknown monitor selection \"primry\""), "{err}");
+        let err = parse("[-1]").unwrap_err().to_string();
+        assert!(!err.contains("untagged"), "{err}");
     }
 
     #[test]

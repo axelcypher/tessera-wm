@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use tessera_core::Color;
 
 /// A wallpaper or effect parameter value.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+///
+/// Deserialization is implemented by hand so that an unsupported value gets a precise message.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ParamValue {
     /// A boolean (`true` = 1.0).
@@ -19,6 +21,50 @@ pub enum ParamValue {
     Text(String),
     /// Up to four numbers (vectors).
     List(Vec<f64>),
+}
+
+impl<'de> Deserialize<'de> for ParamValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = ParamValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean, a number, a string (e.g. a colour \"#ff8800\") or a list of up to four numbers")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<ParamValue, E> {
+                Ok(ParamValue::Bool(v))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<ParamValue, E> {
+                Ok(ParamValue::Number(v as f64))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<ParamValue, E> {
+                Ok(ParamValue::Number(v as f64))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<ParamValue, E> {
+                Ok(ParamValue::Number(v))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ParamValue, E> {
+                Ok(ParamValue::Text(v.to_owned()))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ParamValue, A::Error> {
+                let mut list = Vec::new();
+                while let Some(x) = seq.next_element::<f64>()? {
+                    list.push(x);
+                }
+                Ok(ParamValue::List(list))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 impl ParamValue {
@@ -317,5 +363,13 @@ mod tests {
         assert_eq!(ParamValue::List(vec![1.0, 2.0]).to_vec4(), [1.0, 2.0, 0.0, 0.0]);
         let v: ParamValue = serde_json::from_str("[0.5, 0.25, 1]").unwrap();
         assert_eq!(v.to_vec4(), [0.5, 0.25, 1.0, 0.0]);
+        assert_eq!(serde_json::from_str::<ParamValue>("3").unwrap(), ParamValue::Number(3.0));
+        assert_eq!(serde_json::from_str::<ParamValue>("true").unwrap(), ParamValue::Bool(true));
+        let err = serde_json::from_str::<ParamValue>("{}").unwrap_err().to_string();
+        assert!(err.contains("a boolean, a number"), "{err}");
+        let cfg: WallpaperConfig =
+            toml::from_str("[params.aurora]\nspeed = 2\ntint = \"#ff8800\"\nv = [1, 0.5]\n").unwrap();
+        assert_eq!(cfg.params["aurora"]["speed"], ParamValue::Number(2.0));
+        assert_eq!(cfg.params["aurora"]["v"], ParamValue::List(vec![1.0, 0.5]));
     }
 }

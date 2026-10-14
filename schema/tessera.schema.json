@@ -544,7 +544,7 @@
       ]
     },
     "BarMonitors": {
-      "description": "Which monitors show a bar.",
+      "description": "Which monitors show a bar.\n\nDeserialization is implemented by hand so that a typo gets a precise message instead of\n\"data did not match any variant of untagged enum\".",
       "anyOf": [
         {
           "description": "`\"all\"` or `\"primary\"`.",
@@ -1535,7 +1535,7 @@
       "additionalProperties": false
     },
     "ParamValue": {
-      "description": "A wallpaper or effect parameter value.",
+      "description": "A wallpaper or effect parameter value.\n\nDeserialization is implemented by hand so that an unsupported value gets a precise message.",
       "anyOf": [
         {
           "description": "A boolean (`true` = 1.0).",
