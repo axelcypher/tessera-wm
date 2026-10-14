@@ -85,11 +85,8 @@ impl Controller {
             zones.push(Zone { name: z.name, offset, len, geometry: Arc::new(own) });
             offset += len;
         }
-        let geometry = if layout.iter().any(|z| z.matrix.is_some()) {
-            AutoGeometry::Zones(layout)
-        } else {
-            AutoGeometry::Line
-        };
+        let geometry =
+            if layout.iter().any(|z| z.matrix.is_some()) { AutoGeometry::Zones(layout) } else { AutoGeometry::Line };
         Self {
             name_lower: data.name.to_lowercase(),
             name: data.name,
@@ -145,7 +142,8 @@ fn bind(
     claims: &mut [Claim],
     peer: &str,
 ) -> Result<(usize, usize, usize, Arc<AutoGeometry>), String> {
-    let candidates: Vec<usize> = (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(&spec.matcher)).collect();
+    let candidates: Vec<usize> =
+        (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(&spec.matcher)).collect();
     if candidates.is_empty() {
         return Err(format!(
             "no controller on {peer} matches \"{}\" (controllers: {})",
@@ -261,7 +259,8 @@ pub(crate) fn derive(
         let mut names: Vec<String> = Vec::with_capacity(free.len());
         for (row, &index) in free.iter().enumerate() {
             let c = &controllers[index];
-            let duplicates = names.iter().filter(|n| n.as_str() == c.name || n.starts_with(&format!("{} #", c.name))).count();
+            let duplicates =
+                names.iter().filter(|n| n.as_str() == c.name || n.starts_with(&format!("{} #", c.name))).count();
             let name = if duplicates == 0 { c.name.clone() } else { format!("{} #{}", c.name, duplicates + 1) };
             out.targets.push(Target {
                 name: name.clone(),
@@ -499,7 +498,9 @@ impl Session {
                 Fetch::Done(list) if !self.conn.list_updated || attempts >= MAX_ENUMERATION_ATTEMPTS => break list,
                 Fetch::Interrupted if attempts >= MAX_ENUMERATION_ATTEMPTS => {
                     let peer = &self.conn.peer;
-                    return Err(WorkerError::Failed(format!("the controller list of OpenRGB server {peer} keeps changing")));
+                    return Err(WorkerError::Failed(format!(
+                        "the controller list of OpenRGB server {peer} keeps changing"
+                    )));
                 }
                 _ => {}
             }
@@ -618,8 +619,7 @@ impl Backend for OpenRgb {
         let version = server_version.min(protocol::CLIENT_PROTOCOL_VERSION);
         debug!("OpenRGB server {}: server protocol {server_version}, using {version}", self.peer);
         conn.send(protocol::set_client_name)?;
-        let mut session =
-            Session { conn, version, controllers: Arc::new([]), slots: Vec::new(), enumerate_at: None };
+        let mut session = Session { conn, version, controllers: Arc::new([]), slots: Vec::new(), enumerate_at: None };
         session.enumerate(ctx)?;
         Ok(session)
     }
@@ -686,11 +686,7 @@ mod tests {
         DeviceSpec {
             index,
             name: name.into(),
-            placement: Placement {
-                rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-                layout: LedLayout::Horizontal,
-                reverse: false,
-            },
+            placement: Placement { rect: Rect::new(0.0, 0.0, 1.0, 1.0), layout: LedLayout::Horizontal, reverse: false },
             calibration: Calibration::NEUTRAL,
             matcher: matcher.into(),
             zone: zone.map(Into::into),
@@ -749,7 +745,8 @@ mod tests {
             spec(7, "No zone", "aura", Some("argb")),
         ];
         let d = derive("127.0.0.1:6742", &specs, false, &connected(), &discovered(&cs));
-        let sinks: Vec<(String, Sink, usize)> = d.targets.iter().map(|t| (t.name.clone(), t.sink, t.led_count)).collect();
+        let sinks: Vec<(String, Sink, usize)> =
+            d.targets.iter().map(|t| (t.name.clone(), t.sink, t.led_count)).collect();
         assert_eq!(
             sinks,
             [
@@ -761,8 +758,14 @@ mod tests {
         );
         let errors: Vec<Option<String>> = d.statuses.iter().map(|e| e.status.error.clone()).collect();
         assert_eq!(errors[..2], [None, None]);
-        assert_eq!(errors[2].as_deref(), Some("every controller matching \"vengeance\" is already used by another device"));
-        assert_eq!(errors[5].as_deref(), Some("zone \"header 2\" of every controller matching \"aura\" is already used"));
+        assert_eq!(
+            errors[2].as_deref(),
+            Some("every controller matching \"vengeance\" is already used by another device")
+        );
+        assert_eq!(
+            errors[5].as_deref(),
+            Some("zone \"header 2\" of every controller matching \"aura\" is already used")
+        );
         assert_eq!(
             errors[6].as_deref(),
             Some(
@@ -794,11 +797,10 @@ mod tests {
         assert_eq!(names, ["My RAM", "Strip", "Strip #2", "Strip #3"]);
         let rects: Vec<Rect> = d.targets[1..].iter().map(|t| t.placement.rect).collect();
         let third = 1.0 / 3.0;
-        assert_eq!(rects, [
-            Rect::new(0.0, 0.0, 1.0, third),
-            Rect::new(0.0, third, 1.0, third),
-            Rect::new(0.0, 2.0 / 3.0, 1.0, third)
-        ]);
+        assert_eq!(
+            rects,
+            [Rect::new(0.0, 0.0, 1.0, third), Rect::new(0.0, third, 1.0, third), Rect::new(0.0, 2.0 / 3.0, 1.0, third)]
+        );
         assert_eq!(d.statuses.len(), 4);
         assert_eq!(d.statuses[2].key, StatusKey::Auto(1));
         assert_eq!(d.statuses[2].status.led_count, Some(3));

@@ -21,9 +21,8 @@ fn auto_config(port: u16) -> tessera_config::RgbConfig {
 fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     let server = MockOpenRgb::start(vec![TestController::new("Strip", &[("A", 4)])], Some(4));
     let mut m = manager(&auto_config(server.port()));
-    let strip = |y: f32| -> Vec<Rgb> {
-        [0.125, 0.375, 0.625, 0.875].iter().map(|&x| [byte(x), byte(y), byte(0.4)]).collect()
-    };
+    let strip =
+        |y: f32| -> Vec<Rgb> { [0.125, 0.375, 0.625, 0.875].iter().map(|&x| [byte(x), byte(y), byte(0.4)]).collect() };
 
     // One controller fills the whole canvas: LED centres on the horizontal middle line.
     let first = wait_for("colours for the strip", T, || {
@@ -33,14 +32,17 @@ fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     assert_eq!(first, strip(0.5));
     // Handshake: version 3 announced, min(3, 4) used, the controller switched to Direct mode
     // before the first colours.
-    assert_eq!(server.events()[..6], [
-        Event::Version(3),
-        Event::Name("Tessera".into()),
-        Event::Count,
-        Event::Data { index: 0, version: Some(3) },
-        Event::CustomMode(0),
-        Event::Update(0, strip(0.5)),
-    ]);
+    assert_eq!(
+        server.events()[..6],
+        [
+            Event::Version(3),
+            Event::Name("Tessera".into()),
+            Event::Count,
+            Event::Data { index: 0, version: Some(3) },
+            Event::CustomMode(0),
+            Event::Update(0, strip(0.5)),
+        ]
+    );
     let s = status(&m, "Strip");
     assert_eq!((s.state, s.led_count, s.error), (ConnectionState::Connected, Some(4), None));
 
@@ -98,7 +100,10 @@ fn configured_zone_devices_are_merged_into_the_controller_buffer() {
     assert_eq!(ghost.state, ConnectionState::Failed);
     assert_eq!(
         ghost.error.as_deref(),
-        Some(format!("no controller on 127.0.0.1:{port} matches \"nothing\" (controllers: \"ASUS Motherboard\")").as_str())
+        Some(
+            format!("no controller on 127.0.0.1:{port} matches \"nothing\" (controllers: \"ASUS Motherboard\")")
+                .as_str()
+        )
     );
     assert_eq!(server.events().iter().filter(|e| matches!(e, Event::CustomMode(_))).count(), 1);
 }

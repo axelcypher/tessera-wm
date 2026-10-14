@@ -523,10 +523,7 @@ mod tests {
         assert_eq!(Header::decode(bad[..16].try_into().unwrap()), Err(ProtocolError::Magic(*b"XRGB")));
         let mut huge = Vec::new();
         Header { dev_idx: 0, id: 1, size: MAX_PACKET_SIZE + 1 }.encode(&mut huge);
-        assert_eq!(
-            Header::decode(huge[..16].try_into().unwrap()),
-            Err(ProtocolError::TooLarge(MAX_PACKET_SIZE + 1))
-        );
+        assert_eq!(Header::decode(huge[..16].try_into().unwrap()), Err(ProtocolError::TooLarge(MAX_PACKET_SIZE + 1)));
     }
 
     #[test]
@@ -705,10 +702,7 @@ mod tests {
         c.modes.clear();
         c.zones[0].matrix = Some((100_000, 100_000, vec![0]));
         let b = c.encode(3);
-        assert_eq!(
-            parse_controller_data(&b, 3),
-            Err(ProtocolError::Matrix { width: 100_000, height: 100_000 })
-        );
+        assert_eq!(parse_controller_data(&b, 3), Err(ProtocolError::Matrix { width: 100_000, height: 100_000 }));
         // A matrix that claims more cells than the packet holds.
         c.zones[0].matrix = Some((100, 100, vec![0]));
         let b = c.encode(3);

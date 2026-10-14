@@ -115,8 +115,7 @@ fn session_effects_heartbeat_and_delete() {
 #[test]
 fn unchanged_colours_are_not_resent_after_the_warmup() {
     let (sdk, session) = chroma(|port| format!("http://127.0.0.1:{port}/chromasdk"));
-    let mut m =
-        razer_manager(sdk.port(), json!([{ "name": "Pad", "backend": "razer", "razer_device": "mousepad" }]));
+    let mut m = razer_manager(sdk.port(), json!([{ "name": "Pad", "backend": "razer", "razer_device": "mousepad" }]));
     wait_for("an effect", T, || {
         m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
         session.find("PUT", "/chromasdk/mousepad").pop()
@@ -128,7 +127,7 @@ fn unchanged_colours_are_not_resent_after_the_warmup() {
     // Within the first second of the session only the first PUT was needed.
     let puts = session.find("PUT", "/chromasdk/mousepad");
     assert_eq!(puts.len(), 1, "{puts:?}");
-    assert_eq!(body(&puts[0])["param"], json!([0x00ff_0000u32; 15]));
+    assert_eq!(body(&puts[0])["param"], json!(vec![0x00ff_0000u32; 15]));
 }
 
 #[test]

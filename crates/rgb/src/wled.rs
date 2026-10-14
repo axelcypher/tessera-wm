@@ -157,10 +157,11 @@ impl Wled {
     fn query_led_count(&self, ctx: &Ctx) -> Result<(), WorkerError> {
         let url = Url::new(&self.host, ctx.timing.wled_http_port, "/json/info");
         let mut client = HttpClient::new(ctx.timing.connect, ctx.timing.io, Service::Wled);
-        let response = client.request(Method::Get, &url, None, ctx.stop_flag()).map_err(|e| match WorkerError::from(e) {
-            WorkerError::Failed(m) => WorkerError::Failed(format!("cannot read the LED count from WLED: {m}")),
-            stopped => stopped,
-        })?;
+        let response =
+            client.request(Method::Get, &url, None, ctx.stop_flag()).map_err(|e| match WorkerError::from(e) {
+                WorkerError::Failed(m) => WorkerError::Failed(format!("cannot read the LED count from WLED: {m}")),
+                stopped => stopped,
+            })?;
         if response.status != 200 {
             return Err(WorkerError::Failed(format!("{url} answered with HTTP status {}", response.status)));
         }

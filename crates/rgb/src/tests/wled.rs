@@ -109,7 +109,9 @@ fn invalid_json_info_is_reported() {
     let s = wait_state(&m, "Strip", ConnectionState::Failed);
     assert_eq!(
         s.error.as_deref(),
-        Some(format!("unexpected answer from http://127.0.0.1:{}/json/info: WLED reports 0 LEDs", http.port()).as_str())
+        Some(
+            format!("unexpected answer from http://127.0.0.1:{}/json/info: WLED reports 0 LEDs", http.port()).as_str()
+        )
     );
     assert_eq!(s.led_count, None);
     assert!(udp.recv(Duration::from_millis(50)).is_none());

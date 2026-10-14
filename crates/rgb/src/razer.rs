@@ -314,7 +314,10 @@ impl Backend for Razer {
             RAZER_DEVICES.into_iter().filter(|d| specs.iter().any(|s| s.razer == Some(*d))).collect();
         let response = client.request(Method::Post, &base, Some(&app_info(&devices)), ctx.stop_flag())?;
         if response.status != 200 {
-            return Err(WorkerError::Failed(format!("the Chroma SDK at {base} answered with HTTP status {}", response.status)));
+            return Err(WorkerError::Failed(format!(
+                "the Chroma SDK at {base} answered with HTTP status {}",
+                response.status
+            )));
         }
         let reply: Reply = serde_json::from_slice(&response.body)
             .map_err(|e| format!("unexpected answer from the Chroma SDK at {base}: {e}"))?;

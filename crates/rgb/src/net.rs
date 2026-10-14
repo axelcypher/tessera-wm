@@ -111,9 +111,7 @@ mod tests {
         let err = connect("127.0.0.1", port, Duration::from_secs(1), Service::OpenRgb, &stop).unwrap_err();
         assert_eq!(
             err,
-            WorkerError::Failed(format!(
-                "connection refused by 127.0.0.1:{port} – is the OpenRGB SDK server enabled?"
-            ))
+            WorkerError::Failed(format!("connection refused by 127.0.0.1:{port} – is the OpenRGB SDK server enabled?"))
         );
         let stop = AtomicBool::new(true);
         assert!(matches!(

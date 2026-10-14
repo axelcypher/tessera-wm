@@ -111,12 +111,15 @@ fn devices_are_listed_in_configuration_order_with_positions() {
     wait_state(&m, "Strip", ConnectionState::Connected);
     assert!(m.status_generation() > generation);
     let list: Vec<(String, ConnectionState)> = m.devices().into_iter().map(|d| (d.name, d.state)).collect();
-    assert_eq!(list, [
-        ("Off".into(), ConnectionState::Disabled),
-        ("No host".into(), ConnectionState::Failed),
-        ("Strip".into(), ConnectionState::Connected),
-        ("Ram".into(), ConnectionState::Disabled),
-    ]);
+    assert_eq!(
+        list,
+        [
+            ("Off".into(), ConnectionState::Disabled),
+            ("No host".into(), ConnectionState::Failed),
+            ("Strip".into(), ConnectionState::Connected),
+            ("Ram".into(), ConnectionState::Disabled),
+        ]
+    );
     assert_eq!(m.devices()[1].error.as_deref(), Some("WLED devices need a host"));
 
     let leds = m.led_positions();
@@ -195,7 +198,9 @@ fn render_and_update_config_never_wait_for_the_network() {
     let s = wait_state(&m, "Ram", ConnectionState::Failed);
     assert_eq!(
         s.error.as_deref(),
-        Some(format!("OpenRGB server 127.0.0.1:{} did not answer the controller count request", silent.port()).as_str())
+        Some(
+            format!("OpenRGB server 127.0.0.1:{} did not answer the controller count request", silent.port()).as_str()
+        )
     );
     // Shutdown is bounded even while a worker waits for a reply.
     let start = Instant::now();

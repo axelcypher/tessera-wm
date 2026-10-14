@@ -46,11 +46,8 @@ impl Calibration {
     /// Reads (and sanitizes) the calibration of a configured device. Out-of-range values that
     /// slipped past validation are clamped; a non-finite or non-positive gamma means `1.0`.
     pub(crate) fn from_device(device: &RgbDevice) -> Self {
-        let gamma = if device.gamma.is_finite() && device.gamma > 0.0 {
-            device.gamma.clamp(MIN_GAMMA, MAX_GAMMA)
-        } else {
-            1.0
-        };
+        let gamma =
+            if device.gamma.is_finite() && device.gamma > 0.0 { device.gamma.clamp(MIN_GAMMA, MAX_GAMMA) } else { 1.0 };
         let w = device.white_point;
         Self {
             brightness: unit(device.brightness),

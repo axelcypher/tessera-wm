@@ -251,7 +251,10 @@ mod tests {
     #[test]
     fn reverse_inverts_the_order() {
         let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Horizontal, true);
-        assert_close(&positions(&p, 4, &AutoGeometry::Line, 1.0), &[[0.875, 0.5], [0.625, 0.5], [0.375, 0.5], [0.125, 0.5]]);
+        assert_close(
+            &positions(&p, 4, &AutoGeometry::Line, 1.0),
+            &[[0.875, 0.5], [0.625, 0.5], [0.375, 0.5], [0.125, 0.5]],
+        );
         let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, true);
         let forward = positions(&place(0.0, 0.0, 1.0, 1.0, LedLayout::Ring, false), 8, &AutoGeometry::Line, 1.0);
         let mut backward = positions(&p, 8, &AutoGeometry::Line, 1.0);
@@ -300,10 +303,8 @@ mod tests {
         let p = place(0.0, 0.0, 1.0, 0.5, LedLayout::Auto, false);
         let line = positions(&place(0.0, 0.0, 1.0, 0.5, LedLayout::Horizontal, false), 3, &AutoGeometry::Line, 1.0);
         assert_close(&positions(&p, 3, &AutoGeometry::Line, 1.0), &line);
-        let zones = AutoGeometry::Zones(vec![
-            ZoneGeometry { leds: 1, matrix: None },
-            ZoneGeometry { leds: 2, matrix: None },
-        ]);
+        let zones =
+            AutoGeometry::Zones(vec![ZoneGeometry { leds: 1, matrix: None }, ZoneGeometry { leds: 2, matrix: None }]);
         assert_close(&positions(&p, 3, &zones, 1.0), &line);
     }
 

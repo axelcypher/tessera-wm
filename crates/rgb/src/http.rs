@@ -436,8 +436,13 @@ impl HttpClient {
             };
             return Err(Failure { error, retryable: true });
         }
-        let mut input =
-            Input { reader: &mut stream, buf: Vec::new(), pos: 0, deadline: Instant::now() + 2 * self.io_timeout, received: false };
+        let mut input = Input {
+            reader: &mut stream,
+            buf: Vec::new(),
+            pos: 0,
+            deadline: Instant::now() + 2 * self.io_timeout,
+            received: false,
+        };
         let result = read_response(&mut input);
         let received = input.received;
         match result {
@@ -463,10 +468,11 @@ impl HttpClient {
     }
 
     fn connect(&self, url: &Url, stop: &AtomicBool) -> Result<TcpStream, HttpError> {
-        let stream = net::connect(&url.host, url.port, self.connect_timeout, self.service, stop).map_err(|e| match e {
-            WorkerError::Stopped => HttpError::Stopped,
-            WorkerError::Failed(m) => HttpError::Connect(m),
-        })?;
+        let stream =
+            net::connect(&url.host, url.port, self.connect_timeout, self.service, stop).map_err(|e| match e {
+                WorkerError::Stopped => HttpError::Stopped,
+                WorkerError::Failed(m) => HttpError::Connect(m),
+            })?;
         let setup = |s: &TcpStream| -> io::Result<()> {
             s.set_nodelay(true)?;
             s.set_read_timeout(Some(self.io_timeout))?;
@@ -488,8 +494,13 @@ mod tests {
 
     fn parse(raw: &[u8]) -> Result<(Response, bool), ReadError> {
         let mut reader = raw;
-        let mut input =
-            Input { reader: &mut reader, buf: Vec::new(), pos: 0, deadline: Instant::now() + Duration::from_secs(5), received: false };
+        let mut input = Input {
+            reader: &mut reader,
+            buf: Vec::new(),
+            pos: 0,
+            deadline: Instant::now() + Duration::from_secs(5),
+            received: false,
+        };
         read_response(&mut input)
     }
 

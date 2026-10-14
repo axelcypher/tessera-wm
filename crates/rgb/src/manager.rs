@@ -149,13 +149,16 @@ impl DeviceManager {
                 Err(e) => {
                     error!("{}: cannot start a worker thread: {e}", wp.key.label());
                     statuses.extend(specs.iter().map(|s| {
-                        (s.index, DeviceStatus {
-                            name: s.name.clone(),
-                            backend: wp.key.backend(),
-                            state: ConnectionState::Failed,
-                            led_count: None,
-                            error: Some(format!("cannot start a worker thread: {e}")),
-                        })
+                        (
+                            s.index,
+                            DeviceStatus {
+                                name: s.name.clone(),
+                                backend: wp.key.backend(),
+                                state: ConnectionState::Failed,
+                                led_count: None,
+                                error: Some(format!("cannot start a worker thread: {e}")),
+                            },
+                        )
                     }));
                 }
             }

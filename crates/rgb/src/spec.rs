@@ -220,7 +220,8 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
             }
             RgbBackend::Razer => {
                 let Some(category) = d.razer_device else {
-                    let message = "Razer devices need razer_device (keyboard, mouse, mousepad, headset, keypad or chromalink)";
+                    let message =
+                        "Razer devices need razer_device (keyboard, mouse, mousepad, headset, keypad or chromalink)";
                     plan.statuses.push((index, failed(d, message.into())));
                     continue;
                 };
@@ -288,13 +289,19 @@ mod tests {
         assert_eq!(plan.workers[0].specs[0].matcher, "ram");
         assert_eq!(plan.workers[2].specs[0].matcher, "fan");
         assert_eq!(plan.workers[2].specs[0].zone.as_deref(), Some("Ring"));
-        assert_eq!(plan.statuses, [(3, DeviceStatus {
-            name: "Off".into(),
-            backend: RgbBackend::Openrgb,
-            state: ConnectionState::Disabled,
-            led_count: None,
-            error: None
-        })]);
+        assert_eq!(
+            plan.statuses,
+            [(
+                3,
+                DeviceStatus {
+                    name: "Off".into(),
+                    backend: RgbBackend::Openrgb,
+                    state: ConnectionState::Disabled,
+                    led_count: None,
+                    error: None
+                }
+            )]
+        );
     }
 
     #[test]
