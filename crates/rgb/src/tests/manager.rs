@@ -120,9 +120,11 @@ fn devices_are_listed_in_configuration_order_with_positions() {
             { "name": "Ram", "backend": "openrgb" }
         ]
     })));
-    let generation = m.status_generation();
     wait_state(&m, "Strip", ConnectionState::Connected);
-    assert!(m.status_generation() > generation);
+    // Applying the configuration counts once; reaching `connected` took at least one more
+    // change. (Reading the counter before waiting would race with a UDP device that connects
+    // at once.)
+    assert!(m.status_generation() >= 2, "{}", m.status_generation());
     let list: Vec<(String, ConnectionState)> = m.devices().into_iter().map(|d| (d.name, d.state)).collect();
     assert_eq!(
         list,
