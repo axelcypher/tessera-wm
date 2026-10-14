@@ -286,6 +286,41 @@ pub fn endpoint(service: &str) -> String {
     }
 }
 
+/// A private name for a service whose standard pipe name is held by a process of another user
+/// (pipe name squatting): the standard name followed by 128 random bits. Other users cannot guess
+/// it, and they cannot read the file it is published in ([`private_name_file`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn private_name(standard: &str, random: [u8; 16]) -> String {
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{standard}-{suffix}")
+}
+
+/// Whether `name` is a private name derived from the standard endpoint `standard`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_private_name(standard: &str, name: &str) -> bool {
+    name.strip_prefix(standard)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The file in which a server publishes its private name: in the user's data directory, which
+/// other (unprivileged) users can neither read nor write.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn private_name_file(service: &str) -> std::path::PathBuf {
+    tessera_config::paths::data_dir().join("ipc").join(format!("{service}.pipe"))
+}
+
+/// The private name a running server of `service` published, if any (Windows only: Unix sockets
+/// live in the user's own runtime directory, where nobody else can take the name).
+pub(crate) fn private_endpoint(service: &str) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let text = std::fs::read_to_string(private_name_file(service)).ok()?;
+    let name = text.trim();
+    is_private_name(&endpoint(service), name).then(|| name.to_owned())
+}
+
 /// The Win32 error code inside an `HRESULT` built with `HRESULT_FROM_WIN32` (`0x8007xxxx`), if
 /// it is one. (`windows::core::Error` converts to `io::Error` with the raw `HRESULT`, which yields
 /// wrong messages and error kinds.)
@@ -323,6 +358,18 @@ mod tests {
         assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&e).unwrap()).unwrap(), e);
         let s = Response::State { state: Box::default() };
         assert!(serde_json::to_string(&s).unwrap().contains("\"monitors\":[]"));
+    }
+
+    #[test]
+    fn private_names_extend_the_standard_name() {
+        let standard = r"\\.\pipe\tessera-wm-1-S-1-5-21-1-2-3-1001";
+        let name = private_name(standard, [0xab; 16]);
+        assert_eq!(name, format!("{standard}-{}", "ab".repeat(16)));
+        assert!(is_private_name(standard, &name));
+        assert!(!is_private_name(standard, standard));
+        assert!(!is_private_name(standard, &format!("{standard}-xyz")), "not 32 hex digits");
+        assert!(!is_private_name(standard, &format!(r"\\.\pipe\evil-{}", "ab".repeat(16))), "another name");
+        assert!(!is_private_name(standard, &format!("{standard}-{}0", "ab".repeat(16))));
     }
 
     #[test]
