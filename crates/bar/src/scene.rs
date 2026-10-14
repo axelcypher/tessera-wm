@@ -4,9 +4,9 @@
 //! per [`Tone`], widget "pills", the focused-workspace highlight, the border, text boxes and
 //! trimming) happens here so that it is covered by unit tests.
 //!
-//! Draw order: bar background, bar border, widget backgrounds, highlights of active cells, text.
-//! Rectangles are snapped to the physical pixel grid so that edges stay crisp at fractional
-//! scale factors.
+//! Draw order: bar background, bar border, widget backgrounds (the hover colour while the mouse
+//! is over a widget), widget borders, highlights of active cells, text. Rectangles are snapped
+//! to the physical pixel grid so that edges stay crisp at fractional scale factors.
 
 use tessera_config::BarConfig;
 use tessera_config::bar::WidgetConfig;
@@ -112,6 +112,35 @@ pub enum Op {
         /// The text does not fit and is trimmed with an ellipsis.
         trim: bool,
     },
+    /// Draw a short text (popups), clipped to `rect`, vertically centred and aligned
+    /// horizontally as given.
+    Label {
+        /// Text box.
+        rect: RectF,
+        /// The text.
+        text: String,
+        /// Text colour (straight alpha).
+        color: Color,
+        /// Font size.
+        size: f32,
+        /// Bold text.
+        bold: bool,
+        /// Drawn with the icon font.
+        icon: bool,
+        /// Horizontal alignment.
+        align: Align,
+    },
+}
+
+/// Horizontal alignment of a [`Op::Label`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    /// Left.
+    Leading,
+    /// Centred.
+    Center,
+    /// Right.
+    Trailing,
 }
 
 /// The text colour of a cell.
@@ -169,11 +198,56 @@ fn radius(r: f32, rect: &RectF) -> f32 {
     r.min(rect.width / 2.0).min(rect.height / 2.0)
 }
 
+fn clean(v: f32) -> f32 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}
+
+/// The look of one widget: its own options, else the bar's defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WidgetStyle {
+    /// Horizontal padding inside each cell.
+    pub padding: f32,
+    /// Corner radius of the background, the border and the highlight.
+    pub radius: f32,
+    /// Background ("pill") colour.
+    pub background: Option<Color>,
+    /// Background while the mouse is over the widget.
+    pub hover_background: Option<Color>,
+    /// Border width (0: none).
+    pub border_width: f32,
+    /// Border colour.
+    pub border_color: Color,
+    /// Text size.
+    pub font_size: f32,
+}
+
+/// Resolves the style of a widget.
+#[must_use]
+pub fn widget_style(bar: &BarConfig, w: &WidgetConfig) -> WidgetStyle {
+    WidgetStyle {
+        padding: clean(w.padding.unwrap_or(bar.widget_padding)),
+        radius: clean(w.corner_radius.unwrap_or(bar.widget_corner_radius)),
+        background: w.background.or(bar.widget_background).filter(|c| c.a > 0),
+        hover_background: w.hover_background.or(bar.widget_hover_background).filter(|c| c.a > 0),
+        border_width: clean(w.border_width.unwrap_or(0.0)),
+        border_color: w.border_color.unwrap_or(bar.border_color),
+        font_size: clean(w.font_size.unwrap_or(bar.font_size)),
+    }
+}
+
 /// Builds the operations for one frame of a bar of `width × height` DIPs. `boxes` is the result
 /// of [`crate::layout::arrange`] for the model's current views; `scale` is the number of
-/// physical pixels per DIP.
+/// physical pixels per DIP; `hovered` is the widget under the mouse.
 #[must_use]
-pub fn build(bar: &BarConfig, model: &BarModel, boxes: &[CellBox], width: f32, height: f32, scale: f32) -> Vec<Op> {
+pub fn build(
+    bar: &BarConfig,
+    model: &BarModel,
+    boxes: &[CellBox],
+    width: f32,
+    height: f32,
+    scale: f32,
+    hovered: Option<usize>,
+) -> Vec<Op> {
     let mut ops = Vec::with_capacity(boxes.len() * 2 + 2);
     let frame = RectF::new(0.0, 0.0, width, height);
     if frame.is_empty() {
@@ -194,18 +268,33 @@ pub fn build(bar: &BarConfig, model: &BarModel, boxes: &[CellBox], width: f32, h
     }
 
     let widgets = model.widgets();
+    let styles: Vec<WidgetStyle> = widgets.iter().map(|w| widget_style(bar, w.config())).collect();
     let inset = pill_inset(frame.height, border);
-    // Widget backgrounds span all visible cells of the widget.
-    for (wi, widget) in widgets.iter().enumerate() {
-        let Some(color) = widget.config().background.or(bar.widget_background).filter(|c| c.a > 0) else {
+    // Widget backgrounds and borders span all visible cells of the widget.
+    for (wi, style) in styles.iter().enumerate() {
+        let hover = style.hover_background.filter(|_| hovered == Some(wi));
+        let border = (style.border_width > 0.0 && style.border_color.a > 0).then_some(style.border_width);
+        if hover.is_none() && style.background.is_none() && border.is_none() {
             continue;
-        };
+        }
         let mut cells = boxes.iter().filter(|b| b.widget == wi);
         let Some(first) = cells.next() else { continue };
         let (left, right) = cells.fold((first.x, first.right()), |(l, r), b| (l.min(b.x), r.max(b.right())));
         let rect = RectF::new(left, 0.0, right - left, frame.height).inset(0.0, inset).snapped(scale);
-        if !rect.is_empty() {
-            ops.push(Op::Fill { rect, radius: radius(bar.widget_corner_radius, &rect), color });
+        if rect.is_empty() {
+            continue;
+        }
+        if let Some(color) = hover.or(style.background) {
+            ops.push(Op::Fill { rect, radius: radius(style.radius, &rect), color });
+        }
+        if let Some(width) = border {
+            let outline = rect.inset(width / 2.0, width / 2.0);
+            ops.push(Op::Stroke {
+                rect: outline,
+                radius: radius(style.radius - width / 2.0, &outline),
+                width,
+                color: style.border_color,
+            });
         }
     }
     // Highlight of active cells (the focused workspace).
@@ -215,16 +304,17 @@ pub fn build(bar: &BarConfig, model: &BarModel, boxes: &[CellBox], width: f32, h
             widgets.get(b.widget).and_then(|w| w.view().cells.get(b.cell)).is_some_and(|c| c.tone == Tone::Active);
         if active && highlight.a > 0 {
             let rect = RectF::new(b.x, 0.0, b.width, frame.height).inset(0.0, inset).snapped(scale);
+            let r = styles.get(b.widget).map_or(bar.widget_corner_radius, |s| s.radius);
             if !rect.is_empty() {
-                ops.push(Op::Fill { rect, radius: radius(bar.widget_corner_radius, &rect), color: highlight });
+                ops.push(Op::Fill { rect, radius: radius(r, &rect), color: highlight });
             }
         }
     }
     // Text.
-    let padding = if bar.widget_padding.is_finite() { bar.widget_padding.max(0.0) } else { 0.0 };
     for b in boxes {
         let Some(widget) = widgets.get(b.widget) else { continue };
         let Some(cell) = widget.view().cells.get(b.cell) else { continue };
+        let padding = styles.get(b.widget).map_or(0.0, |s| s.padding);
         let rect = RectF::new(b.x, 0.0, b.width, frame.height).inset(padding, 0.0);
         if rect.is_empty() {
             continue;
@@ -254,6 +344,7 @@ mod tests {
             monitor: crate::workspaces::find_monitor(&s, monitor),
             now: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
             layout_cycle: &[],
+            offline: false,
         };
         let (mut m, _) = BarModel::new(bar);
         m.refresh(&ctx, KindSet::ALL);
@@ -287,7 +378,7 @@ mod tests {
         let values = SystemValues { cpu: Some(42.0), ..SystemValues::default() };
         let m = model(&bar, &values, "MON-A");
         let b = boxes(&m, 500.0);
-        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0);
+        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0, None);
         assert_eq!(
             ops[0],
             Op::Fill { rect: RectF::new(0.0, 0.0, 500.0, 32.0), radius: 16.0, color: bar.background },
@@ -314,8 +405,8 @@ mod tests {
             ..BarConfig::default()
         };
         let m = model(&bar, &SystemValues::default(), "MON-A");
-        assert!(build(&bar, &m, &[], 300.0, 30.0, 1.0).is_empty());
-        assert!(build(&bar, &m, &[], 0.0, 30.0, 1.0).is_empty(), "empty frame");
+        assert!(build(&bar, &m, &[], 300.0, 30.0, 1.0, None).is_empty());
+        assert!(build(&bar, &m, &[], 0.0, 30.0, 1.0, None).is_empty(), "empty frame");
     }
 
     #[test]
@@ -330,7 +421,7 @@ mod tests {
         let m = model(&bar, &SystemValues::default(), "MON-A");
         let b = boxes(&m, 800.0);
         assert_eq!(b.len(), 3, "three workspaces");
-        let ops = build(&bar, &m, &b, 800.0, 32.0, 1.0);
+        let ops = build(&bar, &m, &b, 800.0, 32.0, 1.0, None);
         let fills: Vec<&Op> = ops.iter().filter(|o| matches!(o, Op::Fill { .. })).collect();
         // Bar background, one pill for the widget, one highlight for the focused workspace.
         assert_eq!(fills.len(), 3);
@@ -381,15 +472,61 @@ mod tests {
             monitor: crate::workspaces::find_monitor(&s, "MON-A"),
             now: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
             layout_cycle: &[],
+            offline: false,
         };
         let (mut m, _) = BarModel::new(&bar);
         m.refresh(&ctx, KindSet::ALL);
         let items = m.layout_items(|_, _| (400.0, 60.0));
         let b = arrange(&items, &LayoutParams { width: 200.0, padding: 8.0, spacing: 6.0 });
         assert!(b[0].truncated);
-        let ops = build(&bar, &m, &b, 200.0, 32.0, 1.0);
+        let ops = build(&bar, &m, &b, 200.0, 32.0, 1.0, None);
         assert!(ops.iter().any(|o| matches!(o, Op::Fill { color, .. } if *color == Color::rgb(9, 9, 9))));
         assert!(texts(&ops)[0].4, "the text is trimmed");
+    }
+
+    #[test]
+    fn per_widget_style_and_hover() {
+        let mut bar = BarConfig {
+            left: vec!["cpu".into(), "memory".into()],
+            center: vec![],
+            right: vec![],
+            background: Color::TRANSPARENT,
+            widget_hover_background: Some(Color::rgb(50, 50, 50)),
+            ..BarConfig::default()
+        };
+        bar.widgets.insert(
+            "cpu".into(),
+            WidgetConfig {
+                padding: Some(2.0),
+                corner_radius: Some(3.0),
+                border_width: Some(2.0),
+                border_color: Some(Color::rgb(1, 1, 1)),
+                hover_background: Some(Color::rgb(9, 9, 9)),
+                ..Default::default()
+            },
+        );
+        let values = SystemValues {
+            cpu: Some(5.0),
+            memory: Some(crate::metrics::MemoryInfo { total: 2, available: 1 }),
+            ..SystemValues::default()
+        };
+        let m = model(&bar, &values, "MON-A");
+        let b = boxes(&m, 500.0);
+        let style = widget_style(&bar, m.widgets()[0].config());
+        assert_eq!((style.padding, style.radius, style.border_width), (2.0, 3.0, 2.0));
+        assert_eq!(widget_style(&bar, m.widgets()[1].config()).padding, bar.widget_padding);
+        // Not hovered: only the border of the cpu widget; text inset by its own padding.
+        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0, None);
+        assert!(matches!(ops[0], Op::Stroke { width: 2.0, radius: 2.0, color, .. } if color == Color::rgb(1, 1, 1)));
+        assert_eq!(texts(&ops)[0].2.x, b[0].x + 2.0);
+        assert_eq!(texts(&ops)[1].2.x, b[1].x + bar.widget_padding);
+        // Hovering the cpu widget fills it with its own hover colour (below the border).
+        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0, Some(0));
+        assert!(matches!(ops[0], Op::Fill { color, radius: 3.0, .. } if color == Color::rgb(9, 9, 9)));
+        assert!(matches!(ops[1], Op::Stroke { .. }));
+        // Hovering the memory widget uses the bar's hover colour.
+        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0, Some(1));
+        assert!(ops.iter().any(|o| matches!(o, Op::Fill { color, .. } if *color == Color::rgb(50, 50, 50))));
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //!
 //! Converts `komorebi.json` (static configuration, including custom layout files),
 //! `applications.json` (application specific configuration), `whkdrc` or `komorebi.ahk`
-//! (hotkeys) and `komorebi.bar.json` into a Tessera [`Config`]. Every decision is recorded in a
+//! (hotkeys) and `komorebi.bar.json` or a yasb bar (`config.yaml` with `styles.css`) into a
+//! Tessera [`Config`]. Every decision is recorded in a
 //! [`MigrationReport`] so users can see exactly what was converted, approximated or skipped:
 //! every key of every JSON object is either converted or reported, and every hotkey line that
 //! cannot be converted is listed. `docs/migration.md` contains the complete mapping table.
@@ -14,6 +15,7 @@ mod komorebi;
 mod rules;
 mod theme;
 mod whkd;
+mod yasb;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -40,6 +42,10 @@ pub struct MigrationInput {
     pub ahk: Option<String>,
     /// `komorebi.bar.json`.
     pub bar_json: Option<String>,
+    /// yasb's `config.yaml` (migrated instead of `komorebi.bar.json`).
+    pub yasb_config: Option<String>,
+    /// yasb's `styles.css`.
+    pub yasb_styles: Option<String>,
     /// Custom layout files referenced by `komorebi.json`, keyed by the path as written there.
     pub custom_layouts: BTreeMap<String, String>,
 }
@@ -257,15 +263,46 @@ pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {
             "no hotkey could be migrated; Tessera's default bindings are used instead (see `tesserac init`)",
         );
     }
-    let bar_migrated = input.bar_json.as_ref().is_some_and(|text| bar::migrate(text, &mut cfg, &mut report));
+    let (bar_migrated, bar_source) = match &input.yasb_config {
+        Some(text) => {
+            if input.bar_json.is_some() {
+                report.skipped(
+                    "komorebi.bar.json",
+                    "a yasb configuration was given as well; only the yasb bar was migrated",
+                );
+            }
+            (yasb::migrate(text, input.yasb_styles.as_deref(), &mut cfg, &mut report), yasb::SRC)
+        }
+        None => {
+            if input.yasb_styles.is_some() {
+                report.skipped("yasb styles.css", "styles.css is only migrated together with yasb's config.yaml");
+            }
+            (input.bar_json.as_ref().is_some_and(|text| bar::migrate(text, &mut cfg, &mut report)), "komorebi.bar.json")
+        }
+    };
     reconcile_bar(
         &mut cfg,
         &mut report,
-        bar_migrated,
-        facts.is_some_and(|f| f.top_offset),
-        input.komorebi_json.is_some(),
+        &BarFacts {
+            migrated: bar_migrated,
+            source: bar_source,
+            top_offset: facts.is_some_and(|f| f.top_offset),
+            komorebi: input.komorebi_json.is_some(),
+        },
     );
     (cfg, report)
+}
+
+/// What [`reconcile_bar`] needs to know.
+struct BarFacts {
+    /// A bar configuration was migrated.
+    migrated: bool,
+    /// The file it came from (for the report).
+    source: &'static str,
+    /// komorebi.json reserves space at the top.
+    top_offset: bool,
+    /// komorebi.json was migrated.
+    komorebi: bool,
 }
 
 /// Makes sure the built-in bar is not enabled silently next to another bar.
@@ -275,8 +312,9 @@ pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {
 /// * Without a bar configuration but with a top work area offset another bar (yasb, komorebi-bar
 ///   with a separate configuration, ...) is assumed and the built-in bar is disabled.
 /// * Otherwise the built-in bar keeps its default (enabled) and the report says so.
-fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, bar_migrated: bool, top_offset: bool, komorebi: bool) {
+fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, facts: &BarFacts) {
     const SRC: &str = "komorebi.bar.json";
+    let &BarFacts { migrated: bar_migrated, source, top_offset, komorebi } = facts;
     if bar_migrated {
         if top_offset && cfg.bar.position == crate::bar::BarPosition::Top {
             let height = i32::try_from(cfg.bar.height).unwrap_or(i32::MAX);
@@ -301,7 +339,7 @@ fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, bar_migrated: b
                 }
             }
             report.approximated(
-                SRC,
+                source,
                 format!(
                     "the top work area offsets of the monitors with a bar were reduced by the bar height ({height} px): \
                      Tessera's bar reserves its own space"

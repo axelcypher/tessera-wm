@@ -9,17 +9,26 @@ mod app;
 mod appbar;
 mod audio;
 mod bar;
+mod bluetooth;
+mod brightness;
 mod command;
 mod gfx;
+mod gpu;
 mod ipc;
 mod mailbox;
 mod media;
+mod poller;
+mod popup;
 mod power;
 mod render;
 mod sampler;
+mod stats;
 mod system;
 mod tooltip;
+mod tray;
 mod util;
+mod weather;
+mod wifi;
 mod window;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -103,7 +112,7 @@ pub fn main() -> ExitCode {
         }
     };
 
-    let mailbox = Arc::new(Mailbox::new());
+    let mailbox = Arc::new(mailbox::new());
     // A panic on any thread (including COM callback and watcher threads) releases the reserved
     // screen space at once, so the work area is never left shrunk by a bar that no longer
     // exists, and then ends the bar; the supervising daemon restarts it in a clean state.
@@ -112,11 +121,14 @@ pub fn main() -> ExitCode {
         appbar::remove_all();
         hook_mailbox.signal_panic();
     });
+    // A crash that is not a panic (an access violation in a driver or system DLL) releases the
+    // reserved screen space as well (P4-N10). An abort (`__fastfail`) cannot be intercepted.
+    system::install_crash_filter();
     system::install_console_handler(&mailbox);
     if let Some(pid) = options.parent_pid {
         system::spawn_parent_watcher(pid, Arc::clone(&mailbox));
     }
-    let code = app::run(loaded, options.config, &mailbox);
+    let code = app::run(loaded, options.config, options.stats, &mailbox);
     // Lets a console close handler (which blocks the process exit) return.
     system::signal_shutdown_complete();
     tracing::info!(code, "tessera-bar stopped");

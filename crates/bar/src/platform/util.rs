@@ -4,6 +4,7 @@ use std::ffi::c_void;
 
 use tessera_core::Rect;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 /// `HWND` as an integer, for storage in atomics and `Send` types (an `HWND` is a plain
 /// identifier that is valid in every thread of the session).
@@ -52,6 +53,15 @@ pub(crate) fn from_wide(buf: &[u16]) -> String {
 #[derive(Debug)]
 pub(crate) struct OwnedHandle(pub(crate) HANDLE);
 
+impl OwnedHandle {
+    /// Gives up the ownership without closing the handle.
+    pub(crate) fn into_raw(self) -> HANDLE {
+        let handle = self.0;
+        std::mem::forget(self);
+        handle
+    }
+}
+
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -63,3 +73,29 @@ impl Drop for OwnedHandle {
 
 // SAFETY: kernel handles may be used and closed from any thread.
 unsafe impl Send for OwnedHandle {}
+
+/// COM (and WinRT) initialised for the current thread in the multithreaded apartment;
+/// uninitialised when dropped. Not `Send`: it must be dropped on the thread that created it.
+#[derive(Debug)]
+pub(crate) struct ComApartment(std::marker::PhantomData<*const ()>);
+
+impl ComApartment {
+    /// Joins the multithreaded apartment; `None` if COM cannot be initialised.
+    pub(crate) fn multithreaded() -> Option<Self> {
+        // SAFETY: initialises COM for this thread; paired with CoUninitialize in `Drop` (only
+        // when the call succeeded, which includes S_FALSE for an already initialised thread).
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_err() {
+            tracing::warn!("CoInitializeEx failed: {hr:?}");
+            return None;
+        }
+        Some(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // SAFETY: paired with a successful CoInitializeEx on this thread (the type is not Send).
+        unsafe { CoUninitialize() };
+    }
+}
