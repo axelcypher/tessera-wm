@@ -1,17 +1,32 @@
 //! Loading the configuration from disk.
 //!
 //! Precedence (lowest to highest): built-in defaults, machine defaults
-//! (`%ProgramData%\Tessera\defaults.toml`), the user file, machine policy
-//! (`%ProgramData%\Tessera\policy.toml`). Every file is parsed on its own first so syntax and
-//! schema errors are reported with exact line numbers; the files are then deep-merged.
+//! (`C:\ProgramData\Tessera\defaults.toml`), the user file, machine policy
+//! (`C:\ProgramData\Tessera\policy.toml`). Every file is parsed on its own first so syntax and
+//! schema errors are reported with exact line numbers; the files are then deep-merged:
+//!
+//! * tables are merged key by key, every other value (including arrays) is replaced by the
+//!   higher layer;
+//! * hotkey combinations are canonicalized before merging (`"Alt + H"` and `"alt+h"` are the
+//!   same key), so a policy binding replaces the user's binding of the same keys;
+//! * the policy may list arrays in `[policy] append = [...]`; those arrays are **appended** to the
+//!   lower layers instead of replacing them (e.g. mandatory `rules` in addition to the user's
+//!   rules). Policy entries come last, so they take precedence (`ignore` always wins).
+//!
+//! Machine files are only applied when they are protected against modification by ordinary users
+//! (see [`crate::trust`]); otherwise they are skipped with a warning.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+
+use crate::hotkey::Hotkey;
 use crate::validate::{Diagnostic, Severity, validate};
-use crate::{Config, paths};
+use crate::{Config, paths, trust};
 
 /// Maximum accepted configuration file size (protects against accidental huge files).
 const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
@@ -19,16 +34,30 @@ const MAX_FILE_SIZE: u64 = 4 * 1024 * 1024;
 /// Errors while loading the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    /// A file exists but cannot be read.
     #[error("cannot read {path}: {source}")]
     Io {
+        /// The file.
         path: PathBuf,
+        /// The underlying error.
         #[source]
         source: io::Error,
     },
+    /// A file exceeds the size limit of 4 MiB.
     #[error("{path} is larger than 4 MiB")]
-    TooLarge { path: PathBuf },
+    TooLarge {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A file is not valid TOML or does not match the schema.
     #[error("{origin}: {message}")]
-    Parse { origin: String, message: String },
+    Parse {
+        /// The file (or `merged configuration`).
+        origin: String,
+        /// The parser message, including line and column when known.
+        message: String,
+    },
+    /// The merged configuration violates semantic rules.
     #[error("invalid configuration:\n{}", DiagnosticList(.0))]
     Invalid(Vec<Diagnostic>),
 }
@@ -47,8 +76,11 @@ impl fmt::Display for DiagnosticList<'_> {
 /// The files that make up the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sources {
+    /// Machine defaults (`defaults.toml`), applied below the user file.
     pub machine_defaults: Option<PathBuf>,
+    /// The user file (it may not exist).
     pub user: PathBuf,
+    /// Machine policy (`policy.toml`), applied above the user file.
     pub policy: Option<PathBuf>,
 }
 
@@ -64,9 +96,39 @@ impl Sources {
     }
 }
 
+/// Options of [`load_from_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadOptions {
+    /// Only apply machine files that are owned by and writable only by administrators (see
+    /// [`crate::trust`]). Disable this for tests and tools that read explicitly given files.
+    pub verify_machine_files: bool,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self { verify_machine_files: true }
+    }
+}
+
+impl LoadOptions {
+    /// The options used by [`load`] and [`load_from`]: machine files are verified, except in debug
+    /// builds whose machine directory was relocated with `TESSERA_MACHINE_HOME`.
+    #[must_use]
+    pub fn standard() -> Self {
+        Self { verify_machine_files: paths::machine_home_override().is_none() }
+    }
+
+    /// Options that apply machine files without verifying their permissions.
+    #[must_use]
+    pub const fn unverified() -> Self {
+        Self { verify_machine_files: false }
+    }
+}
+
 /// A successfully loaded configuration.
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
+    /// The merged configuration.
     pub config: Config,
     /// The user configuration file (it may not exist).
     pub path: PathBuf,
@@ -76,13 +138,59 @@ pub struct LoadedConfig {
     pub files: Vec<PathBuf>,
     /// Dotted keys set by the machine policy (read-only for users).
     pub locked_keys: Vec<String>,
-    /// Non-fatal validation findings.
+    /// Non-fatal findings: validation warnings, machine files that were skipped and user values
+    /// replaced by the policy.
     pub warnings: Vec<Diagnostic>,
 }
 
 /// Loads the configuration from the standard locations.
 pub fn load(user: Option<&Path>) -> Result<LoadedConfig, ConfigError> {
     load_from(&Sources::standard(user))
+}
+
+/// Decodes the bytes of a configuration file: UTF-8 (with or without byte order mark) or UTF-16
+/// (as written by Windows PowerShell 5 `Out-File` and Notepad's "Unicode" encoding).
+pub fn decode_text(bytes: &[u8]) -> Result<String, String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).map_err(|e| invalid_utf8(&e));
+    }
+    let utf16 = |rest: &[u8], le: bool| -> Result<String, String> {
+        if !rest.len().is_multiple_of(2) {
+            return Err("the file looks like UTF-16 but has an odd number of bytes; save it as UTF-8".into());
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .collect();
+        String::from_utf16(&units).map_err(|_| "the file is not valid UTF-16; save it as UTF-8".to_owned())
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
+    if bytes.contains(&0) {
+        // UTF-16 without byte order mark: ASCII characters have a zero high byte.
+        let zeros_at = |parity: usize| bytes.iter().skip(parity).step_by(2).filter(|b| **b == 0).count();
+        let (even, odd) = (zeros_at(0), zeros_at(1));
+        if odd > even && bytes.len().is_multiple_of(2) {
+            return utf16(bytes, true);
+        }
+        if even > odd && bytes.len().is_multiple_of(2) {
+            return utf16(bytes, false);
+        }
+        return Err("the file contains NUL bytes; save it as UTF-8 text".into());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|e| invalid_utf8(&e))
+}
+
+fn invalid_utf8(e: &std::string::FromUtf8Error) -> String {
+    format!(
+        "the file is not valid UTF-8 (invalid byte at offset {}); save it as UTF-8, e.g. with \
+         `Set-Content -Encoding utf8` or your editor's \"Save with encoding\"",
+        e.utf8_error().valid_up_to()
+    )
 }
 
 fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
@@ -92,8 +200,10 @@ fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(ConfigError::Io { path: path.to_path_buf(), source: e }),
     }
-    match fs::read_to_string(path) {
-        Ok(s) => Ok(Some(s.trim_start_matches('\u{feff}').to_owned())),
+    match fs::read(path) {
+        Ok(bytes) => decode_text(&bytes)
+            .map(Some)
+            .map_err(|message| ConfigError::Parse { origin: path.display().to_string(), message }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ConfigError::Io { path: path.to_path_buf(), source: e }),
     }
@@ -104,57 +214,234 @@ pub fn parse_str(text: &str, origin: &str) -> Result<Config, ConfigError> {
     toml::from_str::<Config>(text).map_err(|e| ConfigError::Parse { origin: origin.to_owned(), message: e.to_string() })
 }
 
-fn parse_table(text: &str, origin: &str) -> Result<toml::Table, ConfigError> {
-    // Validate the structure of this file alone first so that errors point at the right line.
-    parse_str(text, origin)?;
-    toml::from_str::<toml::Table>(text)
-        .map_err(|e| ConfigError::Parse { origin: origin.to_owned(), message: e.to_string() })
+/// The `[policy]` section of `policy.toml` (not part of [`Config`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct PolicyMeta {
+    /// Dotted paths of arrays that are appended to the lower layers instead of replacing them.
+    append: Vec<String>,
 }
 
-/// Deep-merges `overlay` into `base`: tables are merged recursively, everything else
-/// (including arrays) is replaced. Returns the dotted paths of all keys set by `overlay`.
-pub fn merge_tables(base: &mut toml::Table, overlay: toml::Table) -> Vec<String> {
-    fn go(base: &mut toml::Table, overlay: toml::Table, prefix: &str, keys: &mut Vec<String>) {
-        for (k, v) in overlay {
-            let path = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-            match (base.get_mut(&k), v) {
-                (Some(toml::Value::Table(b)), toml::Value::Table(o)) => go(b, o, &path, keys),
-                (_, v) => {
-                    keys.push(path);
-                    base.insert(k, v);
-                }
+/// Parses one layer: validates its structure against [`Config`] (with line numbers) and returns
+/// it as a table. With `allow_policy_meta` a `[policy]` section is split off first.
+fn parse_layer(text: &str, origin: &str, allow_policy_meta: bool) -> Result<(toml::Table, PolicyMeta), ConfigError> {
+    let parse_err = |e: toml::de::Error| ConfigError::Parse { origin: origin.to_owned(), message: e.to_string() };
+    let mut document = toml::de::DeTable::parse(text).map_err(parse_err)?;
+    let has_meta = allow_policy_meta && document.get_mut().remove("policy").is_some();
+    // Validate the structure of this file alone first so that errors point at the right line.
+    Config::deserialize(toml::de::Deserializer::from(document)).map_err(|mut e| {
+        e.set_input(Some(text));
+        parse_err(e)
+    })?;
+    let mut table = toml::from_str::<toml::Table>(text).map_err(parse_err)?;
+    let meta = match table.remove("policy") {
+        Some(value) if has_meta => value.try_into::<PolicyMeta>().map_err(|e| ConfigError::Parse {
+            origin: origin.to_owned(),
+            message: format!("invalid [policy] section: {e}"),
+        })?,
+        _ => PolicyMeta::default(),
+    };
+    canonicalize_hotkeys(&mut table);
+    Ok((table, meta))
+}
+
+/// Rewrites the hotkey keys of `[hotkeys.bindings]` and `[hotkeys.modes.*.bindings]` into their
+/// canonical spelling (`"Alt + H"` → `"alt+h"`), so that layers address the same key combination
+/// with the same table key. A key is left alone if its canonical form is already present, so
+/// that duplicates within one file are still reported by the validation.
+fn canonicalize_hotkeys(table: &mut toml::Table) {
+    let Some(toml::Value::Table(hotkeys)) = table.get_mut("hotkeys") else { return };
+    if let Some(toml::Value::Table(bindings)) = hotkeys.get_mut("bindings") {
+        canonicalize_keys(bindings);
+    }
+    if let Some(toml::Value::Table(modes)) = hotkeys.get_mut("modes") {
+        for (_, mode) in modes.iter_mut() {
+            if let toml::Value::Table(mode) = mode
+                && let Some(toml::Value::Table(bindings)) = mode.get_mut("bindings")
+            {
+                canonicalize_keys(bindings);
             }
         }
     }
-    let mut keys = Vec::new();
-    go(base, overlay, "", &mut keys);
-    keys
 }
 
-/// Loads and validates the configuration from explicit sources.
+fn canonicalize_keys(bindings: &mut toml::Table) {
+    let keys: Vec<String> = bindings.keys().cloned().collect();
+    for key in keys {
+        let Ok(hotkey) = key.parse::<Hotkey>() else { continue };
+        let canonical = hotkey.to_string();
+        if canonical != key
+            && !bindings.contains_key(&canonical)
+            && let Some(value) = bindings.remove(&key)
+        {
+            bindings.insert(canonical, value);
+        }
+    }
+}
+
+/// Result of merging one layer.
+#[derive(Debug, Default)]
+struct Merged {
+    /// Leaf paths set (replaced) by the layer.
+    set: Vec<Vec<String>>,
+    /// Array paths the layer appended to.
+    appended: Vec<Vec<String>>,
+}
+
+fn dotted(path: &[String]) -> String {
+    path.join(".")
+}
+
+fn merge_layer(
+    base: &mut toml::Table,
+    overlay: toml::Table,
+    append: &BTreeSet<String>,
+    prefix: &mut Vec<String>,
+    out: &mut Merged,
+) {
+    for (key, value) in overlay {
+        prefix.push(key.clone());
+        match value {
+            toml::Value::Table(o) => {
+                if let Some(toml::Value::Table(b)) = base.get_mut(&key) {
+                    merge_layer(b, o, append, prefix, out);
+                } else {
+                    // Recurse into a fresh table so that leaf keys are reported.
+                    let mut fresh = toml::Table::new();
+                    merge_layer(&mut fresh, o, append, prefix, out);
+                    base.insert(key, toml::Value::Table(fresh));
+                }
+            }
+            toml::Value::Array(items) if append.contains(&dotted(prefix)) => {
+                if let Some(toml::Value::Array(existing)) = base.get_mut(&key) {
+                    existing.extend(items);
+                } else {
+                    base.insert(key, toml::Value::Array(items));
+                }
+                out.appended.push(prefix.clone());
+            }
+            other => {
+                out.set.push(prefix.clone());
+                base.insert(key, other);
+            }
+        }
+        prefix.pop();
+    }
+}
+
+/// Deep-merges `overlay` into `base`: tables are merged recursively, everything else
+/// (including arrays) is replaced. Returns the dotted paths of all leaf keys set by `overlay`.
+pub fn merge_tables(base: &mut toml::Table, overlay: toml::Table) -> Vec<String> {
+    let mut out = Merged::default();
+    merge_layer(base, overlay, &BTreeSet::new(), &mut Vec::new(), &mut out);
+    out.set.iter().map(|p| dotted(p)).collect()
+}
+
+fn lookup<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+    let (first, rest) = path.split_first()?;
+    let value = table.get(first)?;
+    if rest.is_empty() {
+        return Some(value);
+    }
+    match value {
+        toml::Value::Table(t) => lookup(t, rest),
+        _ => None,
+    }
+}
+
+fn warning(path: impl Into<String>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic { severity: Severity::Warning, path: path.into(), message: message.into() }
+}
+
+/// Reads a machine file if it exists and may be trusted. Untrusted files produce a warning and are
+/// skipped.
+fn read_machine_file(
+    path: &Path,
+    options: &LoadOptions,
+    warnings: &mut Vec<Diagnostic>,
+) -> Result<Option<String>, ConfigError> {
+    let Some(text) = read_file(path)? else { return Ok(None) };
+    if options.verify_machine_files
+        && let Err(reason) = trust::verify_machine_file(path)
+    {
+        tracing::warn!(file = %path.display(), %reason, "ignoring an unprotected machine configuration file");
+        warnings.push(warning(
+            path.display().to_string(),
+            format!(
+                "ignored because {reason}. Machine files must be owned by Administrators (or SYSTEM) and must not be \
+                 writable by other users; see docs/configuration.md#machine-defaults-and-policy"
+            ),
+        ));
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+/// Loads and validates the configuration from explicit sources. Machine files are verified as
+/// described in [`LoadOptions::standard`].
 pub fn load_from(sources: &Sources) -> Result<LoadedConfig, ConfigError> {
+    load_from_with(sources, &LoadOptions::standard())
+}
+
+/// Loads and validates the configuration from explicit sources with explicit options.
+pub fn load_from_with(sources: &Sources, options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
     let mut merged = toml::Table::new();
     let mut files = Vec::new();
+    let mut load_warnings = Vec::new();
+    let no_append = BTreeSet::new();
 
     if let Some(path) = &sources.machine_defaults
-        && let Some(text) = read_file(path)?
+        && let Some(text) = read_machine_file(path, options, &mut load_warnings)?
     {
-        merge_tables(&mut merged, parse_table(&text, &path.display().to_string())?);
+        let (table, _) = parse_layer(&text, &path.display().to_string(), false)?;
+        merge_layer(&mut merged, table, &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(path.clone());
     }
 
     let user_text = read_file(&sources.user)?;
     let user_file_exists = user_text.is_some();
+    let mut user_table = toml::Table::new();
     if let Some(text) = user_text {
-        merge_tables(&mut merged, parse_table(&text, &sources.user.display().to_string())?);
+        let (table, _) = parse_layer(&text, &sources.user.display().to_string(), false)?;
+        user_table = table.clone();
+        merge_layer(&mut merged, table, &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(sources.user.clone());
     }
 
     let mut locked_keys = Vec::new();
     if let Some(path) = &sources.policy
-        && let Some(text) = read_file(path)?
+        && let Some(text) = read_machine_file(path, options, &mut load_warnings)?
     {
-        locked_keys = merge_tables(&mut merged, parse_table(&text, &path.display().to_string())?);
+        let origin = path.display().to_string();
+        let (table, meta) = parse_layer(&text, &origin, true)?;
+        let append: BTreeSet<String> = meta.append.iter().cloned().collect();
+        for entry in &meta.append {
+            let segments: Vec<String> = entry.split('.').map(str::to_owned).collect();
+            match lookup(&table, &segments) {
+                Some(toml::Value::Array(_)) => {}
+                Some(_) => load_warnings.push(warning(
+                    format!("{origin}: policy.append"),
+                    format!("'{entry}' is not an array; it replaces the user's value"),
+                )),
+                None => load_warnings.push(warning(
+                    format!("{origin}: policy.append"),
+                    format!("'{entry}' is not set in the policy; the entry has no effect"),
+                )),
+            }
+        }
+        let mut result = Merged::default();
+        merge_layer(&mut merged, table.clone(), &append, &mut Vec::new(), &mut result);
+        for path in &result.set {
+            if let Some(user_value) = lookup(&user_table, path)
+                && lookup(&table, path) != Some(user_value)
+            {
+                load_warnings.push(warning(
+                    dotted(path),
+                    format!("the value in {} is overridden by the machine policy", sources.user.display()),
+                ));
+            }
+        }
+        locked_keys = result.set.iter().map(|p| dotted(p)).collect();
         files.push(path.clone());
     }
 
@@ -163,12 +450,20 @@ pub fn load_from(sources: &Sources) -> Result<LoadedConfig, ConfigError> {
         message: e.to_string(),
     })?;
     let diagnostics = validate(&config);
-    let (errors, warnings): (Vec<Diagnostic>, Vec<Diagnostic>) =
+    let (errors, mut warnings): (Vec<Diagnostic>, Vec<Diagnostic>) =
         diagnostics.into_iter().partition(|d| d.severity == Severity::Error);
     if !errors.is_empty() {
         return Err(ConfigError::Invalid(errors));
     }
-    Ok(LoadedConfig { config, path: sources.user.clone(), user_file_exists, files, locked_keys, warnings })
+    load_warnings.append(&mut warnings);
+    Ok(LoadedConfig {
+        config,
+        path: sources.user.clone(),
+        user_file_exists,
+        files,
+        locked_keys,
+        warnings: load_warnings,
+    })
 }
 
 #[cfg(test)]
@@ -179,6 +474,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tessera-config-test-{}-{name}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    fn unverified(sources: &Sources) -> Result<LoadedConfig, ConfigError> {
+        load_from_with(sources, &LoadOptions::unverified())
     }
 
     #[test]
@@ -198,12 +497,27 @@ mod tests {
         fs::write(&defaults, "[general]\nresize_delta = 10\nmouse_follows_focus = false\n").unwrap();
         fs::write(&user, "\u{feff}[general]\nresize_delta = 20\n[layout]\ncontainer_padding = 3\n").unwrap();
         fs::write(&policy, "[layout]\ncontainer_padding = 0\n").unwrap();
-        let loaded = load_from(&Sources { machine_defaults: Some(defaults), user, policy: Some(policy) }).unwrap();
+        let loaded = unverified(&Sources { machine_defaults: Some(defaults), user, policy: Some(policy) }).unwrap();
         assert_eq!(loaded.config.general.resize_delta, 20, "user beats machine defaults");
         assert!(!loaded.config.general.mouse_follows_focus, "machine defaults beat built-in defaults");
         assert_eq!(loaded.config.layout.container_padding, 0, "policy beats user");
         assert_eq!(loaded.locked_keys, vec!["layout.container_padding".to_owned()]);
         assert_eq!(loaded.files.len(), 3);
+        assert!(
+            loaded.warnings.iter().any(|w| w.path == "layout.container_padding" && w.message.contains("policy")),
+            "{:?}",
+            loaded.warnings
+        );
+    }
+
+    #[test]
+    fn locked_keys_are_leaves_even_without_a_user_file() {
+        let dir = tmp("leaves");
+        let policy = dir.join("policy.toml");
+        fs::write(&policy, "[general]\nfocus_follows_mouse = true\nresize_delta = 30\n").unwrap();
+        let loaded =
+            unverified(&Sources { machine_defaults: None, user: dir.join("none.toml"), policy: Some(policy) }).unwrap();
+        assert_eq!(loaded.locked_keys, vec!["general.focus_follows_mouse", "general.resize_delta"]);
     }
 
     #[test]
@@ -220,18 +534,139 @@ mod tests {
             load_from(&Sources { machine_defaults: None, user: user.clone(), policy: None }).unwrap_err().to_string();
         assert!(text.contains("unknown field"), "{text}");
         fs::write(&user, "[[rules]]\naction = \"float\"\n").unwrap();
-        let err = load_from(&Sources { machine_defaults: None, user, policy: None }).unwrap_err();
+        let err = load_from(&Sources { machine_defaults: None, user: user.clone(), policy: None }).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err}");
+        // A [policy] section is only allowed in policy.toml.
+        fs::write(&user, "[policy]\nappend = [\"rules\"]\n").unwrap();
+        let text = load_from(&Sources { machine_defaults: None, user, policy: None }).unwrap_err().to_string();
+        assert!(text.contains("unknown field `policy`"), "{text}");
     }
 
     #[test]
     fn merge_replaces_arrays_and_merges_tables() {
         let mut base: toml::Table = toml::from_str("a = [1, 2]\n[t]\nx = 1\ny = 2\n").unwrap();
-        let overlay: toml::Table = toml::from_str("a = [3]\n[t]\ny = 5\n").unwrap();
+        let overlay: toml::Table = toml::from_str("a = [3]\n[t]\ny = 5\n[n]\nz = 1\n").unwrap();
         let keys = merge_tables(&mut base, overlay);
         assert_eq!(base["a"].as_array().unwrap().len(), 1);
         assert_eq!(base["t"]["x"].as_integer(), Some(1));
         assert_eq!(base["t"]["y"].as_integer(), Some(5));
-        assert_eq!(keys, vec!["a".to_owned(), "t.y".to_owned()]);
+        assert_eq!(base["n"]["z"].as_integer(), Some(1));
+        assert_eq!(keys, vec!["a".to_owned(), "t.y".to_owned(), "n.z".to_owned()]);
+    }
+
+    #[test]
+    fn policy_arrays_can_be_appended() {
+        let dir = tmp("append");
+        let user = dir.join("user.toml");
+        let policy = dir.join("policy.toml");
+        fs::write(&user, "[[rules]]\nexe = \"user.exe\"\naction = \"float\"\n").unwrap();
+        fs::write(
+            &policy,
+            "[policy]\nappend = [\"rules\", \"general.default_workspaces\"]\n\n[[rules]]\nexe = \"kiosk.exe\"\naction = \"ignore\"\n",
+        )
+        .unwrap();
+        let loaded =
+            unverified(&Sources { machine_defaults: None, user: user.clone(), policy: Some(policy.clone()) }).unwrap();
+        let exes: Vec<String> = loaded.config.rules.iter().map(|r| format!("{:?}", r.exe.as_ref().unwrap())).collect();
+        assert_eq!(loaded.config.rules.len(), 2, "{exes:?}");
+        assert!(exes[0].contains("user.exe") && exes[1].contains("kiosk.exe"), "policy rules come last: {exes:?}");
+        assert!(loaded.locked_keys.is_empty(), "appended arrays are not locked: {:?}", loaded.locked_keys);
+        assert!(
+            loaded.warnings.iter().any(|w| w.message.contains("general.default_workspaces")),
+            "an append entry that the policy does not set is reported: {:?}",
+            loaded.warnings
+        );
+        // Without `append` the policy replaces the array.
+        fs::write(&policy, "[[rules]]\nexe = \"kiosk.exe\"\naction = \"ignore\"\n").unwrap();
+        let loaded = unverified(&Sources { machine_defaults: None, user, policy: Some(policy) }).unwrap();
+        assert_eq!(loaded.config.rules.len(), 1);
+        assert_eq!(loaded.locked_keys, vec!["rules"]);
+    }
+
+    #[test]
+    fn invalid_policy_meta_is_an_error() {
+        let dir = tmp("meta");
+        let policy = dir.join("policy.toml");
+        fs::write(&policy, "[policy]\nappend = \"rules\"\n").unwrap();
+        let err = unverified(&Sources { machine_defaults: None, user: dir.join("u.toml"), policy: Some(policy) })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[policy]"), "{err}");
+    }
+
+    #[test]
+    fn policy_and_user_hotkey_spelling() {
+        // N11: the same key combination written differently by user and policy.
+        let dir = tmp("hotkeys");
+        let user = dir.join("user.toml");
+        let policy = dir.join("policy.toml");
+        fs::write(&user, "[hotkeys.bindings]\n\"Alt + H\" = \"focus right\"\n\"alt+j\" = \"focus down\"\n").unwrap();
+        fs::write(&policy, "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n").unwrap();
+        let loaded = unverified(&Sources { machine_defaults: None, user, policy: Some(policy) }).unwrap();
+        let bindings = &loaded.config.hotkeys.bindings;
+        assert_eq!(bindings.len(), 2, "{bindings:?}");
+        assert_eq!(bindings["alt+h"].commands()[0].to_string(), "focus left", "the policy wins");
+        assert_eq!(bindings["alt+j"].commands()[0].to_string(), "focus down");
+        assert!(
+            loaded.warnings.iter().any(|w| w.path == "hotkeys.bindings.alt+h" && w.message.contains("policy")),
+            "{:?}",
+            loaded.warnings
+        );
+    }
+
+    #[test]
+    fn duplicate_spellings_in_one_file_are_still_errors() {
+        let dir = tmp("dup-hotkeys");
+        let user = dir.join("user.toml");
+        fs::write(&user, "[hotkeys.bindings]\n\"Alt + H\" = \"focus right\"\n\"alt+h\" = \"focus left\"\n").unwrap();
+        let err = unverified(&Sources { machine_defaults: None, user, policy: None }).unwrap_err().to_string();
+        assert!(err.contains("same key combination"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unprotected_machine_files_are_ignored() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("unprotected");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let policy = dir.join("policy.toml");
+        let defaults = dir.join("defaults.toml");
+        fs::write(&policy, "[general]\nresize_delta = 99\n").unwrap();
+        fs::write(&defaults, "[general]\nmouse_follows_focus = false\n").unwrap();
+        for f in [&policy, &defaults] {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o666)).unwrap();
+        }
+        let sources =
+            Sources { machine_defaults: Some(defaults), user: dir.join("user.toml"), policy: Some(policy.clone()) };
+        let loaded = load_from_with(&sources, &LoadOptions::default()).unwrap();
+        assert_eq!(loaded.config, Config::default(), "writable machine files are not applied");
+        assert!(loaded.locked_keys.is_empty());
+        assert_eq!(loaded.warnings.iter().filter(|w| w.message.contains("ignored because")).count(), 2);
+        // The same files are applied when verification is disabled.
+        assert_eq!(unverified(&sources).unwrap().config.general.resize_delta, 99);
+    }
+
+    #[test]
+    fn utf16_files_are_decoded() {
+        let text = "[general]\nresize_delta = 42\n";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_text(&le).unwrap(), text);
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text(&be).unwrap(), text);
+        let bomless: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_text(&bomless).unwrap(), text);
+        let mut bom8 = vec![0xEF, 0xBB, 0xBF];
+        bom8.extend(text.as_bytes());
+        assert_eq!(decode_text(&bom8).unwrap(), text);
+        let err = decode_text(b"[general]\n\xff\xfe\xfd = 1").unwrap_err();
+        assert!(err.contains("not valid UTF-8") && err.contains("save it as UTF-8"), "{err}");
+
+        let dir = tmp("utf16");
+        let user = dir.join("user.toml");
+        fs::write(&user, &le).unwrap();
+        let loaded = load_from(&Sources { machine_defaults: None, user, policy: None }).unwrap();
+        assert_eq!(loaded.config.general.resize_delta, 42);
     }
 }

@@ -134,6 +134,7 @@ fn full() -> (Config, MigrationReport) {
         ahk: None,
         bar_json: Some(BAR_JSON.into()),
         custom_layouts: layouts,
+        extra_applications_json: Vec::new(),
     })
 }
 
@@ -162,6 +163,9 @@ fn general_options() {
     // komorebi {top: 40, bottom: 40} means "move down 40, shrink by 40".
     assert_eq!(cfg.general.global_work_area_offset, Sides { left: 0, top: 40, right: 0, bottom: 0 });
     assert_eq!(cfg.monitors[0].work_area_offset, Sides { left: 10, top: 10, right: 10, bottom: 10 });
+    // The migrated bar (monitor 1 only) reserves its own 32 px: monitor 1 compensates the global
+    // offset so that 40 - 32 = 8 px remain there.
+    assert_eq!(cfg.monitors[1].work_area_offset.top, 8 - 40);
     assert_eq!(cfg.border.width, 8);
     assert_eq!(cfg.border.colors.stack, tessera_core::Color::rgb(0, 165, 66));
     assert_eq!(cfg.border.implementation, tessera_core::settings::BorderImplementation::Overlay);
@@ -211,11 +215,17 @@ fn rules_are_converted() {
     assert!(teams.title.is_some());
     let code = cfg.rules.iter().find(|r| r.exe == Some(Matcher::Equals("Code.exe".into()))).unwrap();
     assert_eq!(code.action, Some(RuleAction::Ignore));
-    assert_eq!(code.class, Some(Matcher::Equals("Chrome_RenderWidgetHostHWND".into())));
+    // `Legacy` matches classes that start or end with the id (komorebi semantics).
+    assert!(
+        matches!(&code.class, Some(Matcher::Pattern(p)) if p.regex.as_deref() == Some("^(?:Chrome_RenderWidgetHostHWND)|(?:Chrome_RenderWidgetHostHWND)$")),
+        "{:?}",
+        code.class
+    );
     let pip = cfg.rules.iter().find(|r| r.action == Some(RuleAction::Float) && r.title.is_some()).unwrap();
     assert!(matches!(&pip.title, Some(Matcher::Pattern(p)) if p.negate && p.contains.is_some()));
     let steam = cfg.rules.iter().find(|r| r.exe == Some(Matcher::Equals("steam.exe".into()))).unwrap();
-    assert!(steam.options.contains(&RuleOption::Layered));
+    assert_eq!(steam.options, vec![RuleOption::Layered]);
+    assert_eq!(steam.action, None, "layered must not force management (H3)");
     // The compiled rule set works on real windows.
     let set = tessera_core::rules::RuleSet::compile(&cfg.rules).unwrap();
     let w = tessera_core::WindowInfo {
@@ -224,6 +234,12 @@ fn rules_are_converted() {
         ..Default::default()
     };
     assert_eq!(set.evaluate(&w).action, Some(RuleAction::Ignore));
+    let w = tessera_core::WindowInfo {
+        exe: "code.exe".into(),
+        class: "Chrome_RenderWidgetHostHWND_2".into(),
+        ..Default::default()
+    };
+    assert_eq!(set.evaluate(&w).action, Some(RuleAction::Ignore), "prefix match");
     let w = tessera_core::WindowInfo { title: "Calculator Picture-in-Picture".into(), ..Default::default() };
     assert_eq!(set.evaluate(&w).action, Some(RuleAction::Manage));
 }
@@ -233,7 +249,11 @@ fn applications_json() {
     let (cfg, report) = full();
     let one = cfg.rules.iter().find(|r| r.name.as_deref() == Some("1Password")).unwrap();
     assert_eq!(one.action, Some(RuleAction::Ignore));
-    assert!(cfg.rules.iter().any(|r| r.name.as_deref() == Some("Steam") && r.action == Some(RuleAction::Float)));
+    // `float` is komorebi's old name of `ignore` (M2).
+    let friends = cfg.rules.iter().find(|r| r.name.as_deref() == Some("Steam") && r.title.is_some()).unwrap();
+    assert_eq!(friends.action, Some(RuleAction::Ignore));
+    let steam = cfg.rules.iter().find(|r| r.name.as_deref() == Some("Steam") && r.exe.is_some()).unwrap();
+    assert_eq!((steam.action, steam.options.clone()), (None, vec![RuleOption::Layered]), "H3");
     assert!(report.to_markdown().contains("weird"));
 }
 
@@ -245,9 +265,10 @@ fn whkd_bindings() {
     assert_eq!(b["alt+shift+bracketleft"].commands()[0].to_string(), "cycle-focus previous");
     assert_eq!(b["alt+equal"].commands()[0].to_string(), "resize-axis horizontal increase");
     assert_eq!(b["alt+shift+1"].commands().len(), 2);
-    assert!(b["alt+enter"].commands()[0].to_string().starts_with("exec pwsh"));
+    assert_eq!(b["alt+enter"].commands()[0].to_string(), "exec wt.exe", "plain programs run without a shell");
     assert_eq!(b["alt+n"].commands()[0].to_string(), "toggle-monocle", "Default entry of app specific block");
     assert!(!b.contains_key("alt+o"), "whkd self management is dropped");
+    assert_eq!(b["alt+shift+p"].commands()[0].to_string(), "toggle-pause", ".pause is approximated");
     let md = report.to_markdown();
     assert!(md.contains("bogus") && md.contains("not-a-command") && md.contains(".pause"), "{md}");
 }
@@ -302,4 +323,309 @@ fn broken_inputs_do_not_panic() {
 fn custom_layout_conversion_errors() {
     assert!(komorebi::convert_custom_layout("- column: Primary").is_err(), "yaml is reported");
     assert!(komorebi::convert_custom_layout("[{\"column\": \"Secondary\"}]").is_err(), "no primary column");
+}
+
+fn komorebi_only(json: &str) -> (Config, MigrationReport) {
+    migrate(&MigrationInput { komorebi_json: Some(json.into()), ..MigrationInput::default() })
+}
+
+fn monitor(serial: &str, id: &str, x: i32) -> tessera_core::MonitorInfo {
+    tessera_core::MonitorInfo {
+        id: id.into(),
+        serial: serial.into(),
+        name: "DELL".into(),
+        rect: tessera_core::Rect::new(x, 0, 1920, 1080),
+        work_area: tessera_core::Rect::new(x, 0, 1920, 1040),
+        dpi: 96,
+        primary: x == 0,
+    }
+}
+
+#[test]
+fn display_preference_with_serial_number() {
+    // H2: komorebi matches preferences against the serial number or the device id.
+    let (cfg, report) = komorebi_only(
+        r#"{"display_index_preferences": {"0": "8ZXMH03", "1": "GSM5B09-5&1a6c0954&0&UID209156"},
+            "monitors": [{"workspaces": [{"name": "a"}]}, {"workspaces": [{"name": "b"}]}]}"#,
+    );
+    assert_eq!(cfg.monitors[0].matcher.serial.as_deref(), Some("8ZXMH03"));
+    assert_eq!(cfg.monitors[0].matcher.id, None);
+    assert_eq!(cfg.monitors[1].matcher.id.as_deref(), Some("GSM5B09-5&1a6c0954&0&UID209156"));
+    let md = report.to_markdown();
+    assert!(md.contains("match.serial = \"8ZXMH03\"") && md.contains("match.id = \"GSM5B09"), "{md}");
+    // The physical monitors are assigned as komorebi would.
+    let infos = [monitor("OTHER", "GSM5B09-5&1a6c0954&0&UID209156", 0), monitor("8ZXMH03", "DEL4310-5&x&0&UID1", 1920)];
+    let assigned = tessera_core::wm::assign_monitors(&infos, &cfg.monitors);
+    assert_eq!(assigned, vec![(1, Some(0)), (0, Some(1))]);
+}
+
+#[test]
+fn layered_applications_do_not_force_manage() {
+    let (cfg, _) = komorebi_only(r#"{"layered_applications": [{"kind": "Exe", "id": "steam.exe"}]}"#);
+    assert_eq!(cfg.rules[0].action, None);
+    assert_eq!(cfg.rules[0].options, vec![RuleOption::Layered]);
+}
+
+#[test]
+fn float_rules_alias_is_migrated() {
+    // M1: `float_rules` is the old name of `ignore_rules`; both lists are merged.
+    let (cfg, report) = komorebi_only(
+        r#"{"float_rules": [{"kind": "Exe", "id": "Flow.Launcher.exe"}],
+            "ignore_rules": [{"kind": "Exe", "id": "PowerToys.Peek.UI.exe"}]}"#,
+    );
+    assert_eq!(cfg.rules.len(), 2);
+    assert!(cfg.rules.iter().all(|r| r.action == Some(RuleAction::Ignore)));
+    let md = report.to_markdown();
+    assert!(!md.contains("option 'float_rules'"), "{md}");
+}
+
+#[test]
+fn unknown_workspace_and_monitor_keys_are_reported() {
+    // M4: unknown keys are reported on every level.
+    let (_, report) = komorebi_only(
+        r#"{"monitors": [{"workspaces": [{"name": "a", "window_container_behaviour_rules": {}, "floating_layer_behaviour": "Tile",
+              "work_area_offset": {"top": 1}, "brand_new_key": 1}], "wallpaper": {"path": "x"}, "monitor_new_key": true}],
+            "animation": {"enabled": true, "animation_new_key": 1}, "stackbar": {"tabs": {"tabs_new_key": 1}},
+            "top_new_key": 5}"#,
+    );
+    let md = report.to_markdown();
+    for key in [
+        "monitors[0].workspaces[0].window_container_behaviour_rules",
+        "monitors[0].workspaces[0].floating_layer_behaviour",
+        "monitors[0].workspaces[0].work_area_offset",
+        "monitors[0].workspaces[0].brand_new_key",
+        "monitors[0].wallpaper",
+        "monitors[0].monitor_new_key",
+        "animation.animation_new_key",
+        "stackbar.tabs.tabs_new_key",
+        "top_new_key",
+    ] {
+        assert!(md.contains(key), "{key} is reported:\n{md}");
+    }
+}
+
+#[test]
+fn monitor_paddings_apply_to_workspaces() {
+    let (cfg, _) = komorebi_only(
+        r#"{"monitors": [{"container_padding": 3, "workspace_padding": 4,
+            "workspaces": [{"name": "a"}, {"name": "b", "container_padding": 9}]}]}"#,
+    );
+    let ws = &cfg.monitors[0].workspaces;
+    assert_eq!((ws[0].container_padding, ws[0].workspace_padding), (Some(3), Some(4)));
+    assert_eq!((ws[1].container_padding, ws[1].workspace_padding), (Some(9), Some(4)));
+}
+
+#[test]
+fn layout_options_are_mapped() {
+    let (cfg, report) = komorebi_only(
+        r#"{"monitors": [{"workspaces": [{"name": "a", "layout": "Scrolling", "layout_options": {"scrolling": {"columns": 3}, "grid": {"rows": 2}}}]}]}"#,
+    );
+    assert_eq!(cfg.layout.scrolling_columns, 3);
+    let md = report.to_markdown();
+    assert!(md.contains("layout.scrolling_columns") && md.contains("layout_options.grid"), "{md}");
+}
+
+#[test]
+fn missing_paddings_keep_komorebi_defaults() {
+    let (cfg, report) = komorebi_only("{}");
+    assert_eq!((cfg.layout.container_padding, cfg.layout.workspace_padding), (10, 10));
+    assert!(!cfg.layout.scale_with_dpi);
+    assert!(report.to_markdown().contains("komorebi's default of 10 px"));
+}
+
+#[test]
+fn workspace_rules_follow_renamed_workspace() {
+    // N4: rules are created after duplicate names were made unique.
+    let (cfg, _) = komorebi_only(
+        r#"{"monitors": [{"workspaces": [{"name": "dev"}, {"name": "dev", "workspace_rules": [{"kind": "Exe", "id": "code.exe"}]}]}]}"#,
+    );
+    assert_eq!(cfg.monitors[0].workspaces[1].name, "dev (2)");
+    assert_eq!(cfg.rules[0].workspace, Some(WorkspaceRef::Name("dev (2)".into())));
+    let errors: Vec<_> = validate(&cfg).into_iter().filter(|d| d.severity == Severity::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn renamed_workspaces_do_not_collide_with_later_names() {
+    let (cfg, _) =
+        komorebi_only(r#"{"monitors": [{"workspaces": [{"name": "a"}, {"name": "a"}, {"name": "a (2)"}]}]}"#);
+    let names: Vec<&str> = cfg.monitors[0].workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "a (3)", "a (2)"]);
+}
+
+#[test]
+fn custom_layout_name_collision() {
+    // N5: two files with the same file name get distinct layouts.
+    let mut layouts = BTreeMap::new();
+    layouts.insert("C:/a/wide.json".to_owned(), WIDE_LAYOUT.to_owned());
+    layouts.insert(
+        "C:/b/wide.json".to_owned(),
+        r#"[{"column": "Primary", "column_width": {"WidthPercentage": 70}}, {"column": "Tertiary"}]"#.to_owned(),
+    );
+    let (cfg, report) = migrate(&MigrationInput {
+        komorebi_json: Some(
+            r#"{"monitors": [{"workspaces": [{"name": "a", "custom_layout": "C:/a/wide.json"}, {"name": "b", "custom_layout": "C:/b/wide.json"},
+                {"name": "c", "custom_layout": "C:/a/wide.json"}]}]}"#
+                .into(),
+        ),
+        custom_layouts: layouts,
+        ..MigrationInput::default()
+    });
+    let ws = &cfg.monitors[0].workspaces;
+    assert_eq!(ws[0].layout, Some(Layout::Custom("wide".into())));
+    assert_eq!(ws[1].layout, Some(Layout::Custom("wide-2".into())), "{}", report.to_markdown());
+    assert_eq!(ws[2].layout, Some(Layout::Custom("wide".into())), "the same file is converted once");
+    assert_eq!(cfg.layouts.len(), 2);
+    assert_eq!(cfg.layouts["wide-2"].columns[0].width, Some(70.0));
+}
+
+#[test]
+fn offset_overflow_saturates() {
+    // N8: extreme values must not overflow (debug builds panicked).
+    let (cfg, _) = komorebi_only(
+        r#"{"global_work_area_offset": {"left": -2147483648, "top": -2147483648, "right": 2147483647, "bottom": 9223372036854775807}}"#,
+    );
+    assert_eq!(cfg.general.global_work_area_offset.right, i32::MAX);
+    assert_eq!(cfg.general.global_work_area_offset.bottom, i32::MAX);
+}
+
+#[test]
+fn builtin_bar_not_enabled_silently() {
+    // M11: an offset for another bar disables the built-in bar.
+    let (cfg, report) =
+        komorebi_only(r#"{"global_work_area_offset": {"left": 0, "top": 40, "right": 0, "bottom": 40}}"#);
+    assert!(!cfg.bar.enabled);
+    assert!(report.to_markdown().contains("bar.enabled = false"));
+    let (cfg, report) = komorebi_only(r#"{"resize_delta": 10}"#);
+    assert!(cfg.bar.enabled);
+    assert!(report.to_markdown().contains("built-in bar is enabled"));
+    // With a migrated komorebi.bar.json the bar is enabled and the offset is not reserved twice.
+    let (cfg, report) = migrate(&MigrationInput {
+        komorebi_json: Some(r#"{"global_work_area_offset": {"left": 0, "top": 40, "right": 0, "bottom": 40}}"#.into()),
+        bar_json: Some(r#"{"left_widgets": []}"#.into()),
+        ..MigrationInput::default()
+    });
+    assert!(cfg.bar.enabled);
+    assert_eq!(cfg.general.global_work_area_offset.top, 8, "{}", report.to_markdown());
+}
+
+#[test]
+fn hotkey_files_without_bindings_keep_the_defaults() {
+    let (cfg, report) =
+        migrate(&MigrationInput { ahk: Some("!t::MsgBox(\"x\")\n".into()), ..MigrationInput::default() });
+    assert!(!cfg.hotkeys.bindings.is_empty(), "Tessera's default bindings are used");
+    let md = report.to_markdown();
+    assert!(md.contains("no hotkey could be migrated") && md.contains("MsgBox"), "{md}");
+}
+
+#[test]
+fn empty_workspace_names_are_replaced() {
+    let (cfg, report) = komorebi_only(r#"{"monitors": [{"workspaces": [{"name": ""}, {"name": "x"}]}]}"#);
+    assert_eq!(cfg.monitors[0].workspaces[0].name, "1");
+    assert!(report.to_markdown().contains("empty workspace name"));
+    let errors: Vec<_> = validate(&cfg).into_iter().filter(|d| d.severity == Severity::Error).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn applications_paths_are_resolved_relative_to_komorebi_json() {
+    let base = std::path::Path::new("/cfg/komorebi");
+    assert_eq!(
+        applications_paths(r#"{"app_specific_configuration_path": "applications.json"}"#, base),
+        vec![base.join("applications.json")]
+    );
+    let many = applications_paths(r#"{"app_specific_configuration_path": ["a.json", "/abs/b.json"]}"#, base);
+    assert_eq!(many, vec![base.join("a.json"), std::path::PathBuf::from("/abs/b.json")]);
+    assert!(applications_paths("{}", base).is_empty());
+    assert!(resolve_path("C:\\x\\a.json", base).ends_with("C:\\x\\a.json"));
+}
+
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn json_value() -> impl Strategy<Value = serde_json::Value> {
+        let leaf = prop_oneof![
+            Just(serde_json::Value::Null),
+            any::<bool>().prop_map(serde_json::Value::from),
+            any::<i64>().prop_map(serde_json::Value::from),
+            "[a-zA-Z0-9 _&#.-]{0,12}".prop_map(serde_json::Value::from),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..4).prop_map(serde_json::Value::from),
+                prop::collection::btree_map("[a-z_]{1,10}", inner, 0..4)
+                    .prop_map(|m| serde_json::Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// komorebi.json-like documents built from real keys with random values.
+    fn komorebi_doc() -> impl Strategy<Value = String> {
+        let keys = prop::sample::subsequence(
+            vec![
+                "window_hiding_behaviour",
+                "cross_monitor_move_behaviour",
+                "resize_delta",
+                "default_workspace_padding",
+                "default_container_padding",
+                "global_work_area_offset",
+                "border_colours",
+                "animation",
+                "stackbar",
+                "theme",
+                "display_index_preferences",
+                "monitors",
+                "ignore_rules",
+                "float_rules",
+                "layered_applications",
+                "transparency_alpha",
+            ],
+            0..10,
+        );
+        (keys, prop::collection::vec(json_value(), 10)).prop_map(|(keys, values)| {
+            let map: serde_json::Map<String, serde_json::Value> =
+                keys.into_iter().zip(values).map(|(k, v)| (k.to_owned(), v)).collect();
+            serde_json::Value::Object(map).to_string()
+        })
+    }
+
+    fn workspace() -> impl Strategy<Value = serde_json::Value> {
+        ("[a-zA-Z ]{0,6}", prop::option::of(0i64..600), prop::sample::select(vec!["BSP", "Grid", "Columns", "Nope"]))
+            .prop_map(|(name, pad, layout)| {
+                serde_json::json!({"name": name, "layout": layout, "container_padding": pad,
+                    "workspace_rules": [{"kind": "Exe", "id": format!("{name}.exe")}]})
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn migration_never_panics_and_roundtrips(doc in komorebi_doc(), whkd in ".{0,200}", ahk in ".{0,200}") {
+            let (cfg, _) = migrate(&MigrationInput {
+                komorebi_json: Some(doc.clone()),
+                applications_json: Some(doc.clone()),
+                whkdrc: Some(whkd),
+                bar_json: Some(doc),
+                ..MigrationInput::default()
+            });
+            let text = cfg.to_minimal_toml().unwrap();
+            prop_assert_eq!(crate::parse_str(&text, "migrated").unwrap(), cfg);
+            let (cfg, _) = migrate(&MigrationInput { ahk: Some(ahk), ..MigrationInput::default() });
+            prop_assert!(!cfg.hotkeys.bindings.is_empty());
+        }
+
+        #[test]
+        fn migrated_monitors_are_valid(workspaces in prop::collection::vec(workspace(), 0..6), serial in "[A-Z0-9]{4,10}") {
+            let doc = serde_json::json!({
+                "display_index_preferences": {"0": serial},
+                "monitors": [{"workspaces": workspaces}],
+            });
+            let (cfg, report) = komorebi_only(&doc.to_string());
+            let errors: Vec<_> = validate(&cfg).into_iter().filter(|d| d.severity == Severity::Error).collect();
+            prop_assert!(errors.is_empty(), "{:?}\n{}", errors, report.to_markdown());
+        }
+    }
 }

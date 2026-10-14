@@ -14,22 +14,30 @@ use tessera_core::Command;
 pub struct Modifiers(u8);
 
 impl Modifiers {
+    /// No modifier.
     pub const NONE: Self = Self(0);
+    /// The Alt key.
     pub const ALT: Self = Self(1);
+    /// The Ctrl key.
     pub const CTRL: Self = Self(2);
+    /// The Shift key.
     pub const SHIFT: Self = Self(4);
+    /// The Windows key.
     pub const WIN: Self = Self(8);
 
+    /// Whether all modifiers of `other` are set.
     #[must_use]
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
 
+    /// The modifiers of both sets.
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
+    /// Whether no modifier is set.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
@@ -54,7 +62,9 @@ pub struct Key {
 /// A key combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hotkey {
+    /// Modifier keys that must be held.
     pub modifiers: Modifiers,
+    /// The key that triggers the hotkey.
     pub key: Key,
 }
 
@@ -169,7 +179,9 @@ impl Key {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid hotkey '{input}': {reason}")]
 pub struct HotkeyError {
+    /// The text that was parsed.
     pub input: String,
+    /// Why it is invalid.
     pub reason: String,
 }
 
@@ -222,11 +234,49 @@ impl fmt::Display for Hotkey {
 }
 
 /// One or more commands bound to a hotkey or bar action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// Written as a single command string or as an array of command strings. Deserialization is
+/// implemented by hand so that the error of the command parser (e.g. "unknown command 'focuss'
+/// (did you mean 'focus'?)") reaches the user instead of serde's generic "data did not match any
+/// variant of untagged enum".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Actions {
+    /// A single command.
     One(Command),
+    /// Several commands executed in order.
     Many(Vec<Command>),
+}
+
+impl<'de> Deserialize<'de> for Actions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ActionsVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ActionsVisitor {
+            type Value = Actions;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a command such as \"focus left\" or an array of commands")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Actions, E> {
+                Command::parse(v).map(Actions::One).map_err(|e| E::custom(e.message))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Actions, A::Error> {
+                let mut commands = Vec::new();
+                while let Some(text) = seq.next_element::<String>()? {
+                    let command = Command::parse(&text).map_err(|e| {
+                        serde::de::Error::custom(format!("command {} of the list: {}", commands.len() + 1, e.message))
+                    })?;
+                    commands.push(command);
+                }
+                Ok(Actions::Many(commands))
+            }
+        }
+
+        deserializer.deserialize_any(ActionsVisitor)
+    }
 }
 
 impl Actions {
@@ -252,6 +302,7 @@ pub struct HotkeyMode {
     /// Leave the mode after the first command.
     #[serde(default)]
     pub oneshot: bool,
+    /// Key combination → command(s) while the mode is active.
     #[serde(default)]
     pub bindings: BTreeMap<String, Actions>,
 }
@@ -268,6 +319,7 @@ pub struct HotkeySettings {
     pub enabled: bool,
     /// Key combination → command(s), e.g. `"alt+h" = "focus left"`.
     pub bindings: BTreeMap<String, Actions>,
+    /// Binding modes by name (`[hotkeys.modes.<name>]`).
     pub modes: BTreeMap<String, HotkeyMode>,
 }
 
@@ -320,5 +372,22 @@ mod tests {
         let a: Actions = serde_json::from_str("[\"move-to-workspace 1\", \"focus-workspace 1\"]").unwrap();
         assert_eq!(a.commands().len(), 2);
         assert!(serde_json::from_str::<Actions>("\"nonsense\"").is_err());
+    }
+
+    #[test]
+    fn unknown_command_in_binding_has_helpful_message() {
+        // M6: the message of the command parser must survive deserialization.
+        let err = serde_json::from_str::<Actions>("\"focuss left\"").unwrap_err().to_string();
+        assert!(err.contains("unknown command 'focuss'") && err.contains("did you mean 'focus'"), "{err}");
+        let err = serde_json::from_str::<Actions>("[\"focus left\", \"moev right\"]").unwrap_err().to_string();
+        assert!(err.contains("command 2 of the list") && err.contains("'moev'"), "{err}");
+        let err = serde_json::from_str::<Actions>("5").unwrap_err().to_string();
+        assert!(err.contains("a command such as"), "{err}");
+        let cfg =
+            crate::parse_str("[hotkeys.bindings]\n\"alt+h\" = \"focuss left\"\n", "test").unwrap_err().to_string();
+        assert!(cfg.contains("did you mean 'focus'") && cfg.contains("line 2"), "{cfg}");
+        let bar =
+            crate::parse_str("[bar.widgets.clock]\non_click = \"tooggle-pause\"\n", "test").unwrap_err().to_string();
+        assert!(bar.contains("unknown command 'tooggle-pause'"), "{bar}");
     }
 }

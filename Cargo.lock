@@ -831,6 +831,7 @@ dependencies = [
  "thiserror",
  "toml",
  "tracing",
+ "windows",
 ]
 
 [[package]]

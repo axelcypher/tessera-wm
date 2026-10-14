@@ -18,16 +18,20 @@ use crate::hotkey::Hotkey;
 /// Severity of a finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Severity {
+    /// The configuration works, but probably not as intended.
     Warning,
+    /// The configuration cannot be used.
     Error,
 }
 
 /// One validation finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
+    /// How serious the finding is.
     pub severity: Severity,
     /// Dotted path of the offending value, e.g. `monitors[0].workspaces[2].layout`.
     pub path: String,
+    /// What is wrong and how to fix it.
     pub message: String,
 }
 
@@ -181,8 +185,15 @@ fn monitors(c: &mut Checker, cfg: &Config) {
 }
 
 fn rules(c: &mut Checker, cfg: &Config) {
-    if let Err(e) = RuleSet::compile(&cfg.rules) {
-        c.error("rules", e.to_string());
+    // Compile every rule on its own so that all broken rules are reported, not just the first.
+    for (i, rule) in cfg.rules.iter().enumerate() {
+        if let Err(e) = RuleSet::compile(std::slice::from_ref(rule)) {
+            // The compiler numbers the rule within the slice it was given (always 0 here).
+            let message = e.to_string();
+            let message =
+                message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
+            c.error(format!("rules[{i}]"), message);
+        }
     }
     let mut names: BTreeSet<String> = cfg.general.default_workspaces.iter().map(|n| n.to_lowercase()).collect();
     for m in &cfg.monitors {
@@ -248,12 +259,19 @@ fn hotkeys(c: &mut Checker, cfg: &Config) {
             Err(e) => c.error(format!("hotkeys.bindings.\"{key}\""), e.to_string()),
         }
     }
+    let mut enter_keys: BTreeMap<Hotkey, &str> = BTreeMap::new();
     for (name, mode) in &hk.modes {
         let base = format!("hotkeys.modes.{name}");
         match mode.enter.parse::<Hotkey>() {
             Ok(h) => {
                 if let Some(prev) = global.get(&h) {
                     c.error(format!("{base}.enter"), format!("same key combination as the global binding \"{prev}\""));
+                }
+                if let Some(other) = enter_keys.insert(h, name) {
+                    c.error(
+                        format!("{base}.enter"),
+                        format!("mode '{other}' is entered with the same key combination"),
+                    );
                 }
             }
             Err(e) => c.error(format!("{base}.enter"), e.to_string()),
@@ -432,6 +450,14 @@ mod tests {
     fn rules_are_compiled() {
         let e = errors("[[rules]]\nexe = { regex = \"(\" }");
         assert!(e[0].contains("regex"), "{e:?}");
+        // N9: every broken rule is reported with its own index.
+        let e = errors(
+            "[[rules]]\nexe = { regex = \"(\" }\n[[rules]]\nexe = \"ok.exe\"\n[[rules]]\naction = \"float\"\n[[rules]]\nname = \"x\"\ntitle = { regex = \"[\" }",
+        );
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(e[0].contains("rules[0]") && e[0].contains("rule 0") && e[0].contains("regex"), "{e:?}");
+        assert!(e[1].contains("rules[2]") && e[1].contains("rule 2") && e[1].contains("no match condition"), "{e:?}");
+        assert!(e[2].contains("rules[3]") && e[2].contains("rule 3 (x)"), "{e:?}");
         let w = warnings("[[rules]]\nexe = \"x.exe\"\nworkspace = \"nowhere\"");
         assert!(w[0].contains("nowhere"));
     }
@@ -448,6 +474,12 @@ mod tests {
             "[hotkeys.bindings]\n\"alt+r\" = \"retile\"\n[hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.resize.bindings]\nh = \"resize-edge left increase\"",
         );
         assert!(e[0].contains("global binding"), "{e:?}");
+        // N10: two modes entered with the same keys.
+        let e = errors(
+            "[hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.move]\nenter = \"Alt + R\"\n[hotkeys.modes.other]\nenter = \"alt+o\"",
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("hotkeys.modes.resize.enter") && e[0].contains("mode 'move'"), "{e:?}");
     }
 
     #[test]

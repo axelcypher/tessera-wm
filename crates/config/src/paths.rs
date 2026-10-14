@@ -4,13 +4,22 @@
 //! |------|-------------------|----------|
 //! | User configuration | `%USERPROFILE%\.config\tessera\tessera.toml` | `TESSERA_CONFIG_HOME` |
 //! | Logs, session, state | `%LOCALAPPDATA%\Tessera` | `TESSERA_DATA_HOME` |
-//! | Machine defaults / policy | `%ProgramData%\Tessera\{defaults,policy}.toml` | `TESSERA_MACHINE_HOME` |
+//! | Machine defaults / policy | `C:\ProgramData\Tessera\{defaults,policy}.toml` | none in release builds |
+//!
+//! The machine directory is resolved with `SHGetKnownFolderPath(FOLDERID_ProgramData)` and never
+//! from environment variables: a user must not be able to point Tessera at another directory and
+//! thereby disable the machine policy. `TESSERA_MACHINE_HOME` is honoured by **debug builds
+//! only** (development and tests); see [`machine_home_override`]. On other platforms (development
+//! only) the machine directory is `/etc/tessera`.
 
 use std::env;
 use std::path::PathBuf;
 
 /// Name of the configuration file.
 pub const CONFIG_FILE_NAME: &str = "tessera.toml";
+
+/// Name of the environment variable that relocates the machine directory in debug builds.
+pub const MACHINE_HOME_VAR: &str = "TESSERA_MACHINE_HOME";
 
 fn env_path(var: &str) -> Option<PathBuf> {
     env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -71,13 +80,19 @@ pub fn quicksave_file() -> PathBuf {
     data_dir().join("quicksave.json")
 }
 
-/// Machine wide directory managed by administrators.
+/// The development override of the machine directory (`TESSERA_MACHINE_HOME`).
+///
+/// Only debug builds honour it, and machine files found through it are applied without the
+/// ownership check (see [`crate::trust`]). Release builds always return `None`.
+#[must_use]
+pub fn machine_home_override() -> Option<PathBuf> {
+    if cfg!(debug_assertions) { env_path(MACHINE_HOME_VAR) } else { None }
+}
+
+/// Machine wide directory managed by administrators (`C:\ProgramData\Tessera` on Windows).
 #[must_use]
 pub fn machine_dir() -> Option<PathBuf> {
-    if let Some(p) = env_path("TESSERA_MACHINE_HOME") {
-        return Some(p);
-    }
-    if cfg!(windows) { env_path("ProgramData").map(|p| p.join("Tessera")) } else { Some(PathBuf::from("/etc/tessera")) }
+    machine_home_override().or_else(imp::machine_dir_default)
 }
 
 /// Machine defaults (applied below the user configuration).
@@ -107,4 +122,60 @@ pub fn package_dirs(kind: &str, extra: &[PathBuf]) -> Vec<PathBuf> {
         dirs.push(parent.join(kind));
     }
     dirs
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::path::PathBuf;
+
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    /// `FOLDERID_ProgramData\Tessera`, resolved through the shell (not the environment).
+    pub(super) fn machine_dir_default() -> Option<PathBuf> {
+        // SAFETY: the GUID is a valid static; no token is passed (current user).
+        let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) }.ok()?;
+        // SAFETY: on success `raw` is a NUL terminated string allocated with CoTaskMemAlloc.
+        let text = unsafe { raw.to_string() }.ok();
+        // SAFETY: the string is freed exactly once, as documented for SHGetKnownFolderPath.
+        unsafe { CoTaskMemFree(Some(raw.0.cast_const().cast())) };
+        text.filter(|t| !t.is_empty()).map(|t| PathBuf::from(t).join("Tessera"))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::path::PathBuf;
+
+    pub(super) fn machine_dir_default() -> Option<PathBuf> {
+        Some(PathBuf::from("/etc/tessera"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_files_live_in_the_machine_dir() {
+        let dir = machine_dir().unwrap();
+        assert_eq!(machine_policy_file().unwrap(), dir.join("policy.toml"));
+        assert_eq!(machine_defaults_file().unwrap(), dir.join("defaults.toml"));
+    }
+
+    #[test]
+    fn release_builds_ignore_the_machine_home_variable() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        assert_eq!(machine_home_override(), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn machine_dir_is_fixed() {
+        if machine_home_override().is_none() {
+            assert_eq!(machine_dir(), Some(PathBuf::from("/etc/tessera")));
+        }
+    }
 }

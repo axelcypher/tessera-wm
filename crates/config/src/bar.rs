@@ -12,8 +12,10 @@ use crate::hotkey::Actions;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BarPosition {
+    /// At the top edge.
     #[default]
     Top,
+    /// At the bottom edge.
     Bottom,
 }
 
@@ -27,10 +29,13 @@ pub enum BarMonitors {
     List(Vec<usize>),
 }
 
+/// Keyword values of [`BarMonitors`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BarMonitorKeyword {
+    /// Every monitor.
     All,
+    /// Only the primary monitor.
     Primary,
 }
 
@@ -56,9 +61,12 @@ impl BarMonitors {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Backdrop {
+    /// An opaque or alpha blended background colour only.
     #[default]
     None,
+    /// Blurred, tinted acrylic material.
     Acrylic,
+    /// Mica material (tinted with the desktop wallpaper).
     Mica,
 }
 
@@ -74,25 +82,36 @@ pub enum WidgetKind {
     Title,
     /// Time/date (`format` uses strftime syntax).
     Clock,
+    /// CPU usage in percent.
     Cpu,
+    /// Memory usage.
     Memory,
+    /// Free or used disk space of a drive.
     Disk,
+    /// Network throughput.
     Network,
+    /// Battery level and charging state.
     Battery,
+    /// Output volume (scroll to change, click to mute).
     Volume,
+    /// The current media session (title, play/pause).
     Media,
+    /// The active keyboard layout.
     KeyboardLayout,
+    /// Time since the system started.
     Uptime,
     /// Output of a periodically executed command.
     Custom,
     /// Static text.
     Text,
+    /// A vertical separator line.
     Separator,
     /// Lock / sleep / restart / shut down menu.
     Power,
 }
 
 impl WidgetKind {
+    /// All widget types, in documentation order.
     pub const ALL: [Self; 17] = [
         Self::Workspaces,
         Self::Layout,
@@ -163,6 +182,7 @@ impl WidgetKind {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WidgetConfig {
+    /// Widget type; may be omitted when the widget name is a built-in type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<WidgetKind>,
     /// Format string. Placeholders depend on the widget (see docs/bar.md).
@@ -171,6 +191,7 @@ pub struct WidgetConfig {
     /// Alternative format shown while the widget is toggled with a click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alt_format: Option<String>,
+    /// Refresh interval in milliseconds (default depends on the type).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<u64>,
     /// Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font).
@@ -185,20 +206,28 @@ pub struct WidgetConfig {
     /// Truncate the text after this many characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Text colour (default: `bar.foreground`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreground: Option<Color>,
+    /// Background colour (default: `bar.widget_background`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Color>,
+    /// Tooltip text shown on hover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
+    /// Command(s) run on a left click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_click: Option<Actions>,
+    /// Command(s) run on a right click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_right_click: Option<Actions>,
+    /// Command(s) run on a middle click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_middle_click: Option<Actions>,
+    /// Command(s) run when scrolling up over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_scroll_up: Option<Actions>,
+    /// Command(s) run when scrolling down over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_scroll_down: Option<Actions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
@@ -230,28 +259,41 @@ impl WidgetConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BarConfig {
+    /// Show the bar (started and supervised by the daemon when `daemon.start_bar` is set).
     pub enabled: bool,
+    /// Monitor edge the bar is attached to.
     pub position: BarPosition,
     /// Height in logical pixels.
     pub height: u32,
+    /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices.
     pub monitors: BarMonitors,
     /// Space around the bar (a non-zero margin gives a floating look).
     pub margin: Sides,
     /// Horizontal padding inside the bar.
     pub padding: f32,
+    /// Corner radius in logical pixels.
     pub corner_radius: f32,
+    /// Border width in logical pixels (0 = no border).
     pub border_width: f32,
+    /// Border colour.
     pub border_color: Color,
+    /// Background colour (the alpha channel controls transparency).
     pub background: Color,
+    /// Default text colour.
     pub foreground: Color,
     /// Highlight colour (focused workspace, active elements).
     pub accent: Color,
     /// Colour of de-emphasized content (empty workspaces).
     pub muted: Color,
+    /// Colour of values above a widget's warning threshold.
     pub warning_color: Color,
+    /// Colour of values above a widget's critical threshold.
     pub critical_color: Color,
+    /// System backdrop material behind the bar.
     pub backdrop: Backdrop,
+    /// Text font family.
     pub font_family: String,
+    /// Text font size in points.
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,
@@ -259,16 +301,22 @@ pub struct BarConfig {
     pub reserve_space: bool,
     /// Hide the bar while a fullscreen application runs on its monitor.
     pub hide_on_fullscreen: bool,
+    /// Space between widgets in logical pixels.
     pub widget_spacing: f32,
     /// Horizontal padding of each widget.
     pub widget_padding: f32,
     /// Background of widget "pills" (none = transparent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widget_background: Option<Color>,
+    /// Corner radius of widget pills.
     pub widget_corner_radius: f32,
+    /// Widgets on the left side, by name.
     pub left: Vec<String>,
+    /// Widgets in the centre, by name.
     pub center: Vec<String>,
+    /// Widgets on the right side, by name.
     pub right: Vec<String>,
+    /// Widget instances (`[bar.widgets.<name>]`).
     pub widgets: BTreeMap<String, WidgetConfig>,
 }
 

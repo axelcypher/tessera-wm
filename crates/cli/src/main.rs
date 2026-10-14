@@ -316,6 +316,7 @@ fn cmd_migrate(
         ahk: if whkd.is_some() { None } else { read_optional(ahk.as_deref(), "komorebi.ahk")? },
         bar_json: read_optional(bar.as_deref(), "komorebi.bar.json")?,
         custom_layouts,
+        extra_applications_json: Vec::new(),
     };
     let (config, report) = migrate(&input);
     let diagnostics = tessera_config::validate(&config);

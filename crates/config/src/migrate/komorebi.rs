@@ -1,6 +1,10 @@
 //! `komorebi.json` → `tessera.toml`.
+//!
+//! Every key of every object (top level, monitors, workspaces, animation, stackbar, theme, ...)
+//! is either converted or listed in the report: objects are read through [`Obj`], which reports
+//! every key that was not looked at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -10,24 +14,38 @@ use tessera_core::layout::{ColumnKind, ColumnSplit, CustomColumn, CustomLayout, 
 use tessera_core::rules::{Enforce, MonitorRef, Rule, RuleAction, RuleOption, WorkspaceRef};
 use tessera_core::settings::{
     BorderImplementation, BorderStyle, CrossMonitorMove, Easing, HidingBehaviour, LayoutRule, MonitorMatch,
-    MonitorSettings, NewWindowBehaviour, StackbarMode, WorkspaceSettings,
+    MonitorSettings, NewWindowBehaviour, StackbarMode, UnmanagedWindowOperation, WorkspaceSettings,
 };
 
-use super::{MigrationReport, rules};
+use super::{MigrationReport, Obj, rules, theme};
 use crate::Config;
 
 const SRC: &str = "komorebi.json";
 
+/// komorebi's default container and workspace padding (physical pixels).
+const KOMOREBI_DEFAULT_PADDING: i32 = 10;
+
+/// What the bar reconciliation needs to know about the migrated `komorebi.json`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Facts {
+    /// A global or per-monitor work area offset reserves space at the top (e.g. for a bar).
+    pub(super) top_offset: bool,
+}
+
 /// komorebi work area offsets subtract `right`/`bottom` from the width/height after moving the
-/// origin by `left`/`top`; Tessera offsets are plain insets.
-fn offset(v: &Value) -> Option<Sides> {
-    let get = |k: &str| v.get(k).and_then(Value::as_i64).and_then(|x| i32::try_from(x).ok()).unwrap_or(0);
+/// origin by `left`/`top`; Tessera offsets are plain insets. Values come from user input, so the
+/// arithmetic saturates.
+pub(super) fn offset(v: &Value) -> Option<Sides> {
+    let get = |k: &str| {
+        v.get(k).and_then(Value::as_i64).map_or(0, |x| x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+    };
     v.is_object().then(|| {
         let (l, t, r, b) = (get("left"), get("top"), get("right"), get("bottom"));
-        Sides { left: l, top: t, right: r - l, bottom: b - t }
+        Sides { left: l, top: t, right: r.saturating_sub(l), bottom: b.saturating_sub(t) }
     })
 }
 
+/// Parses a komorebi colour: `"#rrggbb"`, `{ "r": .., "g": .., "b": .. }` or a `0x00BBGGRR` number.
 pub(super) fn parse_color(v: &Value) -> Option<Color> {
     match v {
         Value::String(s) => s.parse().ok(),
@@ -42,6 +60,10 @@ pub(super) fn parse_color(v: &Value) -> Option<Color> {
             .map(|x| Color::rgb((x & 0xff) as u8, ((x >> 8) & 0xff) as u8, ((x >> 16) & 0xff) as u8)),
         _ => None,
     }
+}
+
+fn clamp_i32(v: i64, min: i32, max: i32) -> i32 {
+    v.clamp(i64::from(min), i64::from(max)) as i32
 }
 
 fn parse_layout(name: &str, report: &mut MigrationReport, ctx: &str) -> Option<Layout> {
@@ -95,7 +117,7 @@ pub(super) fn convert_custom_layout(text: &str) -> Result<CustomLayout, String> 
     Ok(layout)
 }
 
-fn custom_layout_name(path: &str) -> String {
+fn custom_layout_base_name(path: &str) -> String {
     let stem =
         Path::new(&path.replace('\\', "/")).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let cleaned: String =
@@ -103,34 +125,64 @@ fn custom_layout_name(path: &str) -> String {
     if cleaned.is_empty() { "custom".into() } else { cleaned.to_lowercase() }
 }
 
-fn resolve_custom(
-    path: &str,
-    files: &BTreeMap<String, String>,
-    cfg: &mut Config,
-    report: &mut MigrationReport,
-    ctx: &str,
-) -> Option<Layout> {
-    let name = custom_layout_name(path);
-    if cfg.layouts.contains_key(&name) {
-        return Some(Layout::Custom(name));
-    }
-    let Some(text) = files.get(path) else {
-        report.skipped(
-            SRC,
-            format!("{ctx}: custom layout file '{path}' was not found; convert it manually into [layouts.{name}]"),
-        );
-        return None;
-    };
-    match convert_custom_layout(text) {
-        Ok(layout) => {
-            cfg.layouts.insert(name.clone(), layout);
-            report.migrated(SRC, format!("{ctx}: custom layout '{path}' → [layouts.{name}]"));
-            Some(Layout::Custom(name))
+/// State shared by the conversion of all workspaces.
+struct Context<'a> {
+    layout_files: &'a BTreeMap<String, String>,
+    /// Custom layout file path (as written) → name of the converted `[layouts.<name>]`.
+    custom_names: BTreeMap<String, Option<String>>,
+}
+
+impl Context<'_> {
+    /// Converts a custom layout file once and returns its layout. Different files with the same
+    /// file name get distinct names (`wide`, `wide-2`, ...).
+    fn resolve_custom(
+        &mut self,
+        path: &str,
+        cfg: &mut Config,
+        report: &mut MigrationReport,
+        ctx: &str,
+    ) -> Option<Layout> {
+        if let Some(known) = self.custom_names.get(path) {
+            return known.clone().map(Layout::Custom);
         }
-        Err(e) => {
-            report.skipped(SRC, format!("{ctx}: custom layout '{path}': {e}"));
-            None
+        let base = custom_layout_base_name(path);
+        let mut name = base.clone();
+        let mut n = 2;
+        while cfg.layouts.contains_key(&name) {
+            name = format!("{base}-{n}");
+            n += 1;
         }
+        let result = match self.layout_files.get(path) {
+            None => {
+                report.skipped(
+                    SRC,
+                    format!(
+                        "{ctx}: custom layout file '{path}' was not found; convert it manually into [layouts.{name}]"
+                    ),
+                );
+                None
+            }
+            Some(text) => match convert_custom_layout(text) {
+                Ok(layout) => {
+                    cfg.layouts.insert(name.clone(), layout);
+                    if name == base {
+                        report.migrated(SRC, format!("{ctx}: custom layout '{path}' → [layouts.{name}]"));
+                    } else {
+                        report.approximated(
+                            SRC,
+                            format!("{ctx}: custom layout '{path}' → [layouts.{name}] (renamed: another file is also called '{base}')"),
+                        );
+                    }
+                    Some(name)
+                }
+                Err(e) => {
+                    report.skipped(SRC, format!("{ctx}: custom layout '{path}': {e}"));
+                    None
+                }
+            },
+        };
+        self.custom_names.insert(path.to_owned(), result.clone());
+        result.map(Layout::Custom)
     }
 }
 
@@ -146,16 +198,21 @@ fn str_or_first(v: &Value) -> Option<&str> {
     v.as_str().or_else(|| v.as_object().and_then(|o| o.values().find_map(Value::as_str)))
 }
 
+/// Converts the rule list under `key` (if present).
 fn rule_list(
-    root: &Map<String, Value>,
     key: &str,
+    list: Option<&Value>,
     report: &mut MigrationReport,
-    mut apply: impl FnMut(&mut Rule),
+    apply: impl Fn(&mut Rule),
     cfg: &mut Config,
     what: &str,
 ) {
-    let Some(list) = root.get(key).and_then(Value::as_array) else { return };
-    for (i, item) in list.iter().enumerate() {
+    let Some(list) = list else { return };
+    let Some(items) = list.as_array() else {
+        report.skipped(SRC, format!("{key}: expected an array of rules"));
+        return;
+    };
+    for (i, item) in items.iter().enumerate() {
         match rules::convert(item) {
             Ok(mut rule) => {
                 apply(&mut rule);
@@ -167,122 +224,171 @@ fn rule_list(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+/// Converts `komorebi.json`. `applications_given` tells whether the file referenced by
+/// `app_specific_configuration_path` is part of the migration.
 pub(super) fn migrate(
     text: &str,
     layout_files: &BTreeMap<String, String>,
+    applications_given: bool,
     cfg: &mut Config,
     report: &mut MigrationReport,
-) {
+) -> Facts {
     let root: Map<String, Value> = match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(o)) => o,
         Ok(_) => {
             report.skipped(SRC, "the file does not contain a JSON object");
-            return;
+            return Facts::default();
         }
         Err(e) => {
             report.skipped(SRC, format!("cannot parse: {e}"));
-            return;
+            return Facts::default();
         }
     };
-    let mut handled: Vec<&str> = vec!["$schema"];
+    let mut top = Obj::new(&root, "");
+    top.take("$schema");
+    let mut facts = Facts::default();
+    report.approximated(
+        SRC,
+        "options that komorebi.json does not set use Tessera's defaults, which can differ from komorebi's \
+         (see docs/migration.md)",
+    );
 
-    // ---- general ----------------------------------------------------------------------
-    if let Some(v) = root.get("window_hiding_behaviour").and_then(Value::as_str) {
-        handled.push("window_hiding_behaviour");
+    general(&mut top, cfg, report, &mut facts);
+    paddings(&mut top, cfg, report);
+    borders(&mut top, cfg, report);
+    effects(&mut top, cfg, report);
+    if let Some(t) = top.get("theme") {
+        theme::apply_komorebi_theme(t, cfg, report, SRC);
+    }
+    let mut ctx = Context { layout_files, custom_names: BTreeMap::new() };
+    monitors(&mut top, &mut ctx, cfg, report, &mut facts);
+    rule_lists(&mut top, cfg, report);
+
+    // ---- references to other files ------------------------------------------------------
+    if let Some(v) = top.get("app_specific_configuration_path") {
+        if applications_given {
+            report.migrated(SRC, format!("app_specific_configuration_path {v} (the file was migrated)"));
+        } else {
+            report.skipped(
+                SRC,
+                format!("app_specific_configuration_path {v}: the file was not found; pass it with --applications"),
+            );
+        }
+    }
+    if top.get("bar_configurations").is_some() {
+        report.approximated(SRC, "bar_configurations: only one bar configuration is migrated (pass it with --bar)");
+    }
+    for key in ["invisible_borders", "active_window_border", "active_window_border_colours"] {
+        if top.take(key) {
+            report.skipped(SRC, format!("{key} is a deprecated komorebi option and was ignored"));
+        }
+    }
+    top.finish(SRC, report);
+    facts
+}
+
+fn general(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport, facts: &mut Facts) {
+    if let Some(v) = top.get("window_hiding_behaviour").and_then(Value::as_str) {
         cfg.general.window_hiding = match v {
             "Minimize" => HidingBehaviour::Minimize,
             "Hide" => HidingBehaviour::Hide,
             _ => {
-                report.approximated(SRC, format!("window_hiding_behaviour '{v}' → \"hide\" (cloaking relies on undocumented Windows APIs and is not used)"));
+                report.approximated(
+                    SRC,
+                    format!(
+                        "window_hiding_behaviour '{v}' → \"hide\" (cloaking relies on undocumented Windows APIs and is not used)"
+                    ),
+                );
                 HidingBehaviour::Hide
             }
         };
+        if matches!(v, "Minimize" | "Hide") {
+            report.migrated(SRC, format!("window_hiding_behaviour = {v}"));
+        }
     }
-    if let Some(v) = root.get("cross_monitor_move_behaviour").and_then(Value::as_str) {
-        handled.push("cross_monitor_move_behaviour");
-        cfg.general.cross_monitor_move = match v {
-            "Swap" => CrossMonitorMove::Swap,
-            "NoOp" => CrossMonitorMove::NoOp,
-            _ => CrossMonitorMove::Insert,
-        };
+    if let Some(v) = top.get("cross_monitor_move_behaviour").and_then(Value::as_str) {
+        match v {
+            "Swap" => cfg.general.cross_monitor_move = CrossMonitorMove::Swap,
+            "NoOp" => cfg.general.cross_monitor_move = CrossMonitorMove::NoOp,
+            "Insert" => cfg.general.cross_monitor_move = CrossMonitorMove::Insert,
+            other => {
+                report.skipped(SRC, format!("cross_monitor_move_behaviour: unknown value '{other}'"));
+            }
+        }
         report.migrated(SRC, format!("cross_monitor_move_behaviour = {v}"));
     }
-    if let Some(v) = root.get("window_container_behaviour").and_then(Value::as_str) {
-        handled.push("window_container_behaviour");
+    if let Some(v) = top.get("window_container_behaviour").and_then(Value::as_str) {
         cfg.general.new_window = if v == "Append" { NewWindowBehaviour::Append } else { NewWindowBehaviour::Create };
         report.migrated(SRC, format!("window_container_behaviour = {v}"));
     }
-    if let Some(v) = root.get("float_override").and_then(Value::as_bool) {
-        handled.push("float_override");
+    if let Some(v) = top.get("unmanaged_window_operation_behaviour").and_then(Value::as_str) {
+        cfg.general.unmanaged_window_operation =
+            if v == "Op" { UnmanagedWindowOperation::Op } else { UnmanagedWindowOperation::NoOp };
+        report.migrated(SRC, format!("unmanaged_window_operation_behaviour = {v}"));
+    }
+    if let Some(v) = top.get("float_override").and_then(Value::as_bool) {
         cfg.general.float_override = v;
         report.migrated(SRC, format!("float_override = {v}"));
     }
-    if let Some(v) = root.get("resize_delta").and_then(Value::as_i64) {
-        handled.push("resize_delta");
-        cfg.general.resize_delta = i32::try_from(v).unwrap_or(50).clamp(1, 2000);
+    if let Some(v) = top.get("resize_delta").and_then(Value::as_i64) {
+        cfg.general.resize_delta = clamp_i32(v, 1, 2000);
         report.migrated(SRC, format!("resize_delta = {v}"));
     }
-    if let Some(v) = root.get("mouse_follows_focus").and_then(Value::as_bool) {
-        handled.push("mouse_follows_focus");
+    if let Some(v) = top.get("mouse_follows_focus").and_then(Value::as_bool) {
         cfg.general.mouse_follows_focus = v;
         report.migrated(SRC, format!("mouse_follows_focus = {v}"));
     }
-    if let Some(v) = root.get("focus_follows_mouse") {
-        handled.push("focus_follows_mouse");
+    if let Some(v) = top.get("focus_follows_mouse") {
         cfg.general.focus_follows_mouse = !v.is_null() && v.as_bool() != Some(false);
         report.migrated(SRC, format!("focus_follows_mouse = {}", cfg.general.focus_follows_mouse));
     }
-    if let Some(v) = root.get("global_work_area_offset").and_then(offset) {
-        handled.push("global_work_area_offset");
+    if let Some(v) = top.get("global_work_area_offset").and_then(offset) {
         cfg.general.global_work_area_offset = v;
+        facts.top_offset |= v.top > 0;
         report.migrated(
             SRC,
             "global_work_area_offset (converted from komorebi's width/height subtraction to plain insets)",
         );
     }
-    if let Some(v) = root.get("slow_application_compensation_time").and_then(Value::as_u64) {
-        handled.push("slow_application_compensation_time");
+    if let Some(v) = top.get("slow_application_compensation_time").and_then(Value::as_u64) {
         cfg.general.slow_start_delay_ms = v.min(10_000);
         report.migrated(SRC, format!("slow_application_compensation_time → general.slow_start_delay_ms = {v}"));
     }
+}
 
-    // ---- paddings ---------------------------------------------------------------------
-    let mut padding_seen = false;
-    if let Some(v) = root.get("default_workspace_padding").and_then(Value::as_i64) {
-        handled.push("default_workspace_padding");
-        cfg.layout.workspace_padding = i32::try_from(v).unwrap_or(0).clamp(0, 500);
-        padding_seen = true;
-    }
-    if let Some(v) = root.get("default_container_padding").and_then(Value::as_i64) {
-        handled.push("default_container_padding");
-        cfg.layout.container_padding = i32::try_from(v).unwrap_or(0).clamp(0, 500);
-        padding_seen = true;
-    }
-    if padding_seen {
-        cfg.layout.scale_with_dpi = false;
-        report.migrated(SRC, format!(
-            "paddings: workspace {} / container {} (layout.scale_with_dpi = false keeps komorebi's physical pixel gaps)",
+fn paddings(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
+    let workspace = top.get("default_workspace_padding").and_then(Value::as_i64);
+    let container = top.get("default_container_padding").and_then(Value::as_i64);
+    // komorebi's defaults differ from Tessera's (10 physical pixels vs. 8 DPI scaled pixels), so
+    // they are written explicitly even when komorebi.json does not set them.
+    cfg.layout.workspace_padding = workspace.map_or(KOMOREBI_DEFAULT_PADDING, |v| clamp_i32(v, 0, 500));
+    cfg.layout.container_padding = container.map_or(KOMOREBI_DEFAULT_PADDING, |v| clamp_i32(v, 0, 500));
+    cfg.layout.scale_with_dpi = false;
+    let note =
+        if workspace.is_none() || container.is_none() { " (komorebi's default of 10 px where unset)" } else { "" };
+    report.migrated(
+        SRC,
+        format!(
+            "paddings: workspace {} / container {}{note}; layout.scale_with_dpi = false keeps komorebi's physical pixel gaps",
             cfg.layout.workspace_padding, cfg.layout.container_padding
-        ));
-    }
+        ),
+    );
+}
 
-    // ---- borders ----------------------------------------------------------------------
-    if let Some(v) = root.get("border").and_then(Value::as_bool) {
-        handled.push("border");
+fn borders(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
+    if let Some(v) = top.get("border").and_then(Value::as_bool) {
         cfg.border.enabled = v;
         report.migrated(SRC, format!("border = {v}"));
     }
-    if let Some(v) = root.get("border_width").and_then(Value::as_i64) {
-        handled.push("border_width");
-        cfg.border.width = i32::try_from(v).unwrap_or(3).clamp(0, 50);
+    if let Some(v) = top.get("border_width").and_then(Value::as_i64) {
+        cfg.border.width = clamp_i32(v, 0, 50);
+        report.migrated(SRC, format!("border_width = {v}"));
     }
-    if let Some(v) = root.get("border_offset").and_then(Value::as_i64) {
-        handled.push("border_offset");
-        cfg.border.offset = i32::try_from(v).unwrap_or(0).clamp(-50, 50);
+    if let Some(v) = top.get("border_offset").and_then(Value::as_i64) {
+        cfg.border.offset = clamp_i32(v, -50, 50);
+        report.migrated(SRC, format!("border_offset = {v}"));
     }
-    if let Some(colours) = root.get("border_colours").and_then(Value::as_object) {
-        handled.push("border_colours");
+    if let Some(colours) = top.get("border_colours").and_then(Value::as_object) {
         for (k, v) in colours {
             let Some(c) = parse_color(v) else {
                 report.skipped(SRC, format!("border_colours.{k}: unrecognised colour {v}"));
@@ -294,55 +400,54 @@ pub(super) fn migrate(
                 "monocle" => cfg.border.colors.monocle = c,
                 "unfocused" => cfg.border.colors.unfocused = c,
                 "floating" => cfg.border.colors.floating = c,
-                other => report.skipped(SRC, format!("border_colours.{other} has no Tessera equivalent")),
+                other => {
+                    report.skipped(SRC, format!("border_colours.{other} has no Tessera equivalent"));
+                    continue;
+                }
             }
+            report.migrated(SRC, format!("border_colours.{k}"));
         }
-        report.migrated(SRC, "border_colours");
     }
-    if let Some(v) = root.get("border_style").and_then(Value::as_str) {
-        handled.push("border_style");
+    if let Some(v) = top.get("border_style").and_then(Value::as_str) {
         cfg.border.style = match v {
             "Rounded" => BorderStyle::Rounded,
             "Square" => BorderStyle::Square,
             _ => BorderStyle::System,
         };
+        report.migrated(SRC, format!("border_style = {v}"));
     }
-    if let Some(v) = root.get("border_implementation").and_then(Value::as_str) {
-        handled.push("border_implementation");
+    if let Some(v) = top.get("border_implementation").and_then(Value::as_str) {
         cfg.border.implementation =
             if v == "Windows" { BorderImplementation::System } else { BorderImplementation::Overlay };
         report.migrated(SRC, format!("border_implementation {v} → {:?}", cfg.border.implementation));
     }
-    for key in ["border_z_order"] {
-        if root.contains_key(key) {
-            handled.push(key);
-            report.skipped(
-                SRC,
-                format!("{key} is not needed (overlay borders are always placed directly behind the window)"),
-            );
-        }
+    if top.take("border_z_order") {
+        report.skipped(
+            SRC,
+            "border_z_order is not needed (overlay borders are always placed directly behind the window)",
+        );
     }
+}
 
-    // ---- transparency / animation / stackbar --------------------------------------------
-    if let Some(v) = root.get("transparency").and_then(Value::as_bool) {
-        handled.push("transparency");
+fn effects(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
+    if let Some(v) = top.get("transparency").and_then(Value::as_bool) {
         cfg.transparency.enabled = v;
         report.migrated(SRC, format!("transparency = {v}"));
     }
-    if let Some(v) = root.get("transparency_alpha").and_then(Value::as_u64) {
-        handled.push("transparency_alpha");
-        cfg.transparency.alpha = u8::try_from(v).unwrap_or(230);
+    if let Some(v) = top.get("transparency_alpha").and_then(Value::as_u64) {
+        cfg.transparency.alpha = u8::try_from(v).unwrap_or(u8::MAX);
+        report.migrated(SRC, format!("transparency_alpha = {v}"));
     }
-    if let Some(a) = root.get("animation").and_then(Value::as_object) {
-        handled.push("animation");
+    if let Some(a) = top.get("animation").and_then(Value::as_object) {
+        let mut a = Obj::new(a, "animation");
         if let Some(v) = a.get("enabled").and_then(bool_or_first) {
             cfg.animation.enabled = v;
         }
         if let Some(v) = a.get("duration").and_then(num_or_first) {
-            cfg.animation.duration_ms = (v as u32).min(2000);
+            cfg.animation.duration_ms = (v.max(0.0) as u32).min(2000);
         }
         if let Some(v) = a.get("fps").and_then(num_or_first) {
-            cfg.animation.fps = (v as u32).clamp(1, 240);
+            cfg.animation.fps = (v.max(0.0) as u32).clamp(1, 240);
         }
         if let Some(v) = a.get("style").and_then(str_or_first) {
             cfg.animation.easing = match v {
@@ -358,9 +463,10 @@ pub(super) fn migrate(
             };
         }
         report.migrated(SRC, "animation");
+        a.finish(SRC, report);
     }
-    if let Some(s) = root.get("stackbar").and_then(Value::as_object) {
-        handled.push("stackbar");
+    if let Some(s) = top.get("stackbar").and_then(Value::as_object) {
+        let mut s = Obj::new(s, "stackbar");
         if let Some(v) = s.get("mode").and_then(Value::as_str) {
             cfg.stackbar.mode = match v {
                 "Always" => StackbarMode::Always,
@@ -369,11 +475,12 @@ pub(super) fn migrate(
             };
         }
         if let Some(v) = s.get("height").and_then(Value::as_i64) {
-            cfg.stackbar.height = i32::try_from(v).unwrap_or(28).clamp(8, 200);
+            cfg.stackbar.height = clamp_i32(v, 8, 200);
         }
         if let Some(t) = s.get("tabs").and_then(Value::as_object) {
+            let mut t = Obj::new(t, "stackbar.tabs");
             if let Some(v) = t.get("width").and_then(Value::as_i64) {
-                cfg.stackbar.tab_width = i32::try_from(v).unwrap_or(180).clamp(20, 2000);
+                cfg.stackbar.tab_width = clamp_i32(v, 20, 2000);
             }
             if let Some(c) = t.get("focused_text").and_then(parse_color) {
                 cfg.stackbar.focused_text = c;
@@ -390,254 +497,398 @@ pub(super) fn migrate(
             if let Some(f) = t.get("font_size").and_then(Value::as_f64) {
                 cfg.stackbar.font_size = (f as f32).clamp(4.0, 72.0);
             }
+            t.finish(SRC, report);
         }
         report.migrated(SRC, "stackbar");
+        s.finish(SRC, report);
     }
-    if root.contains_key("theme") {
-        handled.push("theme");
-        report.approximated(SRC, "theme: palettes are not converted; border and bar colours default to Catppuccin Mocha. Adjust [border.colors] and [bar] colours if needed");
-    }
+}
 
-    // ---- monitors and workspaces --------------------------------------------------------
-    let mut preferences: BTreeMap<usize, String> = BTreeMap::new();
+/// Monitor index preferences: index → device id or serial number.
+fn preferences(top: &mut Obj<'_>, report: &mut MigrationReport) -> BTreeMap<usize, String> {
+    let mut out = BTreeMap::new();
     for key in ["display_index_preferences", "monitor_index_preferences"] {
-        if let Some(p) = root.get(key).and_then(Value::as_object) {
-            handled.push(key);
-            for (k, v) in p {
-                if let (Ok(i), Some(id)) = (k.parse::<usize>(), v.as_str()) {
-                    preferences.insert(i, id.to_owned());
-                } else if let (Ok(i), Some(obj)) = (k.parse::<usize>(), v.as_object()) {
-                    // monitor_index_preferences stores rectangles; they cannot identify a monitor.
-                    let _ = (i, obj);
+        let Some(p) = top.get(key) else { continue };
+        let Some(p) = p.as_object() else {
+            report.skipped(SRC, format!("{key}: expected an object"));
+            continue;
+        };
+        for (k, v) in p {
+            match (k.parse::<usize>(), v) {
+                (Ok(i), Value::String(id)) => {
+                    out.insert(i, id.clone());
+                }
+                (Ok(_), Value::Object(_)) => report.skipped(
+                    SRC,
+                    format!("{key}.{k}: rectangle based monitor preferences are not supported; use [monitors.match]"),
+                ),
+                _ => report.skipped(SRC, format!("{key}.{k}: unrecognised value {v}")),
+            }
+        }
+    }
+    out
+}
+
+/// komorebi matches a preference against the monitor's serial number *or* its device id. Device
+/// ids (`DEL4310-5&1a6c0954&0&UID209155`) contain `&` or `UID`; anything else is a serial number.
+pub(super) fn monitor_match_for(preference: &str) -> MonitorMatch {
+    let upper = preference.to_ascii_uppercase();
+    if preference.contains('&') || upper.contains("UID") || preference.contains('#') || preference.contains('\\') {
+        MonitorMatch { id: Some(preference.to_owned()), ..MonitorMatch::default() }
+    } else {
+        MonitorMatch { serial: Some(preference.to_owned()), ..MonitorMatch::default() }
+    }
+}
+
+/// A workspace whose rules are created after all names are final.
+struct PendingRules<'a> {
+    monitor: usize,
+    workspace: usize,
+    ctx: String,
+    lists: Vec<(&'static str, Enforce, &'a Value)>,
+}
+
+#[allow(clippy::too_many_lines)]
+fn monitors(
+    top: &mut Obj<'_>,
+    ctx: &mut Context<'_>,
+    cfg: &mut Config,
+    report: &mut MigrationReport,
+    facts: &mut Facts,
+) {
+    let preferences = preferences(top, report);
+    let Some(monitors) = top.get("monitors") else {
+        for (i, p) in &preferences {
+            report.skipped(SRC, format!("display_index_preferences.{i} = {p:?}: there is no monitors[{i}] entry"));
+        }
+        return;
+    };
+    let Some(monitors) = monitors.as_array() else {
+        report.skipped(SRC, "monitors: expected an array");
+        return;
+    };
+    let mut pending = Vec::new();
+    let mut scrolling_columns: BTreeSet<usize> = BTreeSet::new();
+    for (mi, m) in monitors.iter().enumerate() {
+        let mctx = format!("monitors[{mi}]");
+        let Some(m) = m.as_object() else {
+            report.skipped(SRC, format!("{mctx}: expected an object"));
+            cfg.monitors.push(MonitorSettings::default());
+            continue;
+        };
+        let mut mo = Obj::new(m, mctx.clone());
+        let mut ms = MonitorSettings::default();
+        if let Some(id) = preferences.get(&mi) {
+            ms.matcher = monitor_match_for(id);
+            let field = if ms.matcher.serial.is_some() { "serial" } else { "id" };
+            report.migrated(SRC, format!("display_index_preferences.{mi} → monitors[{mi}].match.{field} = {id:?}"));
+        }
+        if let Some(o) = mo.get("work_area_offset").and_then(offset) {
+            ms.work_area_offset = o;
+            facts.top_offset |= o.top > 0;
+            report.migrated(SRC, format!("{mctx}.work_area_offset"));
+        }
+        for key in ["window_based_work_area_offset", "window_based_work_area_offset_limit"] {
+            if mo.take(key) {
+                report.skipped(SRC, format!("{mctx}.{key} is not supported"));
+            }
+        }
+        // Monitor wide paddings apply to the workspaces that do not set their own.
+        let monitor_container = mo.get("container_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500));
+        let monitor_workspace = mo.get("workspace_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500));
+        if monitor_container.is_some() || monitor_workspace.is_some() {
+            report.migrated(SRC, format!("{mctx} paddings → the paddings of its workspaces"));
+        }
+        let workspaces = match mo.get("workspaces") {
+            Some(Value::Array(list)) => list.as_slice(),
+            Some(other) => {
+                report.skipped(SRC, format!("{mctx}.workspaces: expected an array, found {other}"));
+                &[]
+            }
+            None => &[],
+        };
+        for (wi, w) in workspaces.iter().enumerate() {
+            let wctx = format!("{mctx}.workspaces[{wi}]");
+            let Some(w) = w.as_object() else {
+                report.skipped(SRC, format!("{wctx}: expected an object"));
+                continue;
+            };
+            let mut wo = Obj::new(w, wctx.clone());
+            let name = match wo.get("name").and_then(Value::as_str) {
+                Some(n) if !n.trim().is_empty() => n.to_owned(),
+                Some(_) => {
+                    report.approximated(SRC, format!("{wctx}: empty workspace name replaced by '{}'", wi + 1));
+                    format!("{}", wi + 1)
+                }
+                None => format!("{}", wi + 1),
+            };
+            let mut ws = WorkspaceSettings::named(name);
+            if let Some(l) = wo.get("layout").and_then(Value::as_str) {
+                ws.layout = parse_layout(l, report, &wctx);
+            }
+            if let Some(p) = wo.get("custom_layout").and_then(Value::as_str)
+                && let Some(l) = ctx.resolve_custom(p, cfg, report, &wctx)
+            {
+                ws.layout = Some(l);
+            }
+            if let Some(rules) = wo.get("layout_rules").and_then(Value::as_object) {
+                for (threshold, layout) in rules {
+                    let (Ok(n), Some(l)) = (threshold.parse::<usize>(), layout.as_str()) else {
+                        report.skipped(SRC, format!("{wctx}.layout_rules.{threshold}: unrecognised entry {layout}"));
+                        continue;
+                    };
+                    if let Some(layout) = parse_layout(l, report, &wctx) {
+                        ws.layout_rules.push(LayoutRule { min_windows: n, layout });
+                    }
+                }
+            }
+            if let Some(rules) = wo.get("custom_layout_rules").and_then(Value::as_object) {
+                for (threshold, path) in rules {
+                    let (Ok(n), Some(p)) = (threshold.parse::<usize>(), path.as_str()) else {
+                        report
+                            .skipped(SRC, format!("{wctx}.custom_layout_rules.{threshold}: unrecognised entry {path}"));
+                        continue;
+                    };
+                    if let Some(layout) = ctx.resolve_custom(p, cfg, report, &wctx) {
+                        ws.layout_rules.push(LayoutRule { min_windows: n, layout });
+                    }
+                }
+            }
+            ws.layout_rules.sort_by_key(|r| r.min_windows);
+            ws.container_padding =
+                wo.get("container_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500)).or(monitor_container);
+            ws.workspace_padding =
+                wo.get("workspace_padding").and_then(Value::as_i64).map(|p| clamp_i32(p, 0, 500)).or(monitor_workspace);
+            if let Some(t) = wo.get("tile").and_then(Value::as_bool) {
+                ws.tiling = t;
+            }
+            if let Some(f) = wo.get("layout_flip").and_then(Value::as_str) {
+                ws.flip = match f {
+                    "Horizontal" => Flip { horizontal: true, vertical: false },
+                    "Vertical" => Flip { horizontal: false, vertical: true },
+                    "HorizontalAndVertical" => Flip { horizontal: true, vertical: true },
+                    _ => Flip::default(),
+                };
+            }
+            if let Some(options) = wo.get("layout_options") {
+                layout_options(options, &wctx, &mut scrolling_columns, report);
+            }
+            for key in [
+                "float_override",
+                "window_container_behaviour",
+                "window_container_behaviour_rules",
+                "apply_window_based_work_area_offset",
+                "floating_layer_behaviour",
+                "layer",
+                "work_area_offset",
+                "wallpaper",
+            ] {
+                if wo.take(key) {
                     report.skipped(
                         SRC,
-                        format!(
-                            "{key}.{k}: rectangle based monitor preferences are not supported; use [[monitors]] match"
-                        ),
+                        format!("{wctx}.{key}: per-workspace overrides of this option are not supported"),
                     );
                 }
             }
+            let lists: Vec<(&'static str, Enforce, &Value)> =
+                [("initial_workspace_rules", Enforce::Initial), ("workspace_rules", Enforce::Always)]
+                    .into_iter()
+                    .filter_map(|(key, enforce)| wo.get(key).map(|v| (key, enforce, v)))
+                    .collect();
+            if !lists.is_empty() {
+                pending.push(PendingRules { monitor: mi, workspace: ms.workspaces.len(), ctx: wctx.clone(), lists });
+            }
+            wo.finish(SRC, report);
+            ms.workspaces.push(ws);
+        }
+        for key in ["wallpaper", "floating_layer_behaviour"] {
+            if mo.take(key) {
+                report.skipped(SRC, format!("{mctx}.{key}: per-monitor overrides of this option are not supported"));
+            }
+        }
+        mo.finish(SRC, report);
+        report.migrated(SRC, format!("{mctx} with {} workspace(s)", ms.workspaces.len()));
+        cfg.monitors.push(ms);
+    }
+    if preferences.is_empty() && cfg.monitors.len() > 1 {
+        report.approximated(
+            SRC,
+            "monitors without display_index_preferences are assigned from left to right (komorebi uses the Windows \
+             enumeration order); add [monitors.match] entries if the order differs",
+        );
+    }
+    for (i, p) in &preferences {
+        if *i >= cfg.monitors.len() {
+            report.skipped(SRC, format!("display_index_preferences.{i} = {p:?}: there is no monitors[{i}] entry"));
         }
     }
-    if let Some(monitors) = root.get("monitors").and_then(Value::as_array) {
-        handled.push("monitors");
-        for (mi, m) in monitors.iter().enumerate() {
-            let mut ms = MonitorSettings::default();
-            if let Some(id) = preferences.get(&mi) {
-                ms.matcher = MonitorMatch { id: Some(id.clone()), ..MonitorMatch::default() };
-                report.migrated(SRC, format!("display_index_preferences.{mi} → monitors[{mi}].match.id = {id:?}"));
-            }
-            if let Some(o) = m.get("work_area_offset").and_then(offset) {
-                ms.work_area_offset = o;
-                report.migrated(SRC, format!("monitors[{mi}].work_area_offset"));
-            }
-            for key in ["window_based_work_area_offset", "window_based_work_area_offset_limit"] {
-                if m.get(key).is_some() {
-                    report.skipped(SRC, format!("monitors[{mi}].{key} is not supported"));
-                }
-            }
-            for (wi, w) in m.get("workspaces").and_then(Value::as_array).into_iter().flatten().enumerate() {
-                let ctx = format!("monitors[{mi}].workspaces[{wi}]");
-                let name = w.get("name").and_then(Value::as_str).map_or_else(|| format!("{}", wi + 1), str::to_owned);
-                let mut ws = WorkspaceSettings::named(name.clone());
-                if let Some(l) = w.get("layout").and_then(Value::as_str) {
-                    ws.layout = parse_layout(l, report, &ctx);
-                }
-                if let Some(p) = w.get("custom_layout").and_then(Value::as_str)
-                    && let Some(l) = resolve_custom(p, layout_files, cfg, report, &ctx)
-                {
-                    ws.layout = Some(l);
-                }
-                if let Some(rules) = w.get("layout_rules").and_then(Value::as_object) {
-                    for (threshold, layout) in rules {
-                        let (Ok(n), Some(l)) = (threshold.parse::<usize>(), layout.as_str()) else { continue };
-                        if let Some(layout) = parse_layout(l, report, &ctx) {
-                            ws.layout_rules.push(LayoutRule { min_windows: n, layout });
-                        }
-                    }
-                }
-                if let Some(rules) = w.get("custom_layout_rules").and_then(Value::as_object) {
-                    for (threshold, path) in rules {
-                        let (Ok(n), Some(p)) = (threshold.parse::<usize>(), path.as_str()) else { continue };
-                        if let Some(layout) = resolve_custom(p, layout_files, cfg, report, &ctx) {
-                            ws.layout_rules.push(LayoutRule { min_windows: n, layout });
-                        }
-                    }
-                }
-                ws.layout_rules.sort_by_key(|r| r.min_windows);
-                if let Some(p) = w.get("container_padding").and_then(Value::as_i64) {
-                    ws.container_padding = i32::try_from(p).ok().map(|p| p.clamp(0, 500));
-                }
-                if let Some(p) = w.get("workspace_padding").and_then(Value::as_i64) {
-                    ws.workspace_padding = i32::try_from(p).ok().map(|p| p.clamp(0, 500));
-                }
-                if let Some(t) = w.get("tile").and_then(Value::as_bool) {
-                    ws.tiling = t;
-                }
-                if let Some(f) = w.get("layout_flip").and_then(Value::as_str) {
-                    ws.flip = match f {
-                        "Horizontal" => Flip { horizontal: true, vertical: false },
-                        "Vertical" => Flip { horizontal: false, vertical: true },
-                        "HorizontalAndVertical" => Flip { horizontal: true, vertical: true },
-                        _ => Flip::default(),
-                    };
-                }
-                for key in
-                    ["float_override", "window_container_behaviour", "apply_window_based_work_area_offset", "layer"]
-                {
-                    if w.get(key).is_some() {
-                        report.skipped(
-                            SRC,
-                            format!("{ctx}.{key}: per-workspace overrides of this option are not supported"),
-                        );
-                    }
-                }
-                for (key, enforce) in
-                    [("initial_workspace_rules", Enforce::Initial), ("workspace_rules", Enforce::Always)]
-                {
-                    for (ri, item) in w.get(key).and_then(Value::as_array).into_iter().flatten().enumerate() {
-                        match rules::convert(item) {
-                            Ok(mut rule) => {
-                                rule.workspace = Some(WorkspaceRef::Name(name.clone()));
-                                rule.monitor = Some(MonitorRef::Index(mi));
-                                rule.enforce = enforce;
-                                report.migrated(
-                                    SRC,
-                                    format!("{ctx}.{key}[{ri}]: {} → workspace \"{name}\"", rules::describe(&rule)),
-                                );
-                                cfg.rules.push(rule);
-                            }
-                            Err(e) => report.skipped(SRC, format!("{ctx}.{key}[{ri}]: {e}")),
-                        }
-                    }
-                }
-                ms.workspaces.push(ws);
-            }
-            report.migrated(SRC, format!("monitors[{mi}] with {} workspace(s)", ms.workspaces.len()));
-            cfg.monitors.push(ms);
+    match scrolling_columns.len() {
+        0 => {}
+        1 => {
+            let columns = scrolling_columns.first().copied().unwrap_or(2);
+            cfg.layout.scrolling_columns = columns.clamp(1, 8);
+            report.approximated(
+                SRC,
+                format!("layout_options.scrolling.columns = {columns} → layout.scrolling_columns (applies to every workspace)"),
+            );
         }
-        // Disambiguate workspace names that komorebi allowed to repeat on one monitor.
-        for (mi, m) in cfg.monitors.iter_mut().enumerate() {
-            let mut seen = std::collections::BTreeSet::new();
-            for ws in &mut m.workspaces {
-                let mut name = ws.name.clone();
-                let mut n = 2;
-                while !seen.insert(name.to_lowercase()) {
+        _ => {
+            let columns = scrolling_columns.iter().max().copied().unwrap_or(2);
+            cfg.layout.scrolling_columns = columns.clamp(1, 8);
+            report.approximated(
+                SRC,
+                format!(
+                    "layout_options.scrolling.columns differs between workspaces ({scrolling_columns:?}); \
+                     layout.scrolling_columns = {} applies to every workspace",
+                    cfg.layout.scrolling_columns
+                ),
+            );
+        }
+    }
+    disambiguate_workspace_names(cfg, report);
+    // Rules are created after renaming so that they reference the final names.
+    for p in pending {
+        let name = cfg.monitors[p.monitor].workspaces[p.workspace].name.clone();
+        for (key, enforce, list) in p.lists {
+            let Some(items) = list.as_array() else {
+                report.skipped(SRC, format!("{}.{key}: expected an array of rules", p.ctx));
+                continue;
+            };
+            for (ri, item) in items.iter().enumerate() {
+                match rules::convert(item) {
+                    Ok(mut rule) => {
+                        rule.workspace = Some(WorkspaceRef::Name(name.clone()));
+                        rule.monitor = Some(MonitorRef::Index(p.monitor));
+                        rule.enforce = enforce;
+                        report.migrated(
+                            SRC,
+                            format!("{}.{key}[{ri}]: {} → workspace \"{name}\"", p.ctx, rules::describe(&rule)),
+                        );
+                        cfg.rules.push(rule);
+                    }
+                    Err(e) => report.skipped(SRC, format!("{}.{key}[{ri}]: {e}", p.ctx)),
+                }
+            }
+        }
+    }
+}
+
+fn layout_options(options: &Value, wctx: &str, scrolling_columns: &mut BTreeSet<usize>, report: &mut MigrationReport) {
+    let Some(map) = options.as_object() else {
+        report.skipped(SRC, format!("{wctx}.layout_options: expected an object"));
+        return;
+    };
+    let mut o = Obj::new(map, format!("{wctx}.layout_options"));
+    if let Some(s) = o.get("scrolling").and_then(Value::as_object) {
+        let mut s = Obj::new(s, format!("{wctx}.layout_options.scrolling"));
+        if let Some(c) = s.get("columns").and_then(Value::as_u64) {
+            scrolling_columns.insert(usize::try_from(c).unwrap_or(usize::MAX));
+        }
+        s.finish(SRC, report);
+    }
+    o.finish(SRC, report);
+}
+
+/// komorebi allows a workspace name to repeat on one monitor; Tessera does not.
+fn disambiguate_workspace_names(cfg: &mut Config, report: &mut MigrationReport) {
+    for (mi, m) in cfg.monitors.iter_mut().enumerate() {
+        let originals: BTreeSet<String> = m.workspaces.iter().map(|w| w.name.to_lowercase()).collect();
+        let mut seen = BTreeSet::new();
+        for ws in &mut m.workspaces {
+            let mut name = ws.name.clone();
+            let mut n = 2;
+            while !seen.insert(name.to_lowercase()) {
+                name = format!("{} ({n})", ws.name);
+                n += 1;
+                // Never collide with a name that a later workspace has in the original file.
+                while originals.contains(&name.to_lowercase()) {
                     name = format!("{} ({n})", ws.name);
                     n += 1;
                 }
-                if name != ws.name {
-                    report.approximated(
-                        SRC,
-                        format!("monitors[{mi}]: duplicate workspace name '{}' renamed to '{name}'", ws.name),
-                    );
-                    ws.name = name;
-                }
+            }
+            if name != ws.name {
+                report.approximated(
+                    SRC,
+                    format!("monitors[{mi}]: duplicate workspace name '{}' renamed to '{name}'", ws.name),
+                );
+                ws.name = name;
             }
         }
     }
+}
 
-    // ---- rules -------------------------------------------------------------------------
+fn rule_lists(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport) {
     let ignore = |r: &mut Rule| r.action = Some(RuleAction::Ignore);
-    rule_list(&root, "ignore_rules", report, ignore, cfg, "action = \"ignore\"");
-    rule_list(&root, "manage_rules", report, |r| r.action = Some(RuleAction::Manage), cfg, "action = \"manage\"");
+    rule_list("ignore_rules", top.get("ignore_rules"), report, ignore, cfg, "action = \"ignore\"");
+    // `float_rules` is the name komorebi used for `ignore_rules` before 0.1.29 (still accepted).
+    if let Some(list) = top.get("float_rules") {
+        report.approximated(SRC, "float_rules is komorebi's old name of ignore_rules; migrated as action = \"ignore\"");
+        rule_list("float_rules", Some(list), report, ignore, cfg, "action = \"ignore\"");
+    }
     rule_list(
-        &root,
+        "manage_rules",
+        top.get("manage_rules"),
+        report,
+        |r| r.action = Some(RuleAction::Manage),
+        cfg,
+        "action = \"manage\"",
+    );
+    rule_list(
         "floating_applications",
+        top.get("floating_applications"),
         report,
         |r| r.action = Some(RuleAction::Float),
         cfg,
         "action = \"float\"",
     );
+    // `layered` only lifts the exclusion of WS_EX_LAYERED windows; forcing management would also
+    // tile tooltips and popups of the application.
     rule_list(
-        &root,
         "layered_applications",
+        top.get("layered_applications"),
         report,
-        |r| {
-            r.action = Some(RuleAction::Manage);
-            r.options.push(RuleOption::Layered);
-        },
+        |r| r.options.push(RuleOption::Layered),
         cfg,
         "options = [\"layered\"]",
     );
     rule_list(
-        &root,
         "tray_and_multi_window_applications",
+        top.get("tray_and_multi_window_applications"),
         report,
         |r| r.options.push(RuleOption::TrayAndMultiWindow),
         cfg,
         "options = [\"tray-and-multi-window\"]",
     );
     rule_list(
-        &root,
         "object_name_change_applications",
+        top.get("object_name_change_applications"),
         report,
         |r| r.options.push(RuleOption::ObjectNameChange),
         cfg,
         "options = [\"object-name-change\"]",
     );
     rule_list(
-        &root,
         "slow_application_identifiers",
+        top.get("slow_application_identifiers"),
         report,
         |r| r.options.push(RuleOption::SlowStart),
         cfg,
         "options = [\"slow-start\"]",
     );
     rule_list(
-        &root,
         "border_overflow_applications",
+        top.get("border_overflow_applications"),
         report,
         |r| r.options.push(RuleOption::BorderOverflow),
         cfg,
         "options = [\"border-overflow\"] (no effect)",
     );
     rule_list(
-        &root,
         "transparency_ignore_rules",
+        top.get("transparency_ignore_rules"),
         report,
         |r| r.transparency = Some(false),
         cfg,
         "transparency = false",
     );
-    for key in [
-        "ignore_rules",
-        "manage_rules",
-        "floating_applications",
-        "layered_applications",
-        "tray_and_multi_window_applications",
-        "object_name_change_applications",
-        "slow_application_identifiers",
-        "border_overflow_applications",
-        "transparency_ignore_rules",
-    ] {
-        if root.contains_key(key) {
-            handled.push(key);
-        }
-    }
-
-    // ---- references to other files ------------------------------------------------------
-    if root.contains_key("app_specific_configuration_path") {
-        handled.push("app_specific_configuration_path");
-        report.migrated(
-            SRC,
-            "app_specific_configuration_path: pass the file with --applications (auto-detected next to komorebi.json)",
-        );
-    }
-    if root.contains_key("bar_configurations") {
-        handled.push("bar_configurations");
-        report.approximated(SRC, "bar_configurations: only one bar configuration is migrated (pass it with --bar)");
-    }
-    for key in ["invisible_borders", "active_window_border", "active_window_border_colours"] {
-        if root.contains_key(key) {
-            handled.push(key);
-            report.skipped(SRC, format!("{key} is a deprecated komorebi option and was ignored"));
-        }
-    }
-
-    for key in root.keys() {
-        if !handled.contains(&key.as_str()) {
-            report.skipped(SRC, format!("option '{key}' has no Tessera equivalent and was not migrated"));
-        }
-    }
 }

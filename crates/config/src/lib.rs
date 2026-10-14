@@ -2,6 +2,15 @@
 //!
 //! The `tessera.toml` configuration schema, loading with machine defaults and policies,
 //! semantic validation, JSON schema generation, file watching and migration from komorebi.
+//!
+//! * [`load`] reads the standard files (machine defaults, user file, machine policy), merges them
+//!   and validates the result. See the [`load`](crate::load()) function and
+//!   `docs/configuration.md` for the layering rules.
+//! * [`policy::locked_setting_for`] tells the daemon which runtime commands would change a
+//!   setting that the machine policy locks.
+//! * [`migrate`] converts a komorebi configuration.
+
+#![warn(missing_docs)]
 
 pub mod bar;
 pub mod fx;
@@ -9,6 +18,8 @@ pub mod hotkey;
 mod load;
 pub mod migrate;
 pub mod paths;
+pub mod policy;
+pub mod trust;
 mod validate;
 #[cfg(feature = "watch")]
 pub mod watch;
@@ -27,7 +38,11 @@ use tessera_core::settings::{
 pub use bar::BarConfig;
 pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
-pub use load::{ConfigError, LoadedConfig, Sources, load, load_from, merge_tables, parse_str};
+pub use load::{
+    ConfigError, LoadOptions, LoadedConfig, Sources, decode_text, load, load_from, load_from_with, merge_tables,
+    parse_str,
+};
+pub use policy::locked_setting_for;
 pub use validate::{Diagnostic, Severity, validate};
 
 /// The commented default configuration written by `tesserac init`.
@@ -37,15 +52,21 @@ pub const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../assets/tessera.toml")
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LogLevel {
+    /// Only errors.
     Error,
+    /// Errors and warnings.
     Warn,
+    /// Errors, warnings and informational messages (default).
     #[default]
     Info,
+    /// Everything above plus debugging details.
     Debug,
+    /// Everything, including very verbose tracing.
     Trace,
 }
 
 impl LogLevel {
+    /// The level as a `tracing` filter directive (`"info"`, ...).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -63,6 +84,7 @@ impl LogLevel {
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct DaemonSettings {
+    /// Log verbosity (the `TESSERA_LOG` environment variable overrides it).
     pub log_level: LogLevel,
     /// Number of daily log files to keep.
     pub log_retention_days: u32,
@@ -99,21 +121,35 @@ impl Default for DaemonSettings {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// `[daemon]`: process level behaviour (logging, companions, hot reload).
     pub daemon: DaemonSettings,
+    /// `[general]`: focus, hiding and window placement behaviour.
     pub general: GeneralSettings,
+    /// `[layout]`: default layout, gaps and layout cycling.
     pub layout: LayoutSettings,
     /// Custom column layouts, referenced as `custom:<name>`.
     pub layouts: BTreeMap<String, CustomLayout>,
+    /// `[border]`: focus borders.
     pub border: BorderSettings,
+    /// `[transparency]`: transparency of unfocused windows.
     pub transparency: TransparencySettings,
+    /// `[animation]`: window movement animations.
     pub animation: AnimationSettings,
+    /// `[stackbar]`: tab bars of stacked containers.
     pub stackbar: StackbarSettings,
+    /// `[scratchpad]`: the scratchpad window.
     pub scratchpad: ScratchpadSettings,
+    /// `[[monitors]]`: per-monitor workspaces and offsets.
     pub monitors: Vec<MonitorSettings>,
+    /// `[[rules]]`: window rules.
     pub rules: Vec<Rule>,
+    /// `[hotkeys]`: built-in hotkeys and binding modes.
     pub hotkeys: HotkeySettings,
+    /// `[bar]`: the built-in status bar.
     pub bar: BarConfig,
+    /// `[wallpaper]`: animated wallpapers.
     pub wallpaper: WallpaperConfig,
+    /// `[rgb]`: RGB device control.
     pub rgb: RgbConfig,
 }
 
@@ -144,6 +180,10 @@ impl Config {
 
     /// Serializes the configuration to TOML, omitting every value that equals the default
     /// (also inside arrays of tables such as `[[monitors]]` and `[[rules]]`).
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a value cannot be represented in TOML.
     pub fn to_minimal_toml(&self) -> Result<String, toml::ser::Error> {
         let full = toml::Table::try_from(self)?;
         let defaults = toml::Table::try_from(Self::default())?;
@@ -153,6 +193,10 @@ impl Config {
     }
 
     /// Serializes the complete configuration to TOML.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if a value cannot be represented in TOML.
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
         toml::to_string_pretty(self)
     }

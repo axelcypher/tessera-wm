@@ -11,10 +11,13 @@ use tessera_core::Color;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ParamValue {
+    /// A boolean (`true` = 1.0).
     Bool(bool),
+    /// A number.
     Number(f64),
     /// Colours are written as hex strings (`"#ff8800"`).
     Text(String),
+    /// Up to four numbers (vectors).
     List(Vec<f64>),
 }
 
@@ -55,6 +58,7 @@ pub struct WallpaperMonitor {
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct WallpaperConfig {
+    /// Show animated wallpapers.
     pub enabled: bool,
     /// Frames per second (lower = less GPU usage).
     pub fps: u32,
@@ -64,15 +68,19 @@ pub struct WallpaperConfig {
     pub span: bool,
     /// Wallpaper used for monitors without an explicit assignment.
     pub default: String,
+    /// Explicit wallpaper assignments per monitor.
     pub monitors: Vec<WallpaperMonitor>,
     /// Parameter overrides per wallpaper name.
     pub params: BTreeMap<String, BTreeMap<String, ParamValue>>,
     /// Additional directories searched for wallpaper packages.
     pub directories: Vec<PathBuf>,
+    /// Pause while a fullscreen application is in the foreground.
     pub pause_on_fullscreen: bool,
+    /// Pause while running on battery power.
     pub pause_on_battery: bool,
     /// Pause monitors whose wallpaper is completely covered by windows.
     pub pause_when_covered: bool,
+    /// Pause while the session is locked.
     pub pause_on_lock: bool,
     /// Capture system audio for audio reactive wallpapers.
     pub audio: bool,
@@ -127,11 +135,17 @@ pub enum RgbBackend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RazerDevice {
+    /// Keyboards.
     Keyboard,
+    /// Mice.
     Mouse,
+    /// Mouse pads.
     Mousepad,
+    /// Headsets.
     Headset,
+    /// Keypads.
     Keypad,
+    /// Chroma Link devices.
     Chromalink,
 }
 
@@ -142,7 +156,9 @@ pub enum LedLayout {
     /// Use the device's own geometry (matrix zones) or a horizontal line.
     #[default]
     Auto,
+    /// LEDs in a horizontal line.
     Horizontal,
+    /// LEDs in a vertical line.
     Vertical,
     /// Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.
     Ring,
@@ -155,12 +171,15 @@ pub struct RgbDevice {
     /// Display name. For OpenRGB devices this is matched (substring, case-insensitive)
     /// against the controller name unless `match` is set.
     pub name: String,
+    /// How the device is driven.
     pub backend: RgbBackend,
+    /// Drive this device.
     #[serde(default = "yes")]
     pub enabled: bool,
     /// Host of a WLED controller or OpenRGB server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// Port of a WLED controller or OpenRGB server (default: the backend's standard port).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     /// OpenRGB: controller name to match (defaults to `name`).
@@ -178,14 +197,19 @@ pub struct RgbDevice {
     /// Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper).
     #[serde(default)]
     pub x: f32,
+    /// Vertical position on the canvas (0.0–1.0).
     #[serde(default)]
     pub y: f32,
+    /// Width on the canvas (0.0–1.0).
     #[serde(default = "one")]
     pub width: f32,
+    /// Height on the canvas (0.0–1.0).
     #[serde(default = "tenth")]
     pub height: f32,
+    /// How the LEDs are laid out within the rectangle.
     #[serde(default)]
     pub layout: LedLayout,
+    /// Reverse the LED order.
     #[serde(default)]
     pub reverse: bool,
     /// Per-device brightness multiplier.
@@ -219,8 +243,11 @@ const fn white() -> Color {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpenRgbServer {
+    /// Connect to the OpenRGB server.
     pub enabled: bool,
+    /// Host name or address of the server.
     pub host: String,
+    /// TCP port of the server.
     pub port: u16,
     /// Add every controller of the server automatically (stacked on the canvas).
     pub auto_add: bool,
@@ -236,14 +263,17 @@ impl Default for OpenRgbServer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RgbConfig {
+    /// Drive RGB devices.
     pub enabled: bool,
     /// Update rate of the devices.
     pub fps: u32,
     /// Global brightness (0.0–1.0).
     pub brightness: f32,
+    /// Where the colours come from.
     pub source: RgbSource,
     /// Effect package used when `source = "effect"`.
     pub effect: String,
+    /// Parameter overrides of the effect.
     pub effect_params: BTreeMap<String, ParamValue>,
     /// Monitor whose wallpaper is sampled when `source = "wallpaper"`.
     pub sample_monitor: usize,
@@ -251,7 +281,9 @@ pub struct RgbConfig {
     pub off_when_idle: bool,
     /// Flash this colour per workspace index when switching workspaces (empty = disabled).
     pub workspace_colors: Vec<Color>,
+    /// Connection to an OpenRGB SDK server.
     pub openrgb: OpenRgbServer,
+    /// Explicitly configured devices.
     pub devices: Vec<RgbDevice>,
 }
 
