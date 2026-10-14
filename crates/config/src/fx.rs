@@ -301,6 +301,9 @@ pub enum RgbBackend {
     Nanoleaf,
     /// A Govee light with "LAN Control" enabled (Govee LAN API, UDP); one colour per light.
     Govee,
+    /// A QMK keyboard whose firmware contains Tessera's RGB module (raw HID, see docs/rgb.md);
+    /// every LED of its RGB matrix is driven individually, at the positions the firmware reports.
+    Qmk,
 }
 
 /// Razer Chroma device categories.
@@ -362,7 +365,9 @@ pub struct RgbDevice {
     /// Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// OpenRGB: controller name to match (defaults to `name`).
+    /// OpenRGB: controller name to match (defaults to `name`). QMK: text matched against the
+    /// keyboard's manufacturer and product name, or `vid:pid` in hex (e.g. `"feed:6060"`); without
+    /// it, the first keyboard with Tessera's RGB module is used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller.

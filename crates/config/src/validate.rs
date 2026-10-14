@@ -572,6 +572,7 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
         RgbBackend::Razer => "Razer",
         RgbBackend::Nanoleaf => "Nanoleaf",
         RgbBackend::Govee => "Govee",
+        RgbBackend::Qmk => "QMK",
     }
 }
 

@@ -47,6 +47,8 @@ pub(crate) struct DeviceSpec {
     pub razer: Option<RazerDevice>,
     /// Nanoleaf: the API token.
     pub token: Option<Token>,
+    /// QMK: the configured `match` text (without the fallback to the name).
+    pub hid_match: Option<String>,
 }
 
 impl DeviceSpec {
@@ -61,6 +63,7 @@ impl DeviceSpec {
             led_count: d.led_count,
             razer: d.razer_device,
             token: d.token.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| Token(t.to_owned())),
+            hid_match: d.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_lowercase),
         }
     }
 }
@@ -94,6 +97,8 @@ pub(crate) enum WorkerKey {
     Nanoleaf { host: String, port: u16, token: Token },
     /// One Govee light.
     Govee { host: String, port: u16 },
+    /// One QMK keyboard (`match` text, or the first keyboard with the module).
+    Qmk { matcher: Option<String> },
 }
 
 impl WorkerKey {
@@ -104,6 +109,7 @@ impl WorkerKey {
             Self::Razer { .. } => RgbBackend::Razer,
             Self::Nanoleaf { .. } => RgbBackend::Nanoleaf,
             Self::Govee { .. } => RgbBackend::Govee,
+            Self::Qmk { .. } => RgbBackend::Qmk,
         }
     }
 
@@ -127,6 +133,7 @@ impl WorkerKey {
             Self::Razer { .. } => "rgb-razer".into(),
             Self::Nanoleaf { host, port, .. } => format!("rgb-nanoleaf-{}", crate::net::peer(host, *port)),
             Self::Govee { host, port } => format!("rgb-govee-{}", crate::net::peer(host, *port)),
+            Self::Qmk { .. } => "rgb-qmk".into(),
         }
     }
 
@@ -138,6 +145,8 @@ impl WorkerKey {
             Self::Razer { .. } => "Razer Chroma SDK".into(),
             Self::Nanoleaf { host, port, .. } => format!("Nanoleaf {}", crate::net::peer(host, *port)),
             Self::Govee { host, port } => format!("Govee light {}", crate::net::peer(host, *port)),
+            Self::Qmk { matcher: Some(m) } => format!("QMK keyboard '{m}'"),
+            Self::Qmk { matcher: None } => "QMK keyboard".into(),
         }
     }
 }
@@ -296,6 +305,15 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     WorkerKey::Govee { host, port: d.port.unwrap_or(crate::govee::DEFAULT_PORT) }
                 };
                 if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
+                    let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+            }
+            RgbBackend::Qmk => {
+                let key = WorkerKey::Qmk { matcher: spec.hid_match.clone() };
+                if let Some(other) = single.iter().find(|w| w.key == key) {
                     let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
                     plan.statuses.push((index, failed(d, message)));
                     continue;

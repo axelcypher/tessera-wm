@@ -1983,6 +1983,11 @@
           "description": "A Govee light with \"LAN Control\" enabled (Govee LAN API, UDP); one colour per light.",
           "type": "string",
           "const": "govee"
+        },
+        {
+          "description": "A QMK keyboard whose firmware contains Tessera's RGB module (raw HID, see docs/rgb.md);\nevery LED of its RGB matrix is driven individually, at the positions the firmware reports.",
+          "type": "string",
+          "const": "qmk"
         }
       ]
     },
@@ -2133,7 +2138,7 @@
           }
         },
         "match": {
-          "description": "OpenRGB: controller name to match (defaults to `name`).",
+          "description": "OpenRGB: controller name to match (defaults to `name`). QMK: text matched against the\nkeyboard's manufacturer and product name, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without\nit, the first keyboard with Tessera's RGB module is used.",
           "type": [
             "string",
             "null"
