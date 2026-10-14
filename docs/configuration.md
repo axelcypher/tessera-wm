@@ -148,7 +148,7 @@ action = "ignore"
 focus_follows_mouse = false # locked
 
 [hotkeys.bindings]
-"win+l" = "toggle-pause"    # this binding is locked; other bindings stay the user's
+"ctrl+alt+p" = "toggle-pause" # this binding is locked; other bindings stay the user's
 ```
 
 Policy rules come last, so they take precedence over the user's rules for every attribute they
