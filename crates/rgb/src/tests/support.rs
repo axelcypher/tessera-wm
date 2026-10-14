@@ -1,0 +1,500 @@
+//! Mock servers and helpers for the integration tests.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tessera_config::RgbConfig;
+
+use crate::color::Rgb;
+use crate::openrgb::protocol::testing::{TestController, packet};
+use crate::openrgb::protocol::{HEADER_LEN, Header, packet as id};
+use crate::worker::Timing;
+use crate::{ConnectionState, DeviceManager, DeviceStatus};
+
+/// Short timeouts so reconnects and keepalives happen within milliseconds.
+pub(crate) fn fast_timing() -> Timing {
+    Timing {
+        connect: Duration::from_millis(500),
+        io: Duration::from_millis(500),
+        reply: Duration::from_secs(1),
+        version_reply: Duration::from_millis(150),
+        backoff_min: Duration::from_millis(20),
+        backoff_max: Duration::from_millis(200),
+        stable_after: Duration::from_secs(10),
+        idle_tick: Duration::from_millis(20),
+        wled_keepalive: Duration::from_millis(150),
+        razer_heartbeat: Duration::from_millis(100),
+        enumerate_debounce: Duration::from_millis(20),
+        predecessor: Duration::from_secs(2),
+        shutdown: Duration::from_secs(3),
+        razer_url: crate::razer::DEFAULT_URL.into(),
+        wled_http_port: 80,
+    }
+}
+
+pub(crate) fn manager(config: &RgbConfig) -> DeviceManager {
+    DeviceManager::with_timing(config, fast_timing())
+}
+
+pub(crate) fn config(json: serde_json::Value) -> RgbConfig {
+    serde_json::from_value(json).unwrap()
+}
+
+/// Polls `f` every few milliseconds until it returns `Some` or `timeout` passes.
+pub(crate) fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(value) = f() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// The sampler used by most tests: red follows x, green follows y, blue is constant.
+pub(crate) fn gradient(x: f32, y: f32) -> [f32; 3] {
+    [x, y, 0.4]
+}
+
+/// `round(v * 255)` as the colour pipeline computes it for neutral calibration.
+pub(crate) fn byte(v: f32) -> u8 {
+    (v * 255.0).round() as u8
+}
+
+/// The status of the device called `name`.
+pub(crate) fn status(manager: &DeviceManager, name: &str) -> DeviceStatus {
+    manager.devices().into_iter().find(|d| d.name == name).unwrap_or_else(|| panic!("no device {name}"))
+}
+
+pub(crate) fn wait_state(manager: &DeviceManager, name: &str, state: ConnectionState) -> DeviceStatus {
+    wait_for(&format!("{name} to be {state:?}"), Duration::from_secs(5), || {
+        manager.devices().into_iter().find(|d| d.name == name && d.state == state)
+    })
+}
+
+/// What the mock OpenRGB server received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Event {
+    Version(u32),
+    Name(String),
+    Count,
+    Data { index: u32, version: Option<u32> },
+    CustomMode(u32),
+    Update(u32, Vec<Rgb>),
+    Other(u32),
+    Disconnected,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct MockState {
+    pub controllers: Vec<TestController>,
+    /// `None`: never answer the protocol version request (a protocol 0 server).
+    pub version: Option<u32>,
+    pub connections: usize,
+    pub events: Vec<Event>,
+    /// Raw bytes to push to the client.
+    pub push: Vec<Vec<u8>>,
+}
+
+/// An OpenRGB SDK server on 127.0.0.1.
+pub(crate) struct MockOpenRgb {
+    port: u16,
+    state: Arc<Mutex<MockState>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MockOpenRgb {
+    pub(crate) fn start(controllers: Vec<TestController>, version: Option<u32>) -> Self {
+        Self::start_on(0, controllers, version)
+    }
+
+    pub(crate) fn start_on(port: u16, controllers: Vec<TestController>, version: Option<u32>) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(MockState { controllers, version, ..MockState::default() }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s, st) = (state.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut connections = Vec::new();
+            while !st.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        s.lock().unwrap().connections += 1;
+                        let (s, st) = (s.clone(), st.clone());
+                        connections.push(std::thread::spawn(move || serve_openrgb(stream, &s, &st)));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                    Err(_) => break,
+                }
+            }
+            drop(listener);
+            for c in connections {
+                c.join().unwrap();
+            }
+        });
+        Self { port, state, stop, thread: Some(thread) }
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, MockState> {
+        self.state.lock().unwrap()
+    }
+
+    pub(crate) fn events(&self) -> Vec<Event> {
+        self.state().events.clone()
+    }
+
+    /// All colour updates received for controller `index`.
+    pub(crate) fn updates(&self, index: u32) -> Vec<Vec<Rgb>> {
+        self.state()
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Update(i, colors) if *i == index => Some(colors.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn last_update(&self, index: u32) -> Option<Vec<Rgb>> {
+        self.updates(index).pop()
+    }
+
+    /// Changes the controller list and tells the client (`DEVICE_LIST_UPDATED`).
+    pub(crate) fn set_controllers(&self, controllers: Vec<TestController>) {
+        let mut state = self.state();
+        state.controllers = controllers;
+        state.push.push(packet(0, id::DEVICE_LIST_UPDATED, &[]));
+    }
+
+    /// Closes the listener and all connections.
+    pub(crate) fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+}
+
+impl Drop for MockOpenRgb {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicBool) {
+    stream.set_read_timeout(Some(Duration::from_millis(3))).unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+        let pushes = std::mem::take(&mut state.lock().unwrap().push);
+        for p in pushes {
+            stream.write_all(&p).unwrap();
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => {
+                state.lock().unwrap().events.push(Event::Disconnected);
+                return;
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(_) => {
+                state.lock().unwrap().events.push(Event::Disconnected);
+                return;
+            }
+        }
+        while let Some(head) = buf.first_chunk::<HEADER_LEN>() {
+            let header = Header::decode(head).unwrap();
+            let total = HEADER_LEN + header.size as usize;
+            if buf.len() < total {
+                break;
+            }
+            let body = buf[HEADER_LEN..total].to_vec();
+            buf.drain(..total);
+            let mut state = state.lock().unwrap();
+            let u32_at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+            match header.id {
+                id::REQUEST_PROTOCOL_VERSION => {
+                    state.events.push(Event::Version(u32_at(&body, 0)));
+                    if let Some(v) = state.version {
+                        stream.write_all(&packet(0, id::REQUEST_PROTOCOL_VERSION, &v.to_le_bytes())).unwrap();
+                    }
+                }
+                id::SET_CLIENT_NAME => {
+                    let name = String::from_utf8(body.split(|&b| b == 0).next().unwrap().to_vec()).unwrap();
+                    state.events.push(Event::Name(name));
+                }
+                id::REQUEST_CONTROLLER_COUNT => {
+                    state.events.push(Event::Count);
+                    let count = state.controllers.len() as u32;
+                    stream.write_all(&packet(0, id::REQUEST_CONTROLLER_COUNT, &count.to_le_bytes())).unwrap();
+                }
+                id::REQUEST_CONTROLLER_DATA => {
+                    let version = (body.len() >= 4).then(|| u32_at(&body, 0));
+                    state.events.push(Event::Data { index: header.dev_idx, version });
+                    if let Some(c) = state.controllers.get(header.dev_idx as usize) {
+                        let data = c.encode(version.unwrap_or(0));
+                        stream.write_all(&packet(header.dev_idx, id::REQUEST_CONTROLLER_DATA, &data)).unwrap();
+                    }
+                }
+                id::RGBCONTROLLER_SETCUSTOMMODE => state.events.push(Event::CustomMode(header.dev_idx)),
+                id::RGBCONTROLLER_UPDATELEDS => {
+                    assert_eq!(u32_at(&body, 0) as usize, body.len(), "UPDATELEDS data size");
+                    let n = u16::from_le_bytes([body[4], body[5]]) as usize;
+                    assert_eq!(body.len(), 6 + 4 * n);
+                    let colors = body[6..].chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
+                    assert!(body[6..].chunks_exact(4).all(|c| c[3] == 0));
+                    state.events.push(Event::Update(header.dev_idx, colors));
+                }
+                other => state.events.push(Event::Other(other)),
+            }
+        }
+    }
+}
+
+/// A UDP receiver standing in for a WLED controller.
+pub(crate) struct UdpMock {
+    socket: UdpSocket,
+}
+
+impl UdpMock {
+    pub(crate) fn new() -> Self {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        Self { socket }
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.socket.local_addr().unwrap().port()
+    }
+
+    /// The next datagram within `timeout`.
+    pub(crate) fn recv(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + timeout;
+        let mut buf = [0u8; 65536];
+        while Instant::now() < deadline {
+            if let Ok(n) = self.socket.recv(&mut buf) {
+                return Some(buf[..n].to_vec());
+            }
+        }
+        None
+    }
+
+    /// Discards everything received so far.
+    pub(crate) fn drain(&self) {
+        while self.recv(Duration::from_millis(10)).is_some() {}
+    }
+}
+
+/// A request received by [`HttpMock`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Request {
+    pub method: String,
+    pub path: String,
+    pub body: String,
+}
+
+type Handler = dyn Fn(&Request) -> (u16, String) + Send + Sync;
+
+/// An HTTP/1.1 server (keep-alive capable) answering with `handler`.
+pub(crate) struct HttpMock {
+    port: u16,
+    pub requests: Arc<Mutex<Vec<Request>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl HttpMock {
+    pub(crate) fn start(handler: impl Fn(&Request) -> (u16, String) + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let handler: Arc<Handler> = Arc::new(handler);
+        let (r, st) = (requests.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let mut connections = Vec::new();
+            while !st.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let (r, st, h) = (r.clone(), st.clone(), handler.clone());
+                        connections.push(std::thread::spawn(move || serve_http(stream, &r, &st, &*h)));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                    Err(_) => break,
+                }
+            }
+            for c in connections {
+                c.join().unwrap();
+            }
+        });
+        Self { port, requests, stop, thread: Some(thread) }
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn requests(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    /// Requests whose method and path match.
+    pub(crate) fn find(&self, method: &str, path: &str) -> Vec<Request> {
+        self.requests().into_iter().filter(|r| r.method == method && r.path == path).collect()
+    }
+}
+
+impl Drop for HttpMock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+}
+
+/// Reads one complete line, waiting through read timeouts; `false` on EOF, error or stop.
+fn read_line(reader: &mut BufReader<TcpStream>, line: &mut String, stop: &AtomicBool) -> bool {
+    line.clear();
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        match reader.read_line(line) {
+            Ok(0) => return false,
+            Ok(_) if line.ends_with('\n') => return true,
+            Ok(_) => {}
+            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+fn serve_http(stream: TcpStream, requests: &Mutex<Vec<Request>>, stop: &AtomicBool, handler: &Handler) {
+    stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let mut header = String::new();
+    while read_line(&mut reader, &mut line, stop) {
+        let mut parts = line.split_whitespace();
+        let (method, path) = (parts.next().unwrap().to_owned(), parts.next().unwrap().to_owned());
+        let mut length = 0;
+        loop {
+            if !read_line(&mut reader, &mut header, stop) {
+                return;
+            }
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        let mut read = 0;
+        while read < length {
+            match reader.read(&mut body[read..]) {
+                Ok(0) => return,
+                Ok(n) => read += n,
+                Err(e) if crate::net::is_timeout(&e) => {}
+                Err(_) => return,
+            }
+        }
+        let request = Request { method, path, body: String::from_utf8(body).unwrap() };
+        let (status, response) = handler(&request);
+        requests.lock().unwrap().push(request);
+        let head = format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            response.len()
+        );
+        if writer.write_all(head.as_bytes()).and_then(|()| writer.write_all(response.as_bytes())).is_err() {
+            return;
+        }
+    }
+}
+
+/// A TCP server that hands every connection to `serve` (one at a time) until dropped.
+pub(crate) struct RawServer {
+    port: u16,
+    connections: Arc<Mutex<usize>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl RawServer {
+    pub(crate) fn start(serve: impl Fn(TcpStream, &AtomicBool) + Send + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(Mutex::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (c, st) = (connections.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !st.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        *c.lock().unwrap() += 1;
+                        stream.set_nonblocking(false).unwrap();
+                        serve(stream, &st);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        });
+        Self { port, connections, stop, thread: Some(thread) }
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub(crate) fn connections(&self) -> usize {
+        *self.connections.lock().unwrap()
+    }
+}
+
+impl Drop for RawServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+    }
+}
+
+/// Keeps a connection open, discarding input, until the peer closes it or the server stops.
+pub(crate) fn hold(mut stream: TcpStream, stop: &AtomicBool) {
+    stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    let mut buf = [0u8; 4096];
+    while !stop.load(Ordering::SeqCst) {
+        match stream.read(&mut buf) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(_) => return,
+        }
+    }
+}

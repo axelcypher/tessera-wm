@@ -1,0 +1,154 @@
+//! The Razer backend against a mock Chroma SDK REST service.
+
+use std::net::TcpListener;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::support::*;
+use crate::color::to_bgr;
+use crate::{ConnectionState, DeviceManager};
+
+const T: Duration = Duration::from_secs(5);
+
+/// The session server (a different port, like the real SDK) and the SDK endpoint returning `uri`.
+fn chroma(uri: impl Fn(u16) -> String + Send + Sync + 'static) -> (HttpMock, HttpMock) {
+    let session = HttpMock::start(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("PUT", "/chromasdk/heartbeat") => (200, r#"{"tick":7}"#.into()),
+        ("PUT", "/chromasdk/mouse") => (200, r#"{"result":1167}"#.into()),
+        ("PUT", _) | ("DELETE", "/chromasdk") => (200, r#"{"result":0}"#.into()),
+        _ => (404, String::new()),
+    });
+    let port = session.port();
+    let sdk = HttpMock::start(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/razer/chromasdkapp") => (200, format!(r#"{{"sessionid":42,"uri":"{}"}}"#, uri(port))),
+        _ => (404, String::new()),
+    });
+    (sdk, session)
+}
+
+fn razer_manager(sdk_port: u16, devices: Value) -> DeviceManager {
+    let mut timing = fast_timing();
+    timing.razer_url = format!("http://127.0.0.1:{sdk_port}/razer/chromasdkapp");
+    let cfg = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
+    DeviceManager::with_timing(&cfg, timing)
+}
+
+fn body(request: &Request) -> Value {
+    serde_json::from_str(&request.body).unwrap()
+}
+
+#[test]
+fn session_effects_heartbeat_and_delete() {
+    let (sdk, session) = chroma(|port| format!("http://127.0.0.1:{port}/chromasdk"));
+    let mut m = razer_manager(
+        sdk.port(),
+        json!([
+            { "name": "Keyboard", "backend": "razer", "razer_device": "keyboard", "width": 1.0, "height": 1.0 },
+            { "name": "Mouse", "backend": "razer", "razer_device": "mouse" },
+            {
+                "name": "Headset", "backend": "razer", "razer_device": "headset",
+                "x": 0.0, "y": 0.5, "width": 0.8, "height": 0.5, "layout": "horizontal"
+            }
+        ]),
+    );
+    let keyboard = wait_for("a keyboard effect", T, || {
+        m.render(&gradient, 1.0);
+        session.find("PUT", "/chromasdk/keyboard").pop()
+    });
+
+    // Session creation.
+    let posts = sdk.find("POST", "/razer/chromasdkapp");
+    assert_eq!(posts.len(), 1);
+    let info = body(&posts[0]);
+    assert_eq!(info["title"], "Tessera");
+    assert_eq!(info["category"], "application");
+    assert_eq!(info["author"]["name"], "Tessera");
+    assert_eq!(info["device_supported"], json!(["keyboard", "mouse", "headset"]));
+
+    // Keyboard: CHROMA_CUSTOM, 6 rows x 22 columns of BGR colours sampled at the cell centres.
+    let kb = body(&keyboard);
+    assert_eq!(kb["effect"], "CHROMA_CUSTOM");
+    let rows = kb["param"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|r| r.as_array().unwrap().len() == 22));
+    let cell = |row: usize, col: usize| {
+        let (x, y) = ((col as f32 + 0.5) / 22.0, (row as f32 + 0.5) / 6.0);
+        u64::from(to_bgr([byte(x), byte(y), byte(0.4)]))
+    };
+    assert_eq!(rows[0][0], cell(0, 0));
+    assert_eq!(rows[5][21], cell(5, 21));
+    assert_eq!(rows[2][7], cell(2, 7));
+
+    // Headset: CHROMA_CUSTOM with 5 values on a horizontal line.
+    let headset = wait_for("a headset effect", T, || {
+        m.render(&gradient, 1.0);
+        session.find("PUT", "/chromasdk/headset").pop()
+    });
+    let hs = body(&headset);
+    assert_eq!(hs["effect"], "CHROMA_CUSTOM");
+    let expected: Vec<u64> =
+        [0.08, 0.24, 0.4, 0.56, 0.72].iter().map(|&x| u64::from(to_bgr([byte(x), byte(0.75), byte(0.4)]))).collect();
+    assert_eq!(hs["param"], json!(expected));
+
+    // Mouse: CHROMA_CUSTOM2, 9 x 7; the SDK reports it as not connected.
+    let mouse = wait_for("a mouse effect", T, || session.find("PUT", "/chromasdk/mouse").pop());
+    let ms = body(&mouse);
+    assert_eq!(ms["effect"], "CHROMA_CUSTOM2");
+    assert_eq!(ms["param"].as_array().unwrap().len(), 9);
+    assert_eq!(ms["param"][0].as_array().unwrap().len(), 7);
+    let s = wait_state(&m, "Mouse", ConnectionState::Failed);
+    assert_eq!(s.error.as_deref(), Some("Chroma SDK error 1167 (device not connected)"));
+    let s = status(&m, "Keyboard");
+    assert_eq!((s.state, s.led_count, s.error), (ConnectionState::Connected, Some(132), None));
+    assert_eq!(status(&m, "Headset").led_count, Some(5));
+
+    // Heartbeats keep the session alive.
+    wait_for("heartbeats", T, || (session.find("PUT", "/chromasdk/heartbeat").len() >= 2).then_some(()));
+
+    // Shutdown deletes the session.
+    drop(m);
+    assert_eq!(session.find("DELETE", "/chromasdk").len(), 1);
+    assert!(session.requests().iter().all(|r| r.path.starts_with("/chromasdk")));
+}
+
+#[test]
+fn unchanged_colours_are_not_resent_after_the_warmup() {
+    let (sdk, session) = chroma(|port| format!("http://127.0.0.1:{port}/chromasdk"));
+    let mut m =
+        razer_manager(sdk.port(), json!([{ "name": "Pad", "backend": "razer", "razer_device": "mousepad" }]));
+    wait_for("an effect", T, || {
+        m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
+        session.find("PUT", "/chromasdk/mousepad").pop()
+    });
+    for _ in 0..20 {
+        m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Within the first second of the session only the first PUT was needed.
+    let puts = session.find("PUT", "/chromasdk/mousepad");
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(body(&puts[0])["param"], json!([0x00ff_0000u32; 15]));
+}
+
+#[test]
+fn missing_synapse_and_foreign_session_uris_are_reported() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let m = razer_manager(port, json!([{ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" }]));
+    let s = wait_state(&m, "Keyboard", ConnectionState::Failed);
+    assert_eq!(
+        s.error.as_deref(),
+        Some(
+            format!(
+                "connection refused by 127.0.0.1:{port} – is Razer Synapse with Chroma Connect (the Chroma SDK) running?"
+            )
+            .as_str()
+        )
+    );
+
+    let (sdk, session) = chroma(|_| "http://192.168.1.20:55235/chromasdk".into());
+    let m = razer_manager(sdk.port(), json!([{ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" }]));
+    let s = wait_state(&m, "Keyboard", ConnectionState::Failed);
+    assert!(s.error.unwrap().contains("refusing to use it"));
+    assert!(session.requests().is_empty());
+}

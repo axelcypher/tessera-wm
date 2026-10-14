@@ -1,0 +1,841 @@
+//! Worker threads and the state they share with the [`DeviceManager`](crate::DeviceManager).
+//!
+//! Every connection (an OpenRGB server, a WLED controller, the Razer Chroma session) is owned
+//! by one worker thread. The manager and the worker meet in [`Shared`]:
+//!
+//! * **manager → worker**: the device specs and settings of the worker, the newest frame (a
+//!   "latest value wins" slot: publishing swaps the manager's buffer with the slot's, so frames
+//!   never queue up and buffers are reused), the "all off" flag and the stop request;
+//! * **worker → manager**: the connection state, what the worker discovered (controllers, LED
+//!   counts, per-device errors), the derived render targets with a generation counter, and the
+//!   per-device statuses.
+//!
+//! Targets and statuses are a pure function of the specs, the connection state and the
+//! discovered state ([`derive`]), recomputed under the lock whenever one of them changes, so
+//! both sides always see a consistent picture. Locks are only held for memory operations, never
+//! across I/O, so [`DeviceManager::render`](crate::DeviceManager::render) never waits for the
+//! network.
+//!
+//! [`run`] is the loop shared by all backends: connect, stream frames with an upper frame rate,
+//! do housekeeping (keepalives, unsolicited packets), reconnect with exponential backoff.
+
+use std::fmt;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tessera_config::fx::RazerDevice;
+use tracing::{debug, error, info, warn};
+
+use crate::color::{Calibration, Rgb};
+use crate::mapping::{AutoGeometry, Placement};
+use crate::openrgb::Controller;
+use crate::spec::{DeviceSpec, Settings, WorkerKey};
+use crate::{ConnectionState, DeviceStatus};
+
+/// Locks a mutex, ignoring poisoning (no code panics while holding these locks, and the data
+/// stays consistent even if one did).
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Timeouts and intervals. Tests shorten them.
+#[derive(Debug, Clone)]
+pub(crate) struct Timing {
+    /// TCP connect timeout per address.
+    pub connect: Duration,
+    /// Socket read/write timeout.
+    pub io: Duration,
+    /// How long to wait for the reply to an OpenRGB request.
+    pub reply: Duration,
+    /// How long to wait for the OpenRGB protocol version reply (protocol 0 servers never send one).
+    pub version_reply: Duration,
+    /// First reconnect delay.
+    pub backoff_min: Duration,
+    /// Longest reconnect delay.
+    pub backoff_max: Duration,
+    /// A connection that lasted this long resets the backoff.
+    pub stable_after: Duration,
+    /// Housekeeping interval of an idle worker.
+    pub idle_tick: Duration,
+    /// WLED: resend the last frame after this long without a change.
+    pub wled_keepalive: Duration,
+    /// Razer: heartbeat interval.
+    pub razer_heartbeat: Duration,
+    /// OpenRGB: wait this long after `DEVICE_LIST_UPDATED` for more updates before re-enumerating.
+    pub enumerate_debounce: Duration,
+    /// How long a new worker waits for its predecessor (same connection) to turn the LEDs off.
+    pub predecessor: Duration,
+    /// Bound for joining all workers on shutdown.
+    pub shutdown: Duration,
+    /// Razer Chroma SDK REST endpoint.
+    pub razer_url: String,
+    /// WLED HTTP port (for `/json/info`).
+    pub wled_http_port: u16,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(1),
+            io: Duration::from_secs(1),
+            reply: Duration::from_secs(2),
+            version_reply: Duration::from_secs(1),
+            backoff_min: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(30),
+            stable_after: Duration::from_secs(10),
+            idle_tick: Duration::from_millis(500),
+            wled_keepalive: Duration::from_secs(1),
+            razer_heartbeat: Duration::from_secs(5),
+            enumerate_debounce: Duration::from_millis(250),
+            predecessor: Duration::from_secs(3),
+            shutdown: Duration::from_secs(3),
+            razer_url: crate::razer::DEFAULT_URL.into(),
+            wled_http_port: 80,
+        }
+    }
+}
+
+/// Error of a worker operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WorkerError {
+    /// The worker was asked to stop while waiting for I/O.
+    Stopped,
+    /// A human-readable failure, shown in the device status.
+    Failed(String),
+}
+
+impl From<String> for WorkerError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("stopped"),
+            Self::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+/// One frame for a worker: the colours of all its targets, concatenated in target order.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Frame {
+    /// Generation of the targets the frame was rendered for. Workers drop frames rendered for
+    /// an outdated topology.
+    pub topo_gen: u64,
+    pub colors: Vec<Rgb>,
+}
+
+/// Where the colours of a target go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sink {
+    /// LEDs `offset..offset + led_count` of controller `controller` (index in the enumeration).
+    OpenRgb { controller: usize, offset: usize },
+    /// The whole WLED strip.
+    Wled,
+    /// One Razer device category.
+    Razer(RazerDevice),
+}
+
+/// Something the manager renders: a device with a known LED count.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Target {
+    pub name: String,
+    pub placement: Placement,
+    pub calibration: Calibration,
+    pub led_count: usize,
+    pub geometry: Arc<AutoGeometry>,
+    pub sink: Sink,
+}
+
+/// Identifies a status entry of a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatusKey {
+    /// A configured device (index in `RgbConfig::devices`).
+    Configured(usize),
+    /// An automatically added OpenRGB controller (order of appearance).
+    Auto(usize),
+}
+
+/// A device status as kept by a worker.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Entry {
+    pub key: StatusKey,
+    pub status: DeviceStatus,
+}
+
+/// State of the connection itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub state: ConnectionState,
+    pub error: Option<String>,
+}
+
+/// What a worker learned from its peer.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Discovered {
+    /// Nothing yet.
+    #[default]
+    Nothing,
+    /// The controllers of the last OpenRGB enumeration (kept while reconnecting).
+    OpenRgb(Arc<[Controller]>),
+    /// LED count reported by WLED's `/json/info`.
+    Wled(u32),
+    /// Razer devices whose last update failed, with the reason.
+    Razer(Vec<(RazerDevice, String)>),
+}
+
+/// Targets and statuses derived from specs, link and discovered state.
+#[derive(Debug, Default)]
+pub(crate) struct Derived {
+    pub targets: Vec<Target>,
+    pub statuses: Vec<Entry>,
+}
+
+/// Computes targets and statuses (pure; called under the lock).
+fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Link, discovered: &Discovered) -> Derived {
+    match key {
+        WorkerKey::OpenRgb { host, port } => {
+            crate::openrgb::derive(&crate::net::peer(host, *port), specs, settings.auto_add, link, discovered)
+        }
+        WorkerKey::Wled { .. } => crate::wled::derive(specs, link, discovered),
+        WorkerKey::Razer { .. } => crate::razer::derive(specs, link, discovered),
+    }
+}
+
+#[derive(Debug)]
+struct Inner {
+    // manager → worker
+    specs: Arc<[DeviceSpec]>,
+    settings: Settings,
+    specs_gen: u64,
+    frame: Frame,
+    fresh: bool,
+    off: bool,
+    off_seq: u64,
+    stop: bool,
+    // worker → manager
+    link: Link,
+    discovered: Discovered,
+    targets: Arc<[Target]>,
+    topo_gen: u64,
+    statuses: Vec<Entry>,
+    exited: bool,
+}
+
+/// A log line produced under the lock and emitted after releasing it.
+enum Log {
+    Debug(String),
+    Warn(String),
+}
+
+fn emit(logs: Vec<Log>) {
+    for log in logs {
+        match log {
+            Log::Debug(m) => debug!("{m}"),
+            Log::Warn(m) => warn!("{m}"),
+        }
+    }
+}
+
+/// State shared between the manager and one worker.
+#[derive(Debug)]
+pub(crate) struct Shared {
+    key: WorkerKey,
+    label: String,
+    inner: Mutex<Inner>,
+    /// Wakes the worker (new frame, off, specs, stop).
+    wake: Condvar,
+    /// Signals the worker's exit.
+    exit: Condvar,
+    /// Lock-free mirror of `Inner::stop`, polled inside blocking I/O loops.
+    stop: AtomicBool,
+    /// The worker is connected; the manager only samples for active workers.
+    active: AtomicBool,
+    /// Lock-free mirror of `Inner::topo_gen`.
+    topo_gen: AtomicU64,
+    /// Global status change counter.
+    counter: Arc<AtomicU64>,
+}
+
+impl Shared {
+    pub(crate) fn new(
+        key: WorkerKey,
+        specs: Arc<[DeviceSpec]>,
+        settings: Settings,
+        off: bool,
+        counter: Arc<AtomicU64>,
+    ) -> Arc<Self> {
+        let label = key.label();
+        let shared = Self {
+            key,
+            label,
+            inner: Mutex::new(Inner {
+                specs,
+                settings,
+                specs_gen: 0,
+                frame: Frame::default(),
+                fresh: false,
+                off,
+                off_seq: 0,
+                stop: false,
+                link: Link { state: ConnectionState::Connecting, error: None },
+                discovered: Discovered::Nothing,
+                targets: Arc::new([]),
+                topo_gen: 0,
+                statuses: Vec::new(),
+                exited: false,
+            }),
+            wake: Condvar::new(),
+            exit: Condvar::new(),
+            stop: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            topo_gen: AtomicU64::new(0),
+            counter,
+        };
+        let logs = {
+            let mut inner = lock(&shared.inner);
+            shared.refresh(&mut inner)
+        };
+        emit(logs);
+        Arc::new(shared)
+    }
+
+    pub(crate) fn key(&self) -> &WorkerKey {
+        &self.key
+    }
+
+    /// Re-derives targets and statuses after a change. Returns the log lines to emit once the
+    /// lock is released.
+    fn refresh(&self, inner: &mut Inner) -> Vec<Log> {
+        let derived = derive(&self.key, &inner.specs, &inner.settings, &inner.link, &inner.discovered);
+        if inner.targets[..] != derived.targets[..] {
+            inner.targets = derived.targets.into();
+            inner.topo_gen += 1;
+            self.topo_gen.store(inner.topo_gen, Ordering::Release);
+        }
+        let mut logs = Vec::new();
+        if inner.statuses != derived.statuses {
+            for entry in &derived.statuses {
+                let new = &entry.status;
+                let old = inner.statuses.iter().find(|o| o.key == entry.key).map(|o| &o.status);
+                if old.is_some_and(|o| o.state == new.state && o.error == new.error) {
+                    continue;
+                }
+                match &new.error {
+                    // Connection errors are logged once per connection, not once per device.
+                    Some(e) if new.state == ConnectionState::Failed && inner.link.error.as_ref() != Some(e) => {
+                        logs.push(Log::Warn(format!("RGB device '{}': {e}", new.name)));
+                    }
+                    _ => logs.push(Log::Debug(format!("RGB device '{}': {:?}", new.name, new.state))),
+                }
+            }
+            inner.statuses = derived.statuses;
+            self.counter.fetch_add(1, Ordering::Relaxed);
+        }
+        logs
+    }
+
+    // ----- manager side -----
+
+    /// Hands a frame to the worker, replacing any frame it has not picked up yet. The caller
+    /// gets the previous slot buffer back for reuse.
+    pub(crate) fn publish(&self, frame: &mut Frame) {
+        {
+            let mut inner = lock(&self.inner);
+            std::mem::swap(&mut inner.frame, frame);
+            inner.fresh = true;
+            inner.off = false;
+        }
+        self.wake.notify_one();
+    }
+
+    /// Turns all LEDs of this worker off until the next frame.
+    pub(crate) fn set_off(&self) {
+        {
+            let mut inner = lock(&self.inner);
+            inner.off = true;
+            inner.off_seq += 1;
+            inner.fresh = false;
+        }
+        self.wake.notify_one();
+    }
+
+    /// Leaves the "off" state without a frame (for workers that are not rendered right now).
+    pub(crate) fn clear_off(&self) {
+        lock(&self.inner).off = false;
+    }
+
+    /// Replaces the device specs and settings (no reconnect).
+    pub(crate) fn set_specs(&self, specs: Arc<[DeviceSpec]>, settings: Settings) {
+        let logs = {
+            let mut inner = lock(&self.inner);
+            if inner.specs == specs && inner.settings == settings {
+                return;
+            }
+            inner.specs = specs;
+            inner.settings = settings;
+            inner.specs_gen += 1;
+            self.refresh(&mut inner)
+        };
+        self.wake.notify_one();
+        emit(logs);
+    }
+
+    /// Asks the worker to turn its LEDs off, disconnect and exit.
+    pub(crate) fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        lock(&self.inner).stop = true;
+        self.wake.notify_one();
+    }
+
+    /// Waits until the worker thread has exited or `deadline` passes.
+    pub(crate) fn wait_exited(&self, deadline: Instant) -> bool {
+        let mut inner = lock(&self.inner);
+        loop {
+            if inner.exited {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            inner = self.exit.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn topo_gen(&self) -> u64 {
+        self.topo_gen.load(Ordering::Acquire)
+    }
+
+    /// The current targets and their generation.
+    pub(crate) fn targets(&self) -> (Arc<[Target]>, u64) {
+        let inner = lock(&self.inner);
+        (inner.targets.clone(), inner.topo_gen)
+    }
+
+    /// The current device statuses.
+    pub(crate) fn statuses(&self) -> Vec<Entry> {
+        lock(&self.inner).statuses.clone()
+    }
+}
+
+/// What the worker should send next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Content {
+    /// The frame in the worker's buffer.
+    Frame,
+    /// Black on every LED.
+    Off,
+}
+
+/// The worker's handle on its [`Shared`] state.
+#[derive(Debug)]
+pub(crate) struct Ctx {
+    shared: Arc<Shared>,
+    pub timing: Timing,
+    seen_specs: u64,
+    /// `(off_seq, topo_gen)` for which black was last handed out.
+    seen_off: Option<(u64, u64)>,
+}
+
+impl Ctx {
+    pub(crate) fn new(shared: Arc<Shared>, timing: Timing) -> Self {
+        Self { shared, timing, seen_specs: 0, seen_off: None }
+    }
+
+    /// Whether a stop was requested.
+    pub(crate) fn stopping(&self) -> bool {
+        self.shared.stop.load(Ordering::Acquire)
+    }
+
+    /// The stop flag, for I/O loops that cannot hold the context.
+    pub(crate) fn stop_flag(&self) -> &AtomicBool {
+        &self.shared.stop
+    }
+
+    /// Human-readable name of the connection ("OpenRGB server 127.0.0.1:6742").
+    pub(crate) fn label(&self) -> &str {
+        &self.shared.label
+    }
+
+    /// Updates the connection state. Each change is logged once: connection errors are not
+    /// repeated while reconnect attempts keep failing the same way.
+    pub(crate) fn set_link(&self, state: ConnectionState, error: Option<String>) {
+        let (logs, previous) = {
+            let mut inner = lock(&self.shared.inner);
+            if inner.link.state == state && inner.link.error == error {
+                return;
+            }
+            let previous = std::mem::replace(&mut inner.link, Link { state, error: error.clone() });
+            (self.shared.refresh(&mut inner), previous)
+        };
+        let label = self.label();
+        match (state, &error) {
+            (ConnectionState::Connected, _) => info!("{label}: connected"),
+            (ConnectionState::Failed, Some(e)) if previous.error.as_ref() != Some(e) => warn!("{label}: {e}"),
+            _ => debug!("{label}: {state:?}"),
+        }
+        emit(logs);
+    }
+
+    /// Publishes what the worker discovered.
+    pub(crate) fn set_discovered(&self, discovered: Discovered) {
+        let logs = {
+            let mut inner = lock(&self.shared.inner);
+            inner.discovered = discovered;
+            self.shared.refresh(&mut inner)
+        };
+        emit(logs);
+    }
+
+    /// The discovered state (cloned).
+    pub(crate) fn discovered(&self) -> Discovered {
+        lock(&self.shared.inner).discovered.clone()
+    }
+
+    /// Marks the worker as connected (the manager starts sampling for it) or not.
+    pub(crate) fn set_active(&self, active: bool) {
+        self.shared.active.store(active, Ordering::Release);
+    }
+
+    /// The current targets and their generation.
+    pub(crate) fn targets(&self) -> (Arc<[Target]>, u64) {
+        self.shared.targets()
+    }
+
+    /// The current device specs.
+    pub(crate) fn specs(&self) -> Arc<[DeviceSpec]> {
+        lock(&self.shared.inner).specs.clone()
+    }
+
+    /// Minimum time between two frames (from `RgbConfig::fps`).
+    pub(crate) fn frame_interval(&self) -> Duration {
+        lock(&self.shared.inner).settings.frame_interval()
+    }
+
+    /// Sleeps until `deadline`; returns `false` early when a stop is requested.
+    pub(crate) fn sleep_until(&self, deadline: Instant) -> bool {
+        let mut inner = lock(&self.shared.inner);
+        loop {
+            if inner.stop {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            inner = self.shared.wake.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Waits until `deadline`, a stop request, a specs change or (with `accept_frames`) new
+    /// content to send.
+    fn wait(&self, deadline: Instant, accept_frames: bool) {
+        let mut inner = lock(&self.shared.inner);
+        loop {
+            let content = inner.fresh || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)));
+            if inner.stop || inner.specs_gen != self.seen_specs || (accept_frames && content) {
+                return;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            inner = self.shared.wake.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Takes the next content to send: black once per "all off" request and topology, or the
+    /// newest frame (swapped into `buf`).
+    fn take(&mut self, buf: &mut Frame) -> Option<Content> {
+        let mut inner = lock(&self.shared.inner);
+        if inner.off {
+            let mark = (inner.off_seq, inner.topo_gen);
+            if self.seen_off == Some(mark) {
+                return None;
+            }
+            self.seen_off = Some(mark);
+            return Some(Content::Off);
+        }
+        self.seen_off = None;
+        if !inner.fresh {
+            return None;
+        }
+        inner.fresh = false;
+        std::mem::swap(&mut inner.frame, buf);
+        Some(Content::Frame)
+    }
+
+    /// Whether the specs changed since the last call.
+    fn specs_changed(&mut self) -> bool {
+        let generation = lock(&self.shared.inner).specs_gen;
+        let changed = generation != self.seen_specs;
+        self.seen_specs = generation;
+        changed
+    }
+
+    /// Forgets what was sent on the previous connection.
+    fn new_session(&mut self) {
+        self.seen_off = None;
+    }
+}
+
+/// A device protocol driven by [`run`].
+pub(crate) trait Backend {
+    /// An open connection.
+    type Session;
+
+    /// Connects, performs the handshake and publishes discovered state.
+    fn open(&mut self, ctx: &mut Ctx) -> Result<Self::Session, WorkerError>;
+
+    /// Sends a frame (`Some`) or black (`None`) to every target. Implementations skip devices
+    /// whose colours did not change and frames rendered for an outdated topology.
+    fn send(&mut self, session: &mut Self::Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError>;
+
+    /// Housekeeping: keepalives, unsolicited input, reacting to changed specs.
+    fn tick(&mut self, session: &mut Self::Session, ctx: &mut Ctx, specs_changed: bool) -> Result<(), WorkerError>;
+
+    /// When `tick` has work to do next, if earlier than the idle tick.
+    fn next_tick(&self, session: &Self::Session) -> Option<Instant>;
+
+    /// Turns the LEDs off (or hands them back) and disconnects; called on stop.
+    fn close(&mut self, session: Self::Session, ctx: &mut Ctx);
+
+    /// Cleans up after a failed session.
+    fn abort(&mut self, session: Self::Session, ctx: &mut Ctx) {
+        let _ = (session, ctx);
+    }
+}
+
+/// Exponential reconnect delay.
+#[derive(Debug)]
+struct Backoff {
+    next: Duration,
+    min: Duration,
+    max: Duration,
+}
+
+impl Backoff {
+    fn new(min: Duration, max: Duration) -> Self {
+        Self { next: min, min, max: max.max(min) }
+    }
+
+    fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = (self.next * 2).min(self.max);
+        delay
+    }
+
+    fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+/// The worker loop: connect, stream, reconnect with backoff, until stopped.
+pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
+    let mut backoff = Backoff::new(ctx.timing.backoff_min, ctx.timing.backoff_max);
+    let mut frame = Frame::default();
+    let mut have_frame = false;
+    while !ctx.stopping() {
+        let mut session = match backend.open(&mut ctx) {
+            Ok(session) => session,
+            Err(WorkerError::Stopped) => break,
+            Err(WorkerError::Failed(e)) => {
+                ctx.set_link(ConnectionState::Failed, Some(e));
+                if ctx.sleep_until(Instant::now() + backoff.next()) {
+                    continue;
+                }
+                break;
+            }
+        };
+        let since = Instant::now();
+        ctx.new_session();
+        ctx.set_link(ConnectionState::Connected, None);
+        ctx.set_active(true);
+        let result = stream(&mut backend, &mut session, &mut ctx, &mut frame, &mut have_frame);
+        ctx.set_active(false);
+        match result {
+            Ok(()) | Err(WorkerError::Stopped) => {
+                backend.close(session, &mut ctx);
+                return;
+            }
+            Err(WorkerError::Failed(e)) => {
+                backend.abort(session, &mut ctx);
+                ctx.set_link(ConnectionState::Failed, Some(e));
+                if since.elapsed() >= ctx.timing.stable_after {
+                    backoff.reset();
+                }
+                if !ctx.sleep_until(Instant::now() + backoff.next()) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Streams frames over an open session until it fails or a stop is requested.
+fn stream<B: Backend>(
+    backend: &mut B,
+    session: &mut B::Session,
+    ctx: &mut Ctx,
+    frame: &mut Frame,
+    have_frame: &mut bool,
+) -> Result<(), WorkerError> {
+    // A frame received before a reconnect is sent again right away (render may be paused).
+    let mut resend = *have_frame;
+    let mut next_send = Instant::now();
+    loop {
+        if ctx.stopping() {
+            return Ok(());
+        }
+        let specs_changed = ctx.specs_changed();
+        backend.tick(session, ctx, specs_changed)?;
+
+        let now = Instant::now();
+        if now >= next_send {
+            let content = match ctx.take(frame) {
+                Some(content) => Some(content),
+                None if resend => Some(Content::Frame),
+                None => None,
+            };
+            if let Some(content) = content {
+                resend = false;
+                match content {
+                    Content::Frame => {
+                        *have_frame = true;
+                        backend.send(session, ctx, Some(frame))?;
+                    }
+                    Content::Off => backend.send(session, ctx, None)?,
+                }
+                next_send = now + ctx.frame_interval();
+            }
+        }
+
+        let now = Instant::now();
+        let mut deadline = now + ctx.timing.idle_tick;
+        if let Some(at) = backend.next_tick(session) {
+            deadline = deadline.min(at);
+        }
+        let accept_frames = now >= next_send;
+        if !accept_frames {
+            deadline = deadline.min(next_send);
+        }
+        // Never spin, even if a backend reports work that is already due.
+        ctx.wait(deadline.max(now + Duration::from_millis(1)), accept_frames);
+    }
+}
+
+/// Marks the worker as exited when its thread ends (also on panic).
+struct ExitGuard(Arc<Shared>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let shared = &self.0;
+        shared.active.store(false, Ordering::Release);
+        let panicked = std::thread::panicking();
+        let logs = {
+            let mut inner = lock(&shared.inner);
+            let logs = if panicked {
+                inner.link = Link {
+                    state: ConnectionState::Failed,
+                    error: Some("internal error: the device worker stopped unexpectedly (see the log)".into()),
+                };
+                shared.refresh(&mut inner)
+            } else {
+                Vec::new()
+            };
+            inner.exited = true;
+            logs
+        };
+        shared.exit.notify_all();
+        if panicked {
+            error!("{}: worker thread panicked", shared.label);
+        }
+        emit(logs);
+    }
+}
+
+/// A running worker thread.
+#[derive(Debug)]
+pub(crate) struct Handle {
+    pub shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Handle {
+    /// Starts a worker. `predecessor` is a stopping worker for the same connection; the new one
+    /// waits (bounded) until it has turned the LEDs off, so the two cannot interleave frames.
+    pub(crate) fn spawn(
+        shared: Arc<Shared>,
+        timing: Timing,
+        predecessor: Option<Arc<Shared>>,
+    ) -> std::io::Result<Self> {
+        let ctx = Ctx::new(shared.clone(), timing);
+        let thread =
+            std::thread::Builder::new().name(shared.key.thread_name()).spawn(move || worker_main(ctx, predecessor))?;
+        Ok(Self { shared, thread: Some(thread) })
+    }
+
+    pub(crate) fn key(&self) -> &WorkerKey {
+        self.shared.key()
+    }
+
+    /// Whether the thread has ended.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Joins the thread if it exits before `deadline`; otherwise detaches it.
+    pub(crate) fn join(mut self, deadline: Instant) -> bool {
+        if !self.shared.wait_exited(deadline) {
+            warn!("{}: worker did not stop in time; detaching it", self.shared.label);
+            return false;
+        }
+        if let Some(thread) = self.thread.take() {
+            // The exit flag is set by the thread's last statement, so this returns promptly.
+            // Its result only reports a panic, which the exit guard has logged already.
+            let _ = thread.join();
+        }
+        true
+    }
+}
+
+fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
+    let _guard = ExitGuard(ctx.shared.clone());
+    if let Some(previous) = predecessor {
+        let deadline = Instant::now() + ctx.timing.predecessor;
+        while !ctx.stopping() && Instant::now() < deadline {
+            if previous.wait_exited((Instant::now() + Duration::from_millis(50)).min(deadline)) {
+                break;
+            }
+        }
+    }
+    match ctx.shared.key.clone() {
+        WorkerKey::OpenRgb { host, port } => run(crate::openrgb::OpenRgb::new(host, port), ctx),
+        WorkerKey::Wled { host, port } => run(crate::wled::Wled::new(host, port), ctx),
+        WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let mut b = Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+        let delays: Vec<u64> = (0..8).map(|_| b.next().as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
+        b.reset();
+        assert_eq!(b.next(), Duration::from_secs(1));
+    }
+}

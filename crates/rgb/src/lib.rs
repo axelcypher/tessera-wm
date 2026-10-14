@@ -6,19 +6,85 @@
 //! caller samples — an effect shader or the live wallpaper — so this crate knows nothing about
 //! rendering.
 //!
-//! The [`DeviceManager`] is owned by a single thread (the FX service's render loop). Its
-//! methods never block on the network: each backend connection lives on its own worker thread
-//! and only the newest frame is ever queued, so a slow or unreachable device cannot stall
-//! rendering or build up latency.
+//! Supported backends: the [OpenRGB](https://openrgb.org) SDK server (binary protocol,
+//! versions 0–3), [WLED](https://kno.wled.ge) (realtime UDP: DRGB/DNRGB) and the Razer Chroma
+//! SDK REST API. All networking is plain `std`; there is no async runtime.
+//!
+//! ## Architecture
+//!
+//! ```text
+//!  FX render thread                       worker threads, one per connection
+//!  ────────────────                       ──────────────────────────────────
+//!  DeviceManager::render(sample, b)       rgb-openrgb-127.0.0.1:6742 ── TCP ──▶ OpenRGB server
+//!   │ for each connected worker:          rgb-wled-192.168.1.50:21324 ─ UDP ──▶ WLED
+//!   │  sample every LED position once,    rgb-razer ────────────────── HTTP ─▶ Chroma SDK
+//!   │  run the colour pipeline into a
+//!   │  reused frame buffer,
+//!   └─ swap it into the worker's          worker wakes up, drops frames rendered for
+//!      "latest value wins" slot ────────▶ an outdated topology, rate-limits to `fps`,
+//!                                         sends only devices whose colours changed
+//! ```
+//!
+//! * **One worker per connection.** An OpenRGB worker serves all controllers of its server, a
+//!   WLED worker one controller, the Razer worker the whole Chroma session. Workers connect,
+//!   stream and reconnect with exponential backoff (1 s doubling to 30 s) on their own thread;
+//!   they are named (`rgb-openrgb-…`, `rgb-wled-…`, `rgb-razer`) and joined on shutdown with a
+//!   bounded wait.
+//! * **Latest value wins.** The manager and a worker share one frame slot (mutex + condition
+//!   variable). Publishing swaps buffers, so frames never queue up, a slow device never adds
+//!   latency, and the render loop does not allocate once warmed up. No lock is held across I/O,
+//!   so [`DeviceManager::render`] never blocks on the network.
+//! * **Topology.** Workers publish what they discover (OpenRGB controllers and zones, the WLED
+//!   LED count). Render targets and device statuses are derived from that, the configuration
+//!   and the connection state under the worker's lock, and carry a generation counter. The
+//!   manager recomputes LED positions only when the generation (or the canvas aspect) changes.
+//! * **Status.** [`DeviceManager::devices`] reports every configured device (and automatically
+//!   added OpenRGB controllers) with its [`ConnectionState`], LED count and last error.
+//!   [`DeviceManager::status_generation`] changes whenever a status may have changed. Each
+//!   state change is logged once; repeated identical failures are not.
+//! * **Robustness.** Every socket operation has a timeout; network input is parsed with bounds
+//!   checks and size limits; a malformed packet fails the connection (which is retried), never
+//!   the process.
+//!
+//! ## Colour pipeline
+//!
+//! Per LED: `sample(x, y)` → clamp to `0..=1` (NaN → 0) → × global brightness × device
+//! brightness × `render` brightness → × `white_point / 255` per channel → `powf(gamma)` →
+//! round to `u8`.
+//!
+//! ## LED placement
+//!
+//! LED positions are LED centres inside the device rectangle: `horizontal` (left to right),
+//! `vertical` (top to bottom), `ring` (clockwise around the edge from the top-left corner,
+//! evenly spaced along the physical perimeter, see [`DeviceManager::set_canvas_aspect`]) or
+//! `auto` (the device's own matrix geometry where it has one — OpenRGB matrix zones, Razer
+//! grids — otherwise a horizontal line). `reverse` inverts the LED order.
+//!
+//! See `docs/rgb.md` for the user documentation.
 
 #![warn(missing_docs)]
 
-use serde::Serialize;
-use tessera_config::RgbConfig;
+mod color;
+mod http;
+mod manager;
+mod mapping;
+mod net;
+mod openrgb;
+mod razer;
+mod spec;
+mod wled;
+mod worker;
+
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
 use tessera_config::fx::RgbBackend;
 
+pub use manager::{DeviceLeds, DeviceManager};
+
 /// Connection state of one device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ConnectionState {
     /// The device is disabled in the configuration.
@@ -27,12 +93,13 @@ pub enum ConnectionState {
     Connecting,
     /// Frames are being delivered.
     Connected,
-    /// The last attempt failed; see [`DeviceStatus::error`].
+    /// The last attempt failed; see [`DeviceStatus::error`]. Reconnect attempts continue in
+    /// the background with exponential backoff.
     Failed,
 }
 
 /// Status of one device as reported to clients (`tesserac fx devices`, the settings GUI).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceStatus {
     /// Display name (from the configuration or, for auto-added OpenRGB controllers, the
     /// controller name).
@@ -43,60 +110,6 @@ pub struct DeviceStatus {
     pub state: ConnectionState,
     /// Number of LEDs, once known.
     pub led_count: Option<u32>,
-    /// The last error, if any.
+    /// The last error, if any (human-readable).
     pub error: Option<String>,
-}
-
-/// Owns all device connections and maps canvas colours onto LEDs.
-#[derive(Debug, Default)]
-pub struct DeviceManager {
-    devices: Vec<DeviceStatus>,
-}
-
-impl DeviceManager {
-    /// Creates the manager and starts connecting to the configured devices in the background.
-    #[must_use]
-    pub fn new(config: &RgbConfig) -> Self {
-        let mut manager = Self::default();
-        manager.update_config(config);
-        manager
-    }
-
-    /// Applies a changed configuration: unchanged devices keep their connection, removed ones
-    /// are turned off and disconnected, new ones start connecting.
-    pub fn update_config(&mut self, config: &RgbConfig) {
-        self.devices = config
-            .devices
-            .iter()
-            .map(|d| DeviceStatus {
-                name: d.name.clone(),
-                backend: d.backend,
-                state: if config.enabled && d.enabled {
-                    ConnectionState::Connecting
-                } else {
-                    ConnectionState::Disabled
-                },
-                led_count: d.led_count,
-                error: None,
-            })
-            .collect();
-    }
-
-    /// Samples the canvas for every LED and hands the frame to the device workers.
-    ///
-    /// `sample(x, y)` returns the sRGB colour (`0.0..=1.0` per channel, as shown on screen) of
-    /// the canvas at normalized coordinates (`0.0..=1.0`, origin top-left). `brightness` (`0.0..=1.0`) is applied on top of the configured global and
-    /// per-device brightness, followed by gamma and white point calibration. Never blocks.
-    pub fn render(&mut self, sample: &dyn Fn(f32, f32) -> [f32; 3], brightness: f32) {
-        let _ = (sample, brightness);
-    }
-
-    /// Current status of every device.
-    #[must_use]
-    pub fn devices(&self) -> Vec<DeviceStatus> {
-        self.devices.clone()
-    }
-
-    /// Turns every LED off (used when RGB is disabled, the session locks or the service exits).
-    pub fn all_off(&mut self) {}
 }

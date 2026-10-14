@@ -1,0 +1,352 @@
+//! Turns an [`RgbConfig`] into worker plans: which connections are needed, which devices each
+//! one serves, and the status of devices that get no worker (disabled or misconfigured).
+
+use std::time::Duration;
+
+use tessera_config::RgbConfig;
+use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
+
+use crate::color::Calibration;
+use crate::mapping::Placement;
+use crate::{ConnectionState, DeviceStatus};
+
+/// Default WLED realtime UDP port.
+pub(crate) const WLED_DEFAULT_PORT: u16 = 21324;
+/// Largest LED count accepted for a WLED strip (also enforced by the configuration validation).
+pub(crate) const MAX_WLED_LEDS: u32 = 10_000;
+/// Highest frame rate a worker sends at.
+const MAX_FPS: u32 = 240;
+/// Used when the configured OpenRGB host is empty.
+const DEFAULT_OPENRGB_HOST: &str = "127.0.0.1";
+
+/// A configured device, normalized for the workers.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DeviceSpec {
+    /// Index in `RgbConfig::devices`.
+    pub index: usize,
+    pub name: String,
+    pub placement: Placement,
+    pub calibration: Calibration,
+    /// OpenRGB: lower-case substring matched against controller names.
+    pub matcher: String,
+    /// OpenRGB: zone name.
+    pub zone: Option<String>,
+    /// WLED: configured LED count.
+    pub led_count: Option<u32>,
+    /// Razer: device category.
+    pub razer: Option<RazerDevice>,
+}
+
+impl DeviceSpec {
+    fn new(index: usize, d: &RgbDevice) -> Self {
+        Self {
+            index,
+            name: d.name.clone(),
+            placement: Placement::from_device(d),
+            calibration: Calibration::from_device(d),
+            matcher: d.matcher.as_deref().unwrap_or(&d.name).trim().to_lowercase(),
+            zone: d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty()).map(str::to_owned),
+            led_count: d.led_count,
+            razer: d.razer_device,
+        }
+    }
+}
+
+/// Worker-wide settings that can change without reconnecting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// Upper bound of frames per second.
+    pub fps: u32,
+    /// OpenRGB: add unmatched controllers automatically.
+    pub auto_add: bool,
+}
+
+impl Settings {
+    /// Minimum time between two frames.
+    pub(crate) fn frame_interval(&self) -> Duration {
+        Duration::from_secs(1) / self.fps.clamp(1, MAX_FPS)
+    }
+}
+
+/// Identifies a connection. Workers whose key is unchanged survive configuration changes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum WorkerKey {
+    /// One OpenRGB SDK server (serves all of its controllers).
+    OpenRgb { host: String, port: u16 },
+    /// One WLED controller.
+    Wled { host: String, port: u16 },
+    /// The Razer Chroma session, announcing these device categories.
+    Razer { devices: Vec<RazerDevice> },
+}
+
+impl WorkerKey {
+    pub(crate) fn backend(&self) -> RgbBackend {
+        match self {
+            Self::OpenRgb { .. } => RgbBackend::Openrgb,
+            Self::Wled { .. } => RgbBackend::Wled,
+            Self::Razer { .. } => RgbBackend::Razer,
+        }
+    }
+
+    /// Name of the worker thread.
+    pub(crate) fn thread_name(&self) -> String {
+        match self {
+            Self::OpenRgb { host, port } => format!("rgb-openrgb-{}", crate::net::peer(host, *port)),
+            Self::Wled { host, port } => format!("rgb-wled-{}", crate::net::peer(host, *port)),
+            Self::Razer { .. } => "rgb-razer".into(),
+        }
+    }
+
+    /// Human-readable description used in logs.
+    pub(crate) fn label(&self) -> String {
+        match self {
+            Self::OpenRgb { host, port } => format!("OpenRGB server {}", crate::net::peer(host, *port)),
+            Self::Wled { host, port } => format!("WLED {}", crate::net::peer(host, *port)),
+            Self::Razer { .. } => "Razer Chroma SDK".into(),
+        }
+    }
+}
+
+/// One worker to run.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WorkerPlan {
+    pub key: WorkerKey,
+    pub specs: Vec<DeviceSpec>,
+    pub settings: Settings,
+}
+
+/// Everything the manager needs to apply a configuration.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Plan {
+    pub workers: Vec<WorkerPlan>,
+    /// Devices without a worker, by configuration index.
+    pub statuses: Vec<(usize, DeviceStatus)>,
+}
+
+/// Trims a host name, strips IPv6 brackets and lower-cases it; `None` if empty.
+fn normalize_host(host: &str) -> Option<String> {
+    let host = host.trim();
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host).trim();
+    (!host.is_empty()).then(|| host.to_lowercase())
+}
+
+/// Razer categories in a fixed order (keys must not depend on configuration order).
+pub(crate) const RAZER_DEVICES: [RazerDevice; 6] = [
+    RazerDevice::Keyboard,
+    RazerDevice::Mouse,
+    RazerDevice::Mousepad,
+    RazerDevice::Headset,
+    RazerDevice::Keypad,
+    RazerDevice::Chromalink,
+];
+
+/// Builds the plan for `config`.
+///
+/// * `enabled = false` (globally or per device) starts nothing: such devices are `Disabled`.
+/// * OpenRGB devices connect to `[rgb.openrgb]` unless they override `host` and/or `port`
+///   (each missing part falls back to `[rgb.openrgb]`). Devices on the `[rgb.openrgb]` server
+///   are disabled when `[rgb.openrgb] enabled = false`; `auto_add` applies to that server only.
+/// * WLED devices need a `host`; two devices on the same host and port are refused.
+/// * All Razer devices share one Chroma session; each category may be configured once.
+pub(crate) fn plan(config: &RgbConfig) -> Plan {
+    let mut plan = Plan::default();
+    let status = |d: &RgbDevice, state: ConnectionState, error: Option<String>| DeviceStatus {
+        name: d.name.clone(),
+        backend: d.backend,
+        state,
+        led_count: None,
+        error,
+    };
+    if !config.enabled {
+        plan.statuses =
+            config.devices.iter().enumerate().map(|(i, d)| (i, status(d, ConnectionState::Disabled, None))).collect();
+        return plan;
+    }
+
+    let settings = |auto_add: bool| Settings { fps: config.fps, auto_add };
+    let server = &config.openrgb;
+    let default_host = normalize_host(&server.host).unwrap_or_else(|| DEFAULT_OPENRGB_HOST.into());
+    let default_key = WorkerKey::OpenRgb { host: default_host.clone(), port: server.port };
+    let mut openrgb: Vec<WorkerPlan> = Vec::new();
+    if server.enabled && server.auto_add {
+        openrgb.push(WorkerPlan { key: default_key.clone(), specs: Vec::new(), settings: settings(true) });
+    }
+    let mut wled: Vec<WorkerPlan> = Vec::new();
+    let mut razer: Vec<DeviceSpec> = Vec::new();
+    let failed = |d: &RgbDevice, message: String| status(d, ConnectionState::Failed, Some(message));
+
+    for (index, d) in config.devices.iter().enumerate() {
+        if !d.enabled {
+            plan.statuses.push((index, status(d, ConnectionState::Disabled, None)));
+            continue;
+        }
+        let spec = DeviceSpec::new(index, d);
+        match d.backend {
+            RgbBackend::Openrgb => {
+                let host = d.host.as_deref().and_then(normalize_host).unwrap_or_else(|| default_host.clone());
+                let key = WorkerKey::OpenRgb { host, port: d.port.unwrap_or(server.port) };
+                if key == default_key && !server.enabled {
+                    let note = "the OpenRGB connection is disabled ([rgb.openrgb] enabled = false)";
+                    plan.statuses.push((index, status(d, ConnectionState::Disabled, Some(note.into()))));
+                    continue;
+                }
+                match openrgb.iter_mut().find(|w| w.key == key) {
+                    Some(worker) => worker.specs.push(spec),
+                    None => {
+                        let auto_add = key == default_key && server.auto_add;
+                        openrgb.push(WorkerPlan { key, specs: vec![spec], settings: settings(auto_add) });
+                    }
+                }
+            }
+            RgbBackend::Wled => {
+                let Some(host) = d.host.as_deref().and_then(normalize_host) else {
+                    plan.statuses.push((index, failed(d, "WLED devices need a host".into())));
+                    continue;
+                };
+                if let Some(n) = d.led_count
+                    && !(1..=MAX_WLED_LEDS).contains(&n)
+                {
+                    let message = format!("led_count must be between 1 and {MAX_WLED_LEDS}, not {n}");
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                let key = WorkerKey::Wled { host, port: d.port.unwrap_or(WLED_DEFAULT_PORT) };
+                if let Some(other) = wled.iter().find(|w| w.key == key) {
+                    let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                wled.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+            }
+            RgbBackend::Razer => {
+                let Some(category) = d.razer_device else {
+                    let message = "Razer devices need razer_device (keyboard, mouse, mousepad, headset, keypad or chromalink)";
+                    plan.statuses.push((index, failed(d, message.into())));
+                    continue;
+                };
+                if let Some(other) = razer.iter().find(|s| s.razer == Some(category)) {
+                    let message = format!(
+                        "the Razer {} is already driven by device '{}'",
+                        crate::razer::category(category),
+                        other.name
+                    );
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                razer.push(spec);
+            }
+        }
+    }
+
+    plan.workers.extend(openrgb);
+    plan.workers.extend(wled);
+    if !razer.is_empty() {
+        let devices = RAZER_DEVICES.into_iter().filter(|c| razer.iter().any(|s| s.razer == Some(*c))).collect();
+        plan.workers.push(WorkerPlan { key: WorkerKey::Razer { devices }, specs: razer, settings: settings(false) });
+    }
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(json: &str) -> RgbConfig {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn keys(plan: &Plan) -> Vec<String> {
+        plan.workers.iter().map(|w| w.key.label()).collect()
+    }
+
+    #[test]
+    fn disabled_globally_starts_nothing() {
+        let plan = plan(&config(
+            r#"{ "enabled": false, "devices": [{ "name": "strip", "backend": "wled", "host": "10.0.0.2" }] }"#,
+        ));
+        assert!(plan.workers.is_empty());
+        assert_eq!(plan.statuses.len(), 1);
+        assert_eq!(plan.statuses[0].1.state, ConnectionState::Disabled);
+    }
+
+    #[test]
+    fn default_server_with_auto_add_and_overrides() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "devices": [
+                { "name": "Ram", "backend": "openrgb" },
+                { "name": "Remote", "backend": "openrgb", "host": "192.168.1.9" },
+                { "name": "Other port", "backend": "openrgb", "port": 6800, "match": "Fan", "zone": " Ring " },
+                { "name": "Off", "backend": "openrgb", "enabled": false }
+            ] }"#,
+        ));
+        assert_eq!(
+            keys(&plan),
+            ["OpenRGB server 127.0.0.1:6742", "OpenRGB server 192.168.1.9:6742", "OpenRGB server 127.0.0.1:6800"]
+        );
+        assert!(plan.workers[0].settings.auto_add);
+        assert!(!plan.workers[1].settings.auto_add);
+        assert_eq!(plan.workers[0].specs[0].matcher, "ram");
+        assert_eq!(plan.workers[2].specs[0].matcher, "fan");
+        assert_eq!(plan.workers[2].specs[0].zone.as_deref(), Some("Ring"));
+        assert_eq!(plan.statuses, [(3, DeviceStatus {
+            name: "Off".into(),
+            backend: RgbBackend::Openrgb,
+            state: ConnectionState::Disabled,
+            led_count: None,
+            error: None
+        })]);
+    }
+
+    #[test]
+    fn disabled_default_server() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false },
+                 "devices": [{ "name": "Ram", "backend": "openrgb" },
+                             { "name": "Remote", "backend": "openrgb", "host": "pc2" }] }"#,
+        ));
+        assert_eq!(keys(&plan), ["OpenRGB server pc2:6742"]);
+        assert_eq!(plan.statuses[0].1.state, ConnectionState::Disabled);
+        assert!(plan.statuses[0].1.error.as_deref().unwrap().contains("enabled = false"));
+        // Without auto_add and devices, no connection is opened at all.
+        let plan = super::plan(&config(r#"{ "enabled": true, "openrgb": { "auto_add": false } }"#));
+        assert!(plan.workers.is_empty());
+    }
+
+    #[test]
+    fn wled_and_razer_validation() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "a", "backend": "wled", "host": " 10.0.0.2 " },
+                { "name": "b", "backend": "wled", "host": "10.0.0.2" },
+                { "name": "c", "backend": "wled" },
+                { "name": "d", "backend": "wled", "host": "10.0.0.3", "port": 4048, "led_count": 0 },
+                { "name": "m", "backend": "razer", "razer_device": "mouse" },
+                { "name": "k", "backend": "razer", "razer_device": "keyboard" },
+                { "name": "k2", "backend": "razer", "razer_device": "keyboard" },
+                { "name": "x", "backend": "razer" }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["WLED 10.0.0.2:21324", "Razer Chroma SDK"]);
+        assert_eq!(plan.workers[1].key, WorkerKey::Razer { devices: vec![RazerDevice::Keyboard, RazerDevice::Mouse] });
+        let errors: Vec<(usize, String)> =
+            plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
+        assert_eq!(errors.len(), 5);
+        assert!(errors[0].1.contains("already driven by device 'a'"), "{errors:?}");
+        assert_eq!(errors[1], (2, "WLED devices need a host".into()));
+        assert!(errors[2].1.contains("led_count"));
+        assert!(errors[3].1.contains("keyboard is already driven by device 'k'"));
+        assert!(errors[4].1.contains("razer_device"));
+        assert!(plan.statuses.iter().all(|(_, s)| s.state == ConnectionState::Failed));
+    }
+
+    #[test]
+    fn hosts_are_normalized() {
+        assert_eq!(normalize_host(" [::1] "), Some("::1".into()));
+        assert_eq!(normalize_host("WLED.local"), Some("wled.local".into()));
+        assert_eq!(normalize_host("  "), None);
+        let s = Settings { fps: 0, auto_add: false };
+        assert_eq!(s.frame_interval(), Duration::from_secs(1));
+        let s = Settings { fps: 50, auto_add: false };
+        assert_eq!(s.frame_interval(), Duration::from_millis(20));
+    }
+}
