@@ -287,49 +287,50 @@ fn session(stop: &Event, shared: &SharedAudio, report: &dyn Fn(AudioStatus)) -> 
             return Ok(SessionEnd::Stopped);
         }
         let now = Instant::now();
-        if woke.0 == WAIT_OBJECT_0.0 + 1 {
-            loop {
-                // SAFETY: plain COM call on a started capture client.
-                let packet = match unsafe { capture.GetNextPacketSize() } {
-                    Ok(n) => n,
-                    Err(e) => return fail("GetNextPacketSize", e),
-                };
-                if packet == 0 {
-                    break;
-                }
-                let mut data: *mut u8 = std::ptr::null_mut();
-                let mut frames = 0u32;
-                let mut flags = 0u32;
-                // SAFETY: out pointers outlive the call; the buffer is released below.
-                if let Err(e) = unsafe { capture.GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None) }
-                {
-                    return fail("GetBuffer", e);
-                }
-                let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-                if silent || data.is_null() {
-                    samples.resize(samples.len() + frames as usize, 0.0);
-                } else {
-                    // SAFETY: GetBuffer returned `frames` frames of `block_align` bytes at
-                    // `data`, valid until ReleaseBuffer.
-                    let bytes = unsafe { std::slice::from_raw_parts(data, frames as usize * usize::from(block_align)) };
-                    downmix(bytes, format, channels, &mut samples);
-                }
-                // SAFETY: releases exactly the frames obtained above.
-                if let Err(e) = unsafe { capture.ReleaseBuffer(frames) } {
-                    return fail("ReleaseBuffer", e);
-                }
+        let signalled = woke.0 == WAIT_OBJECT_0.0 + 1;
+        if !signalled && woke != WAIT_TIMEOUT {
+            return Err(format!("waiting for audio failed: {}", windows::core::Error::from_thread()));
+        }
+        // Drain on timeouts too: if a system never signals the loopback event, capture degrades
+        // to polling instead of going deaf.
+        loop {
+            // SAFETY: plain COM call on a started capture client.
+            let packet = match unsafe { capture.GetNextPacketSize() } {
+                Ok(n) => n,
+                Err(e) => return fail("GetNextPacketSize", e),
+            };
+            if packet == 0 {
+                break;
             }
-            if !samples.is_empty() {
-                analyzer.push(&samples);
-                samples.clear();
-                last_push = now;
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            // SAFETY: out pointers outlive the call; the buffer is released below.
+            if let Err(e) = unsafe { capture.GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None) } {
+                return fail("GetBuffer", e);
             }
-        } else if woke == WAIT_TIMEOUT {
-            // Nothing is playing: let the bands decay.
+            let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+            if silent || data.is_null() {
+                samples.resize(samples.len() + frames as usize, 0.0);
+            } else {
+                // SAFETY: GetBuffer returned `frames` frames of `block_align` bytes at `data`,
+                // valid until ReleaseBuffer.
+                let bytes = unsafe { std::slice::from_raw_parts(data, frames as usize * usize::from(block_align)) };
+                downmix(bytes, format, channels, &mut samples);
+            }
+            // SAFETY: releases exactly the frames obtained above.
+            if let Err(e) = unsafe { capture.ReleaseBuffer(frames) } {
+                return fail("ReleaseBuffer", e);
+            }
+        }
+        if !samples.is_empty() {
+            analyzer.push(&samples);
+            samples.clear();
+            last_push = now;
+        } else if !signalled {
+            // Nothing is playing (loopback delivers no packets then): let the bands decay.
             analyzer.push_silence(now.duration_since(last_push));
             last_push = now;
-        } else {
-            return Err(format!("waiting for audio failed: {}", windows::core::Error::from_thread()));
         }
         let frame = analyzer.frame();
         if frame != published {
