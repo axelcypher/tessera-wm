@@ -25,7 +25,19 @@ pub enum Command {
     Help,
     /// Print the version.
     Version,
+    /// Internal: compile the HLSL source on stdin for `target` and write the result to stdout
+    /// (`tessera-fx` runs itself this way to compile packages under a time and memory limit).
+    CompileShader {
+        /// `ps_5_0` or `vs_5_0`.
+        target: String,
+    },
 }
+
+/// The hidden flag of [`Command::CompileShader`].
+pub const COMPILE_FLAG: &str = "--compile-shader";
+
+/// Shader targets accepted by [`Command::CompileShader`].
+pub const COMPILE_TARGETS: [&str; 2] = ["ps_5_0", "vs_5_0"];
 
 /// Usage text.
 pub const USAGE: &str = "\
@@ -69,6 +81,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         };
         match flag.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
+            COMPILE_FLAG => {
+                let target = value(COMPILE_FLAG)?.to_string_lossy().into_owned();
+                if !COMPILE_TARGETS.contains(&target.as_str()) {
+                    return Err(format!("invalid shader target '{target}'"));
+                }
+                return Ok(Command::CompileShader { target });
+            }
             "-V" | "--version" => return Ok(Command::Version),
             "--config" => {
                 let v = value("--config")?;
@@ -126,5 +145,13 @@ mod tests {
         assert!(p(&["--log-level", "loud"]).unwrap_err().contains("invalid log level"));
         assert!(p(&["--config", ""]).is_err());
         assert!(p(&["--frobnicate"]).unwrap_err().contains("unknown argument"));
+    }
+
+    #[test]
+    fn the_internal_compile_command() {
+        assert_eq!(p(&["--compile-shader", "ps_5_0"]), Ok(Command::CompileShader { target: "ps_5_0".into() }));
+        assert!(p(&["--compile-shader", "cs_5_0"]).unwrap_err().contains("invalid shader target"));
+        assert!(p(&["--compile-shader"]).is_err());
+        assert!(!USAGE.contains(COMPILE_FLAG), "internal, not advertised");
     }
 }

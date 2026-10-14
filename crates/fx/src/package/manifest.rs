@@ -43,6 +43,11 @@ const RESERVED_IDS: &[&str] = &[
     "audio_band",
     "monitor_index",
     "aspect",
+    "workspace_index",
+    "workspace_count",
+    "workspace_changed",
+    "local_time",
+    "date",
     "params",
     "samp",
     "main",
@@ -50,6 +55,10 @@ const RESERVED_IDS: &[&str] = &[
     "t1",
     "t2",
     "t3",
+    // The parameters of the fixed entry point `main(float4 pos : SV_Position, float2 uv :
+    // TEXCOORD0)`: a `#define` would break its signature.
+    "pos",
+    "uv",
     // Keywords and storage classes.
     "break",
     "case",
@@ -120,6 +129,11 @@ const RESERVED_IDS: &[&str] = &[
     "half",
     "float",
     "double",
+    "min16float",
+    "min10float",
+    "min16int",
+    "min12int",
+    "min16uint",
     // Intrinsics.
     "abs",
     "acos",
@@ -1042,5 +1056,29 @@ mod tests {
         assert_eq!(n.clamp([3.0, 0.0, 0.0, 0.0]), ([3.0, 0.0, 0.0, 0.0], false));
         assert_eq!(n.to_json()["default"], serde_json::json!(2));
         assert_eq!(m.params[1].to_json()["default"], serde_json::json!("#ffffff80"));
+    }
+}
+
+#[cfg(test)]
+mod review_p5 {
+    use super::*;
+
+    /// REVIEW P5-N5: `uv` and `pos` are the parameter names of the documented (fixed) entry point
+    /// `float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0)`. A parameter with one of
+    /// these ids becomes `#define uv params[0].x` and breaks the signature of every shader
+    /// (DXC: "shader.hlsl:1:46: error: expected ')'").
+    #[test]
+    fn review_entry_point_argument_names_are_reserved() {
+        for id in ["uv", "pos"] {
+            assert!(validate_param_id(id).is_err(), "parameter id '{id}' is accepted");
+        }
+    }
+
+    #[test]
+    fn scalar_minimum_precision_types_are_reserved() {
+        for id in ["min16float", "min10float", "min16int", "min12int", "min16uint", "min16float3"] {
+            assert!(validate_param_id(id).is_err(), "parameter id '{id}' is accepted");
+        }
+        assert!(validate_param_id("position").is_ok() && validate_param_id("uv_scale").is_ok());
     }
 }

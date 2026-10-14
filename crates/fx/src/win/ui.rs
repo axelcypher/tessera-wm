@@ -23,14 +23,16 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use tessera_core::{MonitorInfo, Rect};
-use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
 };
 use windows::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+    WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Threading::{GetCurrentProcessId, INFINITE};
@@ -38,17 +40,18 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HTTRANSPARENT, IsWindow, KillTimer, MA_NOACTIVATE, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-    PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW,
-    RegisterWindowMessageW, SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetTimer, SetWindowPos, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
-    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId, HTTRANSPARENT,
+    IsWindow, KillTimer, LWA_ALPHA, MA_NOACTIVATE, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PM_REMOVE, PeekMessageW,
+    QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW, SPI_SETDESKWALLPAPER, SPI_SETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 
 use super::desktop::{
     Host, acquire_host, covering_rects, fullscreen_monitors, monitor_of, notification_state, repaint_desktop,
@@ -57,6 +60,7 @@ use super::desktop::{
 use super::render::{RenderCommand, RenderSender, SurfaceWindow};
 use super::util::{Event, hwnd_from_isize, hwnd_to_isize, msg, set_ui_window};
 use crate::control::ControlEvent;
+use crate::host::recheck_delay;
 use crate::monitors::{area_covered, bounding_box, order_monitors};
 use crate::pause::NotificationState;
 use crate::plan::{DesktopState, SurfaceKey, SystemUpdate, WindowConfig};
@@ -82,6 +86,8 @@ const TIMER_NOTIFICATION: usize = 4;
 const TIMER_HOST: usize = 5;
 /// Destroys retired windows the render thread did not release in time.
 const TIMER_RETIRE: usize = 6;
+/// Re-evaluates a desktop layout that was not final (see [`crate::host`]).
+const TIMER_HOST_CHECK: usize = 7;
 
 const DISPLAY_DEBOUNCE_MS: u32 = 300;
 const FULLSCREEN_DEBOUNCE_MS: u32 = 150;
@@ -94,6 +100,9 @@ const HOST_RETRY_MIN: Duration = Duration::from_secs(1);
 const HOST_RETRY_MAX: Duration = Duration::from_secs(30);
 /// How long teardown waits for the render thread.
 const RENDER_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the suspend notification waits for the LEDs to be switched off (Windows allows
+/// about two seconds for all applications).
+const SUSPEND_TIMEOUT: Duration = Duration::from_millis(600);
 
 /// Something the UI thread has to handle.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -120,6 +129,10 @@ enum UiEvent {
     ForegroundMoved,
     /// A wallpaper window was destroyed.
     WindowDestroyed(isize),
+    /// The render thread presents into this wallpaper window with a bitblt swap chain.
+    Bitblt(isize),
+    /// The system time or time zone changed.
+    ClockChanged,
 }
 
 thread_local! {
@@ -129,6 +142,7 @@ thread_local! {
     static FOREGROUND: Cell<isize> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static END_SESSION: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    static RENDER: RefCell<Option<RenderSender>> = const { RefCell::new(None) };
 }
 
 /// Queues an event and makes sure the message loop wakes up to handle it (sent messages and
@@ -188,6 +202,8 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         msg::SHUTDOWN => push(UiEvent::Shutdown(i32::try_from(wparam.0).unwrap_or(EXIT_FATAL))),
         // The loop handles queued events after every message.
         msg::WAKE => {}
+        msg::BITBLT => push(UiEvent::Bitblt(wparam.0 as isize)),
+        WM_TIMECHANGE => push(UiEvent::ClockChanged),
         WM_CLOSE => push(UiEvent::Shutdown(EXIT_OK)),
         WM_QUERYENDSESSION => return Some(LRESULT(1)),
         WM_ENDSESSION => {
@@ -227,8 +243,20 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
 
 fn power_broadcast(wparam: WPARAM, lparam: LPARAM) {
     match wparam.0 as u32 {
-        PBT_APMSUSPEND => push(UiEvent::System(SystemUpdate::Suspended(true))),
-        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => push(UiEvent::System(SystemUpdate::Suspended(false))),
+        PBT_APMSUSPEND => {
+            push(UiEvent::System(SystemUpdate::Suspended(true)));
+            // The machine may stop as soon as this message returns: switch the LEDs off now,
+            // waiting (briefly, while pumping messages) until they were sent black.
+            suspend_render();
+        }
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
+            RENDER.with_borrow(|r| {
+                if let Some(r) = r {
+                    r.send(RenderCommand::Resume);
+                }
+            });
+            push(UiEvent::System(SystemUpdate::Suspended(false)));
+        }
         PBT_POWERSETTINGCHANGE => {
             let ptr = lparam.0 as *const POWERBROADCAST_SETTING;
             if ptr.is_null() {
@@ -258,6 +286,53 @@ fn power_broadcast(wparam: WPARAM, lparam: LPARAM) {
         }
         _ => {}
     }
+}
+
+/// Asks the render thread to switch the LEDs off before the PC suspends and waits for it, at
+/// most [`SUSPEND_TIMEOUT`].
+fn suspend_render() {
+    let Some(render) = RENDER.with_borrow(Clone::clone) else { return };
+    let Ok(done) = Event::manual().map(Arc::new) else { return };
+    if render.send(RenderCommand::Suspend(Arc::clone(&done))) && !Ui::wait_pumping(&done, SUSPEND_TIMEOUT) {
+        tracing::warn!("the render thread did not confirm the LEDs off before the suspend");
+    }
+}
+
+/// Whether the session is locked right now (at start-up; changes arrive as notifications).
+fn session_locked() -> bool {
+    let mut buffer = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: out pointers outlive the call; the buffer is freed below.
+    let queried = unsafe {
+        WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &raw mut buffer,
+            &raw mut bytes,
+        )
+    };
+    if let Err(e) = queried {
+        tracing::debug!("WTSQuerySessionInformationW: {e}");
+        return false;
+    }
+    if buffer.is_null() {
+        return false;
+    }
+    let mut locked = false;
+    if bytes as usize >= std::mem::size_of::<WTSINFOEXW>() {
+        // SAFETY: the buffer holds a WTSINFOEXW (checked size); unaligned reads avoid assumptions
+        // about the allocation. Level 1 is the only level and the one returned.
+        let info = unsafe { std::ptr::read_unaligned(buffer.0.cast::<WTSINFOEXW>()) };
+        if info.Level == 1 {
+            // SAFETY: level 1 means the union holds WTSInfoExLevel1.
+            let flags = unsafe { info.Data.WTSInfoExLevel1.SessionFlags };
+            locked = flags == WTS_SESSIONSTATE_LOCK as i32;
+        }
+    }
+    // SAFETY: frees the buffer allocated by WTSQuerySessionInformationW exactly once.
+    unsafe { WTSFreeMemory(buffer.0.cast()) };
+    locked
 }
 
 unsafe extern "system" fn wallpaper_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -377,6 +452,8 @@ pub(crate) struct Ui {
     monitors: Vec<MonitorInfo>,
     host: Option<Host>,
     host_failures: u32,
+    /// Re-evaluations of the current (unsettled) host so far.
+    host_checks: u32,
     windows: Vec<WallpaperWindow>,
     retiring: Vec<(HWND, Instant)>,
     power: Vec<HPOWERNOTIFY>,
@@ -474,6 +551,7 @@ impl Ui {
             }
         };
 
+        RENDER.with_borrow_mut(|slot| *slot = Some(render.clone()));
         // Session end: stop the render thread (which switches the LEDs off) before returning.
         let end_render = render.clone();
         let end_done = Arc::clone(&render_done);
@@ -496,6 +574,7 @@ impl Ui {
             monitors: Vec::new(),
             host: None,
             host_failures: 0,
+            host_checks: 0,
             windows: Vec::new(),
             retiring: Vec::new(),
             power,
@@ -507,6 +586,12 @@ impl Ui {
             exit: None,
         };
         ui.refresh_monitors(true);
+        // A restart while the session is locked would otherwise render (and light the LEDs)
+        // until the next lock change.
+        if session_registered && session_locked() {
+            tracing::info!("the session is locked");
+            push(UiEvent::System(SystemUpdate::Locked(true)));
+        }
         Ok(ui)
     }
 
@@ -570,7 +655,11 @@ impl Ui {
                 self.rebuild_windows();
             }
             UiEvent::DisplayChanged => self.set_timer(TIMER_DISPLAY, DISPLAY_DEBOUNCE_MS),
-            UiEvent::HostCheck => self.set_timer(TIMER_HOST, DISPLAY_DEBOUNCE_MS),
+            UiEvent::HostCheck => {
+                // The wallpaper changed: Explorer may have rebuilt its desktop windows.
+                self.host_checks = 0;
+                self.set_timer(TIMER_HOST_CHECK, DISPLAY_DEBOUNCE_MS);
+            }
             UiEvent::System(update) => {
                 tracing::debug!(?update, "system state");
                 let was_polling = self.coverage_wanted();
@@ -596,6 +685,78 @@ impl Ui {
                     self.set_timer(TIMER_HOST, DISPLAY_DEBOUNCE_MS);
                 }
             }
+            UiEvent::Bitblt(raw) => self.bitblt_window(raw),
+            UiEvent::ClockChanged => {
+                tracing::debug!("system time changed");
+                let _ = self.control_tx.send(ControlEvent::Input(Input::Tick));
+            }
+        }
+    }
+
+    /// A window presented with a bitblt swap chain draws into its redirection surface, which a
+    /// child of the raised desktop (24H2: `Progman` has no redirection bitmap) only has as a
+    /// layered window.
+    fn bitblt_window(&self, raw: isize) {
+        let Some(host) = self.host else { return };
+        if !host.choice.raised() {
+            return;
+        }
+        let Some(window) = self.windows.iter().find(|w| hwnd_to_isize(w.hwnd) == raw) else { return };
+        // SAFETY: plain style query on our own window.
+        let ex = unsafe { GetWindowLongPtrW(window.hwnd, GWL_EXSTYLE) };
+        if ex as u32 & WS_EX_LAYERED.0 != 0 {
+            return;
+        }
+        // SAFETY: our own window; adds the layered style and makes it fully opaque.
+        unsafe { SetWindowLongPtrW(window.hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize) };
+        // SAFETY: as above (a layered window needs its attributes before it is shown again).
+        if let Err(e) = unsafe { SetLayeredWindowAttributes(window.hwnd, COLORREF(0), 255, LWA_ALPHA) } {
+            tracing::warn!("cannot make the wallpaper window layered: {e}");
+        } else {
+            tracing::info!(key = ?window.key, "wallpaper window made layered for its bitblt swap chain (raised desktop)");
+        }
+    }
+
+    fn schedule_host_check(&self) {
+        match recheck_delay(self.host_checks) {
+            Some(delay) => self.set_timer(TIMER_HOST_CHECK, u32::try_from(delay.as_millis()).unwrap_or(u32::MAX)),
+            None => tracing::debug!("the desktop layout did not settle; keeping the current host"),
+        }
+    }
+
+    /// Evaluates the desktop layout again and moves the windows if the host changed (Explorer
+    /// finished splitting the desktop late, or rebuilt its windows).
+    fn recheck_host(&mut self) {
+        let Some(current) = self.host else { return };
+        if self.desired_windows().is_empty() {
+            return;
+        }
+        match acquire_host() {
+            Ok(fresh) => {
+                if (fresh.parent, fresh.below, fresh.choice) == (current.parent, current.below, current.choice) {
+                    self.host = Some(fresh);
+                } else {
+                    tracing::info!(
+                        from = current.choice.as_str(),
+                        to = fresh.choice.as_str(),
+                        "the desktop layout changed; moving the wallpaper windows"
+                    );
+                    self.retire_all();
+                    self.host = Some(fresh);
+                    self.rebuild_windows();
+                }
+                if fresh.settled {
+                    self.host_checks = 0;
+                } else {
+                    self.host_checks += 1;
+                    self.schedule_host_check();
+                }
+            }
+            Err(e) => {
+                tracing::debug!("re-checking the desktop layout failed: {e}");
+                self.host_checks += 1;
+                self.schedule_host_check();
+            }
         }
     }
 
@@ -619,6 +780,10 @@ impl Ui {
             TIMER_HOST => {
                 self.kill_timer(TIMER_HOST);
                 self.rebuild_windows();
+            }
+            TIMER_HOST_CHECK => {
+                self.kill_timer(TIMER_HOST_CHECK);
+                self.recheck_host();
             }
             TIMER_RETIRE => {
                 let now = Instant::now();
@@ -724,9 +889,13 @@ impl Ui {
             self.retire_all();
             match acquire_host() {
                 Ok(host) => {
-                    tracing::info!(host = host.choice.as_str(), "attached to the desktop");
+                    tracing::info!(host = host.choice.as_str(), settled = host.settled, "attached to the desktop");
                     self.host = Some(host);
                     self.host_failures = 0;
+                    self.host_checks = 0;
+                    if !host.settled {
+                        self.schedule_host_check();
+                    }
                 }
                 Err(e) => {
                     self.host = None;
@@ -925,6 +1094,7 @@ impl Drop for Ui {
     /// desktop and unregister everything.
     fn drop(&mut self) {
         END_SESSION.with_borrow_mut(|slot| *slot = None);
+        RENDER.with_borrow_mut(|slot| *slot = None);
         self.render.send(RenderCommand::Shutdown);
         if !Self::wait_pumping(&self.render_done, RENDER_STOP_TIMEOUT) {
             tracing::warn!("render thread did not stop in time");

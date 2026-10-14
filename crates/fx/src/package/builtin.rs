@@ -127,6 +127,7 @@ mod tests {
         std::fs::write(dir.join("internal-fullscreen-vs.hlsl"), crate::shader::FULLSCREEN_VS).unwrap();
         std::fs::write(dir.join("internal-blit-ps.hlsl"), crate::shader::BLIT_PS).unwrap();
         std::fs::write(dir.join("internal-downsample-ps.hlsl"), crate::shader::DOWNSAMPLE_PS).unwrap();
+        std::fs::write(dir.join("internal-capture-ps.hlsl"), crate::shader::CAPTURE_PS).unwrap();
     }
 
     #[test]

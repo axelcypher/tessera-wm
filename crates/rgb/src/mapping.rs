@@ -2,8 +2,12 @@
 //!
 //! Every device occupies a rectangle on the normalized canvas and its LEDs are distributed
 //! inside it according to the configured [`LedLayout`]. Positions are LED *centres*: `n` LEDs
-//! on a line of length `l` sit at `(i + 0.5) / n * l`. Positions are computed only when the
-//! layout or the LED count changes; rendering reuses them.
+//! on a line of length `l` sit at `(i + 0.5) / n * l`. A `rotation` turns the positions around
+//! the centre of the rectangle on the physical canvas (`circle` instead moves its first LED
+//! along the ellipse). Positions are computed only when the layout or the LED count changes;
+//! rendering reuses them.
+
+use std::sync::Arc;
 
 use tessera_config::fx::{LedLayout, RgbDevice};
 
@@ -40,17 +44,37 @@ impl Rect {
 }
 
 /// Where and how a device is placed on the canvas.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Placement {
     pub rect: Rect,
     pub layout: LedLayout,
     pub reverse: bool,
+    /// Clockwise rotation in degrees.
+    pub rotation: f32,
+    /// `layout = "custom"`: LED positions relative to the rectangle.
+    pub leds: Arc<[[f32; 2]]>,
 }
 
 impl Placement {
-    pub(crate) fn from_device(d: &RgbDevice) -> Self {
-        Self { rect: Rect::new(d.x, d.y, d.width, d.height), layout: d.layout, reverse: d.reverse }
+    /// A placement without rotation or custom positions.
+    pub(crate) fn new(rect: Rect, layout: LedLayout, reverse: bool) -> Self {
+        Self { rect, layout, reverse, rotation: 0.0, leds: Arc::new([]) }
     }
+
+    pub(crate) fn from_device(d: &RgbDevice) -> Self {
+        let rotation = if d.rotation.is_finite() { d.rotation % 360.0 } else { 0.0 };
+        Self {
+            rect: Rect::new(d.x, d.y, d.width, d.height),
+            layout: d.layout,
+            reverse: d.reverse,
+            rotation,
+            leds: d.leds.iter().map(|&[x, y]| [finite_or(x, 0.5), finite_or(y, 0.5)]).collect(),
+        }
+    }
+}
+
+fn finite_or(v: f32, default: f32) -> f32 {
+    if v.is_finite() { v } else { default }
 }
 
 /// A rectangular LED map (OpenRGB matrix zone, Razer grid).
@@ -83,7 +107,7 @@ pub(crate) struct ZoneGeometry {
 }
 
 /// The geometry a device reports for itself, used by [`LedLayout::Auto`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) enum AutoGeometry {
     /// No geometry: the LEDs form a horizontal line.
     #[default]
@@ -92,6 +116,38 @@ pub(crate) enum AutoGeometry {
     /// gets its own horizontal band (top to bottom, matrix zones as tall as their row count,
     /// other zones one row) and matrix LEDs sit at their cell centres. Otherwise this is a line.
     Zones(Vec<ZoneGeometry>),
+    /// Free positions in LED order (Nanoleaf panel centres), normalized to their bounding box
+    /// (`0..=1` in both axes; `aspect` = width / height of the box in physical units). They are
+    /// fitted into the device rectangle without distortion, centred.
+    Points {
+        /// Normalized positions.
+        points: Vec<[f32; 2]>,
+        /// Width / height of the bounding box (1 for a single point).
+        aspect: f32,
+    },
+}
+
+impl AutoGeometry {
+    /// Normalizes raw positions (any unit, y down) into [`Self::Points`].
+    pub(crate) fn points(raw: &[[f32; 2]]) -> Self {
+        let finite: Vec<[f32; 2]> = raw.iter().map(|&[x, y]| [finite_or(x, 0.0), finite_or(y, 0.0)]).collect();
+        let (mut min, mut max) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for p in &finite {
+            for a in 0..2 {
+                min[a] = min[a].min(p[a]);
+                max[a] = max[a].max(p[a]);
+            }
+        }
+        let size = [max[0] - min[0], max[1] - min[1]];
+        let norm = |v: f32, a: usize| if size[a] > 0.0 { (v - min[a]) / size[a] } else { 0.5 };
+        let aspect = match (size[0] > 0.0, size[1] > 0.0) {
+            (true, true) => size[0] / size[1],
+            (true, false) => f32::INFINITY,
+            (false, true) => 0.0,
+            (false, false) => 1.0,
+        };
+        Self::Points { points: finite.iter().map(|p| [norm(p[0], 0), norm(p[1], 1)]).collect(), aspect }
+    }
 }
 
 impl AutoGeometry {
@@ -109,22 +165,78 @@ impl AutoGeometry {
 /// (`0.0..=1.0`), so devices that stick out of it sample its edge.
 pub(crate) fn positions(placement: &Placement, count: usize, auto: &AutoGeometry, aspect: f32) -> Vec<[f32; 2]> {
     let r = placement.rect;
+    let aspect = sane_aspect(aspect);
     let mut out = match placement.layout {
         LedLayout::Horizontal => horizontal(r, count),
         LedLayout::Vertical => vertical(r, count),
         LedLayout::Ring => ring(r, count, aspect),
+        LedLayout::Circle => circle(r, count, placement.rotation),
+        LedLayout::Custom => custom(r, count, &placement.leds),
         LedLayout::Auto => match auto {
             AutoGeometry::Zones(zones) if auto.has_matrix() => banded(r, count, zones),
+            AutoGeometry::Points { points, aspect: box_aspect } => fitted(r, count, points, *box_aspect, aspect),
             _ => horizontal(r, count),
         },
     };
     if placement.reverse {
         out.reverse();
     }
+    // A circle's rotation moves its first LED along the ellipse (handled above).
+    if placement.layout != LedLayout::Circle && placement.rotation != 0.0 {
+        rotate(&mut out, r.center(), placement.rotation, aspect);
+    }
     for p in &mut out {
         *p = [unit(p[0]), unit(p[1])];
     }
     out
+}
+
+fn sane_aspect(aspect: f32) -> f32 {
+    if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.1, 10.0) } else { DEFAULT_ASPECT }
+}
+
+/// Rotates positions clockwise by `degrees` around `center`, in physical canvas units (the
+/// canvas is `aspect` times as wide as it is high).
+fn rotate(points: &mut [[f32; 2]], center: [f32; 2], degrees: f32, aspect: f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    for p in points {
+        let dx = (p[0] - center[0]) * aspect;
+        let dy = p[1] - center[1];
+        // Clockwise on screen (y points down).
+        let (rx, ry) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        *p = [center[0] + rx / aspect, center[1] + ry];
+    }
+}
+
+/// On the ellipse inscribed in the rectangle, clockwise; LED 0 at the top (12 o'clock), moved
+/// clockwise by `degrees`.
+fn circle(r: Rect, n: usize, degrees: f32) -> Vec<[f32; 2]> {
+    let [cx, cy] = r.center();
+    (0..n)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / n as f32 + degrees.to_radians();
+            [cx + r.w / 2.0 * angle.sin(), cy - r.h / 2.0 * angle.cos()]
+        })
+        .collect()
+}
+
+/// The configured positions (relative to the rectangle); LEDs beyond the list sample the centre.
+fn custom(r: Rect, n: usize, leds: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let center = r.center();
+    (0..n).map(|i| leds.get(i).map_or(center, |&[x, y]| [r.x + x * r.w, r.y + y * r.h])).collect()
+}
+
+/// Free positions fitted into the rectangle without distortion; see [`AutoGeometry::Points`].
+fn fitted(r: Rect, n: usize, points: &[[f32; 2]], box_aspect: f32, aspect: f32) -> Vec<[f32; 2]> {
+    // Work in physical units: the rectangle is `r.w * aspect` wide and `r.h` high.
+    let (rw, rh) = (r.w * aspect, r.h);
+    let (w, h) = if rh <= 0.0 || box_aspect >= rw / rh { (rw, rw / box_aspect) } else { (rh * box_aspect, rh) };
+    let (w, h) = (if w.is_finite() { w } else { 0.0 }, if h.is_finite() { h } else { 0.0 });
+    let [cx, cy] = r.center();
+    let center = [cx, cy];
+    (0..n)
+        .map(|i| points.get(i).map_or(center, |&[px, py]| [cx + (px - 0.5) * w / aspect, cy + (py - 0.5) * h]))
+        .collect()
 }
 
 /// Centre of LED `i` of `n` on a line of length `len`.
@@ -224,7 +336,84 @@ mod tests {
     use super::*;
 
     fn place(x: f32, y: f32, w: f32, h: f32, layout: LedLayout, reverse: bool) -> Placement {
-        Placement { rect: Rect::new(x, y, w, h), layout, reverse }
+        Placement::new(Rect::new(x, y, w, h), layout, reverse)
+    }
+
+    #[test]
+    fn circle_runs_clockwise_from_the_top_and_rotation_moves_the_start() {
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Circle, false);
+        let top_right_bottom_left = [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]];
+        assert_close(&positions(&p, 4, &AutoGeometry::Line, 1.0), &top_right_bottom_left);
+        // The canvas aspect does not distort the inscribed ellipse of the rectangle.
+        assert_close(&positions(&p, 4, &AutoGeometry::Line, 2.0), &top_right_bottom_left);
+        let mut rotated = p.clone();
+        rotated.rotation = 90.0;
+        assert_close(
+            &positions(&rotated, 4, &AutoGeometry::Line, 1.0),
+            &[[1.0, 0.5], [0.5, 1.0], [0.0, 0.5], [0.5, 0.0]],
+        );
+        // A fan in the corner of the canvas: a quarter of the way the LEDs sit at the right.
+        let fan = place(0.6, 0.0, 0.2, 0.4, LedLayout::Circle, false);
+        let pos = positions(&fan, 12, &AutoGeometry::Line, 1.0);
+        assert_close(&pos[..1], &[[0.7, 0.0]]);
+        assert_close(&pos[3..4], &[[0.8, 0.2]]);
+    }
+
+    #[test]
+    fn custom_positions_are_relative_to_the_rectangle() {
+        let mut p = place(0.5, 0.0, 0.5, 0.5, LedLayout::Custom, false);
+        p.leds = Arc::new([[0.0, 0.0], [1.0, 1.0]]);
+        // The third LED has no position and samples the centre.
+        assert_close(&positions(&p, 3, &AutoGeometry::Line, 1.0), &[[0.5, 0.0], [1.0, 0.5], [0.75, 0.25]]);
+        assert_close(&positions(&p, 1, &AutoGeometry::Line, 1.0), &[[0.5, 0.0]]);
+        p.reverse = true;
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[1.0, 0.5], [0.5, 0.0]]);
+    }
+
+    #[test]
+    fn rotation_turns_positions_on_the_physical_canvas() {
+        let mut p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Horizontal, false);
+        p.rotation = 90.0;
+        // A horizontal strip turned clockwise by 90 degrees runs from top to bottom.
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[0.5, 0.25], [0.5, 0.75]]);
+        // On a 2:1 canvas physical distances are kept: the LEDs are half a canvas height (a
+        // quarter canvas width) from the centre, so turned upright they reach the edges.
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 2.0), &[[0.5, 0.0], [0.5, 1.0]]);
+        let mut small = place(0.4, 0.4, 0.2, 0.2, LedLayout::Horizontal, false);
+        small.rotation = 90.0;
+        assert_close(&positions(&small, 2, &AutoGeometry::Line, 2.0), &[[0.5, 0.4], [0.5, 0.6]]);
+        // 180 degrees reverses the direction.
+        p.rotation = 180.0;
+        assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[0.75, 0.5], [0.25, 0.5]]);
+        // Rotation from the configuration is taken modulo 360; garbage is ignored.
+        let mut d: RgbDevice =
+            serde_json::from_value(serde_json::json!({ "name": "d", "backend": "wled", "rotation": 450.0 })).unwrap();
+        assert_eq!(Placement::from_device(&d).rotation, 90.0);
+        d.rotation = f32::NAN;
+        d.leds = vec![[f32::NAN, 0.25]];
+        let p = Placement::from_device(&d);
+        assert_eq!((p.rotation, &p.leds[..]), (0.0, &[[0.5, 0.25]][..]));
+    }
+
+    #[test]
+    fn free_points_are_fitted_without_distortion() {
+        // Three panels in a row (x 0..200), one panel lower: a box twice as wide as high.
+        let geometry = AutoGeometry::points(&[[0.0, 0.0], [100.0, 0.0], [200.0, 0.0], [100.0, 100.0]]);
+        let AutoGeometry::Points { points, aspect } = &geometry else { panic!("{geometry:?}") };
+        assert_eq!(*aspect, 2.0);
+        assert_close(points, &[[0.0, 0.0], [0.5, 0.0], [1.0, 0.0], [0.5, 1.0]]);
+        // A square rectangle on a square canvas: full width, half height, centred.
+        let p = place(0.0, 0.0, 1.0, 1.0, LedLayout::Auto, false);
+        assert_close(
+            &positions(&p, 5, &geometry, 1.0),
+            &[[0.0, 0.25], [0.5, 0.25], [1.0, 0.25], [0.5, 0.75], [0.5, 0.5]],
+        );
+        // The same rectangle on a 4:1 canvas is physically 4 wide and 1 high: full height.
+        assert_close(&positions(&p, 4, &geometry, 4.0), &[[0.25, 0.0], [0.5, 0.0], [0.75, 0.0], [0.5, 1.0]]);
+        // Degenerate layouts: a single point sits in the centre, a line spreads over the width.
+        assert_close(&positions(&p, 1, &AutoGeometry::points(&[[7.0, 7.0]]), 1.0), &[[0.5, 0.5]]);
+        let line = AutoGeometry::points(&[[0.0, 5.0], [10.0, 5.0]]);
+        assert_close(&positions(&p, 2, &line, 1.0), &[[0.0, 0.5], [1.0, 0.5]]);
     }
 
     fn assert_close(actual: &[[f32; 2]], expected: &[[f32; 2]]) {
@@ -362,7 +551,7 @@ mod tests {
         let r = Rect::new(f32::NAN, f32::INFINITY, -1.0, f32::NAN);
         assert_eq!(r, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.1 });
         // A degenerate ring collapses to a point instead of dividing by zero.
-        let p = Placement { rect: Rect::new(0.3, 0.3, 0.0, 0.0), layout: LedLayout::Ring, reverse: false };
+        let p = Placement::new(Rect::new(0.3, 0.3, 0.0, 0.0), LedLayout::Ring, false);
         assert_close(&positions(&p, 2, &AutoGeometry::Line, 1.0), &[[0.3, 0.3], [0.3, 0.3]]);
     }
 }

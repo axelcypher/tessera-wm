@@ -251,15 +251,33 @@ impl DeviceManager {
         configured.into_iter().map(|(_, status)| status).chain(automatic).collect()
     }
 
-    /// Turns every LED off (used when RGB is disabled, the session locks or the service exits).
+    /// Turns every LED off (used when the session locks, the displays sleep, the PC suspends or
+    /// `source = "off"`).
     ///
-    /// The LEDs stay off — WLED and Razer keep receiving black as keepalive — until the next
-    /// [`render`](Self::render).
+    /// The LEDs stay off until the next [`render`](Self::render), without further traffic:
+    /// WLED gets black with the "no timeout" realtime value (so it does not return to its own
+    /// effect, even while the PC sleeps), OpenRGB devices keep the black they were sent, and only
+    /// the Razer session keeps its heartbeat (Synapse would otherwise take the devices back).
+    /// Idle workers do not wake up until something changes. Never blocks; see
+    /// [`wait_off`](Self::wait_off).
     pub fn all_off(&mut self) {
         self.off = true;
         for worker in &self.workers {
             worker.handle.shared.set_off();
         }
+    }
+
+    /// Waits until every connected device has been sent the black of the last
+    /// [`all_off`](Self::all_off), at most `timeout`. Returns `false` if some device did not
+    /// confirm in time. Used right before the PC suspends, when the workers may be frozen any
+    /// moment.
+    pub fn wait_off(&self, timeout: std::time::Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut all = true;
+        for worker in &self.workers {
+            all &= worker.handle.shared.wait_off_delivered(deadline);
+        }
+        all
     }
 
     /// Turns all LEDs off, closes every connection (WLED gets a final frame that hands the
@@ -296,6 +314,12 @@ impl DeviceManager {
             }));
         }
         out
+    }
+
+    /// The shared state of every running worker (tests observe wakeups through it).
+    #[cfg(test)]
+    pub(crate) fn shared_states(&self) -> Vec<Arc<crate::worker::Shared>> {
+        self.workers.iter().map(|w| w.handle.shared.clone()).collect()
     }
 
     /// Joins retired workers that have finished.

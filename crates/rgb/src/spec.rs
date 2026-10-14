@@ -19,6 +19,16 @@ const MAX_FPS: u32 = 240;
 /// Used when the configured OpenRGB host is empty.
 const DEFAULT_OPENRGB_HOST: &str = "127.0.0.1";
 
+/// A device credential (the Nanoleaf API token); `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<token>")
+    }
+}
+
 /// A configured device, normalized for the workers.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DeviceSpec {
@@ -35,6 +45,8 @@ pub(crate) struct DeviceSpec {
     pub led_count: Option<u32>,
     /// Razer: device category.
     pub razer: Option<RazerDevice>,
+    /// Nanoleaf: the API token.
+    pub token: Option<Token>,
 }
 
 impl DeviceSpec {
@@ -48,6 +60,7 @@ impl DeviceSpec {
             zone: d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty()).map(str::to_owned),
             led_count: d.led_count,
             razer: d.razer_device,
+            token: d.token.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| Token(t.to_owned())),
         }
     }
 }
@@ -77,6 +90,10 @@ pub(crate) enum WorkerKey {
     Wled { host: String, port: u16 },
     /// The Razer Chroma session, announcing these device categories.
     Razer { devices: Vec<RazerDevice> },
+    /// One Nanoleaf controller (the token is part of the key: a new token reconnects).
+    Nanoleaf { host: String, port: u16, token: Token },
+    /// One Govee light.
+    Govee { host: String, port: u16 },
 }
 
 impl WorkerKey {
@@ -85,6 +102,8 @@ impl WorkerKey {
             Self::OpenRgb { .. } => RgbBackend::Openrgb,
             Self::Wled { .. } => RgbBackend::Wled,
             Self::Razer { .. } => RgbBackend::Razer,
+            Self::Nanoleaf { .. } => RgbBackend::Nanoleaf,
+            Self::Govee { .. } => RgbBackend::Govee,
         }
     }
 
@@ -93,6 +112,9 @@ impl WorkerKey {
     pub(crate) fn same_peer(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
+            (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
+                h1 == h2 && p1 == p2
+            }
             _ => self == other,
         }
     }
@@ -103,6 +125,8 @@ impl WorkerKey {
             Self::OpenRgb { host, port } => format!("rgb-openrgb-{}", crate::net::peer(host, *port)),
             Self::Wled { host, port } => format!("rgb-wled-{}", crate::net::peer(host, *port)),
             Self::Razer { .. } => "rgb-razer".into(),
+            Self::Nanoleaf { host, port, .. } => format!("rgb-nanoleaf-{}", crate::net::peer(host, *port)),
+            Self::Govee { host, port } => format!("rgb-govee-{}", crate::net::peer(host, *port)),
         }
     }
 
@@ -112,6 +136,8 @@ impl WorkerKey {
             Self::OpenRgb { host, port } => format!("OpenRGB server {}", crate::net::peer(host, *port)),
             Self::Wled { host, port } => format!("WLED {}", crate::net::peer(host, *port)),
             Self::Razer { .. } => "Razer Chroma SDK".into(),
+            Self::Nanoleaf { host, port, .. } => format!("Nanoleaf {}", crate::net::peer(host, *port)),
+            Self::Govee { host, port } => format!("Govee light {}", crate::net::peer(host, *port)),
         }
     }
 }
@@ -182,6 +208,8 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
     }
     let mut wled: Vec<WorkerPlan> = Vec::new();
     let mut razer: Vec<DeviceSpec> = Vec::new();
+    // Nanoleaf controllers and Govee lights: one worker per device.
+    let mut single: Vec<WorkerPlan> = Vec::new();
     let failed = |d: &RgbDevice, message: String| status(d, ConnectionState::Failed, Some(message));
 
     for (index, d) in config.devices.iter().enumerate() {
@@ -245,11 +273,41 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 }
                 razer.push(spec);
             }
+            RgbBackend::Nanoleaf | RgbBackend::Govee => {
+                let nanoleaf = d.backend == RgbBackend::Nanoleaf;
+                let Some(host) = d.host.as_deref().and_then(normalize_host) else {
+                    let what = if nanoleaf { "Nanoleaf" } else { "Govee" };
+                    plan.statuses.push((index, failed(d, format!("{what} devices need a host"))));
+                    continue;
+                };
+                let key = if nanoleaf {
+                    let Some(token) = spec.token.clone() else {
+                        let message = "Nanoleaf devices need the token of the local API (see docs/rgb.md, pairing)";
+                        plan.statuses.push((index, failed(d, message.into())));
+                        continue;
+                    };
+                    if !token.0.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        plan.statuses
+                            .push((index, failed(d, "the Nanoleaf token may only contain letters and digits".into())));
+                        continue;
+                    }
+                    WorkerKey::Nanoleaf { host, port: d.port.unwrap_or(crate::nanoleaf::DEFAULT_API_PORT), token }
+                } else {
+                    WorkerKey::Govee { host, port: d.port.unwrap_or(crate::govee::DEFAULT_PORT) }
+                };
+                if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
+                    let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+            }
         }
     }
 
     plan.workers.extend(openrgb);
     plan.workers.extend(wled);
+    plan.workers.extend(single);
     if !razer.is_empty() {
         let devices = RAZER_DEVICES.into_iter().filter(|c| razer.iter().any(|s| s.razer == Some(*c))).collect();
         plan.workers.push(WorkerPlan { key: WorkerKey::Razer { devices }, specs: razer, settings: settings(false) });
@@ -367,6 +425,31 @@ mod tests {
         assert_eq!(keyboard.thread_name(), "rgb-razer");
         assert_eq!(wled.thread_name(), "rgb-wled-127.0.0.1:6742");
         assert_eq!(openrgb.backend(), RgbBackend::Openrgb);
+
+        let nano =
+            |token: &str| WorkerKey::Nanoleaf { host: "10.0.0.5".into(), port: 16021, token: Token(token.into()) };
+        assert!(nano("a").same_peer(&nano("b")), "a new token replaces the old connection");
+        assert_ne!(nano("a"), nano("b"), "... and reconnects");
+        assert_eq!(nano("secret").thread_name(), "rgb-nanoleaf-10.0.0.5:16021");
+        assert!(!format!("{:?}", nano("secret")).contains("secret"));
+        let govee = WorkerKey::Govee { host: "10.0.0.6".into(), port: 4003 };
+        assert_eq!((govee.label(), govee.backend()), ("Govee light 10.0.0.6:4003".into(), RgbBackend::Govee));
+    }
+
+    #[test]
+    fn nanoleaf_and_govee_plans() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "n", "backend": "nanoleaf", "host": "10.0.0.5", "token": " abc123 " },
+                { "name": "g", "backend": "govee", "host": "10.0.0.6", "led_count": 8 }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["Nanoleaf 10.0.0.5:16021", "Govee light 10.0.0.6:4003"]);
+        assert_eq!(
+            plan.workers[0].key,
+            WorkerKey::Nanoleaf { host: "10.0.0.5".into(), port: 16021, token: Token("abc123".into()) }
+        );
+        assert!(plan.statuses.is_empty());
     }
 
     #[test]

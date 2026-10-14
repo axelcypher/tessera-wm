@@ -11,8 +11,10 @@ effects use the same format and are described in [effects.md](effects.md).
 * [Parameters and configuration overrides](#parameters-and-configuration-overrides)
 * [Textures](#textures) · [Audio](#audio) · [Mouse](#mouse)
 * [Performance tips](#performance-tips) · [Debugging shader errors](#debugging-shader-errors)
+* [Protection against hanging shaders](#protection-against-hanging-shaders)
 * [Built-in wallpapers](#built-in-wallpapers) · [When wallpapers pause](#when-wallpapers-pause)
 * [Multiple monitors and span mode](#multiple-monitors-and-span-mode)
+* [Schedules and playlists](#schedules-and-playlists)
 * [Commands and configuration](#commands-and-configuration)
 
 ## Five-minute quick start
@@ -177,7 +179,11 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
 The vertex shader is built in (a fullscreen triangle); a package only provides the pixel
 shader. Shaders are compiled with `D3DCompile` for `ps_5_0` with
-`D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS`.
+`D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS`. Shaders of installed packages
+(everything except the built-ins) are compiled in a separate process
+(`tessera-fx --compile-shader`) limited to 30 seconds and 1 GiB of memory, so a pathological
+shader (an `[unroll]` over tens of thousands of iterations) fails with an error instead of
+stalling the service; the result is cached, so this happens once per version of the file.
 
 ### The generated preamble
 
@@ -200,6 +206,11 @@ cbuffer Frame : register(b0)
     float4 audio_bands[4];      // 16 log-spaced bands, see audio_band(i)
     uint monitor_index;         // monitor index (window manager order)
     float aspect;               // resolution.x / resolution.y
+    uint workspace_index;       // workspace shown on this monitor
+    uint workspace_count;       // workspaces of this monitor (0 = unknown)
+    float workspace_changed;    // seconds since the last switch (86400 = never)
+    float local_time;           // seconds since local midnight
+    uint4 date;                 // year, month, day, weekday (0 = Monday)
     float4 params[16];          // package parameters (use the #defines below)
 };
 Texture2D t0 : register(t0);
@@ -218,20 +229,42 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 
 | Name | Type | Byte offset | Meaning |
 |---|---|---|---|
-| `time` | `float` | 0 | Seconds the wallpaper has been running. Stops while it is paused and continues afterwards; wraps to 0 every 4 hours (14400 s, divisible by most loop lengths) to keep `float` precision. |
-| `delta` | `float` | 4 | Seconds since the previous frame (at most 0.1, also after a pause). |
+| `time` | `float` | 0 | Seconds the wallpaper has been rendering, at any frame rate. Stops while it is paused and continues afterwards; wraps to 0 every 4 hours (14400 s, divisible by most loop lengths) to keep `float` precision. |
+| `delta` | `float` | 4 | Seconds since the previous frame (0 after a pause). A gap much longer than the frame interval (a stall of the renderer) counts as at most `max(0.1 s, 2 frame intervals)`. |
 | `frame` | `uint` | 8 | Frame counter (wraps at 2³²). |
-| `resolution` | `float2` | 16 | Render target size in pixels (after `render_scale`). |
+| `resolution` | `float2` | 16 | Render target size in pixels (after `render_scale` and `max_render_height`). |
 | `mouse` | `float2` | 24 | Cursor position relative to the wallpaper, 0..1 from the top-left; outside 0..1 while the cursor is on another monitor. 0 unless `mouse = true`. |
 | `audio_level` | `float` | 32 | Overall loudness 0..1. 0 unless `audio = true`. |
 | `audio_bass`, `audio_mid`, `audio_treble` | `float` | 36, 40, 44 | Averages of bands 0–4 (40–260 Hz), 5–11 (260 Hz–3.6 kHz) and 12–15 (3.6–16 kHz). |
 | `audio_bands[4]` | `float4[4]` | 48 | 16 logarithmically spaced bands from 40 Hz to 16 kHz, four per element; read them with `audio_band(i)` (`i` = 0…15, clamped). |
 | `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 in span mode). Useful to vary a wallpaper per monitor. |
 | `aspect` | `float` | 116 | `resolution.x / resolution.y`. Multiply `uv.x` by it for round shapes. |
-| `params[16]` | `float4[16]` | 128 | Parameters in declaration order; use the generated `#define`s. |
+| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). In span mode and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
+| `workspace_count` | `uint` | 124 | The number of workspaces of that monitor; 0 while the window manager is not running (use it to tell "workspace 0" from "unknown"). |
+| `workspace_changed` | `float` | 128 | Seconds since the shown workspace of that monitor last changed, counted in real time also while the wallpaper is paused; 86400 (one day, "long ago") before the first switch. `saturate(workspace_changed / 0.5)` is a half-second transition. |
+| `local_time` | `float` | 132 | Seconds since local midnight (0–86399.999; follows daylight saving changes). `local_time / 3600` is the hour of the day. |
+| `date` | `uint4` | 144 | The local date: `.x` year, `.y` month (1–12), `.z` day (1–31), `.w` weekday (0 = Monday … 6 = Sunday). |
+| `params[16]` | `float4[16]` | 160 | Parameters in declaration order; use the generated `#define`s. |
 
-The constant buffer is 384 bytes; the offsets follow the HLSL packing rules and are verified by
+The constant buffer is 416 bytes; the offsets follow the HLSL packing rules and are verified by
 the test suite (and were checked against the DXC reflection output).
+
+A wallpaper that reacts to workspace switches, for example a short brightening sweep:
+
+```hlsl
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float3 base = lerp(float3(0.05, 0.06, 0.10), float3(0.10, 0.20, 0.35), uv.y);
+    // A different hue per workspace, and a flash that fades out in 0.6 s after a switch.
+    float hue = workspace_count > 0 ? (float)workspace_index / (float)workspace_count : 0.0;
+    float3 accent = 0.5 + 0.5 * cos(6.2832 * (hue + float3(0.0, 0.33, 0.67)));
+    float flash = 1.0 - saturate(workspace_changed / 0.6);
+    float sweep = flash * smoothstep(0.15, 0.0, abs(uv.x - (1.0 - flash)));
+    // Darker at night: local_time / 3600 is the hour.
+    float daylight = 0.6 + 0.4 * sin(3.1416 * saturate((local_time / 3600.0 - 6.0) / 12.0));
+    return float4((base + 0.15 * accent + sweep * accent) * daylight, 1.0);
+}
+```
 
 ## Parameters and configuration overrides
 
@@ -306,9 +339,22 @@ while it is visible, so the cursor is mostly seen over empty desktop areas. With
 
 ## Performance tips
 
-The built-ins are designed for integrated GPUs; the budget for a wallpaper like `aurora` at 1080p
-and 30 fps is under 3 % of an iGPU, under 1 % CPU and under 60 MB of memory for the whole
-service. Paused and idle wallpapers cost nothing.
+**Measure, do not guess.** `tesserac fx status` reports per monitor `gpu_ms`, the GPU time of a
+frame measured with Direct3D timestamp queries (averaged over about a second; it includes time
+the GPU spent on other applications in between, so it is an upper bound), next to `fps`,
+`target_fps`, `frame_ms` (CPU time of the render thread) and the internal `resolution`. The GPU
+load of a wallpaper is about `gpu_ms × fps / 10` percent. The Windows Task Manager shows the
+same as the "GPU" column of `tessera-fx.exe`.
+
+The cost of the built-ins has not yet been measured on reference hardware; the following are
+estimates from the compiled shaders, not measurements. `aurora`, the default, compiles to about
+730 DXIL instructions per pixel (330 multiplications, 171 additions, 98 `frac`), roughly 600
+operations after fused multiply-adds. At 1080p and its 20 fps that is about 25·10⁹ operations
+per second: in the order of 10–15 % of an older integrated GPU (Intel UHD 620/630) and a few
+percent of a current one (Iris Xe, Radeon 680M). Per pixel, `gradient` and `plasma` need about
+a sixth of that, `nebula` about a fifth more (at 24 fps). Monitors above 1080p do not cost more
+by default, because the render height is limited to 1080 pixels (`max_render_height`, below).
+Please report measured `gpu_ms` values of your hardware; this section will list them.
 
 * Keep loops short and constant (`[unroll]` small loops); built-ins stay below 64 iterations and
   use a few octaves of value noise. A pixel shader runs two million times per 1080p frame.
@@ -317,6 +363,10 @@ service. Paused and idle wallpapers cost nothing.
   single biggest saving. Users can lower `[wallpaper] fps` further.
 * `[wallpaper] render_scale = 0.5` renders at a quarter of the pixels and upscales with
   bilinear filtering; soft, blurry wallpapers (clouds, gradients) hide this well.
+* `[wallpaper] max_render_height` (default 1080) caps the internal render height: a 4K monitor
+  renders at 1920 × 1080 and is upscaled, which keeps the cost independent of the monitor
+  resolution. Set it to `0` for native resolution (four times the cost at 4K) or lower it
+  (`720`) on weak GPUs. It combines with `render_scale` (the smaller scale wins).
 * Add a little dither noise (`(hash(pos.xy) - 0.5) / 255.0`) to dark gradients to avoid 8-bit
   banding; the built-ins show how.
 * Use `audio = true` / `mouse = true` only when needed.
@@ -345,11 +395,41 @@ service. Paused and idle wallpapers cost nothing.
 * To check a shader outside Tessera, prepend the preamble above (with your `#define`s) and
   compile with `fxc /T ps_5_0 /E main` or `dxc -T ps_6_0 -E main`.
 
+## Protection against hanging shaders
+
+A pixel shader that never finishes (a loop whose end depends on a parameter, `time` or audio)
+keeps the GPU busy until Windows resets it after about two seconds (TDR): the whole screen
+freezes and every application loses its GPU device. Running the same shader again would repeat
+that, so the service guards against it:
+
+* **Probe frame.** A new or changed shader first renders one frame into a 16 × 16 target, and
+  the service waits for the GPU to finish it (without blocking anything else) before the shader
+  is shown at full size. A probe that does not finish within 3 seconds or needs more than 100 ms
+  of GPU time fails the shader.
+* **Quarantine.** When the GPU device is lost, the shaders that were on probation are blamed, and
+  so is a shader that started within 15 seconds before a hang Windows attributes to Tessera
+  (`DXGI_ERROR_DEVICE_HUNG`), or one that was running at two device losses within 10 minutes. A
+  blamed shader shows the fallback colour with the error `GPU timeout: …` in
+  `tesserac fx status` (and a `shader-error` notification). It is not run again until its files
+  change or you run `tesserac fx resume`.
+* **Stop after repeated losses.** Three device losses within 10 minutes stop all GPU work: the
+  wallpaper windows are removed (Windows shows its normal wallpaper), the LEDs are switched off
+  (except with `[rgb] source = "screen"`, which runs no package shaders), `gpu.disabled` in
+  `tesserac fx status` says why, and a `gpu-disabled` notification is sent. `tesserac fx resume`
+  (or a restart of the service) enables the GPU again.
+* **No package shaders without a GPU.** Direct3D's software rasterizer (WARP, used in virtual
+  machines or without a working GPU driver) has no timeout, so an endless loop would block the
+  service forever. On WARP only the built-in wallpapers and effects run; installed packages show
+  the fallback colour with an explanation.
+
+`tesserac fx status` lists device losses (`gpu.device_losses`) and quarantined shaders
+(`gpu.quarantined`).
+
 ## Built-in wallpapers
 
 | Name | Description | Parameters |
 |---|---|---|
-| `aurora` (default) | Flowing aurora curtains over a starry sky and a mountain ridge | `speed`, `intensity`, `color_low`, `color_high` |
+| `aurora` (default) | Flowing aurora curtains over a starry sky and a mountain ridge (20 fps) | `speed`, `intensity`, `color_low`, `color_high` |
 | `plasma` | Interfering sine plasma with a cosine palette | `speed`, `scale`, `saturation`, `brightness` |
 | `waves` | Layered ocean swells under a dusk sky | `speed`, `amplitude`, `sky`, `color_far`, `color_near` |
 | `starfield` | Four parallax layers of twinkling stars | `speed`, `density`, `tint` |
@@ -362,9 +442,14 @@ into your wallpapers folder under a new name and edit it.
 
 ## When wallpapers pause
 
-A paused wallpaper keeps showing its last frame and costs nothing; when every wallpaper (and
-RGB) is paused the service does not wake up at all. Each rule can be switched off in
-`[wallpaper]`:
+A paused wallpaper keeps showing its last frame and is not rendered (its `time` stops; see the
+uniform reference). The exception is a wallpaper that RGB devices follow
+(`[rgb] source = "wallpaper"`): it keeps rendering into the small RGB canvas only, so the LEDs
+keep animating while the desktop is covered (see [effects.md](effects.md)). While every
+wallpaper is paused and the LEDs are off (session locked, displays off), the service has no
+periodic work: it only wakes up for the next scheduled wallpaper change, and a Razer Chroma
+session needs its heartbeat every 5 seconds. A service started while the session is locked
+starts paused. Each rule can be switched off in `[wallpaper]`:
 
 | Setting (default `true`) | Pauses |
 |---|---|
@@ -398,15 +483,70 @@ wallpaper = "starfield"
 0, `resolution` is the whole area), for designs that flow from one screen to the next. In span
 mode `--monitor` and per-monitor entries other than `monitor = 0` do not apply.
 
+## Schedules and playlists
+
+`[[wallpaper.schedule]]` entries change the wallpaper by the time of day, or rotate through a
+playlist:
+
+```toml
+[wallpaper]
+enabled = true
+default = "aurora"
+
+# Evenings and nights on every monitor: the calm starfield.
+[[wallpaper.schedule]]
+from = "20:00"
+to = "07:00"                  # earlier than `from`: the range runs across midnight
+wallpaper = "starfield"
+
+# Daytime on the second monitor: a new wallpaper every 30 minutes, shuffled.
+[[wallpaper.schedule]]
+monitor = 1
+from = "07:00"
+to = "20:00"
+playlist = ["plasma", "waves", "nebula", "gradient"]
+interval_minutes = 30
+shuffle = true
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `monitor` | integer | Only this monitor (window manager order). Omitted: every monitor. In span mode the entries for monitor 0 (and those without `monitor`) apply. |
+| `from`, `to` | `"HH:MM"` | Daily local time range, `from` inclusive, `to` exclusive, `"00:00"` to `"24:00"`. Set both or neither (neither = all day). |
+| `wallpaper` | string | The wallpaper to show. |
+| `playlist` | list of strings | Wallpapers shown in turn (instead of `wallpaper`). |
+| `interval_minutes` | integer 1–10080 | How long each playlist entry is shown; required for a playlist with two or more wallpapers. |
+| `shuffle` | bool | A new random order in every round (never the same wallpaper twice in a row at the boundary between rounds). |
+
+How the wallpaper of a monitor is chosen, highest priority first:
+
+1. a runtime choice (`tesserac fx wallpaper`),
+2. the first `[[wallpaper.schedule]]` entry that applies to the monitor and whose time range
+   contains the current local time,
+3. the monitor's `[[wallpaper.monitors]]` entry,
+4. `default`.
+
+Playlists follow the wall clock, not the start of the service: with `interval_minutes = 60`
+the wallpaper changes on the full hour, with 30 on the full and half hour, and every monitor
+and every restart agrees on the current entry (the shuffled order is the same everywhere too).
+Times are local and follow daylight saving changes and manual clock changes. The service
+sleeps until the next change instead of polling; `tesserac fx status` shows the entry that
+chose each monitor's wallpaper (`schedule`, its index) and the seconds until the next change
+(`next_schedule_change_s`). Parameters work as usual: `[wallpaper.params.<name>]` applies to
+every scheduled wallpaper, and a `[[wallpaper.monitors]]` entry's `params` only while that
+monitor shows the wallpaper the entry names.
+
 ## Commands and configuration
 
 ```text
-tesserac fx status                       service, monitors, pause reasons, fps, errors, audio, GPU
+tesserac fx status                       service, monitors, pause reasons, fps, GPU time,
+                                         errors, schedule, audio, GPU state
 tesserac fx wallpapers                   installed packages with origin, parameters and errors
 tesserac fx wallpaper <name> [--monitor N]
-tesserac fx pause | resume
+tesserac fx pause | resume               resume also retries shaders stopped for a GPU timeout
+                                         and re-enables the GPU after repeated device losses
 tesserac subscribe --fx                  notifications: wallpaper-changed, effect-changed,
-                                         paused, shader-error
+                                         paused, shader-error, gpu-disabled
 ```
 
 `tesserac fx wallpaper`, `tesserac fx effect` and `tesserac fx pause` are **runtime only**: they
@@ -419,9 +559,11 @@ Put permanent choices into the configuration:
 enabled = false              # the service stays idle (no GPU device) while everything is off
 fps = 30                     # 1-240; a package's own `fps` can only lower it
 render_scale = 1.0           # 0.1-1.0
+max_render_height = 1080     # 240-4320, or 0 for no limit (see Performance tips)
 span = false
 default = "aurora"
 directories = []             # extra package folders (highest priority)
+# [[wallpaper.monitors]] and [[wallpaper.schedule]]: see above
 pause_on_fullscreen = true
 pause_on_battery = true
 pause_when_covered = true
@@ -436,7 +578,13 @@ one stays in effect.
 
 The wallpaper windows live inside the desktop: Tessera asks Explorer to split the desktop into
 an icon layer and a wallpaper layer and places one child window per monitor between them (on
-Windows 11 24H2 and later, directly below the icon layer). When Explorer restarts, Tessera
-re-attaches automatically; when the service exits, the windows are removed and the normal
-wallpaper is repainted. Rendering uses Direct3D 11 (a software rasterizer if no GPU is
-available) with flip-model swap chains and at most one queued frame.
+Windows 11 24H2 and later, directly below the icon layer). Explorer builds that structure
+asynchronously, so the choice is checked
+again a few times during the first seconds and after the Windows wallpaper changes. When
+Explorer restarts, Tessera re-attaches automatically; when the service exits (also when the
+window manager's tray menu restarts it), the windows are removed and the normal wallpaper is
+repainted. Rendering uses Direct3D 11 (a software rasterizer if no GPU is available, see
+[Protection against hanging shaders](#protection-against-hanging-shaders)) with flip-model swap
+chains and at most one queued frame. Where a driver refuses flip-model swap chains for child
+windows, a bitblt swap chain is used instead (on 24H2 the window is then made a layered window,
+which that desktop structure needs to show it).

@@ -5,7 +5,9 @@ effect is a package exactly like a wallpaper — a folder with a manifest and an
 shader — but it is drawn onto a small *canvas* instead of the desktop, and every LED takes the
 colour of the canvas at its position. Read [wallpapers.md](wallpapers.md) first: the package
 format, the shader inputs, parameters, hot reload and debugging are the same. Placing devices on
-the canvas and connecting them (OpenRGB, WLED, Razer Chroma) is described in [rgb.md](rgb.md).
+the canvas and connecting them (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) is described in
+[rgb.md](rgb.md). Instead of an effect, the LEDs can also follow the wallpaper or the picture
+on a monitor (see the end of this page).
 
 ## The canvas
 
@@ -14,6 +16,8 @@ the canvas and connecting them (OpenRGB, WLED, Razer Chroma) is described in [rg
   `uv` is the same coordinate system, so `uv.x` runs from the left edge of your layout to the
   right edge.
 * `resolution` is `(128, 64)`, `aspect` is 2, `monitor_index` is 0 and `mouse` is always 0.
+  `workspace_index`, `workspace_count` and `workspace_changed` describe the focused monitor's
+  workspace; `local_time` and `date` work like for wallpapers.
 * LEDs sample the canvas with bilinear filtering, so neighbouring LEDs blend smoothly; thin
   details below one canvas pixel are lost — design effects with broad shapes.
 * Colours are sRGB values like on the desktop; `[rgb] brightness`, per-device brightness, gamma
@@ -84,9 +88,10 @@ the service restarts or `[rgb] effect` is changed).
 The canvas is rendered at `min([rgb] fps, manifest fps)`; devices are updated at `[rgb] fps`.
 An effect that rarely changes can therefore cap its own rendering (`fps = 5` in `static`) while
 the workspace flash below still animates smoothly, because the flash is blended on the CPU at
-the device rate. While nothing on the canvas can change (for example the sampled wallpaper is
-paused), devices are refreshed only twice per second, which keeps devices with a realtime
-timeout (WLED) on Tessera's colours.
+the device rate. While nothing on the canvas can change (for example the screen capture is
+interrupted by a UAC prompt), the canvas is read only twice per second; colours that did not
+change are not sent to the devices again (see [rgb.md](rgb.md) for the keepalives some devices
+need).
 
 ## Audio reactive effects
 
@@ -97,16 +102,53 @@ effect runs. Capture is controlled by the same `[wallpaper] audio` switch (defau
 
 ```toml
 [rgb]
-source = "wallpaper"     # effect | wallpaper | off
+source = "wallpaper"     # effect | wallpaper | screen | off
 sample_monitor = 0       # which monitor's wallpaper
 ```
 
 The wallpaper of `sample_monitor` is downsampled on the GPU (a 4 × 4 box filter per canvas
 pixel) into the canvas, so devices show the colours of your desktop like a SignalRGB-style
 ambient light. In span mode the canvas covers the part of the spanned wallpaper on that monitor.
-While the wallpaper is paused (covered, fullscreen, …) the devices keep its last frame. If the
-monitor does not exist, monitor 0 is used (with a note in `tesserac fx status`); if no wallpaper
-is shown at all, the configured effect is rendered instead.
+
+While the wallpaper is paused (covered by windows, a fullscreen application, on battery,
+`tesserac fx pause`), the LEDs keep following it: the service renders the same wallpaper with
+the same parameters and clock into a small offscreen target (a few thousand pixels instead of
+millions) and samples that. `tesserac fx status` then shows `effective_source =
+"wallpaper-offscreen"`. When the wallpaper resumes, it continues seamlessly from there.
+
+If the monitor does not exist, monitor 0 is used (with a note in `tesserac fx status`); if no
+wallpaper is shown at all (`[wallpaper] enabled = false`), the configured effect is rendered
+instead.
+
+## Sampling the screen
+
+```toml
+[rgb]
+source = "screen"
+sample_monitor = 0       # which monitor's picture
+```
+
+The devices follow whatever the monitor shows: windows, videos and games, like an ambient light
+behind a TV. The picture is captured with DXGI desktop duplication on the GPU that drives the
+monitor, reduced on that GPU (an 8 × 8 tap filter into a 512 × 256 image, then a 4 × 4 box
+filter into the 128 × 64 canvas) and read back without waiting for the GPU. Capture runs at
+most at `[rgb] fps`, only when the picture changed, and not at all while the session is locked
+or the displays are off. It works without wallpapers (`[wallpaper] enabled = false`) and needs no
+package shaders, so it also works after the GPU was disabled for repeated device losses.
+
+* Rotated monitors are handled (the canvas is the picture as you see it).
+* HDR desktops are converted to 8-bit sRGB by Windows (`DuplicateOutput1`; on versions without
+  it the plain duplication is used).
+* Protected content (DRM video) is blacked out by Windows; the status reports
+  `protected_content: true`.
+* UAC prompts, the lock screen, display mode changes and exclusive fullscreen games interrupt
+  the duplication; the capture shows `waiting` in `tesserac fx status` (`rgb.capture`) and
+  retries. The same happens while too many programs capture the monitor at once (screen
+  recorders, other ambient light software). While interrupted, the devices keep the last
+  picture.
+
+`rgb.capture` in `tesserac fx status` shows the state (`capturing`, `paused`, `waiting`,
+`failed`), the captured output, the captured frames per second and the last error.
 
 ## Workspace flash
 
@@ -122,10 +164,23 @@ flash. Requires the window manager to be running; an empty list disables the fla
 
 ## When the LEDs turn off
 
-* `source = "off"` or `[rgb] enabled = false`.
+* `source = "off"` or `[rgb] enabled = false` (disabling RGB hands the devices back like an
+  exit, below).
 * `off_when_idle = true` (default): while the session is locked, the displays are off or the PC
-  suspends. Rendering stops completely until the session is active again.
-* When `tessera-fx` exits.
+  suspends, the LEDs are set to black and nothing is rendered until the session is active
+  again. Before the PC suspends, the service waits up to 0.4 s for the black to be sent, so
+  the LEDs do not stay lit through the night. A service started while the session is locked
+  starts with the LEDs off.
+* After repeated GPU device losses (see
+  [wallpapers.md](wallpapers.md#protection-against-hanging-shaders)), unless
+  `source = "screen"`.
+
+When `tessera-fx` exits (also when it is restarted from the window manager's tray menu, which
+asks it to exit cleanly first), every device is handed back rather than switched off: OpenRGB
+devices are set to black, WLED strips get a final black frame and return to their own effect
+after a second, the Razer session ends (Synapse takes over again), Nanoleaf panels get their
+previous effect back and Govee lights are switched off. [rgb.md](rgb.md) has the details per
+backend.
 
 `tesserac fx pause` pauses wallpapers only; RGB lighting keeps running.
 
@@ -147,8 +202,11 @@ Sources: `crates/fx/assets/effects/`.
 Effects always render with Direct3D 11. On a machine without a usable GPU (a VM, a broken
 driver) Direct3D's WARP software rasterizer is used instead; a 128 × 64 canvas costs it
 practically nothing, so there is no separate CPU implementation. The status reports the adapter
-and `software: true` in that case. When neither wallpapers nor RGB need it, no Direct3D device
-exists at all.
+and `software: true` in that case. WARP has no GPU timeout, so only the built-in effects run on
+it; an installed effect package shows the reason under `rgb.effect_error` (see
+[wallpapers.md](wallpapers.md#protection-against-hanging-shaders)). When neither wallpapers nor
+RGB need it, no Direct3D device exists at all (`source = "screen"` uses its own device on the
+monitor's GPU).
 
 ## Commands
 
@@ -156,5 +214,6 @@ exists at all.
 tesserac fx effects            installed effects with origin, parameters and errors
 tesserac fx effect <name>      switch the effect (runtime only, not saved)
 tesserac fx devices            devices with connection state and LED count
-tesserac fx status             includes rgb: source, effect, errors, fps, devices
+tesserac fx status             includes rgb: source, effective source, effect, errors, fps,
+                               canvas GPU time, screen capture state, devices
 ```

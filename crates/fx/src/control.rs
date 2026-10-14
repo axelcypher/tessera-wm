@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_ipc::{Client, FxRequest, Notification, Reply, Request, Response, SERVICE_DAEMON, SERVICE_FX};
 use tokio::sync::{broadcast, oneshot};
 
@@ -86,6 +86,8 @@ pub struct Controller<P: Platform> {
     loader: ConfigLoader,
     package_watcher: Option<PackageWatcher>,
     watched_dirs: Vec<PathBuf>,
+    /// When the wallpaper schedule changes next ([`Input::Tick`] is handled then).
+    deadline: Option<Instant>,
 }
 
 impl<P: Platform> std::fmt::Debug for Controller<P> {
@@ -119,14 +121,30 @@ impl<P: Platform> Controller<P> {
             loader,
             package_watcher: None,
             watched_dirs: Vec::new(),
+            deadline: None,
         }
     }
 
-    /// Runs until [`ControlEvent::Shutdown`] or until every sender is gone.
+    /// Runs until [`ControlEvent::Shutdown`] or until every sender is gone. Between events
+    /// the thread sleeps; it only wakes up by itself when the wallpaper schedule changes.
     pub fn run(mut self) {
         let outputs = self.service.start();
         self.apply(outputs);
-        while let Ok(event) = self.events.recv() {
+        loop {
+            let event = match self.deadline {
+                Some(at) => match self.events.recv_deadline(at) {
+                    Ok(event) => event,
+                    Err(RecvTimeoutError::Timeout) => {
+                        tracing::debug!("wallpaper schedule changes");
+                        ControlEvent::Input(Input::Tick)
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match self.events.recv() {
+                    Ok(event) => event,
+                    Err(_) => break,
+                },
+            };
             if !self.step(event) {
                 break;
             }
@@ -186,6 +204,7 @@ impl<P: Platform> Controller<P> {
             // An error only means that nobody is subscribed.
             let _ = self.notifications.send(n);
         }
+        self.deadline = self.service.next_wake().map(|d| Instant::now() + d);
     }
 
     fn watch_packages(&mut self, dirs: &[PathBuf]) {
@@ -454,6 +473,56 @@ mod tests {
         assert!(ctl.step(ControlEvent::ConfigChanged));
         assert!(recorder.0.lock().unwrap().contains(&"windows true".to_owned()));
         assert!(!ctl.step(ControlEvent::Shutdown));
+    }
+
+    /// A clock whose time the test sets; every wall time is "10 ms away".
+    #[derive(Clone)]
+    struct TestClock(Arc<Mutex<crate::playlist::LocalTime>>);
+
+    impl crate::playlist::LocalClock for TestClock {
+        fn now(&self) -> crate::playlist::LocalTime {
+            *self.0.lock().unwrap()
+        }
+        fn until(&self, _at: crate::playlist::WallTime) -> Duration {
+            Duration::from_millis(10)
+        }
+    }
+
+    #[test]
+    fn the_controller_wakes_up_for_schedule_changes() {
+        let config = "[wallpaper]\nenabled = true\n\
+                      [[wallpaper.schedule]]\nplaylist = [\"plasma\", \"waves\"]\ninterval_minutes = 1\n";
+        let (mut ctl, tx, recorder, _n) = controller(config, Box::new(|| Err("unused".into())));
+        let minute = |m: u32| crate::playlist::LocalTime::from_civil(2026, 10, 14, m * 60_000).unwrap();
+        let clock = TestClock(Arc::new(Mutex::new(minute(0))));
+        ctl.service.set_clock(Box::new(clock.clone()));
+        let handle = std::thread::spawn(move || ctl.run());
+        tx.send(ControlEvent::Input(Input::Monitors(vec![tessera_core::MonitorInfo {
+            id: "M".into(),
+            name: "M".into(),
+            serial: String::new(),
+            rect: tessera_core::Rect::new(0, 0, 100, 100),
+            work_area: tessera_core::Rect::new(0, 0, 100, 100),
+            dpi: 96,
+            primary: true,
+        }])))
+        .unwrap();
+        let seen = |entry: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if recorder.0.lock().unwrap().iter().any(|e| e == entry) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        };
+        assert!(seen("plan plasma"), "{:?}", recorder.0.lock().unwrap());
+        // The next playlist step comes without any event from outside.
+        *clock.0.lock().unwrap() = minute(1);
+        assert!(seen("plan waves"), "{:?}", recorder.0.lock().unwrap());
+        tx.send(ControlEvent::Shutdown).unwrap();
+        handle.join().unwrap();
     }
 
     #[test]

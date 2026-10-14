@@ -32,7 +32,11 @@ pub const PIXEL_TARGET: &str = "ps_5_0";
 pub const ENTRY_POINT: &str = "main";
 
 /// Bumped whenever the preamble or the cache format changes, invalidating cached bytecode.
-pub const CACHE_FORMAT_VERSION: u32 = 1;
+pub const CACHE_FORMAT_VERSION: u32 = 2;
+
+/// `workspace_changed` before the first observed workspace switch (and its upper bound): one
+/// day, i.e. "long ago" for any transition an author would animate.
+pub const WORKSPACE_CHANGED_NEVER: f32 = 86_400.0;
 
 /// Per-frame constants, laid out exactly like `cbuffer Frame` in the preamble.
 ///
@@ -41,7 +45,7 @@ pub const CACHE_FORMAT_VERSION: u32 = 1;
 /// in the documented order (see `docs/wallpapers.md`); the gaps the HLSL packing rules leave
 /// are explicit `_pad` members here, so the struct can be copied byte for byte into the GPU
 /// buffer. The layout is verified by unit tests against an independent implementation of the
-/// packing rules, and at compile time by [`FIELDS`] offsets being strictly increasing.
+/// packing rules, and at compile time by the offsets in `FIELDS` being strictly increasing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FrameConstants {
@@ -71,8 +75,20 @@ pub struct FrameConstants {
     pub monitor_index: u32,
     /// `resolution.x / resolution.y`.
     pub aspect: f32,
-    /// Padding: arrays start at a register boundary.
+    /// Index of the workspace shown on the monitor (span mode and effects: the focused
+    /// monitor), 0 without the window manager.
+    pub workspace_index: u32,
+    /// Number of workspaces of that monitor (0 = unknown: no window manager).
+    pub workspace_count: u32,
+    /// Seconds since the shown workspace of that monitor changed ([`WORKSPACE_CHANGED_NEVER`]
+    /// before the first switch).
+    pub workspace_changed: f32,
+    /// Seconds since local midnight.
+    pub local_time: f32,
+    /// Padding: `date` (a `uint4`) starts a new register.
     pub _pad1: [u32; 2],
+    /// Local date: year, month (1–12), day (1–31), weekday (0 = Monday … 6 = Sunday).
+    pub date: [u32; 4],
     /// Package parameters in declaration order.
     pub params: [[f32; 4]; 16],
 }
@@ -177,6 +193,41 @@ const FIELDS: &[Field] = &[
         array: 0,
         offset: std::mem::offset_of!(FrameConstants, aspect),
         doc: "resolution.x / resolution.y",
+    },
+    Field {
+        ty: "uint",
+        name: "workspace_index",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, workspace_index),
+        doc: "workspace shown on this monitor",
+    },
+    Field {
+        ty: "uint",
+        name: "workspace_count",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, workspace_count),
+        doc: "workspaces of this monitor (0 = unknown)",
+    },
+    Field {
+        ty: "float",
+        name: "workspace_changed",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, workspace_changed),
+        doc: "seconds since the last switch (86400 = never)",
+    },
+    Field {
+        ty: "float",
+        name: "local_time",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, local_time),
+        doc: "seconds since local midnight",
+    },
+    Field {
+        ty: "uint4",
+        name: "date",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, date),
+        doc: "year, month, day, weekday (0 = Monday)",
     },
     Field {
         ty: "float4",
@@ -446,6 +497,57 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 }
 ";
 
+/// Reduces a duplicated desktop image (screen capture) with 8×8 bilinear taps per destination
+/// pixel. Coordinates of the displayed picture are mapped to the image (which is in the
+/// monitor's unrotated orientation) with a 2×3 transform; see [`CaptureConstants`].
+pub const CAPTURE_PS: &str = r"
+Texture2D src : register(t0);
+SamplerState samp : register(s0);
+cbuffer Capture : register(b0) { float4 row0; float4 row1; float2 footprint; float2 _pad; };
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float3 acc = 0;
+    [unroll] for (int y = 0; y < 8; y++)
+    {
+        [unroll] for (int x = 0; x < 8; x++)
+        {
+            float3 p = float3(uv + (float2(x, y) - 3.5) * 0.125 * footprint, 1.0);
+            acc += src.SampleLevel(samp, float2(dot(row0.xyz, p), dot(row1.xyz, p)), 0).rgb;
+        }
+    }
+    return float4(acc / 64.0, 1.0);
+}
+";
+
+/// Constants of [`CAPTURE_PS`] (`cbuffer Capture`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CaptureConstants {
+    /// First row of the picture-to-image transform (`x`, `y`, offset; `w` unused).
+    pub row0: [f32; 4],
+    /// Second row.
+    pub row1: [f32; 4],
+    /// Size of one destination pixel in picture coordinates.
+    pub footprint: [f32; 2],
+    /// Padding to a full register.
+    pub _pad: [f32; 2],
+}
+
+impl CaptureConstants {
+    /// Constants for reducing the picture into a `width` × `height` target with `transform`
+    /// (see [`crate::capture::rotation_transform`]).
+    #[must_use]
+    pub fn new(transform: [[f32; 3]; 2], width: u32, height: u32) -> Self {
+        let [a, b] = transform;
+        Self {
+            row0: [a[0], a[1], a[2], 0.0],
+            row1: [b[0], b[1], b[2], 0.0],
+            footprint: [1.0 / width.max(1) as f32, 1.0 / height.max(1) as f32],
+            _pad: [0.0; 2],
+        }
+    }
+}
+
 /// Constants of [`DOWNSAMPLE_PS`] (`cbuffer Downsample`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -484,9 +586,9 @@ mod tests {
         for (ty, array) in fields {
             let size = match *ty {
                 "float" | "uint" | "int" => 4,
-                "float2" => 8,
-                "float3" => 12,
-                "float4" => 16,
+                "float2" | "uint2" => 8,
+                "float3" | "uint3" => 12,
+                "float4" | "uint4" => 16,
                 other => panic!("unsupported type {other}"),
             };
             if *array > 0 {
@@ -506,7 +608,7 @@ mod tests {
 
     #[test]
     fn cbuffer_layout_matches_hlsl_packing() {
-        assert_eq!(size_of::<FrameConstants>(), 384);
+        assert_eq!(size_of::<FrameConstants>(), 416);
         assert_eq!(size_of::<FrameConstants>() % 16, 0);
         let decls: Vec<(&str, usize)> = FIELDS.iter().map(|f| (f.ty, f.array)).collect();
         let (offsets, total) = hlsl_offsets(&decls);
@@ -522,11 +624,24 @@ mod tests {
         assert_eq!(offset_of!(FrameConstants, audio_bands), 48);
         assert_eq!(offset_of!(FrameConstants, monitor_index), 112);
         assert_eq!(offset_of!(FrameConstants, aspect), 116);
-        assert_eq!(offset_of!(FrameConstants, params), 128, "arrays start at a register boundary");
+        assert_eq!(offset_of!(FrameConstants, workspace_index), 120);
+        assert_eq!(offset_of!(FrameConstants, workspace_count), 124);
+        assert_eq!(offset_of!(FrameConstants, workspace_changed), 128);
+        assert_eq!(offset_of!(FrameConstants, local_time), 132);
+        assert_eq!(offset_of!(FrameConstants, date), 144, "a uint4 may not straddle a register");
+        assert_eq!(offset_of!(FrameConstants, params), 160, "arrays start at a register boundary");
         // No implicit padding: every byte belongs to a member, so the struct can be copied
         // byte-wise to the GPU.
-        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 8, 256].iter().sum();
+        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 4, 4, 4, 4, 8, 16, 256].iter().sum();
         assert_eq!(sum, size_of::<FrameConstants>());
+    }
+
+    #[test]
+    fn every_preamble_name_is_a_reserved_parameter_id() {
+        let names = FIELDS.iter().map(|f| f.name).chain(["audio_band", "samp", "main", "t0", "t1", "t2", "t3"]);
+        for name in names {
+            assert!(crate::package::manifest::validate_param_id(name).is_err(), "'{name}' is not reserved");
+        }
     }
 
     #[test]
@@ -640,6 +755,16 @@ mod tests {
         let c = DownsampleConstants::new([0.5, 0.0, 0.5, 1.0], 128, 64);
         assert_eq!(c.footprint, [0.5 / 128.0, 1.0 / 64.0]);
         assert_eq!(DownsampleConstants::new([0.0, 0.0, 1.0, 1.0], 0, 0).footprint, [1.0, 1.0], "no division by zero");
+    }
+
+    #[test]
+    fn capture_constants() {
+        assert_eq!(size_of::<CaptureConstants>(), 48);
+        assert_eq!(offset_of!(CaptureConstants, row1), 16);
+        assert_eq!(offset_of!(CaptureConstants, footprint), 32);
+        let c = CaptureConstants::new(crate::capture::rotation_transform(crate::capture::Rotation::Rotate90), 512, 256);
+        assert_eq!((c.row0, c.row1), ([0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 1.0, 0.0]));
+        assert_eq!(c.footprint, [1.0 / 512.0, 1.0 / 256.0]);
     }
 
     #[test]

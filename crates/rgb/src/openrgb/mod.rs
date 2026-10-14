@@ -45,7 +45,7 @@ const MAX_DRAIN: usize = 64;
 const LINGER: Duration = Duration::from_millis(500);
 
 /// A controller of the last enumeration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Controller {
     pub name: String,
     name_lower: String,
@@ -59,7 +59,7 @@ pub(crate) struct Controller {
 }
 
 /// A zone of a [`Controller`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Zone {
     pub name: String,
     /// First LED of the zone in the controller.
@@ -255,7 +255,7 @@ pub(crate) fn derive(
                     entry.led_count = u32::try_from(b.len).ok();
                     out.targets.push(Target {
                         name: spec.name.clone(),
-                        placement: spec.placement,
+                        placement: spec.placement.clone(),
                         calibration: spec.calibration,
                         led_count: b.len,
                         geometry: b.geometry,
@@ -290,11 +290,7 @@ pub(crate) fn derive(
             let name = if duplicates == 0 { c.name.clone() } else { format!("{} #{}", c.name, duplicates + 1) };
             out.targets.push(Target {
                 name: name.clone(),
-                placement: Placement {
-                    rect: Rect::new(0.0, row as f32 / rows, 1.0, 1.0 / rows),
-                    layout: LedLayout::Auto,
-                    reverse: false,
-                },
+                placement: Placement::new(Rect::new(0.0, row as f32 / rows, 1.0, 1.0 / rows), LedLayout::Auto, false),
                 calibration: Calibration::NEUTRAL,
                 led_count: c.led_count,
                 geometry: c.geometry.clone(),
@@ -784,12 +780,13 @@ mod tests {
         DeviceSpec {
             index,
             name: name.into(),
-            placement: Placement { rect: Rect::new(0.0, 0.0, 1.0, 1.0), layout: LedLayout::Horizontal, reverse: false },
+            placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), LedLayout::Horizontal, false),
             calibration: Calibration::NEUTRAL,
             matcher: matcher.into(),
             zone: zone.map(Into::into),
             led_count: None,
             razer: None,
+            token: None,
         }
     }
 
@@ -898,7 +895,7 @@ mod tests {
     fn ownership_is_whole_or_a_set_of_zones() {
         let target = |controller: usize, zone: Option<u32>| Target {
             name: String::new(),
-            placement: Placement { rect: Rect::new(0.0, 0.0, 1.0, 1.0), layout: LedLayout::Auto, reverse: false },
+            placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), LedLayout::Auto, false),
             calibration: Calibration::NEUTRAL,
             led_count: 1,
             geometry: Arc::new(AutoGeometry::Line),

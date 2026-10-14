@@ -359,12 +359,16 @@ fn fx(c: &mut Checker, cfg: &Config) {
     if w.default.trim().is_empty() {
         c.error("wallpaper.default", "must name a wallpaper package");
     }
+    if w.max_render_height != 0 {
+        c.range_i("wallpaper.max_render_height", i64::from(w.max_render_height), 240, 4320);
+    }
     let mut seen = BTreeSet::new();
     for (i, m) in w.monitors.iter().enumerate() {
         if !seen.insert(m.monitor) {
             c.error(format!("wallpaper.monitors[{i}].monitor"), format!("monitor {} is assigned twice", m.monitor));
         }
     }
+    wallpaper_schedule(c, w);
     let r = &cfg.rgb;
     c.range_i("rgb.fps", i64::from(r.fps), 1, 120);
     c.range_f("rgb.brightness", f64::from(r.brightness), 0.0, 1.0);
@@ -376,15 +380,34 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     for (i, d) in r.devices.iter().enumerate() {
         let base = format!("rgb.devices[{i}]");
+        let no_host = d.host.as_deref().is_none_or(|h| h.trim().is_empty());
         match d.backend {
-            RgbBackend::Wled if d.host.as_deref().is_none_or(|h| h.trim().is_empty()) => {
-                c.error(format!("{base}.host"), "WLED devices need a host");
+            RgbBackend::Wled | RgbBackend::Nanoleaf | RgbBackend::Govee if no_host => {
+                c.error(format!("{base}.host"), format!("{} devices need a host", backend_name(d.backend)));
             }
             RgbBackend::Razer if d.razer_device.is_none() => {
                 c.error(format!("{base}.razer_device"), "Razer devices need razer_device (keyboard, mouse, ...)");
             }
             _ => {}
         }
+        if d.backend == RgbBackend::Nanoleaf && d.token.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            c.error(
+                format!("{base}.token"),
+                "Nanoleaf devices need the token of the local API (hold the power button for 5-7 s, then \
+                 POST http://<host>:16021/api/v1/new; see docs/rgb.md)",
+            );
+        }
+        if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
+            c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
+        }
+        if d.layout != crate::fx::LedLayout::Custom && !d.leds.is_empty() {
+            c.warn(format!("{base}.leds"), "leds is only used with layout = \"custom\"");
+        }
+        for (j, [x, y]) in d.leds.iter().enumerate() {
+            c.range_f(&format!("{base}.leds[{j}][0]"), f64::from(*x), -1.0, 2.0);
+            c.range_f(&format!("{base}.leds[{j}][1]"), f64::from(*y), -1.0, 2.0);
+        }
+        c.range_f(&format!("{base}.rotation"), f64::from(d.rotation), -360.0, 360.0);
         for (k, v) in [("x", d.x), ("y", d.y)] {
             c.range_f(&format!("{base}.{k}"), f64::from(v), -1.0, 2.0);
         }
@@ -395,6 +418,72 @@ fn fx(c: &mut Checker, cfg: &Config) {
         c.range_f(&format!("{base}.gamma"), f64::from(d.gamma), 0.1, 5.0);
         if let Some(n) = d.led_count {
             c.range_i(&format!("{base}.led_count"), i64::from(n), 1, 10_000);
+        }
+    }
+}
+
+const fn backend_name(backend: RgbBackend) -> &'static str {
+    match backend {
+        RgbBackend::Openrgb => "OpenRGB",
+        RgbBackend::Wled => "WLED",
+        RgbBackend::Razer => "Razer",
+        RgbBackend::Nanoleaf => "Nanoleaf",
+        RgbBackend::Govee => "Govee",
+    }
+}
+
+/// Longest playlist interval (a week).
+const MAX_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
+
+fn wallpaper_schedule(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
+    for (i, s) in w.schedule.iter().enumerate() {
+        let base = format!("wallpaper.schedule[{i}]");
+        match (&s.wallpaper, s.playlist.is_empty()) {
+            (Some(_), false) => c.error(&base, "set either wallpaper or playlist, not both"),
+            (None, true) => c.error(&base, "needs a wallpaper or a playlist"),
+            (Some(name), true) if name.trim().is_empty() => {
+                c.error(format!("{base}.wallpaper"), "must name a wallpaper package");
+            }
+            _ => {}
+        }
+        for (j, name) in s.playlist.iter().enumerate() {
+            if name.trim().is_empty() {
+                c.error(format!("{base}.playlist[{j}]"), "must name a wallpaper package");
+            }
+        }
+        match (s.from, s.to) {
+            (Some(_), None) | (None, Some(_)) => {
+                c.error(&base, "from and to must be set together (omit both to apply all day)");
+            }
+            (Some(from), Some(to)) if from.minutes() % 1440 == to.minutes() % 1440 => {
+                c.error(&base, format!("from and to are both {from}; omit both to apply all day"));
+            }
+            _ => {}
+        }
+        match s.interval_minutes {
+            None if s.playlist.len() > 1 => {
+                c.error(format!("{base}.interval_minutes"), "a playlist needs interval_minutes");
+            }
+            Some(m) => {
+                c.range_i(&format!("{base}.interval_minutes"), i64::from(m), 1, MAX_INTERVAL_MINUTES);
+                if s.playlist.len() < 2 {
+                    c.warn(format!("{base}.interval_minutes"), "only used by a playlist with two or more wallpapers");
+                }
+            }
+            None => {}
+        }
+        if s.shuffle && s.playlist.len() < 2 {
+            c.warn(format!("{base}.shuffle"), "only used by a playlist with two or more wallpapers");
+        }
+        if w.span && s.monitor.is_some_and(|m| m != 0) {
+            c.warn(format!("{base}.monitor"), "in span mode the wallpaper follows the entries for monitor 0");
+        }
+        // An earlier entry without a time range for the same monitors always matches first.
+        if let Some(j) = w.schedule[..i]
+            .iter()
+            .position(|e| e.from.is_none() && e.to.is_none() && (e.monitor.is_none() || e.monitor == s.monitor))
+        {
+            c.warn(&base, format!("never applies: wallpaper.schedule[{j}] matches all day before it"));
         }
     }
 }
@@ -417,6 +506,39 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         assert!(validate(&Config::default()).is_empty());
+    }
+
+    /// Every `[wallpaper]` / `[rgb]` configuration example in the wallpaper, effect and RGB
+    /// documentation parses (unknown keys are errors) and has no validation errors.
+    #[test]
+    fn fx_docs_examples_are_valid() {
+        let block = regex::Regex::new(r"(?m)^( *)```toml\n((?s:.*?))^ *```").unwrap();
+        let mut checked = 0;
+        for doc in ["wallpapers.md", "effects.md", "rgb.md"] {
+            let path = format!("{}/../../docs/{doc}", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            for c in block.captures_iter(&text) {
+                let indent = c[1].len();
+                let body: String =
+                    c[2].lines().map(|l| format!("{}\n", l.get(indent..).unwrap_or(l.trim_start()))).collect();
+                // Package manifests (`[params.…]`, `[textures.…]`) are not configuration.
+                let first = body.lines().find(|l| l.starts_with('[')).unwrap_or_default();
+                if !(first.starts_with("[wallpaper") || first.starts_with("[rgb") || first.starts_with("[[wallpaper"))
+                    && !first.starts_with("[[rgb")
+                {
+                    continue;
+                }
+                let cfg = parse_str(&body, doc).unwrap_or_else(|e| panic!("{doc}:\n{body}\n{e}"));
+                let errors: Vec<String> = validate(&cfg)
+                    .into_iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .map(|d| d.to_string())
+                    .collect();
+                assert!(errors.is_empty(), "{doc}:\n{body}\n{errors:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 15, "only {checked} examples found");
     }
 
     #[test]
@@ -499,5 +621,63 @@ mod tests {
         let e = errors("[[rgb.devices]]\nname = \"kb\"\nbackend = \"razer\"");
         assert!(e[0].contains("razer_device"), "{e:?}");
         assert!(errors("[[rgb.devices]]\nname = \"kb\"\nbackend = \"razer\"\nrazer_device = \"keyboard\"").is_empty());
+        let e = errors("[[rgb.devices]]\nname = \"p\"\nbackend = \"nanoleaf\"");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("Nanoleaf devices need a host") && e[1].contains("token"), "{e:?}");
+        assert!(
+            errors("[[rgb.devices]]\nname = \"p\"\nbackend = \"nanoleaf\"\nhost = \"10.0.0.5\"\ntoken = \"x\"")
+                .is_empty()
+        );
+        let e = errors("[[rgb.devices]]\nname = \"g\"\nbackend = \"govee\"");
+        assert!(e[0].contains("Govee devices need a host"), "{e:?}");
+    }
+
+    #[test]
+    fn rgb_layouts() {
+        let device = "[[rgb.devices]]\nname = \"fan\"\nbackend = \"openrgb\"\n";
+        let e = errors(&format!("{device}layout = \"custom\""));
+        assert!(e[0].contains("needs the LED positions"), "{e:?}");
+        assert!(errors(&format!("{device}layout = \"custom\"\nleds = [[0.5, 0.0], [1.0, 0.5]]")).is_empty());
+        let e = errors(&format!("{device}layout = \"custom\"\nleds = [[0.5, 9.0]]\nrotation = 400"));
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("leds[0][1]") && e[1].contains("rotation"), "{e:?}");
+        let w = warnings(&format!("{device}layout = \"circle\"\nleds = [[0.5, 0.5]]"));
+        assert!(w[0].contains("only used with layout = \"custom\""), "{w:?}");
+        assert!(errors(&format!("{device}layout = \"circle\"\nrotation = -90")).is_empty());
+    }
+
+    #[test]
+    fn wallpaper_schedules() {
+        let ok = "[wallpaper]\nmax_render_height = 1440\n\
+                  [[wallpaper.schedule]]\nmonitor = 1\nfrom = \"07:00\"\nto = \"19:00\"\nwallpaper = \"aurora\"\n\
+                  [[wallpaper.schedule]]\nplaylist = [\"plasma\", \"nebula\"]\ninterval_minutes = 30\nshuffle = true\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let e = errors(
+            "[wallpaper]\nmax_render_height = 100\n\
+             [[wallpaper.schedule]]\nwallpaper = \"a\"\nplaylist = [\"b\"]\n\
+             [[wallpaper.schedule]]\nfrom = \"07:00\"\n\
+             [[wallpaper.schedule]]\nfrom = \"07:00\"\nto = \"07:00\"\nplaylist = [\"a\", \" \"]\n\
+             [[wallpaper.schedule]]\nwallpaper = \"a\"\ninterval_minutes = 0\n",
+        );
+        let expected = [
+            "wallpaper.max_render_height: must be between 240 and 4320",
+            "wallpaper.schedule[0]: set either wallpaper or playlist",
+            "wallpaper.schedule[1]: needs a wallpaper or a playlist",
+            "wallpaper.schedule[1]: from and to must be set together",
+            "wallpaper.schedule[2].playlist[1]: must name a wallpaper package",
+            "wallpaper.schedule[2]: from and to are both 07:00",
+            "wallpaper.schedule[2].interval_minutes: a playlist needs interval_minutes",
+            "wallpaper.schedule[3].interval_minutes: must be between 1 and 10080",
+        ];
+        assert_eq!(e.len(), expected.len(), "{e:#?}");
+        for (e, x) in e.iter().zip(expected) {
+            assert!(e.contains(x), "{e} does not contain {x}");
+        }
+        let w = warnings(
+            "[wallpaper]\nspan = true\n[[wallpaper.schedule]]\nwallpaper = \"a\"\nshuffle = true\n\
+             [[wallpaper.schedule]]\nmonitor = 2\nfrom = \"20:00\"\nto = \"06:00\"\nwallpaper = \"b\"\n",
+        );
+        assert_eq!(w.len(), 3, "{w:#?}");
+        assert!(w[0].contains("shuffle") && w[1].contains("span mode") && w[2].contains("never applies"), "{w:#?}");
     }
 }

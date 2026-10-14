@@ -73,6 +73,8 @@ pub(crate) struct Timing {
     pub razer_sdk: String,
     /// WLED HTTP port (for `/json/info`).
     pub wled_http_port: u16,
+    /// Nanoleaf: UDP port of external control (60222; tests use a mock).
+    pub nanoleaf_stream_port: u16,
 }
 
 impl Default for Timing {
@@ -93,6 +95,7 @@ impl Default for Timing {
             shutdown: Duration::from_secs(3),
             razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
+            nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
         }
     }
 }
@@ -141,6 +144,10 @@ pub(crate) enum Sink {
     Wled,
     /// One Razer device category.
     Razer(RazerDevice),
+    /// All panels of a Nanoleaf controller.
+    Nanoleaf,
+    /// A Govee light (one colour).
+    Govee,
 }
 
 /// Something the manager renders: a device with a known LED count.
@@ -189,6 +196,8 @@ pub(crate) enum Discovered {
     Wled(u32),
     /// Razer devices whose last update failed, with the reason.
     Razer(Vec<(RazerDevice, String)>),
+    /// The panels of a Nanoleaf controller (in LED order).
+    Nanoleaf(Arc<[crate::nanoleaf::Panel]>),
 }
 
 /// Targets and statuses derived from specs, link and discovered state.
@@ -206,6 +215,8 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         }
         WorkerKey::Wled { .. } => crate::wled::derive(specs, link, discovered),
         WorkerKey::Razer { .. } => crate::razer::derive(specs, link, discovered),
+        WorkerKey::Nanoleaf { .. } => crate::nanoleaf::derive(specs, link, discovered),
+        WorkerKey::Govee { .. } => crate::govee::derive(specs, link),
     }
 }
 
@@ -221,6 +232,8 @@ struct Inner {
     off_seq: u64,
     stop: bool,
     // worker → manager
+    /// The `off_seq` whose black the backend has delivered (see [`Shared::wait_off_delivered`]).
+    off_delivered: u64,
     link: Link,
     discovered: Discovered,
     targets: Arc<[Target]>,
@@ -255,7 +268,7 @@ pub(crate) struct Shared {
     inner: Mutex<Inner>,
     /// Wakes the worker (new frame, off, specs, stop).
     wake: Condvar,
-    /// Signals the worker's exit.
+    /// Signals the worker's exit and the delivery of "off" (black).
     exit: Condvar,
     /// Lock-free mirror of `Inner::stop`, polled inside blocking I/O loops.
     stop: AtomicBool,
@@ -265,6 +278,8 @@ pub(crate) struct Shared {
     topo_gen: AtomicU64,
     /// Global status change counter.
     counter: Arc<AtomicU64>,
+    /// Iterations of the streaming loop (each one ends in a wait): a measure of wakeups.
+    loops: AtomicU64,
 }
 
 impl Shared {
@@ -288,6 +303,7 @@ impl Shared {
                 off,
                 off_seq: 0,
                 stop: false,
+                off_delivered: 0,
                 link: Link { state: ConnectionState::Connecting, error: None },
                 discovered: Discovered::Nothing,
                 targets: Arc::new([]),
@@ -302,6 +318,7 @@ impl Shared {
             active: AtomicBool::new(false),
             topo_gen: AtomicU64::new(0),
             counter,
+            loops: AtomicU64::new(0),
         };
         let logs = {
             let mut inner = lock(&shared.inner);
@@ -437,6 +454,30 @@ impl Shared {
         }
     }
 
+    /// Waits until the backend delivered the current "all off" request (or there is nothing it
+    /// could deliver: the worker is not connected, not off, or gone). Returns `false` if
+    /// `deadline` passed first.
+    pub(crate) fn wait_off_delivered(&self, deadline: Instant) -> bool {
+        let mut inner = lock(&self.inner);
+        loop {
+            if !inner.off || inner.exited || inner.off_delivered >= inner.off_seq || !self.is_active() {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            inner = self.exit.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// How often the streaming loop went to sleep so far (tests check that idle workers do
+    /// not wake up).
+    #[cfg(test)]
+    pub(crate) fn loops(&self) -> u64 {
+        self.loops.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
@@ -548,6 +589,27 @@ impl Ctx {
     /// Marks the worker as connected (the manager starts sampling for it) or not.
     pub(crate) fn set_active(&self, active: bool) {
         self.shared.active.store(active, Ordering::Release);
+        if !active {
+            // Nothing can be delivered any more: release `wait_off_delivered`.
+            let _guard = lock(&self.shared.inner);
+            self.shared.exit.notify_all();
+        }
+    }
+
+    /// Records that the backend delivered the black of the "all off" request taken last.
+    fn off_sent(&self) {
+        let Some((seq, _)) = self.seen_off else { return };
+        let mut inner = lock(&self.shared.inner);
+        inner.off_delivered = inner.off_delivered.max(seq);
+        drop(inner);
+        self.shared.exit.notify_all();
+    }
+
+    /// Whether the LEDs are off and the black was handed out for the current request and
+    /// topology: nothing is left to send until the next frame.
+    fn quiet(&self) -> bool {
+        let inner = lock(&self.shared.inner);
+        inner.off && !inner.fresh && self.seen_off == Some((inner.off_seq, inner.topo_gen))
     }
 
     /// The current targets and their generation.
@@ -580,20 +642,25 @@ impl Ctx {
         }
     }
 
-    /// Waits until `deadline`, a stop request, a specs change or (with `accept_frames`) new
-    /// content to send.
-    fn wait(&self, deadline: Instant, accept_frames: bool) {
+    /// Waits until `deadline` (`None` = no timeout), a stop request, a specs change or (with
+    /// `accept_frames`) new content to send.
+    fn wait(&self, deadline: Option<Instant>, accept_frames: bool) {
         let mut inner = lock(&self.shared.inner);
         loop {
             let content = inner.fresh || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)));
             if inner.stop || inner.specs_gen != self.seen_specs || (accept_frames && content) {
                 return;
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return;
-            }
-            inner = self.shared.wake.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+            inner = match deadline {
+                None => self.shared.wake.wait(inner).unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return;
+                    }
+                    self.shared.wake.wait_timeout(inner, deadline - now).unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
         }
     }
 
@@ -758,23 +825,29 @@ fn stream<B: Backend>(
                         *have_frame = true;
                         backend.send(session, ctx, Some(frame))?;
                     }
-                    Content::Off => backend.send(session, ctx, None)?,
+                    Content::Off => {
+                        backend.send(session, ctx, None)?;
+                        ctx.off_sent();
+                    }
                 }
                 next_send = now + ctx.frame_interval();
             }
         }
 
         let now = Instant::now();
-        let mut deadline = now + ctx.timing.idle_tick;
+        // While the LEDs are off and the black was sent, nothing happens until the next frame
+        // (or the backend's own keepalive): no periodic housekeeping wakeups.
+        let mut deadline = (!ctx.quiet()).then(|| now + ctx.timing.idle_tick);
         if let Some(at) = backend.next_tick(session) {
-            deadline = deadline.min(at);
+            deadline = Some(deadline.map_or(at, |d| d.min(at)));
         }
         let accept_frames = now >= next_send;
         if !accept_frames {
-            deadline = deadline.min(next_send);
+            deadline = Some(deadline.map_or(next_send, |d| d.min(next_send)));
         }
+        ctx.shared.loops.fetch_add(1, Ordering::Relaxed);
         // Never spin, even if a backend reports work that is already due.
-        ctx.wait(deadline.max(now + Duration::from_millis(1)), accept_frames);
+        ctx.wait(deadline.map(|d| d.max(now + Duration::from_millis(1))), accept_frames);
     }
 }
 
@@ -867,6 +940,8 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::OpenRgb { host, port } => run(crate::openrgb::OpenRgb::new(host, port), ctx),
         WorkerKey::Wled { host, port } => run(crate::wled::Wled::new(host, port), ctx),
         WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
+        WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
+        WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
     }
 }
 
@@ -962,16 +1037,13 @@ mod tests {
             let spec = DeviceSpec {
                 index: 0,
                 name: "Ghost".into(),
-                placement: Placement {
-                    rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    layout: Default::default(),
-                    reverse: false,
-                },
+                placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), Default::default(), false),
                 calibration: Calibration::NEUTRAL,
                 matcher: "nothing".into(),
                 zone: None,
                 led_count: None,
                 razer: None,
+                token: None,
             };
             let mut ctx = ctx(WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 }, vec![spec]);
             let blob = TestController::new("Strip", &[("A", 3)]).encode(3);
