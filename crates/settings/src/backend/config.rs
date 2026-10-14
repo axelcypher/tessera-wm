@@ -211,8 +211,8 @@ fn policy_table(path: &Path) -> Option<Table> {
 
 /// The paths of the keys the loader reports as locked.
 ///
-/// The loader joins the segments of a locked key with dots without quoting them
-/// (`hotkeys.bindings.alt+h.apps.WindowsTerminal.exe`), so a key containing a dot cannot be
+/// The loader joins the segments of a locked key with dots without quoting them (a custom layout
+/// or a bar widget named `a.b` gives `layouts.a.b.columns`), so a key containing a dot cannot be
 /// split again by its text alone. The keys are therefore looked up in the trees of policy values
 /// (the first tree that contains a key wins); keys found nowhere are split at every dot.
 fn locked_paths(keys: &[String], trees: &[&Table]) -> Vec<KeyPath> {
