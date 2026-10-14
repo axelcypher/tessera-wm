@@ -306,6 +306,15 @@ impl<P: Platform> Manager<P> {
                     .collect();
                 let orphans = self.wm.restore_session(session, &alive);
                 self.flush();
+                if self.workspace_values_locked() {
+                    // The session (a file the user can edit) restores the layout, paddings,
+                    // tiling and flip of every workspace; while the policy locks these, the
+                    // workspaces take them from the configuration again.
+                    if let Err(e) = self.wm.update_settings(self.config.wm_settings()) {
+                        tracing::warn!(error = %e, "cannot reapply the workspace settings after restoring the session");
+                    }
+                    self.flush();
+                }
                 tracing::info!(
                     restored = self.wm.managed_windows().count(),
                     orphans = orphans.len(),
@@ -897,6 +906,15 @@ impl<P: Platform> Manager<P> {
         ))
     }
 
+    /// Whether the machine policy locks values a restored session would override: the layout,
+    /// paddings, tiling and flip of the workspaces (the settings `quick-load` and the padding
+    /// commands change, see [`tessera_config::policy::settings_changed_by`]).
+    fn workspace_values_locked(&self) -> bool {
+        [Command::QuickLoad, Command::ContainerPadding(0, 0, 0), Command::WorkspacePadding(0, 0, 0)]
+            .iter()
+            .any(|c| tessera_config::locked_setting_for(c, &self.locked_keys).is_some())
+    }
+
     /// Executes a command (window manager or daemon level). Returns an optional message.
     ///
     /// Commands that would change a setting locked by the machine policy are refused (see
@@ -1228,5 +1246,7 @@ impl<P: Platform> Manager<P> {
     }
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

@@ -160,7 +160,9 @@ A command changes a setting when it changes a value that the configuration file 
 * values of a workspace — its layout, `flip`, `tiling`, paddings, name, the monitor it is on,
   whether it exists — count for `[[monitors]]` and for the global key that provides their
   default (`layout.default`, `layout.container_padding`, `layout.workspace_padding`,
-  `general.default_workspaces`); `load` and `quick-load` restore workspace layouts;
+  `general.default_workspaces`); `load` and `quick-load` restore workspace layouts. The
+  session restored after a restart keeps where the windows are, but while these values are
+  locked the workspaces take them from the configuration;
 * rules added at runtime (`float-rule`, `workspace-rule`, ...) are evaluated after the configured
   rules and would override them, and `toggle-title-bars` switches off their `titlebar = false`:
   both count for `rules`.
