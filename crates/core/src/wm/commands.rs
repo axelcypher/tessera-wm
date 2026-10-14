@@ -6,7 +6,7 @@ use crate::geometry::{Direction, Rect, scale_i32};
 use crate::layout::{Layout, LayoutContext, LayoutParams, resize};
 use crate::model::{Container, FloatingWindow, Workspace};
 use crate::navigation::find_neighbor;
-use crate::settings::CrossMonitorMove;
+use crate::settings::{CrossMonitorMove, NewWindowBehaviour, UnmanagedWindowOperation};
 use crate::window::WindowId;
 
 use super::{Location, WindowManager};
@@ -14,22 +14,41 @@ use super::{Location, WindowManager};
 /// Errors returned by [`WindowManager::execute`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
+    /// The command needs a monitor but none is connected.
     #[error("no monitors are available")]
     NoMonitors,
+    /// The command needs a focused managed window but there is none.
     #[error("no managed window is focused")]
     NoFocusedWindow,
+    /// The monitor index is out of range.
     #[error("monitor {0} does not exist")]
     NoSuchMonitor(usize),
+    /// The workspace index is out of range on the monitor.
     #[error("workspace {workspace} does not exist on monitor {monitor}")]
-    NoSuchWorkspace { monitor: usize, workspace: usize },
+    NoSuchWorkspace {
+        /// Monitor index.
+        monitor: usize,
+        /// Workspace index.
+        workspace: usize,
+    },
+    /// No workspace has this name.
     #[error("no workspace named '{0}'")]
     NoSuchNamedWorkspace(String),
+    /// The custom layout is not defined in the settings.
     #[error("unknown custom layout '{0}' (define it under [layouts.{0}])")]
     UnknownLayout(String),
+    /// No managed window belongs to this executable.
     #[error("no window of '{0}' is managed")]
     NoSuchApp(String),
+    /// The command must be handled by the daemon (the command name).
     #[error("'{0}' is handled by the daemon, not the window manager core")]
     DaemonCommand(&'static str),
+    /// A window command was refused because an unmanaged window has the focus.
+    #[error(
+        "the focused window is not managed (set general.unmanaged_window_operation = \"op\" to act on the last managed window)"
+    )]
+    UnmanagedForeground,
+    /// The command cannot be executed in the current state (the reason).
     #[error("{0}")]
     Invalid(String),
 }
@@ -101,10 +120,41 @@ impl WindowManager {
                 self.changed("retile");
                 return Ok(());
             }
+            C::ResizeDelta(px) => {
+                self.resize_delta = (*px).clamp(1, 2000);
+                self.changed("settings");
+                return Ok(());
+            }
+            C::FocusFollowsMouse(on) => {
+                self.focus_follows_mouse = *on;
+                self.changed("settings");
+                return Ok(());
+            }
+            C::MouseFollowsFocus(on) => {
+                self.mouse_follows_focus = *on;
+                self.changed("settings");
+                return Ok(());
+            }
+            C::CrossMonitorMoveBehaviour(b) => {
+                self.cross_monitor_move = *b;
+                self.changed("settings");
+                return Ok(());
+            }
+            C::ToggleWindowContainerBehaviour => {
+                self.new_window = match self.new_window {
+                    NewWindowBehaviour::Create => NewWindowBehaviour::Append,
+                    NewWindowBehaviour::Append => NewWindowBehaviour::Create,
+                };
+                self.changed("settings");
+                return Ok(());
+            }
             _ => {}
         }
         if self.monitors.is_empty() {
             return Err(CommandError::NoMonitors);
+        }
+        if cmd.operates_on_window() {
+            self.check_operation_target()?;
         }
         match cmd {
             C::Focus(d) => self.cmd_focus(*d),
@@ -268,6 +318,77 @@ impl WindowManager {
             C::MoveToMonitorWorkspace(m, w) => self.transfer_focused(*m, *w, true),
             C::SendToMonitorWorkspace(m, w) => self.transfer_focused(*m, *w, false),
             C::MoveWorkspaceToMonitor(i) => self.cmd_move_workspace_to_monitor(*i),
+            C::CycleMoveWorkspaceToMonitor(c) => {
+                let i = c.apply(self.focused_monitor, self.monitors.len());
+                self.cmd_move_workspace_to_monitor(i)
+            }
+            C::MoveToLastWorkspace | C::SendToLastWorkspace => {
+                let mi = self.focused_monitor;
+                let last = self.monitors[mi]
+                    .last_focused_workspace
+                    .filter(|l| *l < self.monitors[mi].workspaces.len())
+                    .ok_or_else(|| CommandError::Invalid("there is no previously focused workspace".into()))?;
+                self.transfer_focused(mi, last, matches!(cmd, C::MoveToLastWorkspace))
+            }
+            C::NewWorkspace(name) => self.cmd_new_workspace(name),
+            C::CloseWorkspace => self.cmd_close_workspace(),
+            C::WorkspaceName(m, w, name) => {
+                self.check_workspace(*m, *w)?;
+                if self.monitors[*m]
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .any(|(i, ws)| i != *w && ws.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(CommandError::Invalid(format!("monitor {m} already has a workspace named '{name}'")));
+                }
+                if let Some(ws) = self.ws_mut(*m, *w) {
+                    ws.name.clone_from(name);
+                }
+                self.changed("workspace");
+                Ok(())
+            }
+            C::ContainerPadding(m, w, px) | C::WorkspacePadding(m, w, px) => {
+                self.check_workspace(*m, *w)?;
+                let container = matches!(cmd, C::ContainerPadding(..));
+                if let Some(ws) = self.ws_mut(*m, *w) {
+                    let slot = if container { &mut ws.container_padding } else { &mut ws.workspace_padding };
+                    *slot = Some((*px).clamp(0, 500));
+                }
+                self.invalidate_workspace(*m, *w);
+                self.changed("layout");
+                Ok(())
+            }
+            C::ToggleLock => {
+                let Focused::Tiled { mi, wi, ci, .. } = self.focused()? else {
+                    return Err(CommandError::Invalid("only tiled containers can be locked".into()));
+                };
+                if let Some(c) = self.ws_mut(mi, wi).and_then(|ws| ws.container_mut(ci)) {
+                    c.locked = !c.locked;
+                }
+                self.changed("lock");
+                Ok(())
+            }
+            C::ToggleWorkspaceLayer => {
+                let (mi, wi) = self.focused_ws_index()?;
+                let history = self.focus_history.clone();
+                if let Some(ws) = self.ws_mut(mi, wi) {
+                    if ws.focused_floating.is_some() {
+                        ws.focused_floating = None;
+                    } else {
+                        // The most recently focused floating window, else the first one.
+                        let target = history
+                            .iter()
+                            .copied()
+                            .find(|w| ws.floating.iter().any(|f| f.id == *w))
+                            .or_else(|| ws.floating.first().map(|f| f.id));
+                        ws.focused_floating = target;
+                    }
+                }
+                self.request_focus(None, true);
+                self.changed("focus");
+                Ok(())
+            }
             C::SwapWorkspacesWithMonitor(i) => self.cmd_swap_workspaces(*i),
             C::ChangeLayout(l) => {
                 let (mi, wi) = self.focused_ws_index()?;
@@ -304,7 +425,7 @@ impl WindowManager {
                 if let Some(ws) = self.ws_mut(mi, wi) {
                     let slot = if container { &mut ws.container_padding } else { &mut ws.workspace_padding };
                     let base = slot.unwrap_or(if container { defaults.0 } else { defaults.1 });
-                    *slot = Some((base + s.sign() * px).clamp(0, 500));
+                    *slot = Some(base.saturating_add(s.sign() * px).clamp(0, 500));
                 }
                 self.changed("layout");
                 Ok(())
@@ -332,6 +453,12 @@ impl WindowManager {
             | C::ToggleCrossMonitorMoveBehaviour
             | C::Exec(_)
             | C::Retile
+            | C::ResizeDelta(_)
+            | C::FocusFollowsMouse(_)
+            | C::MouseFollowsFocus(_)
+            | C::CrossMonitorMoveBehaviour(_)
+            | C::ToggleWindowContainerBehaviour
+            | C::FocusMonitorAtCursor
             | C::ReloadConfiguration
             | C::Stop
             | C::QuickSave
@@ -371,6 +498,46 @@ impl WindowManager {
         Err(CommandError::NoSuchNamedWorkspace(name.to_owned()))
     }
 
+    /// Refuses window commands while an unmanaged window (a dialog, a popup) has the focus, so
+    /// that e.g. `close` cannot close the window behind a modal dialog.
+    fn check_operation_target(&self) -> Result<(), CommandError> {
+        if self.settings.general.unmanaged_window_operation == UnmanagedWindowOperation::Op {
+            return Ok(());
+        }
+        match &self.foreground {
+            Some(fg) if fg.flags.visible && !fg.flags.minimized && !self.windows.contains_key(&fg.id) => {
+                Err(CommandError::UnmanagedForeground)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Neighbouring container in a direction. In the scrolling layout left/right step through the
+    /// container order (off-screen columns have no rectangle and are scrolled into view).
+    fn directional_neighbor(
+        &self,
+        mi: usize,
+        wi: usize,
+        ci: Option<usize>,
+        origin: Rect,
+        rects: &[Option<Rect>],
+        dir: Direction,
+    ) -> Option<usize> {
+        if let (Some(ci), Some(ws)) = (ci, self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)))
+            && ws.tiling
+            && !ws.monocle
+            && *ws.effective_layout() == Layout::Scrolling
+        {
+            let n = ws.containers().len();
+            return match dir.flipped(ws.flip.horizontal, ws.flip.vertical) {
+                Direction::Left => ci.checked_sub(1),
+                Direction::Right => (ci + 1 < n).then_some(ci + 1),
+                Direction::Up | Direction::Down => None,
+            };
+        }
+        find_neighbor(rects, origin, ci, dir)
+    }
+
     fn focused(&self) -> Result<Focused, CommandError> {
         let w = self.focused_window().ok_or(CommandError::NoFocusedWindow)?;
         Ok(match self.locate(w) {
@@ -397,10 +564,10 @@ impl WindowManager {
     }
 
     fn set_layout(&mut self, mi: usize, wi: usize, layout: Layout) -> Result<(), CommandError> {
-        if let Layout::Custom(name) = &layout {
-            if !self.settings.layouts.contains_key(name) {
-                return Err(CommandError::UnknownLayout(name.clone()));
-            }
+        if let Layout::Custom(name) = &layout
+            && !self.settings.layouts.contains_key(name)
+        {
+            return Err(CommandError::UnknownLayout(name.clone()));
         }
         if let Some(ws) = self.ws_mut(mi, wi) {
             ws.layout = layout;
@@ -465,15 +632,15 @@ impl WindowManager {
             Some(f) => (self.origin_rect(f, &rects), None),
             None => (self.monitor_area(mi), None),
         };
-        if focused.is_some() {
-            if let Some(t) = find_neighbor(&rects, origin, exclude, dir) {
-                if let Some(ws) = self.ws_mut(mi, wi) {
-                    ws.set_focused(t);
-                }
-                self.request_focus(None, true);
-                self.changed("focus");
-                return Ok(());
+        if focused.is_some()
+            && let Some(t) = self.directional_neighbor(mi, wi, exclude, origin, &rects, dir)
+        {
+            if let Some(ws) = self.ws_mut(mi, wi) {
+                ws.set_focused(t);
             }
+            self.request_focus(None, true);
+            self.changed("focus");
+            return Ok(());
         }
         self.focus_monitor_in_direction(mi, origin, dir);
         Ok(())
@@ -511,7 +678,7 @@ impl WindowManager {
         };
         let rects = self.arrange_workspace(mi, wi);
         let origin = self.origin_rect(focused, &rects);
-        if let Some(t) = find_neighbor(&rects, origin, Some(ci), dir) {
+        if let Some(t) = self.directional_neighbor(mi, wi, Some(ci), origin, &rects, dir) {
             if let Some(ws) = self.ws_mut(mi, wi) {
                 ws.swap_containers(ci, t);
                 ws.set_focused(t);
@@ -537,10 +704,10 @@ impl WindowManager {
                     let at = ws.insert_container(t, container);
                     ws.set_focused(at);
                 }
-                if let Some(other) = other {
-                    if let Some(ws) = self.ws_mut(mi, wi) {
-                        ws.insert_container(ci, other);
-                    }
+                if let Some(other) = other
+                    && let Some(ws) = self.ws_mut(mi, wi)
+                {
+                    ws.insert_container(ci, other);
                 }
             }
             _ => {
@@ -564,7 +731,7 @@ impl WindowManager {
     fn nudge_floating(&mut self, w: WindowId, dir: Direction) -> Result<(), CommandError> {
         let Some(rect) = self.window_rect(w) else { return Ok(()) };
         let mi = self.monitor_for_rect(&rect).unwrap_or(self.focused_monitor);
-        let d = scale_i32(self.settings.general.resize_delta, self.scale_for(mi));
+        let d = scale_i32(self.resize_delta, self.scale_for(mi));
         let moved = match dir {
             Direction::Left => Rect { x: rect.x - d, ..rect },
             Direction::Right => Rect { x: rect.x + d, ..rect },
@@ -588,7 +755,7 @@ impl WindowManager {
         let Focused::Tiled { mi, wi, ci, w } = focused else { return Ok(()) };
         let rects = self.arrange_workspace(mi, wi);
         let origin = self.origin_rect(focused, &rects);
-        let Some(mut target) = find_neighbor(&rects, origin, Some(ci), dir) else { return Ok(()) };
+        let Some(mut target) = self.directional_neighbor(mi, wi, Some(ci), origin, &rects, dir) else { return Ok(()) };
         let Some(ws) = self.ws_mut(mi, wi) else { return Ok(()) };
         let emptied = ws.container_mut(ci).is_some_and(|c| {
             c.remove(w);
@@ -713,7 +880,7 @@ impl WindowManager {
             return self.resize_floating(focused.window(), edges);
         };
         let (area, _) = self.workspace_geometry(mi, wi);
-        let delta = scale_i32(self.settings.general.resize_delta, self.scale_for(mi));
+        let delta = scale_i32(self.resize_delta, self.scale_for(mi));
         let custom = self.custom_layout_for(mi, wi);
         let columns = self.settings.layout.scrolling_columns;
         let per_edge = if edges.len() > 1 { (delta / 2).max(1) } else { delta };
@@ -732,7 +899,6 @@ impl WindowManager {
                 count: ws.containers().len(),
                 params: &snapshot,
                 flip: ws.flip,
-                focused: ci,
                 scrolling_columns: columns,
             };
             changed |= resize(&ctx, &mut ws.params, ci, *edge, sign * per_edge);
@@ -746,7 +912,7 @@ impl WindowManager {
     fn resize_floating(&mut self, w: WindowId, edges: &[(Direction, i32)]) -> Result<(), CommandError> {
         let Some(mut r) = self.window_rect(w) else { return Ok(()) };
         let mi = self.monitor_for_rect(&r).unwrap_or(self.focused_monitor);
-        let d = scale_i32(self.settings.general.resize_delta, self.scale_for(mi));
+        let d = scale_i32(self.resize_delta, self.scale_for(mi));
         let per_edge = if edges.len() > 1 { (d / 2).max(1) } else { d };
         for (edge, sign) in edges {
             let amount = sign * per_edge;
@@ -1048,26 +1214,84 @@ impl WindowManager {
         Ok(())
     }
 
-    /// Applies a quick-saved set of layout parameters (used by the daemon's quick-load).
-    pub fn apply_layout_state(&mut self, state: &[(String, String, LayoutParams, Layout)]) {
-        for (monitor_id, ws_name, params, layout) in state {
-            if let Some(m) = self.monitors.iter_mut().find(|m| &m.info.id == monitor_id) {
-                if let Some(ws) = m.workspaces.iter_mut().find(|w| &w.name == ws_name) {
-                    ws.params = params.clone();
-                    ws.layout = layout.clone();
-                }
+    fn cmd_new_workspace(&mut self, name: &str) -> Result<(), CommandError> {
+        let mi = self.focused_monitor;
+        let default_layout = self.settings.layout.default.clone();
+        let m = &mut self.monitors[mi];
+        let name = if name.trim().is_empty() {
+            (m.workspaces.len() + 1..)
+                .map(|n| n.to_string())
+                .find(|n| m.workspace_by_name(n).is_none())
+                .unwrap_or_default()
+        } else {
+            name.trim().to_owned()
+        };
+        if m.workspace_by_name(&name).is_some() {
+            return Err(CommandError::Invalid(format!("monitor {mi} already has a workspace named '{name}'")));
+        }
+        m.workspaces.push(Workspace::new(name, default_layout));
+        let wi = m.workspaces.len() - 1;
+        self.switch_workspace_raw(mi, wi);
+        self.request_focus(None, false);
+        Ok(())
+    }
+
+    fn cmd_close_workspace(&mut self) -> Result<(), CommandError> {
+        let mi = self.focused_monitor;
+        let m = &mut self.monitors[mi];
+        if m.workspaces.len() < 2 {
+            return Err(CommandError::Invalid("the last workspace of a monitor cannot be closed".into()));
+        }
+        let wi = m.focused_workspace;
+        let target = m.last_focused_workspace.filter(|l| *l != wi && *l < m.workspaces.len()).unwrap_or(if wi == 0 {
+            1
+        } else {
+            wi - 1
+        });
+        let mut closed = m.workspaces.remove(wi);
+        let target = if target > wi { target - 1 } else { target };
+        let (containers, floating) = closed.drain();
+        if let Some(ws) = m.workspaces.get_mut(target) {
+            for c in containers {
+                let len = ws.containers().len();
+                ws.insert_container(len, c);
+            }
+            ws.floating.extend(floating);
+        }
+        m.focused_workspace = target;
+        m.last_focused_workspace = None;
+        self.request_focus(None, false);
+        self.changed("workspace");
+        Ok(())
+    }
+
+    /// Applies quick-saved layout state (used by the daemon's quick-load).
+    pub fn apply_layout_state(&mut self, state: &[WorkspaceLayoutState]) {
+        for entry in state {
+            if let Some(m) = self.monitors.iter_mut().find(|m| m.info.id == entry.monitor_id)
+                && let Some(ws) = m.workspaces.iter_mut().find(|w| w.name == entry.workspace)
+            {
+                ws.params = entry.params.clone();
+                ws.layout = entry.layout.clone();
+                ws.layout_overridden = true;
             }
         }
+        self.dirty = true;
         self.changed("layout");
     }
 
-    /// Layout parameters of every workspace (used by the daemon's quick-save).
+    /// Layout state of every workspace (used by the daemon's quick-save).
     #[must_use]
-    pub fn layout_state(&self) -> Vec<(String, String, LayoutParams, Layout)> {
+    pub fn layout_state(&self) -> Vec<WorkspaceLayoutState> {
         self.monitors
             .iter()
             .flat_map(|m| {
-                m.workspaces.iter().map(|w| (m.info.id.clone(), w.name.clone(), w.params.clone(), w.layout.clone()))
+                m.workspaces.iter().map(|w| WorkspaceLayoutState {
+                    monitor_id: m.info.id.clone(),
+                    workspace: w.name.clone(),
+                    params: w.params.clone(),
+                    layout: w.layout.clone(),
+                })
             })
             .collect()
     }
@@ -1105,6 +1329,19 @@ impl WindowManager {
             }
         })
     }
+}
+
+/// Layout state of one workspace, as saved by `quick-save`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspaceLayoutState {
+    /// Device id of the monitor.
+    pub monitor_id: String,
+    /// Workspace name.
+    pub workspace: String,
+    /// Layout proportions.
+    pub params: LayoutParams,
+    /// Layout.
+    pub layout: Layout,
 }
 
 /// Supported `tesserac query` keys.

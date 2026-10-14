@@ -13,7 +13,15 @@
 //!   against what was last applied.
 //! * **Self-caused event filtering** – every hide/show the window manager requests is recorded
 //!   with an expiry, so the resulting OS events are not mistaken for user actions (the root cause
-//!   of "disappearing windows" bugs in other tiling window managers).
+//!   of "disappearing windows" bugs in other tiling window managers). Events also carry the
+//!   window's *current* state, so stale notifications are recognised even after the expiry.
+//!
+//! # Calling contract
+//!
+//! Feed any number of events and commands, then call [`WindowManager::take_effects`] and apply
+//! the effects in order. Batching several events before taking effects is supported and gives
+//! the same result as taking effects after each one. Window information in events must be
+//! gathered when the event is processed (see [`Event`]).
 
 mod commands;
 mod events;
@@ -30,11 +38,12 @@ use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
 use crate::rules::{ClassifyOptions, RuleError, RuleOutcome, RuleSet};
+use crate::settings::NewWindowBehaviour;
 use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
 use crate::snapshot::SessionMonitor;
 use crate::window::{WindowId, WindowInfo};
 
-pub use commands::CommandError;
+pub use commands::{CommandError, QUERIES, WorkspaceLayoutState};
 pub use monitors::assign_monitors;
 
 /// How long an expected (self-caused) show/hide event is remembered.
@@ -47,9 +56,29 @@ const DRAG_NOISE_PX: i32 = 3;
 /// Where a managed window currently lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Location {
-    Tiled { monitor: usize, workspace: usize, container: usize, index: usize },
-    Floating { monitor: usize, workspace: usize, index: usize },
+    /// In a container of a workspace.
+    Tiled {
+        /// Monitor index.
+        monitor: usize,
+        /// Workspace index on the monitor.
+        workspace: usize,
+        /// Container index on the workspace.
+        container: usize,
+        /// Position of the window in the container's stack.
+        index: usize,
+    },
+    /// A floating window of a workspace.
+    Floating {
+        /// Monitor index.
+        monitor: usize,
+        /// Workspace index on the monitor.
+        workspace: usize,
+        /// Index in the workspace's floating window list.
+        index: usize,
+    },
+    /// Visible on every workspace; index into the sticky window list.
     Sticky(usize),
+    /// Hidden in the scratchpad; index into the scratchpad list.
     Scratchpad(usize),
 }
 
@@ -76,9 +105,43 @@ struct Origin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MinimizedFrom {
     monitor_id: String,
+    /// Workspace name (stable across workspace moves); the index is the fallback.
+    workspace_name: String,
     workspace: usize,
     container: usize,
     floating: bool,
+}
+
+/// Progress of the `slow-start` delay of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlowStart {
+    /// A recheck is scheduled; activation events must not shortcut it.
+    Waiting,
+    /// The delay has passed; the window may be managed.
+    Done,
+}
+
+/// Errors in the window manager settings.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingsError {
+    /// A window rule is invalid.
+    #[error(transparent)]
+    Rules(#[from] RuleError),
+    /// A custom layout definition is invalid.
+    #[error("custom layout '{name}': {message}")]
+    CustomLayout {
+        /// Name of the custom layout.
+        name: String,
+        /// Description of the problem.
+        message: String,
+    },
+}
+
+fn validate_settings(settings: &WmSettings) -> Result<RuleSet, SettingsError> {
+    for (name, layout) in &settings.layouts {
+        layout.validate().map_err(|e| SettingsError::CustomLayout { name: name.clone(), message: e.to_string() })?;
+    }
+    Ok(RuleSet::compile(&settings.rules)?)
 }
 
 /// Registry entry of a managed window.
@@ -138,13 +201,20 @@ pub struct WindowManager {
     detached: Vec<Detached>,
     /// Windows the user explicitly unmanaged; they are never managed automatically again.
     unmanaged: BTreeSet<WindowId>,
-    /// Windows waiting for a delayed re-check (slow starting applications).
-    rechecking: BTreeSet<WindowId>,
+    /// Windows of slow starting applications (see [`SlowStart`]).
+    slow_start: BTreeMap<WindowId, SlowStart>,
+    /// Newly managed windows that were placed on an inactive workspace and have not been hidden
+    /// yet; their activation events are stale.
+    placed_hidden: BTreeSet<WindowId>,
     paused: bool,
     focus_follows_mouse: bool,
     mouse_follows_focus: bool,
     cross_monitor_move: crate::settings::CrossMonitorMove,
+    new_window: NewWindowBehaviour,
+    resize_delta: i32,
     elevated: bool,
+    /// Set whenever state may have changed; `take_effects` skips reconciliation otherwise.
+    dirty: bool,
 
     // Reconciliation state.
     known_visible: BTreeMap<WindowId, bool>,
@@ -163,13 +233,15 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
-    /// Creates a window manager. Fails if the rules in `settings` are invalid.
-    pub fn new(settings: WmSettings) -> Result<Self, RuleError> {
-        let rules = RuleSet::compile(&settings.rules)?;
+    /// Creates a window manager. Fails if rules or custom layouts in `settings` are invalid.
+    pub fn new(settings: WmSettings) -> Result<Self, SettingsError> {
+        let rules = validate_settings(&settings)?;
         Ok(Self {
             focus_follows_mouse: settings.general.focus_follows_mouse,
             mouse_follows_focus: settings.general.mouse_follows_focus,
             cross_monitor_move: settings.general.cross_monitor_move,
+            new_window: settings.general.new_window,
+            resize_delta: settings.general.resize_delta,
             settings,
             rules,
             monitors: Vec::new(),
@@ -180,9 +252,11 @@ impl WindowManager {
             scratchpad_visible: None,
             detached: Vec::new(),
             unmanaged: BTreeSet::new(),
-            rechecking: BTreeSet::new(),
+            slow_start: BTreeMap::new(),
+            placed_hidden: BTreeSet::new(),
             paused: false,
             elevated: false,
+            dirty: true,
             known_visible: BTreeMap::new(),
             applied: BTreeMap::new(),
             alpha_state: BTreeMap::new(),
@@ -204,21 +278,25 @@ impl WindowManager {
         self.elevated = elevated;
     }
 
+    /// The current settings.
     #[must_use]
     pub const fn settings(&self) -> &WmSettings {
         &self.settings
     }
 
+    /// All monitors with their workspaces, in index order.
     #[must_use]
     pub fn monitors(&self) -> &[Monitor] {
         &self.monitors
     }
 
+    /// Index of the focused monitor.
     #[must_use]
     pub const fn focused_monitor_index(&self) -> usize {
         self.focused_monitor
     }
 
+    /// Returns `true` if window management is paused.
     #[must_use]
     pub const fn is_paused(&self) -> bool {
         self.paused
@@ -249,12 +327,11 @@ impl WindowManager {
     /// The managed window that currently has focus according to the window manager.
     #[must_use]
     pub fn focused_window(&self) -> Option<WindowId> {
-        if let Some(fg) = &self.foreground {
-            if self.is_desired_visible(fg.id)
-                && (self.sticky.contains(&fg.id) || self.scratchpad_visible == Some(fg.id))
-            {
-                return Some(fg.id);
-            }
+        if let Some(fg) = &self.foreground
+            && self.is_desired_visible(fg.id)
+            && (self.sticky.contains(&fg.id) || self.scratchpad_visible == Some(fg.id))
+        {
+            return Some(fg.id);
         }
         self.monitors
             .get(self.focused_monitor)
@@ -263,14 +340,16 @@ impl WindowManager {
     }
 
     /// Replaces the settings (configuration hot reload). On error the old settings stay active.
-    pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), RuleError> {
-        let rules = RuleSet::compile(&settings.rules)?;
+    pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
+        let rules = validate_settings(&settings)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
         self.focus_follows_mouse = settings.general.focus_follows_mouse;
         self.mouse_follows_focus = settings.general.mouse_follows_focus;
         self.cross_monitor_move = settings.general.cross_monitor_move;
+        self.new_window = settings.general.new_window;
+        self.resize_delta = settings.general.resize_delta;
         self.settings = settings;
         for id in self.windows.keys().copied().collect::<Vec<_>>() {
             if let Some(m) = self.windows.get_mut(&id) {
@@ -280,6 +359,7 @@ impl WindowManager {
         self.reapply_monitor_config();
         self.applied.clear();
         self.force_decorations |= decorations_changed;
+        self.dirty = true;
         self.changed("settings");
         Ok(())
     }
@@ -288,19 +368,26 @@ impl WindowManager {
     pub fn handle_event(&mut self, event: Event, now_ms: u64) {
         self.now_ms = now_ms;
         self.expire_pending();
-        self.on_event(event);
+        if self.on_event(event) {
+            self.dirty = true;
+        }
     }
 
     /// Executes a command. Effects are collected and returned by [`Self::take_effects`].
     pub fn execute(&mut self, command: &Command, now_ms: u64) -> Result<(), CommandError> {
         self.now_ms = now_ms;
         self.expire_pending();
+        self.dirty = true;
         self.run_command(command)
     }
 
-    /// Reconciles the desired state with what was last applied and returns the effects to apply.
+    /// Reconciles the desired state with what was last applied and returns the effects to apply
+    /// in order. Cheap when nothing changed since the last call.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        self.reconcile();
+        if self.dirty || self.focus_request.is_some() || self.force_decorations || self.state_reason.is_some() {
+            self.reconcile();
+            self.dirty = false;
+        }
         std::mem::take(&mut self.effects)
     }
 
@@ -447,7 +534,6 @@ impl WindowManager {
             count: ws.containers().len(),
             params: &ws.params,
             flip: ws.flip,
-            focused: ws.focused_index(),
             scrolling_columns: self.settings.layout.scrolling_columns,
         };
         arrange(&ctx).into_iter().map(|r| r.map(|r| r.pad(cp))).collect()
@@ -522,6 +608,10 @@ impl WindowManager {
         match loc {
             Location::Tiled { monitor, workspace, .. } | Location::Floating { monitor, workspace, .. } => {
                 if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    if ws.maximized == Some(w) {
+                        // Leaving the workspace ends a native maximization.
+                        self.effects.push(Effect::Restore(w));
+                    }
                     ws.remove_window(w);
                 }
             }
@@ -547,7 +637,8 @@ impl WindowManager {
         self.alpha_state.remove(&w);
         self.border_state.remove(&w);
         self.pending.remove(&w);
-        self.rechecking.remove(&w);
+        self.slow_start.remove(&w);
+        self.placed_hidden.remove(&w);
         self.focus_history.retain(|x| *x != w);
         for d in &mut self.detached {
             for ws in &mut d.blueprint.workspaces {
@@ -569,8 +660,8 @@ impl WindowManager {
     /// Stops managing a live window: it is made visible and decorations are removed.
     fn release(&mut self, w: WindowId) {
         if self.known_visible.get(&w) == Some(&false) {
+            // The window is no longer ours; its show event is handled as an unmanaged window.
             self.effects.push(Effect::Show(w));
-            self.expect_show(w);
         }
         if self.alpha_state.contains_key(&w) {
             self.effects.push(Effect::SetAlpha { window: w, alpha: None });
@@ -655,12 +746,19 @@ impl WindowManager {
             tracing::trace!(window = %info.describe(), reason, "not managing window");
             return false;
         }
-        if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) && !self.rechecking.contains(&w) {
-            self.rechecking.insert(w);
-            self.effects.push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
-            return false;
+        if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) {
+            match self.slow_start.get(&w) {
+                Some(SlowStart::Done) => {}
+                Some(SlowStart::Waiting) => return false,
+                None => {
+                    self.slow_start.insert(w, SlowStart::Waiting);
+                    self.effects
+                        .push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
+                    return false;
+                }
+            }
         }
-        self.rechecking.remove(&w);
+        self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         let floating = eligibility == crate::rules::Eligibility::Float;
         tracing::debug!(window = %info.describe(), floating, rules = ?outcome.matched, "managing window");
@@ -744,7 +842,7 @@ impl WindowManager {
                 ws.floating.push(FloatingWindow { id: w, pending_rect });
             }
         } else {
-            let append = self.settings.general.new_window == crate::settings::NewWindowBehaviour::Append;
+            let append = self.new_window == NewWindowBehaviour::Append;
             let position = self.settings.general.new_window_position;
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
                 if append && outcome.slot.is_none() && !ws.containers().is_empty() {
@@ -771,9 +869,14 @@ impl WindowManager {
                 }
             }
         }
-        if outcome.follow && !self.is_workspace_visible(mi, wi) {
-            self.focus_location_of(w);
-            self.request_focus(Some(w), false);
+        if !self.is_workspace_visible(mi, wi) {
+            if outcome.follow {
+                self.focus_location_of(w);
+                self.request_focus(Some(w), false);
+            } else {
+                // Activation events that Windows queued for the new window are stale.
+                self.placed_hidden.insert(w);
+            }
         }
         // A window that is the foreground window gets focus in the tree right away.
         if self.foreground.as_ref().is_some_and(|f| f.id == w) && self.is_workspace_visible(mi, wi) {
@@ -837,8 +940,10 @@ impl WindowManager {
             self.apply_visibility(&visible);
             self.apply_focus();
             self.apply_decorations(&visible);
+            // From now on `known_visible` reflects the placement of new windows.
+            self.placed_hidden.clear();
         } else {
-            // Still honour explicit focus requests while paused, but do not touch layouts.
+            // While paused, focus requests are dropped and layouts are not touched.
             self.focus_request = None;
         }
 
@@ -1070,10 +1175,10 @@ impl WindowManager {
         for w in &self.scratchpad {
             check(*w, "scratchpad")?;
         }
-        if let Some(w) = self.scratchpad_visible {
-            if !self.scratchpad.contains(&w) {
-                return Err(format!("visible scratchpad window {w} is not in the scratchpad"));
-            }
+        if let Some(w) = self.scratchpad_visible
+            && !self.scratchpad.contains(&w)
+        {
+            return Err(format!("visible scratchpad window {w} is not in the scratchpad"));
         }
         for (w, m) in &self.windows {
             let located = seen.contains(w);

@@ -246,19 +246,25 @@ impl Harness {
                 self.queue.push_back(Echo::Focused(None));
             }
             Effect::Minimize(id) => {
-                if let Some(o) = self.os.get_mut(id) {
-                    if !o.minimized {
-                        o.minimized = true;
-                        self.queue.push_back(Echo::Minimized(*id));
-                    }
+                if let Some(o) = self.os.get_mut(id)
+                    && !o.minimized
+                {
+                    o.minimized = true;
+                    self.queue.push_back(Echo::Minimized(*id));
                 }
             }
             Effect::Restore(id) => {
                 if let Some(o) = self.os.get_mut(id) {
+                    o.info.flags.maximized = false;
                     if o.minimized {
                         o.minimized = false;
                         self.queue.push_back(Echo::Restored(*id));
                     }
+                }
+            }
+            Effect::Maximize(id) => {
+                if let Some(o) = self.os.get_mut(id) {
+                    o.info.flags.maximized = true;
                 }
             }
             Effect::Close(id) => {
@@ -271,11 +277,7 @@ impl Harness {
                     self.queue.push_back(Echo::Recheck(*window));
                 }
             }
-            Effect::Maximize(_)
-            | Effect::SetAlpha { .. }
-            | Effect::SetBorder { .. }
-            | Effect::Exec(_)
-            | Effect::StateChanged(_) => {}
+            Effect::SetAlpha { .. } | Effect::SetBorder { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {}
         }
     }
 
@@ -1209,6 +1211,14 @@ enum Op {
     Cmd(usize),
     Monitors(u8),
     Delay(bool),
+    /// The system stalls longer than the expectation TTL.
+    TimeJump,
+    /// The user drags the right/bottom edge of a window.
+    DragResize(u8, i16, i16),
+    /// The user drags a window to the other monitor and it rescales itself (DPI change).
+    DpiDrag(u8),
+    /// A window is shown and activated before the window manager reconciles.
+    SpawnBatched(u8),
 }
 
 const COMMANDS: &[&str] = &[
@@ -1265,6 +1275,23 @@ const COMMANDS: &[&str] = &[
     "minimize",
     "close",
     "toggle-cross-monitor-move-behaviour",
+    // Appended (indices above are referenced by regression tests).
+    "toggle-lock",
+    "toggle-workspace-layer",
+    "new-workspace",
+    "close-workspace",
+    "move-to-last-workspace",
+    "send-to-last-workspace",
+    "change-layout custom:wide",
+    "toggle-window-container-behaviour",
+    "cycle-move-workspace-to-monitor next",
+    "workspace-name 0 0 renamed",
+    "container-padding 0 1 4",
+    "stack up",
+    "stack down",
+    "focus-stack-window 0",
+    "promote-focus",
+    "change-layout ultrawide-vertical-stack",
 ];
 
 fn op() -> impl Strategy<Value = Op> {
@@ -1280,13 +1307,59 @@ fn op() -> impl Strategy<Value = Op> {
         6 => (0usize..COMMANDS.len()).prop_map(Op::Cmd),
         1 => (0u8..4).prop_map(Op::Monitors),
         1 => any::<bool>().prop_map(Op::Delay),
+        1 => Just(Op::TimeJump),
+        1 => (0u8..12, -300i16..300, -300i16..300).prop_map(|(w, x, y)| Op::DragResize(w, x, y)),
+        1 => (0u8..12).prop_map(Op::DpiDrag),
+        1 => (0u8..12).prop_map(Op::SpawnBatched),
     ]
 }
 
-fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
+fn property_settings(hiding: HidingBehaviour) -> WmSettings {
+    use crate::layout::{ColumnKind, ColumnSplit, CustomColumn, CustomLayout};
     let mut s = settings();
     s.general.window_hiding = hiding;
     s.general.default_workspaces = vec!["1".into(), "2".into(), "3".into()];
+    let col = |kind, width| CustomColumn { kind, width, capacity: Some(1), split: ColumnSplit::Horizontal };
+    s.layouts.insert(
+        "wide".into(),
+        CustomLayout {
+            columns: vec![
+                col(ColumnKind::Secondary, Some(25.0)),
+                col(ColumnKind::Primary, Some(50.0)),
+                col(ColumnKind::Tertiary, None),
+            ],
+        },
+    );
+    s.rules = vec![
+        Rule {
+            exe: Some(Matcher::Equals("app7.exe".into())),
+            workspace: Some(WorkspaceRef::Name("2".into())),
+            slot: Some(0),
+            ..Rule::default()
+        },
+        Rule {
+            exe: Some(Matcher::Equals("app8.exe".into())),
+            geometry: Some(Geometry { x: None, y: None, width: Length::Percent(50.0), height: Length::Px(300) }),
+            ..Rule::default()
+        },
+        Rule {
+            exe: Some(Matcher::Equals("app9.exe".into())),
+            options: vec![crate::rules::RuleOption::SlowStart],
+            ..Rule::default()
+        },
+        Rule {
+            exe: Some(Matcher::Equals("app10.exe".into())),
+            workspace: Some(WorkspaceRef::Index(1)),
+            monitor: Some(crate::rules::MonitorRef::Index(1)),
+            follow: Some(true),
+            ..Rule::default()
+        },
+    ];
+    s
+}
+
+fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
+    let s = property_settings(hiding);
     let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
     for op in ops {
         match op {
@@ -1358,8 +1431,60 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                 }
                 h.immediate = *immediate;
             }
+            Op::TimeJump => h.now += 3_000,
+            Op::DragResize(n, dw, dh) => {
+                let id = w(u64::from(*n) + 1);
+                if h.os_visible(id) {
+                    let r = h.rect(id);
+                    let resized =
+                        Rect::new(r.x, r.y, (r.width + i32::from(*dw)).max(50), (r.height + i32::from(*dh)).max(50));
+                    h.event(Event::MoveResizeStarted(id));
+                    h.event(Event::MoveResizeEnded {
+                        window: id,
+                        rect: resized,
+                        cursor: Point::new(resized.right(), resized.bottom()),
+                    });
+                }
+            }
+            Op::DpiDrag(n) => {
+                let id = w(u64::from(*n) + 1);
+                if h.os_visible(id) {
+                    let r = h.rect(id);
+                    let target = if r.x >= 1000 { Point::new(300, 300) } else { Point::new(1300, 300) };
+                    // Dropped on the other monitor, rescaled by 125%.
+                    let moved = Rect::new(target.x - 100, target.y - 50, r.width * 5 / 4, r.height * 5 / 4);
+                    h.event(Event::MoveResizeStarted(id));
+                    h.event(Event::MoveResizeEnded { window: id, rect: moved, cursor: target });
+                }
+            }
+            Op::SpawnBatched(n) => {
+                let id = w(u64::from(*n) + 1);
+                if let std::collections::btree_map::Entry::Vacant(e) = h.os.entry(id) {
+                    let exe = format!("app{n}.exe");
+                    let info = WindowInfo {
+                        id,
+                        title: format!("{exe} batched"),
+                        class: "AppClass".into(),
+                        exe,
+                        rect: Rect::new(100, 100, 400, 300),
+                        flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+                        ..WindowInfo::default()
+                    };
+                    e.insert(OsWindow { info, visible: true, minimized: false });
+                    h.foreground = Some(id);
+                    h.tick();
+                    let shown = h.info(id);
+                    h.wm.handle_event(Event::WindowShown(shown), h.now);
+                    let focused = h.info(id);
+                    h.wm.handle_event(Event::WindowFocused(Some(focused)), h.now);
+                    h.settle();
+                }
+            }
         }
         h.wm.check_invariants().unwrap_or_else(|e| panic!("invariant violated after {op:?}: {e}"));
+        if h.immediate && !h.wm.is_paused() {
+            h.assert_consistent();
+        }
     }
     h.flush();
     // Make sure the paused state does not hide inconsistencies.
@@ -1527,4 +1652,366 @@ fn regression_pause_with_delayed_echoes() {
             Spawn(0),
         ],
     );
+}
+
+// --------------------------------------------------------------------------------------------
+// Regression tests for the findings of review 1 (docs/reviews/phase-1-attempt-1.md).
+// --------------------------------------------------------------------------------------------
+
+/// H1: a tiled window dragged to a monitor with a different DPI rescales itself; this is a move.
+#[test]
+fn review_cross_monitor_drag_with_dpi_size_change() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.click(a);
+    h.event(Event::MoveResizeStarted(a));
+    h.event(Event::MoveResizeEnded { window: a, rect: Rect::new(1200, 100, 625, 1000), cursor: Point::new(1500, 300) });
+    assert_eq!(h.workspace_of(a), Some((1, 0)), "window moves to monitor B");
+    assert_eq!(h.rect(b), Rect::new(0, 0, 1000, 800), "the remaining window is not squeezed");
+    assert!(h.wm.monitors()[0].workspaces[0].params.splits.is_empty(), "no split ratio was touched");
+}
+
+/// H2: directional focus and move reach columns outside the scrolling viewport.
+#[test]
+fn review_scrolling_directional_focus_and_move() {
+    let mut h = Harness::single();
+    h.cmd("change-layout scrolling").unwrap();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.spawn(3, "c.exe");
+    let d = h.spawn(4, "d.exe");
+    assert_eq!(h.focused(), Some(d));
+    for _ in 0..3 {
+        h.cmd("focus left").unwrap();
+    }
+    assert_eq!(h.focused(), Some(a));
+    assert!(h.os_visible(a), "the viewport scrolled to the focused column");
+    h.cmd("focus right").unwrap();
+    h.cmd("focus right").unwrap();
+    h.cmd("focus right").unwrap();
+    assert_eq!(h.focused(), Some(d));
+    for _ in 0..3 {
+        h.cmd("move left").unwrap();
+    }
+    assert_eq!(h.wm.locate(d), Some(Location::Tiled { monitor: 0, workspace: 0, container: 0, index: 0 }));
+    h.assert_consistent();
+}
+
+/// M1: our own minimize notification arriving after the expectation expired.
+#[test]
+fn review_minimize_hiding_late_own_minimize_event() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.immediate = false;
+    h.cmd("focus-workspace 1").unwrap();
+    h.now += 3_000;
+    h.flush();
+    assert_eq!(h.workspace_of(a), Some((0, 0)), "own minimize must not detach the window");
+    h.cmd("focus-workspace 0").unwrap();
+    assert!(h.os_visible(a));
+}
+
+/// Hide hiding with a late own hide event.
+#[test]
+fn review_hide_hiding_late_own_hide_event() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.immediate = false;
+    h.cmd("focus-workspace 1").unwrap();
+    h.now += 3_000;
+    h.flush();
+    assert_eq!(h.workspace_of(a), Some((0, 0)));
+    h.cmd("focus-workspace 0").unwrap();
+    h.flush();
+    assert!(h.os_visible(a));
+}
+
+/// M2: the activation that follows window creation must not bypass the slow-start delay.
+#[test]
+fn review_slow_start_not_bypassed_by_focus_event() {
+    let mut s = settings();
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("slow.exe".into())),
+        options: vec![crate::rules::RuleOption::SlowStart],
+        ..Rule::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.immediate = false;
+    let id = w(1);
+    let info = WindowInfo {
+        id,
+        title: "Slow".into(),
+        exe: "slow.exe".into(),
+        rect: Rect::new(100, 100, 400, 300),
+        flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    };
+    h.os.insert(id, OsWindow { info: info.clone(), visible: true, minimized: false });
+    h.event(Event::WindowShown(info.clone()));
+    assert!(!h.wm.is_managed(id), "delayed by slow-start");
+    h.event(Event::WindowFocused(Some(info)));
+    assert!(!h.wm.is_managed(id), "the activation must not bypass the slow-start delay");
+    h.flush();
+    assert!(h.wm.is_managed(id), "managed once the recheck arrives");
+}
+
+/// M3: window commands are refused while an unmanaged dialog has the focus.
+#[test]
+fn review_close_does_not_target_dialog_owner() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let d = h.spawn_with(2, "a.exe", |i| i.flags.owned = true);
+    assert!(!h.wm.is_managed(d));
+    assert_eq!(h.foreground, Some(d));
+    h.tick();
+    assert_eq!(h.wm.execute(&Command::Close, h.now), Err(CommandError::UnmanagedForeground));
+    let effects = h.wm.take_effects();
+    assert!(!effects.contains(&Effect::Close(a)));
+    // Navigation still works from the dialog.
+    assert!(h.wm.execute(&Command::Focus(crate::geometry::Direction::Left), h.now).is_ok());
+
+    let mut s = settings();
+    s.general.unmanaged_window_operation = crate::settings::UnmanagedWindowOperation::Op;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.spawn_with(2, "a.exe", |i| i.flags.owned = true);
+    h.tick();
+    h.wm.execute(&Command::Close, h.now).unwrap();
+    assert!(h.wm.take_effects().contains(&Effect::Close(a)), "komorebi compatible behaviour on request");
+}
+
+/// M4a: dragging a maximized window un-maximizes it and re-tiles it.
+#[test]
+fn review_drag_of_maximized_tiled_window() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    h.cmd("toggle-maximize").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    h.os.get_mut(&a).unwrap().info.flags.maximized = false; // Windows restores it while dragging
+    h.event(Event::MoveResizeStarted(a));
+    h.event(Event::MoveResizeEnded { window: a, rect: Rect::new(200, 50, 500, 800), cursor: Point::new(450, 60) });
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, None);
+    assert!(h.wm.monitors()[0].workspaces[0].params.splits.is_empty(), "a drag must not corrupt split ratios");
+    assert_eq!(h.rect(a), Rect::new(0, 0, 500, 800), "re-tiled");
+}
+
+/// M4b: moving a natively maximized window elsewhere ends the maximization.
+#[test]
+fn review_transfer_maximized_window() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    h.cmd("toggle-maximize").unwrap();
+    h.tick();
+    h.wm.execute(&Command::SendToWorkspace(1), h.now).unwrap();
+    let effects = h.wm.take_effects();
+    assert!(effects.contains(&Effect::Restore(a)), "{effects:?}");
+}
+
+/// M4c: a window maximized or restored through its title bar is tracked.
+#[test]
+fn native_maximize_is_tracked() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.os.get_mut(&a).unwrap().info.flags.maximized = true;
+    let info = h.info(a);
+    h.event(Event::WindowStateChanged(info));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    h.cmd("focus right").unwrap();
+    assert_eq!(h.focused(), Some(b));
+    h.os.get_mut(&a).unwrap().info.flags.maximized = false;
+    let info = h.info(a);
+    h.event(Event::WindowStateChanged(info));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, None);
+    assert_eq!(h.rect(a), Rect::new(0, 0, 500, 800));
+}
+
+/// M5: invalid custom layouts are rejected; arrange falls back instead of hiding windows.
+#[test]
+fn review_invalid_custom_layout_is_rejected() {
+    use crate::layout::{ColumnKind, ColumnSplit, CustomColumn, CustomLayout};
+    let mut s = settings();
+    let col = |kind| CustomColumn { kind, width: None, capacity: Some(1), split: ColumnSplit::Horizontal };
+    s.layouts
+        .insert("x".into(), CustomLayout { columns: vec![col(ColumnKind::Secondary), col(ColumnKind::Secondary)] });
+    assert!(matches!(WindowManager::new(s.clone()), Err(SettingsError::CustomLayout { .. })));
+    let mut wm = WindowManager::new(settings()).unwrap();
+    assert!(wm.update_settings(s).is_err());
+}
+
+/// M6: events may be batched before effects are taken.
+#[test]
+fn review_batched_events_rule_placement_does_not_switch_workspace() {
+    let mut h = Harness::new(rule_settings(), vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
+    let editor = h.spawn(1, "editor.exe");
+    let id = w(2);
+    let info = WindowInfo {
+        id,
+        title: "Spotify".into(),
+        exe: "spotify.exe".into(),
+        rect: Rect::new(100, 100, 400, 300),
+        flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    };
+    h.os.insert(id, OsWindow { info: info.clone(), visible: true, minimized: false });
+    h.tick();
+    h.wm.handle_event(Event::WindowShown(info.clone()), h.now);
+    h.wm.handle_event(Event::WindowFocused(Some(info)), h.now);
+    h.settle();
+    assert_eq!(h.wm.monitors()[1].focused_workspace, 0, "no follow");
+    assert_eq!(h.focused(), Some(editor));
+    assert!(!h.os_visible(id));
+}
+
+/// N1/N2 are covered in command.rs. N3: absurd configuration values do not overflow.
+#[test]
+fn review_extreme_offsets_do_not_panic() {
+    let mut s = settings();
+    s.general.global_work_area_offset = crate::geometry::Sides { left: i32::MAX, ..Default::default() };
+    s.monitors = vec![MonitorSettings {
+        work_area_offset: crate::geometry::Sides { left: 1, top: i32::MIN, ..Default::default() },
+        ..MonitorSettings::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.spawn(1, "a.exe");
+    h.cmd("resize-axis horizontal increase").unwrap();
+}
+
+/// N4: a minimized window returns to its workspace even after workspaces were moved.
+#[test]
+fn review_minimized_restore_after_workspace_moved() {
+    let mut h = Harness::dual();
+    h.spawn(1, "a.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    let b = h.spawn(2, "b.exe");
+    h.cmd("focus-workspace 2").unwrap();
+    let c = h.spawn(3, "c.exe");
+    h.user_minimize(c);
+    h.cmd("focus-workspace 1").unwrap();
+    h.click(b);
+    h.cmd("move-workspace-to-monitor 1").unwrap();
+    h.cmd("focus-monitor 0").unwrap();
+    h.user_restore(c);
+    let (mi, wi) = h.workspace_of(c).unwrap();
+    assert_eq!(h.wm.monitors()[mi].workspaces[wi].name, "3", "restored onto the workspace it was minimized from");
+}
+
+/// N5: sticky windows are brought back when their monitor disappears.
+#[test]
+fn review_sticky_on_disconnected_monitor() {
+    let mut h = Harness::dual();
+    h.cmd("focus-monitor 1").unwrap();
+    let s = h.spawn(1, "s.exe");
+    h.cmd("toggle-float").unwrap();
+    h.cmd("toggle-sticky").unwrap();
+    h.event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]));
+    assert!(Rect::new(0, 0, 1000, 800).intersection(&h.rect(s)).is_some());
+}
+
+/// N8: quick-load overrides layout rules.
+#[test]
+fn layout_state_roundtrip_overrides_layout_rules() {
+    let mut s = settings();
+    s.monitors = vec![MonitorSettings {
+        workspaces: vec![WorkspaceSettings {
+            name: "a".into(),
+            layout_rules: vec![crate::settings::LayoutRule { min_windows: 1, layout: Layout::Rows }],
+            ..WorkspaceSettings::default()
+        }],
+        ..MonitorSettings::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 400), "rows by layout rule");
+    let mut state = h.wm.layout_state();
+    state[0].layout = Layout::Columns;
+    h.wm.apply_layout_state(&state);
+    h.settle();
+    assert_eq!(h.rect(a), Rect::new(0, 0, 500, 800));
+}
+
+#[test]
+fn container_lock_command() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.click(a);
+    h.cmd("toggle-lock").unwrap();
+    h.spawn(2, "b.exe");
+    let mut s = settings();
+    s.general.new_window_position = crate::settings::InsertPosition::Start;
+    let _ = s;
+    // A new window inserted at the start does not displace the locked container.
+    h.wm.settings.general.new_window_position = crate::settings::InsertPosition::Start;
+    h.spawn(3, "c.exe");
+    assert_eq!(h.wm.locate(a), Some(Location::Tiled { monitor: 0, workspace: 0, container: 0, index: 0 }));
+}
+
+#[test]
+fn workspace_layer_and_dynamic_workspaces() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let f = h.spawn(2, "f.exe");
+    h.cmd("toggle-float").unwrap();
+    h.click(a);
+    h.cmd("toggle-workspace-layer").unwrap();
+    assert_eq!(h.focused(), Some(f));
+    h.cmd("toggle-workspace-layer").unwrap();
+    assert_eq!(h.focused(), Some(a));
+    h.cmd("new-workspace web").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces.len(), 6);
+    assert_eq!(h.wm.query("focused-workspace-name").unwrap(), "web");
+    assert!(h.cmd("new-workspace web").is_err());
+    h.cmd("focus-workspace 0").unwrap();
+    h.cmd("send-to-last-workspace").unwrap();
+    assert_eq!(h.workspace_of(a), Some((0, 5)));
+    h.cmd("focus-workspace 5").unwrap();
+    h.cmd("close-workspace").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces.len(), 5);
+    assert!(h.wm.is_managed(a));
+    assert!(h.workspace_of(a).is_some());
+    h.cmd("workspace-name 0 0 main").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].name, "main");
+    h.assert_consistent();
+}
+
+#[test]
+fn runtime_setters() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    h.cmd("resize-delta 100").unwrap();
+    h.cmd("resize-edge right increase").unwrap();
+    assert_eq!(h.rect(a).width, 600);
+    h.cmd("container-padding 0 0 10").unwrap();
+    assert_eq!(h.rect(a), Rect::new(10, 10, 580, 780));
+    h.cmd("toggle-window-container-behaviour").unwrap();
+    h.spawn(3, "c.exe");
+    assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 2, "appended to the focused stack");
+    h.cmd("focus-follows-mouse enable").unwrap();
+    assert!(h.wm.snapshot().focus_follows_mouse);
+}
+
+#[test]
+fn idle_take_effects_is_cheap_and_empty() {
+    let mut h = Harness::single();
+    h.spawn(1, "a.exe");
+    assert!(h.wm.take_effects().is_empty());
+    // Title changes of unmanaged windows do not cause a reconciliation.
+    let info = WindowInfo {
+        id: w(99),
+        title: "x".into(),
+        flags: WindowFlags { tool_window: true, ..Default::default() },
+        ..Default::default()
+    };
+    h.wm.handle_event(Event::WindowTitleChanged(info), h.now);
+    assert!(!h.wm.dirty);
 }

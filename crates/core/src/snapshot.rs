@@ -11,33 +11,48 @@ use crate::window::WindowId;
 /// Information about one window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowSnapshot {
+    /// Window handle.
     pub id: WindowId,
+    /// Window title.
     pub title: String,
+    /// Executable file name.
     pub exe: String,
+    /// Window class name.
     pub class: String,
 }
 
 /// A container (stack) of windows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContainerSnapshot {
+    /// The windows of the stack.
     pub windows: Vec<WindowSnapshot>,
+    /// Index of the focused (visible) window.
     pub focused: usize,
 }
 
 /// A workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceSnapshot {
+    /// Index of the workspace on its monitor.
     pub index: usize,
+    /// Workspace name.
     pub name: String,
+    /// Effective layout (taking layout rules into account).
     pub layout: Layout,
+    /// Monocle mode is active.
     pub monocle: bool,
+    /// Tiling is enabled.
     pub tiling: bool,
+    /// Index of the focused container.
     pub focused_container: usize,
+    /// Tiled containers in layout order.
     pub containers: Vec<ContainerSnapshot>,
+    /// Floating windows.
     pub floating: Vec<WindowSnapshot>,
 }
 
 impl WorkspaceSnapshot {
+    /// Number of tiled and floating windows.
     #[must_use]
     pub fn window_count(&self) -> usize {
         self.containers.iter().map(|c| c.windows.len()).sum::<usize>() + self.floating.len()
@@ -47,14 +62,23 @@ impl WorkspaceSnapshot {
 /// A monitor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MonitorSnapshot {
+    /// Index of the monitor.
     pub index: usize,
+    /// Stable device identifier.
     pub id: String,
+    /// Friendly name of the monitor.
     pub name: String,
+    /// Alias from the configuration.
     pub alias: Option<String>,
+    /// Full monitor rectangle in physical pixels.
     pub rect: Rect,
+    /// Usable work area in physical pixels (after work area offsets).
     pub work_area: Rect,
+    /// Effective DPI (96 = 100% scaling).
     pub dpi: u32,
+    /// Index of the visible workspace.
     pub focused_workspace: usize,
+    /// The workspaces of the monitor.
     pub workspaces: Vec<WorkspaceSnapshot>,
 }
 
@@ -62,44 +86,63 @@ pub struct MonitorSnapshot {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct StateSnapshot {
+    /// Window management is paused.
     pub paused: bool,
+    /// Focus follows mouse is enabled.
     pub focus_follows_mouse: bool,
+    /// Mouse follows focus is enabled.
     pub mouse_follows_focus: bool,
+    /// Index of the focused monitor.
     pub focused_monitor: usize,
+    /// All monitors with their workspaces.
     pub monitors: Vec<MonitorSnapshot>,
     /// The managed window that has focus.
     pub focused_window: Option<WindowSnapshot>,
     /// The current foreground window, managed or not.
     pub foreground: Option<WindowSnapshot>,
+    /// Windows that are visible on every workspace.
     pub sticky: Vec<WindowSnapshot>,
+    /// Windows in the scratchpad.
     pub scratchpad: Vec<WindowSnapshot>,
+    /// A scratchpad window is currently shown.
     pub scratchpad_visible: bool,
 }
 
 /// Persisted layout of one workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionWorkspace {
+    /// Workspace name.
     pub name: String,
+    /// Layout of the workspace.
     pub layout: Layout,
+    /// The layout was changed manually (layout rules are disabled).
     #[serde(default)]
     pub layout_overridden: bool,
+    /// Adjusted layout proportions.
     #[serde(default)]
     pub params: LayoutParams,
+    /// Mirroring applied to the layout.
     #[serde(default)]
     pub flip: Flip,
+    /// Monocle mode is active.
     #[serde(default)]
     pub monocle: bool,
+    /// Tiling is enabled (default `true`).
     #[serde(default = "yes")]
     pub tiling: bool,
+    /// Container padding override in logical pixels.
     #[serde(default)]
     pub container_padding: Option<i32>,
+    /// Workspace padding override in logical pixels.
     #[serde(default)]
     pub workspace_padding: Option<i32>,
     /// Containers as lists of window ids with the focused stack index.
     #[serde(default)]
     pub containers: Vec<SessionContainer>,
+    /// Index of the focused container.
     #[serde(default)]
     pub focused: usize,
+    /// Floating windows.
     #[serde(default)]
     pub floating: Vec<WindowId>,
 }
@@ -111,7 +154,9 @@ const fn yes() -> bool {
 /// Persisted container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionContainer {
+    /// The windows of the stack.
     pub windows: Vec<WindowId>,
+    /// Index of the focused window.
     #[serde(default)]
     pub focused: usize,
 }
@@ -119,25 +164,34 @@ pub struct SessionContainer {
 /// Persisted monitor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionMonitor {
+    /// Device identifier used to find the monitor again.
     pub id: String,
+    /// Index of the visible workspace.
     pub focused_workspace: usize,
+    /// The workspaces of the monitor.
     pub workspaces: Vec<SessionWorkspace>,
 }
 
 /// Executable recorded for a window id, used to detect handle reuse after a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionWindow {
+    /// Window handle.
     pub id: WindowId,
+    /// Executable file name.
     pub exe: String,
 }
 
 /// Everything needed to restore the window arrangement after a restart or crash.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionState {
+    /// Format version, see [`SessionState::VERSION`].
     pub version: u32,
+    /// Monitors with their workspaces.
     pub monitors: Vec<SessionMonitor>,
+    /// Windows that are visible on every workspace.
     #[serde(default)]
     pub sticky: Vec<WindowId>,
+    /// Windows in the scratchpad.
     #[serde(default)]
     pub scratchpad: Vec<WindowId>,
     /// Windows hidden by Tessera at the time the session was saved. After a crash these must be
@@ -150,6 +204,7 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    /// Current format version; session files with another version are ignored.
     pub const VERSION: u32 = 1;
 
     /// Every window id referenced by the session.

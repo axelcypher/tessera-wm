@@ -1,8 +1,10 @@
 //! The window tree: monitors own workspaces, workspaces own containers and floating windows,
 //! containers own a stack of windows.
 //!
-//! The tree is the single source of truth for window locations. All mutating helpers keep the
-//! invariants (no empty containers, focus indices in range) so callers cannot corrupt the state.
+//! The tree is the single source of truth for window locations. The container list and all focus
+//! indices are private and only changed through helpers that keep the invariants (no empty
+//! containers, focus indices in range). Plain per-workspace settings (layout, paddings, flags)
+//! are public fields because any value of them is valid.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,12 +20,16 @@ use crate::window::WindowId;
 pub struct Container {
     windows: Vec<WindowId>,
     focused: usize,
+    /// A locked container keeps its index when other containers are inserted or removed.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl Container {
+    /// Creates a container holding a single window.
     #[must_use]
     pub fn new(window: WindowId) -> Self {
-        Self { windows: vec![window], focused: 0 }
+        Self { windows: vec![window], focused: 0, locked: false }
     }
 
     /// Builds a container from a list of windows; returns `None` for an empty list.
@@ -33,40 +39,47 @@ impl Container {
             return None;
         }
         let focused = focused.min(windows.len() - 1);
-        Some(Self { windows, focused })
+        Some(Self { windows, focused, locked: false })
     }
 
+    /// The windows of the stack, bottom to top.
     #[must_use]
     pub fn windows(&self) -> &[WindowId] {
         &self.windows
     }
 
+    /// Index of the focused (visible) window of the stack.
     #[must_use]
     pub const fn focused_index(&self) -> usize {
         self.focused
     }
 
+    /// The focused (visible) window of the stack.
     #[must_use]
     pub fn focused_window(&self) -> WindowId {
         // The invariant guarantees the index is valid; fall back defensively anyway.
         self.windows.get(self.focused).or_else(|| self.windows.first()).copied().unwrap_or_default()
     }
 
+    /// Number of windows in the stack.
     #[must_use]
     pub fn len(&self) -> usize {
         self.windows.len()
     }
 
+    /// Returns `true` if the container holds no windows (only transiently, see the invariant).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.windows.is_empty()
     }
 
+    /// Returns `true` if the window is part of the stack.
     #[must_use]
     pub fn contains(&self, w: WindowId) -> bool {
         self.windows.contains(&w)
     }
 
+    /// Stack index of a window, `None` if it is not part of the stack.
     #[must_use]
     pub fn position(&self, w: WindowId) -> Option<usize> {
         self.windows.iter().position(|x| *x == w)
@@ -119,6 +132,7 @@ impl Container {
         }
     }
 
+    /// Focuses the window at a stack index. Returns `false` if the index is out of range.
     pub fn focus_index(&mut self, i: usize) -> bool {
         if i < self.windows.len() {
             self.focused = i;
@@ -138,6 +152,7 @@ impl Container {
 /// A floating window and its remembered geometry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FloatingWindow {
+    /// The floating window.
     pub id: WindowId,
     /// Geometry to apply the next time the window becomes visible (rule geometry, toggle-float
     /// centring or scratchpad placement). `None` leaves the window where the user put it.
@@ -147,28 +162,40 @@ pub struct FloatingWindow {
 /// A workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
+    /// Workspace name (unique per monitor).
     pub name: String,
     containers: Vec<Container>,
     focused: usize,
+    /// Floating windows of the workspace.
     pub floating: Vec<FloatingWindow>,
     /// The floating window that has focus, if focus is on the floating layer.
     pub focused_floating: Option<WindowId>,
+    /// Current layout (may be overridden by `layout_rules`, see [`Workspace::effective_layout`]).
     pub layout: Layout,
     /// Layout configured for this workspace (restored on reload).
     pub configured_layout: Layout,
     /// Set when the layout was changed manually; disables `layout_rules`.
     pub layout_overridden: bool,
+    /// Layouts that apply from a minimum number of containers, sorted by `min_windows`.
     pub layout_rules: Vec<LayoutRule>,
+    /// Adjustable proportions of the layout.
     pub params: LayoutParams,
+    /// Mirroring applied to the layout.
     pub flip: Flip,
+    /// Only the focused container is shown, using the whole work area.
     pub monocle: bool,
+    /// The window that is natively maximized on this workspace, if any.
     pub maximized: Option<WindowId>,
+    /// Whether tiling is enabled; when `false` windows are left where they are.
     pub tiling: bool,
+    /// Container padding override in logical pixels (`None` uses the global setting).
     pub container_padding: Option<i32>,
+    /// Workspace padding override in logical pixels (`None` uses the global setting).
     pub workspace_padding: Option<i32>,
 }
 
 impl Workspace {
+    /// Creates an empty workspace.
     #[must_use]
     pub fn new(name: impl Into<String>, layout: Layout) -> Self {
         Self {
@@ -215,25 +242,30 @@ impl Workspace {
         self.flip = s.flip;
     }
 
+    /// The tiled containers in layout order.
     #[must_use]
     pub fn containers(&self) -> &[Container] {
         &self.containers
     }
 
+    /// Index of the focused container.
     #[must_use]
     pub const fn focused_index(&self) -> usize {
         self.focused
     }
 
+    /// The focused container, `None` if there are no containers.
     #[must_use]
     pub fn focused_container(&self) -> Option<&Container> {
         self.containers.get(self.focused)
     }
 
+    /// Mutable access to the focused container.
     pub fn focused_container_mut(&mut self) -> Option<&mut Container> {
         self.containers.get_mut(self.focused)
     }
 
+    /// Mutable access to the container at index `i`.
     pub fn container_mut(&mut self, i: usize) -> Option<&mut Container> {
         self.containers.get_mut(i)
     }
@@ -246,6 +278,7 @@ impl Workspace {
             .or_else(|| self.focused_container().map(Container::focused_window))
     }
 
+    /// Returns `true` if the workspace has neither tiled nor floating windows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.containers.is_empty() && self.floating.is_empty()
@@ -262,16 +295,19 @@ impl Workspace {
         self.containers.iter().flat_map(|c| c.windows().iter().copied()).chain(self.floating.iter().map(|f| f.id))
     }
 
+    /// Returns `true` if the window is tiled or floating on this workspace.
     #[must_use]
     pub fn contains(&self, w: WindowId) -> bool {
         self.container_index_of(w).is_some() || self.floating.iter().any(|f| f.id == w)
     }
 
+    /// Index of the container that holds the window.
     #[must_use]
     pub fn container_index_of(&self, w: WindowId) -> Option<usize> {
         self.containers.iter().position(|c| c.contains(w))
     }
 
+    /// Focuses the container at index `i` (clamped) and moves focus to the tiling layer.
     pub fn set_focused(&mut self, i: usize) {
         if !self.containers.is_empty() {
             self.focused = i.min(self.containers.len() - 1);
@@ -279,30 +315,61 @@ impl Workspace {
         self.focused_floating = None;
     }
 
-    /// Inserts a container at `index` (clamped) and returns the index it ended up at.
+    /// Inserts a container at `index` (clamped) and returns the index it ended up at. Locked
+    /// containers keep their indices, so the new container may end up next to `index`.
     pub fn insert_container(&mut self, index: usize, c: Container) -> usize {
+        let key = c.focused_window();
+        let locked = self.locked_positions();
         let index = index.min(self.containers.len());
         self.containers.insert(index, c);
         if index <= self.focused && self.containers.len() > 1 {
             self.focused += 1;
         }
         self.clamp_focus();
-        index
+        self.restore_locked(&locked);
+        self.containers.iter().position(|x| x.contains(key)).unwrap_or(index)
     }
 
-    /// Removes and returns the container at `index`.
+    /// Removes and returns the container at `index`. Locked containers keep their indices.
     pub fn remove_container(&mut self, index: usize) -> Option<Container> {
         if index >= self.containers.len() {
             return None;
         }
+        let locked = self.locked_positions();
         let c = self.containers.remove(index);
         if index < self.focused {
             self.focused -= 1;
         }
         self.clamp_focus();
+        self.restore_locked(&locked);
         Some(c)
     }
 
+    /// Indices of locked containers, identified by their focused window.
+    fn locked_positions(&self) -> Vec<(usize, WindowId)> {
+        self.containers.iter().enumerate().filter(|(_, c)| c.locked).map(|(i, c)| (i, c.focused_window())).collect()
+    }
+
+    /// Moves locked containers back to their previous indices, keeping focus on the same container.
+    fn restore_locked(&mut self, before: &[(usize, WindowId)]) {
+        if before.is_empty() || self.containers.is_empty() {
+            return;
+        }
+        let focused_key = self.containers.get(self.focused).map(Container::focused_window);
+        for (old, key) in before {
+            let Some(cur) = self.containers.iter().position(|c| c.locked && c.contains(*key)) else { continue };
+            let target = (*old).min(self.containers.len() - 1);
+            if cur != target {
+                let c = self.containers.remove(cur);
+                self.containers.insert(target, c);
+            }
+        }
+        if let Some(i) = focused_key.and_then(|k| self.containers.iter().position(|c| c.contains(k))) {
+            self.focused = i;
+        }
+    }
+
+    /// Swaps two containers. Returns `false` if an index is out of range or both are equal.
     pub fn swap_containers(&mut self, a: usize, b: usize) -> bool {
         if a < self.containers.len() && b < self.containers.len() && a != b {
             self.containers.swap(a, b);
@@ -392,29 +459,37 @@ pub struct MonitorInfo {
     pub work_area: Rect,
     /// Effective DPI (96 = 100% scaling).
     pub dpi: u32,
+    /// This is the primary monitor.
     pub primary: bool,
 }
 
 /// A monitor with its workspaces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Monitor {
+    /// Information reported by the platform layer.
     pub info: MonitorInfo,
     /// Alias from the configuration (`[[monitors]] name = ...`).
     pub alias: Option<String>,
     /// Index of the configuration entry this monitor was matched with.
     pub config_index: Option<usize>,
+    /// Additional work area insets in logical pixels from the configuration.
     pub work_area_offset: Sides,
+    /// The workspaces of the monitor.
     pub workspaces: Vec<Workspace>,
+    /// Index of the visible workspace.
     pub focused_workspace: usize,
+    /// Index of the previously visible workspace (for `focus-last-workspace`).
     pub last_focused_workspace: Option<usize>,
 }
 
 impl Monitor {
+    /// The visible workspace.
     #[must_use]
     pub fn workspace(&self) -> Option<&Workspace> {
         self.workspaces.get(self.focused_workspace)
     }
 
+    /// Mutable access to the visible workspace.
     pub fn workspace_mut(&mut self) -> Option<&mut Workspace> {
         self.workspaces.get_mut(self.focused_workspace)
     }
@@ -481,6 +556,24 @@ mod tests {
         assert_eq!(ws.focused_window(), None);
         assert!(ws.is_empty());
         assert!(!ws.remove_window(w(2)));
+    }
+
+    #[test]
+    fn locked_containers_keep_their_index() {
+        let mut ws = Workspace::new("1", Layout::Bsp);
+        for i in 0..3 {
+            ws.insert_container(i, Container::new(w(i as u64)));
+        }
+        ws.container_mut(1).unwrap().locked = true;
+        ws.set_focused(2);
+        let at = ws.insert_container(0, Container::new(w(9)));
+        assert_eq!(ws.containers()[1].focused_window(), w(1), "locked container stays at index 1");
+        assert_eq!(ws.containers()[at].focused_window(), w(9));
+        assert_eq!(ws.focused_window(), Some(w(2)), "focus stays on the same container");
+        ws.remove_window(w(9));
+        assert_eq!(ws.containers()[1].focused_window(), w(1));
+        ws.remove_window(w(0));
+        assert_eq!(ws.containers()[1].focused_window(), w(1), "still at 1 after a removal before it");
     }
 
     #[test]

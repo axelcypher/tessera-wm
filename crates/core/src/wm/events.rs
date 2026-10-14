@@ -1,28 +1,32 @@
 //! Handling of platform events.
+//!
+//! Every handler returns whether the state may have changed (`false` lets `take_effects` skip
+//! reconciliation for the frequent no-op events: our own show/hide echoes, title changes of
+//! unmanaged windows, mouse movement).
 
-use crate::event::Event;
+use crate::event::{Effect, Event};
 use crate::geometry::{Direction, Point, Rect};
 use crate::layout::{LayoutContext, resize};
 use crate::model::{Container, FloatingWindow};
 use crate::navigation::index_at;
 use crate::rules::Enforce;
+use crate::settings::HidingBehaviour;
 use crate::window::{WindowId, WindowInfo};
 
-use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, WindowManager};
+use super::{DRAG_NOISE_PX, Location, MinimizedFrom, PendingKind, SlowStart, WindowManager};
 
 impl WindowManager {
-    pub(super) fn on_event(&mut self, event: Event) {
+    pub(super) fn on_event(&mut self, event: Event) -> bool {
         match event {
             Event::WindowShown(info) => self.on_shown(info),
             Event::Recheck(info) => {
-                self.rechecking.remove(&info.id);
-                if !self.windows.contains_key(&info.id) {
-                    // Mark as already rechecked so the slow-start option does not loop.
-                    self.rechecking.insert(info.id);
-                    if !self.try_manage(info.clone(), false) {
-                        self.rechecking.remove(&info.id);
-                    }
+                if self.windows.contains_key(&info.id) {
+                    return false;
                 }
+                if self.slow_start.get(&info.id) == Some(&SlowStart::Waiting) {
+                    self.slow_start.insert(info.id, SlowStart::Done);
+                }
+                self.try_manage(info, false)
             }
             Event::WindowHidden(info) => self.on_hidden(&info),
             Event::WindowDestroyed(w) => self.on_destroyed(w),
@@ -30,37 +34,71 @@ impl WindowManager {
             Event::WindowRestored(info) => self.on_restored(info),
             Event::WindowFocused(info) => self.on_focused(info),
             Event::WindowTitleChanged(info) => self.on_title_changed(info),
+            Event::WindowStateChanged(info) => {
+                if !self.windows.contains_key(&info.id) {
+                    return false;
+                }
+                self.update_info(&info);
+                true
+            }
             Event::MoveResizeStarted(w) => {
                 if self.windows.contains_key(&w) {
                     self.dragging = Some(w);
                 }
+                false
             }
             Event::MoveResizeEnded { window, rect, cursor } => self.on_move_resize_end(window, rect, cursor),
-            Event::MonitorsChanged(infos) => self.on_monitors_changed(infos),
+            Event::MonitorsChanged(infos) => {
+                self.on_monitors_changed(infos);
+                true
+            }
             Event::MouseEnteredWindow(w) => self.on_mouse_entered(w),
         }
     }
 
+    /// Stores fresh window information and synchronises the native maximized state.
     fn update_info(&mut self, info: &WindowInfo) {
-        if let Some(m) = self.windows.get_mut(&info.id) {
-            let rect = m.info.rect;
-            m.info = info.clone();
-            // Keep the last applied rectangle as the reference; reported rectangles of hidden
-            // windows can be stale.
-            if info.rect.is_empty() {
-                m.info.rect = rect;
+        let w = info.id;
+        let Some(m) = self.windows.get_mut(&w) else { return };
+        let rect = m.info.rect;
+        m.info = info.clone();
+        // Keep the last applied rectangle as the reference; reported rectangles of hidden
+        // windows can be stale.
+        if info.rect.is_empty() {
+            m.info.rect = rect;
+        }
+        if info.flags.minimized || !info.flags.visible {
+            return;
+        }
+        let Some((mi, wi)) = self.locate(w).and_then(|l| l.workspace()) else { return };
+        let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return };
+        match (ws.maximized == Some(w), info.flags.maximized) {
+            (true, false) => {
+                // Restored via the title bar or by dragging: tile it again.
+                ws.maximized = None;
+                self.applied.remove(&w);
+                self.changed("maximize");
             }
+            (false, true) => {
+                // Maximized natively by the user: stop positioning it until it is restored.
+                if let Some(previous) = ws.maximized.replace(w) {
+                    self.effects.push(Effect::Restore(previous));
+                    self.applied.remove(&previous);
+                }
+                self.changed("maximize");
+            }
+            _ => {}
         }
     }
 
-    fn on_shown(&mut self, info: WindowInfo) {
+    fn on_shown(&mut self, info: WindowInfo) -> bool {
         let w = info.id;
         let managed = self.windows.contains_key(&w);
         // Expectations are consumed first so that a stale notification still settles the
         // bookkeeping of the show that caused it.
         if managed && self.consume(w, PendingKind::Show) {
             self.update_info(&info);
-            return;
+            return false;
         }
         if !info.flags.visible || info.flags.minimized {
             // Stale notification (hidden again) or shown in the minimized state; a restore
@@ -68,23 +106,24 @@ impl WindowManager {
             if managed {
                 self.update_info(&info);
             }
-            return;
+            return false;
         }
         if !managed {
-            self.try_manage(info, false);
-            return;
+            return self.try_manage(info, false);
         }
         self.update_info(&info);
+        self.placed_hidden.remove(&w);
         // The window showed itself.
         if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             self.restore_minimized(w);
-            return;
+            return true;
         }
         self.known_visible.insert(w, true);
         self.enforce_rules(w);
         if !self.is_desired_visible(w) {
             self.on_self_activation(w);
         }
+        true
     }
 
     /// A window on an inactive workspace made itself visible.
@@ -96,23 +135,23 @@ impl WindowManager {
         // Otherwise reconciliation hides it again because `known_visible` is now true.
     }
 
-    fn on_hidden(&mut self, info: &WindowInfo) {
+    fn on_hidden(&mut self, info: &WindowInfo) -> bool {
         let w = info.id;
         if !self.windows.contains_key(&w) {
             if !info.flags.visible {
-                self.rechecking.remove(&w);
+                self.slow_start.remove(&w);
                 if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == w) {
                     fg.flags.visible = false;
                 }
             }
-            return;
+            return false;
         }
         if self.consume(w, PendingKind::Hide) {
-            return;
+            return false;
         }
         if info.flags.visible {
             // Stale notification: the window is visible again.
-            return;
+            return false;
         }
         if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == w) {
             fg.flags.visible = false;
@@ -122,12 +161,12 @@ impl WindowManager {
             tracing::debug!(window = %w, "minimized window hid itself; no longer managed");
             self.forget(w);
             self.changed("window-unmanaged");
-            return;
+            return true;
         }
         // With minimize-hiding Tessera never hides windows itself, so any hide is the
         // application's doing. With hide-hiding a hide of a window we want hidden is most likely
         // our own (its expectation expired), so it is only recorded.
-        let ours_possible = self.settings.general.window_hiding == crate::settings::HidingBehaviour::Hide;
+        let ours_possible = self.settings.general.window_hiding == HidingBehaviour::Hide;
         if self.is_desired_visible(w) || !ours_possible {
             // The application hid its own window (closed to tray, multi-window apps).
             tracing::debug!(window = %w, "window hid itself; no longer managed");
@@ -140,17 +179,19 @@ impl WindowManager {
         } else {
             self.known_visible.insert(w, false);
         }
+        true
     }
 
-    fn on_destroyed(&mut self, w: WindowId) {
-        self.rechecking.remove(&w);
+    fn on_destroyed(&mut self, w: WindowId) -> bool {
+        self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         if !self.windows.contains_key(&w) {
             if self.foreground.as_ref().is_some_and(|f| f.id == w) {
                 self.foreground = None;
                 self.changed("focus");
+                return true;
             }
-            return;
+            return false;
         }
         let was_focused = self.focused_window() == Some(w);
         let loc = self.locate(w);
@@ -163,45 +204,38 @@ impl WindowManager {
             }
         }
         self.changed("window-destroyed");
+        true
     }
 
-    fn on_minimized(&mut self, info: &WindowInfo) {
+    fn on_minimized(&mut self, info: &WindowInfo) -> bool {
         let w = info.id;
         let managed = self.windows.contains_key(&w);
         if managed && self.consume(w, PendingKind::Minimize) {
-            return;
+            return false;
         }
         if !info.flags.minimized {
             // Stale notification: the window was restored again.
-            return;
+            return false;
         }
         if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == w) {
             fg.flags.minimized = true;
         }
-        if !managed {
-            return;
+        if !managed || self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
+            return false;
         }
-        if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
-            return;
+        if !self.is_desired_visible(w) {
+            // Users can only minimize visible windows, so this is our own (late) minimize of a
+            // window on an inactive workspace: record it, keep the window where it is.
+            self.known_visible.insert(w, false);
+            return false;
         }
         let was_focused = self.focused_window() == Some(w);
-        let from =
-            match self.locate(w) {
-                Some(Location::Tiled { monitor, workspace, container, .. }) => self
-                    .monitors
-                    .get(monitor)
-                    .map(|m| MinimizedFrom { monitor_id: m.info.id.clone(), workspace, container, floating: false }),
-                Some(Location::Floating { monitor, workspace, .. }) => self
-                    .monitors
-                    .get(monitor)
-                    .map(|m| MinimizedFrom { monitor_id: m.info.id.clone(), workspace, container: 0, floating: true }),
-                Some(Location::Sticky(_) | Location::Scratchpad(_)) | None => None,
-            };
+        let from = self.minimized_from(w);
         let Some(from) = from else {
             // Sticky/scratchpad windows that get minimized are released.
             self.forget(w);
             self.changed("window-unmanaged");
-            return;
+            return true;
         };
         self.detach(w);
         self.known_visible.insert(w, false);
@@ -213,24 +247,41 @@ impl WindowManager {
             self.request_focus(None, false);
         }
         self.changed("window-minimized");
+        true
     }
 
-    fn on_restored(&mut self, info: WindowInfo) {
+    fn minimized_from(&self, w: WindowId) -> Option<MinimizedFrom> {
+        let (monitor, workspace, container, floating) = match self.locate(w)? {
+            Location::Tiled { monitor, workspace, container, .. } => (monitor, workspace, container, false),
+            Location::Floating { monitor, workspace, .. } => (monitor, workspace, 0, true),
+            Location::Sticky(_) | Location::Scratchpad(_) => return None,
+        };
+        let m = self.monitors.get(monitor)?;
+        Some(MinimizedFrom {
+            monitor_id: m.info.id.clone(),
+            workspace_name: m.workspaces.get(workspace).map(|ws| ws.name.clone()).unwrap_or_default(),
+            workspace,
+            container,
+            floating,
+        })
+    }
+
+    fn on_restored(&mut self, info: WindowInfo) -> bool {
         let w = info.id;
         let managed = self.windows.contains_key(&w);
         if managed && self.consume(w, PendingKind::Restore) {
             self.update_info(&info);
-            return;
+            return false;
         }
         if info.flags.minimized || !info.flags.visible {
             // Stale notification: the window was minimized or hidden again in the meantime.
-            return;
+            return false;
         }
         if !managed {
-            self.try_manage(info, false);
-            return;
+            return self.try_manage(info, false);
         }
         self.update_info(&info);
+        self.placed_hidden.remove(&w);
         if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             self.restore_minimized(w);
         } else {
@@ -240,13 +291,17 @@ impl WindowManager {
                 self.on_self_activation(w);
             }
         }
+        true
     }
 
-    /// Puts a user-minimized window back where it was.
+    /// Puts a user-minimized window back where it was (by workspace name, then index).
     fn restore_minimized(&mut self, w: WindowId) {
         let Some(from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
         let mi = self.monitors.iter().position(|m| m.info.id == from.monitor_id).unwrap_or(self.focused_monitor);
-        let wi = self.monitors.get(mi).map_or(0, |m| from.workspace.min(m.workspaces.len().saturating_sub(1)));
+        let wi = self.monitors.get(mi).map_or(0, |m| {
+            m.workspace_by_name(&from.workspace_name)
+                .unwrap_or_else(|| from.workspace.min(m.workspaces.len().saturating_sub(1)))
+        });
         if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
             if from.floating {
                 ws.floating.push(FloatingWindow { id: w, pending_rect: None });
@@ -264,17 +319,18 @@ impl WindowManager {
         self.changed("window-restored");
     }
 
-    fn on_focused(&mut self, info: Option<WindowInfo>) {
+    fn on_focused(&mut self, info: Option<WindowInfo>) -> bool {
         let Some(info) = info else {
             if self.foreground.take().is_some() {
                 self.changed("focus");
+                return true;
             }
-            return;
+            return false;
         };
         let w = info.id;
         if !info.flags.visible || info.flags.minimized {
             // Stale activation of a window that is no longer visible.
-            return;
+            return false;
         }
         let title_changed = self.foreground.as_ref().is_none_or(|f| f.id != w || f.title != info.title);
         self.foreground = Some(info.clone());
@@ -284,49 +340,57 @@ impl WindowManager {
         if !self.windows.contains_key(&w) {
             self.try_manage(info, false);
             if !self.windows.contains_key(&w) {
-                return;
+                return title_changed;
             }
         } else {
             self.update_info(&info);
         }
         if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
-            return;
+            return true;
         }
         let visible = self.is_desired_visible(w);
-        if !visible && self.known_visible.get(&w) == Some(&false) {
-            // A stale activation of a window we hid in the meantime (new windows are activated
-            // by Windows before a placement rule moves them to an inactive workspace). Genuine
-            // self-activations of hidden windows arrive as show/restore events instead.
+        if !visible && (self.known_visible.get(&w) == Some(&false) || self.placed_hidden.contains(&w)) {
+            // A stale activation of a window we hid (or are about to hide) in the meantime: new
+            // windows are activated by Windows before a placement rule moves them to an
+            // inactive workspace. Genuine self-activations of hidden windows arrive as
+            // show/restore events instead.
             self.request_focus(None, false);
-            return;
+            return true;
         }
         if !visible && !self.settings.general.follow_activation {
             // Do not follow; reconciliation will re-hide the window and restore focus.
             self.request_focus(None, false);
-            return;
+            return true;
         }
         if self.focused_window() != Some(w) || !visible {
             self.focus_location_of(w);
         }
         self.note_focus(w);
+        true
     }
 
-    fn on_title_changed(&mut self, info: WindowInfo) {
+    fn on_title_changed(&mut self, info: WindowInfo) -> bool {
         let w = info.id;
+        let mut changed = false;
         if self.foreground.as_ref().is_some_and(|f| f.id == w) {
             if let Some(fg) = self.foreground.as_mut() {
                 fg.title.clone_from(&info.title);
             }
             self.changed("title");
+            changed = true;
         }
         if !self.windows.contains_key(&w) {
             // Applications that only become eligible after setting their title.
             if info.flags.visible && !info.flags.minimized {
-                self.try_manage(info, false);
+                changed |= self.try_manage(info, false);
             }
-            return;
+            return changed;
         }
+        let title_differs = self.windows.get(&w).is_some_and(|m| m.info.title != info.title);
         self.update_info(&info);
+        if title_differs {
+            self.changed("title");
+        }
         if self.rules.has_title_conditions() {
             let outcome = self.rules.evaluate(&info);
             if let Some(m) = self.windows.get_mut(&w) {
@@ -334,6 +398,7 @@ impl WindowManager {
             }
             self.enforce_rules(w);
         }
+        true
     }
 
     /// Moves a window to its rule target if the rule is enforced permanently.
@@ -362,29 +427,30 @@ impl WindowManager {
         self.changed("rule-enforced");
     }
 
-    fn on_mouse_entered(&mut self, w: WindowId) {
+    fn on_mouse_entered(&mut self, w: WindowId) -> bool {
         if !self.focus_follows_mouse || self.paused || self.dragging.is_some() {
-            return;
+            return false;
         }
         if !self.windows.contains_key(&w) || !self.is_desired_visible(w) || self.focused_window() == Some(w) {
-            return;
+            return false;
         }
         if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
-            return;
+            return false;
         }
         self.focus_location_of(w);
         self.request_focus(Some(w), false);
+        true
     }
 
-    fn on_move_resize_end(&mut self, w: WindowId, rect: Rect, cursor: Point) {
+    fn on_move_resize_end(&mut self, w: WindowId, rect: Rect, cursor: Point) -> bool {
         self.dragging = None;
-        let Some(loc) = self.locate(w) else { return };
+        let Some(loc) = self.locate(w) else { return false };
         if let Some(m) = self.windows.get_mut(&w) {
             m.info.rect = rect;
             m.origin = None;
         }
         if self.paused {
-            return;
+            return true;
         }
         match loc {
             Location::Floating { monitor, workspace, .. } => {
@@ -406,32 +472,37 @@ impl WindowManager {
             }
             Location::Sticky(_) | Location::Scratchpad(_) => {}
         }
+        true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn tiled_drag_end(&mut self, w: WindowId, rect: Rect, cursor: Point, mi: usize, wi: usize, ci: usize) {
-        let tiling =
-            self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)).is_some_and(|ws| ws.tiling && !ws.monocle);
-        let Some(before) = self.applied.remove(&w) else { return };
+        let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return };
+        // Dragging a maximized window un-maximizes it (Windows restores it), so it is tiled again.
+        let was_maximized = ws.maximized == Some(w);
+        if was_maximized {
+            ws.maximized = None;
+        }
+        let tiling = ws.tiling && !ws.monocle;
+        let before = self.applied.remove(&w);
         if !tiling {
             return;
         }
-        let resized =
-            (rect.width - before.width).abs() > DRAG_NOISE_PX || (rect.height - before.height).abs() > DRAG_NOISE_PX;
-        if resized {
-            let edges = [
-                (Direction::Left, before.x - rect.x),
-                (Direction::Right, rect.right() - before.right()),
-                (Direction::Up, before.y - rect.y),
-                (Direction::Down, rect.bottom() - before.bottom()),
-            ];
+        let target_monitor = self.monitor_at(cursor).unwrap_or(mi);
+        // A real resize keeps the opposite edge in place on each axis that changed. A size change
+        // that moves every edge is a move during which the application rescaled itself (DPI
+        // change on another monitor) and must never be interpreted as a resize.
+        let resize_edges = match before {
+            Some(before) if target_monitor == mi && !was_maximized => resize_edges(before, rect),
+            _ => None,
+        };
+        if let Some(edges) = resize_edges {
             let (area, _) = self.workspace_geometry(mi, wi);
             let custom = self.custom_layout_for(mi, wi);
+            let columns = self.settings.layout.scrolling_columns;
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
                 let layout = ws.effective_layout().clone();
                 for (edge, delta) in edges {
-                    if delta.abs() <= DRAG_NOISE_PX {
-                        continue;
-                    }
                     let snapshot = ws.params.clone();
                     let ctx = LayoutContext {
                         layout: &layout,
@@ -440,8 +511,7 @@ impl WindowManager {
                         count: ws.containers().len(),
                         params: &snapshot,
                         flip: ws.flip,
-                        focused: ci,
-                        scrolling_columns: self.settings.layout.scrolling_columns,
+                        scrolling_columns: columns,
                     };
                     resize(&ctx, &mut ws.params, ci, edge, delta);
                 }
@@ -452,7 +522,6 @@ impl WindowManager {
             return;
         }
         // Moved: drop onto another container or monitor.
-        let target_monitor = self.monitor_at(cursor).unwrap_or(mi);
         if target_monitor != mi {
             let Some(container) = self.take_container(mi, wi, ci) else { return };
             let twi = self.monitors.get(target_monitor).map_or(0, |m| m.focused_workspace);
@@ -468,14 +537,14 @@ impl WindowManager {
             return;
         }
         let rects = self.arrange_workspace(mi, wi);
-        if let Some(target) = index_at(&rects, cursor) {
-            if target != ci {
-                if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
-                    ws.swap_containers(ci, target);
-                    ws.set_focused(target);
-                }
-                self.changed("window-moved");
+        if let Some(target) = index_at(&rects, cursor)
+            && target != ci
+        {
+            if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
+                ws.swap_containers(ci, target);
+                ws.set_focused(target);
             }
+            self.changed("window-moved");
         }
     }
 
@@ -500,16 +569,59 @@ impl WindowManager {
         }
     }
 
-    /// Removes a container from a workspace (resetting monocle if it becomes empty).
+    /// Removes a container from a workspace (resetting monocle if it becomes empty and ending a
+    /// native maximization of one of its windows).
     pub(super) fn take_container(&mut self, mi: usize, wi: usize, ci: usize) -> Option<Container> {
         let ws = self.monitors.get_mut(mi)?.workspaces.get_mut(wi)?;
         let c = ws.remove_container(ci)?;
         if ws.containers().is_empty() {
             ws.monocle = false;
         }
-        if ws.maximized.is_some_and(|m| c.contains(m)) {
+        if let Some(m) = ws.maximized.filter(|m| c.contains(*m)) {
             ws.maximized = None;
+            self.effects.push(Effect::Restore(m));
         }
         Some(c)
+    }
+}
+
+/// The edges that moved if `after` is a genuine resize of `before`, `None` for a move.
+fn resize_edges(before: Rect, after: Rect) -> Option<Vec<(Direction, i32)>> {
+    let deltas = [
+        (Direction::Left, before.x - after.x),
+        (Direction::Right, after.right() - before.right()),
+        (Direction::Up, before.y - after.y),
+        (Direction::Down, after.bottom() - before.bottom()),
+    ];
+    let moved = |d: i32| d.abs() > DRAG_NOISE_PX;
+    let size_changed =
+        (after.width - before.width).abs() > DRAG_NOISE_PX || (after.height - before.height).abs() > DRAG_NOISE_PX;
+    if !size_changed {
+        return None;
+    }
+    // On every axis at least one edge must have stayed where it was.
+    let x_anchored = !moved(deltas[0].1) || !moved(deltas[1].1);
+    let y_anchored = !moved(deltas[2].1) || !moved(deltas[3].1);
+    if !x_anchored || !y_anchored {
+        return None;
+    }
+    Some(deltas.into_iter().filter(|(_, d)| moved(*d)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_detection() {
+        let before = Rect::new(0, 0, 500, 800);
+        // Right edge dragged.
+        assert_eq!(resize_edges(before, Rect::new(0, 0, 600, 800)), Some(vec![(Direction::Right, 100)]));
+        // Corner dragged.
+        assert_eq!(resize_edges(before, Rect::new(-50, 0, 550, 850)).map(|v| v.len()), Some(2));
+        // Moved without size change.
+        assert_eq!(resize_edges(before, Rect::new(100, 100, 500, 800)), None);
+        // Moved and rescaled (DPI change): every edge moved.
+        assert_eq!(resize_edges(before, Rect::new(1200, 100, 625, 1000)), None);
     }
 }

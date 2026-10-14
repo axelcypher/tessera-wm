@@ -8,6 +8,8 @@
 //! resulting [`event::Effect`]s. This separation makes the complete window management behaviour
 //! deterministic and testable on any platform.
 
+#![warn(missing_docs)]
+
 pub mod color;
 pub mod command;
 pub mod event;
@@ -30,4 +32,4 @@ pub use model::MonitorInfo;
 pub use settings::WmSettings;
 pub use snapshot::{SessionState, StateSnapshot};
 pub use window::{WindowFlags, WindowId, WindowInfo};
-pub use wm::{CommandError, WindowManager};
+pub use wm::{CommandError, SettingsError, WindowManager};

@@ -16,8 +16,11 @@ use crate::geometry::{Axis, Rect};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ColumnKind {
+    /// The column that receives the first container (exactly one per layout).
     Primary,
+    /// A column that receives a fixed number of containers (its capacity).
     Secondary,
+    /// The column that receives all remaining containers (at most one per layout).
     Tertiary,
 }
 
@@ -36,6 +39,7 @@ pub enum ColumnSplit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CustomColumn {
+    /// Role of the column.
     pub kind: ColumnKind,
     /// Width in percent of the work area. Columns without a width share the remaining space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +47,7 @@ pub struct CustomColumn {
     /// Number of containers a secondary column holds (default 1). Ignored for other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<usize>,
+    /// How the containers inside the column are arranged.
     #[serde(default)]
     pub split: ColumnSplit,
 }
@@ -51,22 +56,29 @@ pub struct CustomColumn {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CustomLayout {
+    /// The columns, left to right.
     pub columns: Vec<CustomColumn>,
 }
 
 /// Validation errors of a custom layout definition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CustomLayoutError {
+    /// The layout has no columns.
     #[error("a custom layout needs at least one column")]
     NoColumns,
+    /// The layout does not have exactly one primary column (number found).
     #[error("a custom layout needs exactly one primary column (found {0})")]
     PrimaryCount(usize),
+    /// The layout has more than one tertiary column (number found).
     #[error("a custom layout may have at most one tertiary column (found {0})")]
     TertiaryCount(usize),
+    /// The column with this index has a width outside `1..=100` percent.
     #[error("column {0} has an invalid width (must be between 1 and 100 percent)")]
     InvalidWidth(usize),
+    /// The secondary column with this index has a capacity of 0.
     #[error("column {0} has a capacity of 0")]
     ZeroCapacity(usize),
+    /// The explicit column widths add up to more than 100 percent.
     #[error("the explicit column widths add up to more than 100 percent ({0})")]
     WidthOverflow(Percent),
 }

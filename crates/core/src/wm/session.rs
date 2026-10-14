@@ -9,7 +9,7 @@ use crate::snapshot::{
 };
 use crate::window::{WindowId, WindowInfo};
 
-use super::{Detached, ManagedWindow, Origin, WindowManager};
+use super::{Detached, ManagedWindow, WindowManager};
 
 impl WindowManager {
     fn window_snapshot(&self, w: WindowId) -> WindowSnapshot {
@@ -179,36 +179,24 @@ impl WindowManager {
             if connected.contains(&sm.id) || self.monitors.is_empty() {
                 continue;
             }
-            let fb = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
-            for (wi, sw) in sm.workspaces.iter().enumerate() {
-                let target_wi =
-                    if self.monitors[fb].workspaces.len() > wi { wi } else { self.monitors[fb].focused_workspace };
-                for sc in &sw.containers {
-                    let windows: Vec<WindowId> =
-                        sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
-                    for w in &windows {
-                        if let Some(m) = self.windows.get_mut(w) {
-                            m.origin = Some(Origin { monitor_id: sm.id.clone() });
-                        }
-                    }
-                    if let (Some(c), Some(ws)) =
-                        (Container::from_windows(windows, sc.focused), self.monitors[fb].workspaces.get_mut(target_wi))
-                    {
-                        let len = ws.containers().len();
-                        ws.insert_container(len, c);
-                    }
-                }
-                for f in &sw.floating {
-                    if self.adopt(*f, valid(f).as_ref()) {
-                        if let Some(m) = self.windows.get_mut(f) {
-                            m.origin = Some(Origin { monitor_id: sm.id.clone() });
-                        }
-                        if let Some(ws) = self.monitors[fb].workspaces.get_mut(target_wi) {
-                            ws.floating.push(FloatingWindow { id: *f, pending_rect: None });
-                        }
-                    }
-                }
-            }
+            let contents: Vec<(Vec<Container>, Vec<WindowId>)> = sm
+                .workspaces
+                .iter()
+                .map(|sw| {
+                    let containers = sw
+                        .containers
+                        .iter()
+                        .filter_map(|sc| {
+                            let windows: Vec<WindowId> =
+                                sc.windows.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
+                            Container::from_windows(windows, sc.focused)
+                        })
+                        .collect();
+                    let floating = sw.floating.iter().copied().filter(|w| self.adopt(*w, valid(w).as_ref())).collect();
+                    (containers, floating)
+                })
+                .collect();
+            self.migrate_to_fallback(&sm.id, contents);
             self.detached.push(Detached { blueprint: sm.clone(), alias: None, config_index: None });
         }
 

@@ -12,12 +12,15 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::geometry::Direction;
 use crate::layout::{FlipAxis, Layout};
+use crate::settings::CrossMonitorMove;
 
 /// Direction of a cycle operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Cycle {
+    /// Forward (towards higher indices).
     Next,
+    /// Backward (towards lower indices).
     Previous,
 }
 
@@ -39,11 +42,14 @@ impl Cycle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Sizing {
+    /// Grow.
     Increase,
+    /// Shrink.
     Decrease,
 }
 
 impl Sizing {
+    /// `1` for [`Sizing::Increase`], `-1` for [`Sizing::Decrease`].
     #[must_use]
     pub const fn sign(self) -> i32 {
         match self {
@@ -57,7 +63,9 @@ impl Sizing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResizeAxis {
+    /// Resize the left and right edges (width).
     Horizontal,
+    /// Resize the top and bottom edges (height).
     Vertical,
 }
 
@@ -65,88 +73,192 @@ pub enum ResizeAxis {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Command {
     // Focus and movement within a workspace.
+    /// Focus the container in a direction (crosses monitors at the edge).
     Focus(Direction),
+    /// Swap the focused container with its neighbour (moves to the next monitor at the edge).
     Move(Direction),
+    /// Move the focused window into the stack of the neighbouring container.
     Stack(Direction),
+    /// Move the focused window out of its stack into a new container.
     Unstack,
+    /// Stack all windows of the workspace into one container.
     StackAll,
+    /// Give every window of the focused stack its own container.
     UnstackAll,
+    /// Cycle through the windows of the focused stack.
     CycleStack(Cycle),
+    /// Focus a window of the focused stack by zero-based index.
     FocusStackWindow(usize),
+    /// Focus the next/previous container.
     CycleFocus(Cycle),
+    /// Swap the focused container with the next/previous one.
     CycleMove(Cycle),
+    /// Move the focused container to the main position.
     Promote,
+    /// Focus the container in the main position.
     PromoteFocus,
     // Sizing.
+    /// Move an edge of the focused container by the resize delta.
     ResizeEdge(Direction, Sizing),
+    /// Resize the focused container along an axis (both edges).
     ResizeAxis(ResizeAxis, Sizing),
+    /// Reset all layout ratios of the focused workspace.
     Balance,
     // Window state.
+    /// Toggle the focused window between tiled and floating.
     ToggleFloat,
+    /// Show only the focused container, using the whole work area.
     ToggleMonocle,
+    /// Toggle native maximisation of the focused window.
     ToggleMaximize,
+    /// Enable/disable tiling on the focused workspace.
     ToggleTiling,
+    /// Pause/resume all window management.
     TogglePause,
+    /// Make the focused window visible on all workspaces (or undo it).
     ToggleSticky,
+    /// Toggle focus follows mouse.
     ToggleFocusFollowsMouse,
+    /// Toggle mouse follows focus.
     ToggleMouseFollowsFocus,
+    /// Toggle between insert and swap when moving across monitors.
     ToggleCrossMonitorMoveBehaviour,
+    /// Re-apply all window positions and decorations.
     Retile,
+    /// Force the foreground window to be managed.
     Manage,
+    /// Stop managing the focused window.
     Unmanage,
+    /// Close the focused window.
     Close,
+    /// Minimize the focused window.
     Minimize,
     // Workspaces.
+    /// Focus a workspace (zero-based index) on the focused monitor.
     FocusWorkspace(usize),
+    /// Focus the workspace with this zero-based index on every monitor.
     FocusWorkspaces(usize),
+    /// Focus a workspace by name (on any monitor).
     FocusNamedWorkspace(String),
+    /// Focus the previously focused workspace of the focused monitor.
     FocusLastWorkspace,
+    /// Focus the next/previous workspace of the focused monitor.
     CycleWorkspace(Cycle),
+    /// Move the focused window to a workspace of the focused monitor and follow it.
     MoveToWorkspace(usize),
+    /// Send the focused window to a workspace of the focused monitor without following it.
     SendToWorkspace(usize),
+    /// Move the focused window to a named workspace and follow it.
     MoveToNamedWorkspace(String),
+    /// Send the focused window to a named workspace without following it.
     SendToNamedWorkspace(String),
+    /// Move the focused window to the next/previous workspace and follow it.
     CycleMoveToWorkspace(Cycle),
+    /// Send the focused window to the next/previous workspace without following it.
     CycleSendToWorkspace(Cycle),
     // Monitors.
+    /// Focus a monitor by zero-based index.
     FocusMonitor(usize),
+    /// Focus the next/previous monitor.
     CycleMonitor(Cycle),
+    /// Move the focused window to a monitor and follow it.
     MoveToMonitor(usize),
+    /// Send the focused window to a monitor without following it.
     SendToMonitor(usize),
+    /// Move the focused window to the next/previous monitor and follow it.
     CycleMoveToMonitor(Cycle),
+    /// Send the focused window to the next/previous monitor without following it.
     CycleSendToMonitor(Cycle),
+    /// Focus a workspace (monitor index, workspace index) on a monitor.
     FocusMonitorWorkspace(usize, usize),
+    /// Move the focused window to a workspace (monitor index, workspace index) and follow it.
     MoveToMonitorWorkspace(usize, usize),
+    /// Send the focused window to a workspace (monitor index, workspace index) without following it.
     SendToMonitorWorkspace(usize, usize),
+    /// Move the focused workspace to another monitor.
     MoveWorkspaceToMonitor(usize),
+    /// Move the focused workspace to the next/previous monitor.
+    CycleMoveWorkspaceToMonitor(Cycle),
+    /// Swap the focused workspaces of the focused monitor and the given monitor.
     SwapWorkspacesWithMonitor(usize),
+    /// Focus the monitor under the mouse cursor (resolved by the daemon).
+    FocusMonitorAtCursor,
+    /// Move the focused window to the previously focused workspace and follow it.
+    MoveToLastWorkspace,
+    /// Send the focused window to the previously focused workspace without following it.
+    SendToLastWorkspace,
+    /// Add a workspace to the focused monitor (empty name = next free number).
+    NewWorkspace(String),
+    /// Remove the focused workspace (its windows move to the previous workspace).
+    CloseWorkspace,
+    /// Rename a workspace.
+    WorkspaceName(usize, usize, String),
     // Layouts.
+    /// Change the layout of the focused workspace.
     ChangeLayout(Layout),
+    /// Cycle through the configured layouts (all built-in layouts if none are configured).
     CycleLayout(Cycle),
+    /// Mirror the layout of the focused workspace along an axis.
     FlipLayout(FlipAxis),
+    /// Set the layout of any workspace (monitor index, workspace index, layout).
     WorkspaceLayout(usize, usize, Layout),
+    /// Grow or shrink the container padding of the focused workspace by a number of pixels.
     AdjustContainerPadding(Sizing, i32),
+    /// Grow or shrink the workspace padding of the focused workspace by a number of pixels.
     AdjustWorkspacePadding(Sizing, i32),
+    /// Set the container padding of a workspace (monitor index, workspace index, pixels).
+    ContainerPadding(usize, usize, i32),
+    /// Set the workspace padding of a workspace (monitor index, workspace index, pixels).
+    WorkspacePadding(usize, usize, i32),
+    // Runtime settings.
+    /// Set the number of pixels a resize command moves an edge.
+    ResizeDelta(i32),
+    /// Enable or disable focus follows mouse.
+    FocusFollowsMouse(bool),
+    /// Enable or disable mouse follows focus.
+    MouseFollowsFocus(bool),
+    /// Set what moving a window past a monitor edge does.
+    CrossMonitorMoveBehaviour(CrossMonitorMove),
+    /// Toggle whether new windows get their own container or are stacked onto the focused one.
+    ToggleWindowContainerBehaviour,
+    /// Keep the focused container at its position when other containers are added or removed.
+    ToggleLock,
+    /// Move focus between the tiling and the floating layer of the workspace.
+    ToggleWorkspaceLayer,
     // Scratchpad and applications.
+    /// Hide the focused window in the scratchpad.
     SendToScratchpad,
+    /// Show/hide the scratchpad window (cycles through multiple).
     ToggleScratchpad,
+    /// Focus the first window of an application (by executable name), switching workspace if needed.
     FocusApp(String),
+    /// Launch a program from a command line.
     Exec(String),
     // Daemon level commands (handled outside of the core state machine).
+    /// Reload the configuration file (daemon command).
     ReloadConfiguration,
+    /// Stop Tessera and restore all windows (daemon command).
     Stop,
+    /// Save the layout state of all workspaces (daemon command).
     QuickSave,
+    /// Restore the layout state saved by [`Command::QuickSave`] (daemon command).
     QuickLoad,
+    /// Save the layout state to a file (daemon command).
     Save(String),
+    /// Load the layout state from a file (daemon command).
     Load(String),
 }
 
 /// Help metadata for a command.
 #[derive(Debug, Clone, Copy)]
 pub struct CommandSpec {
+    /// Command name as typed on the command line, e.g. `focus-workspace`.
     pub name: &'static str,
+    /// Usage string of the arguments, e.g. `<left|right|up|down>` (empty if none).
     pub args: &'static str,
+    /// Help category the command is listed under, e.g. `Focus` or `Workspace`.
     pub category: &'static str,
+    /// One line description of what the command does.
     pub description: &'static str,
 }
 
@@ -247,6 +359,28 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Send the focused window to a workspace on a monitor",
     ),
     spec("move-workspace-to-monitor", "<index>", "Monitor", "Move the focused workspace to another monitor"),
+    spec(
+        "cycle-move-workspace-to-monitor",
+        "<next|previous>",
+        "Monitor",
+        "Move the focused workspace to the next/previous monitor",
+    ),
+    spec("focus-monitor-at-cursor", "", "Monitor", "Focus the monitor under the mouse cursor"),
+    spec(
+        "move-to-last-workspace",
+        "",
+        "Workspace",
+        "Move the focused window to the previously focused workspace and follow it",
+    ),
+    spec("send-to-last-workspace", "", "Workspace", "Send the focused window to the previously focused workspace"),
+    spec("new-workspace", "[name]", "Workspace", "Add a workspace to the focused monitor"),
+    spec(
+        "close-workspace",
+        "",
+        "Workspace",
+        "Remove the focused workspace (its windows move to the previous workspace)",
+    ),
+    spec("workspace-name", "<monitor> <workspace> <name>", "Workspace", "Rename a workspace"),
     spec("swap-workspaces-with-monitor", "<index>", "Monitor", "Swap the focused workspaces of two monitors"),
     spec("change-layout", "<layout>", "Layout", "Change the layout of the focused workspace"),
     spec("cycle-layout", "<next|previous>", "Layout", "Cycle through the configured layouts"),
@@ -264,6 +398,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Layout",
         "Change the workspace padding of the workspace",
     ),
+    spec("container-padding", "<monitor> <workspace> <px>", "Layout", "Set the container padding of a workspace"),
+    spec("workspace-padding", "<monitor> <workspace> <px>", "Layout", "Set the workspace padding of a workspace"),
+    spec("resize-delta", "<px>", "Global", "Set the number of pixels a resize command moves an edge"),
+    spec("focus-follows-mouse", "<enable|disable>", "Global", "Enable or disable focus follows mouse"),
+    spec("mouse-follows-focus", "<enable|disable>", "Global", "Enable or disable mouse follows focus"),
+    spec("cross-monitor-move-behaviour", "<insert|swap|no-op>", "Global", "Set what moving past a monitor edge does"),
+    spec(
+        "toggle-window-container-behaviour",
+        "",
+        "Global",
+        "Toggle whether new windows get their own container or are stacked",
+    ),
+    spec("toggle-lock", "", "Window", "Keep the focused container at its position when others are added or removed"),
+    spec("toggle-workspace-layer", "", "Window", "Move focus between the tiling and the floating layer"),
     spec("send-to-scratchpad", "", "Scratchpad", "Hide the focused window in the scratchpad"),
     spec("toggle-scratchpad", "", "Scratchpad", "Show/hide the scratchpad window (cycles through multiple)"),
     spec("focus-app", "<exe>", "Window", "Focus the first window of an application, switching workspace if needed"),
@@ -289,6 +437,7 @@ const fn spec(
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct ParseError {
+    /// Human readable description of the problem.
     pub message: String,
 }
 
@@ -298,38 +447,63 @@ impl ParseError {
     }
 }
 
-/// Splits a command line into arguments. Double and single quotes group words; inside double
-/// quotes `\"` is an escaped quote and every other backslash is literal (Windows paths).
+/// Splits a command line into arguments.
+///
+/// Double quotes follow the Windows `CommandLineToArgvW` rules: inside quotes, `2n` backslashes
+/// followed by `"` produce `n` backslashes and end the quote, `2n + 1` backslashes followed by `"`
+/// produce `n` backslashes and a literal quote, and backslashes not followed by a quote are
+/// literal (so `"C:\path\x"` works as expected). Single quotes group words verbatim.
 pub fn tokenize(line: &str) -> Result<Vec<String>, ParseError> {
+    let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_token = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         match c {
             '"' => {
                 in_token = true;
+                i += 1;
                 loop {
-                    match chars.next() {
-                        Some('\\') if chars.peek() == Some(&'"') => {
-                            chars.next();
-                            cur.push('"');
+                    let Some(&ch) = chars.get(i) else { return Err(ParseError::new("unterminated double quote")) };
+                    if ch == '\\' {
+                        let start = i;
+                        while chars.get(i) == Some(&'\\') {
+                            i += 1;
                         }
-                        Some('"') => break,
-                        Some(ch) => cur.push(ch),
-                        None => return Err(ParseError::new("unterminated double quote")),
+                        let n = i - start;
+                        if chars.get(i) == Some(&'"') {
+                            cur.extend(std::iter::repeat_n('\\', n / 2));
+                            if n % 2 == 1 {
+                                cur.push('"');
+                                i += 1;
+                            }
+                        } else {
+                            cur.extend(std::iter::repeat_n('\\', n));
+                        }
+                        continue;
                     }
+                    i += 1;
+                    if ch == '"' {
+                        break;
+                    }
+                    cur.push(ch);
                 }
+                continue;
             }
             '\'' => {
                 in_token = true;
+                i += 1;
                 loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(ch) => cur.push(ch),
-                        None => return Err(ParseError::new("unterminated single quote")),
+                    let Some(&ch) = chars.get(i) else { return Err(ParseError::new("unterminated single quote")) };
+                    i += 1;
+                    if ch == '\'' {
+                        break;
                     }
+                    cur.push(ch);
                 }
+                continue;
             }
             c if c.is_whitespace() => {
                 if in_token {
@@ -342,6 +516,7 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, ParseError> {
                 cur.push(c);
             }
         }
+        i += 1;
     }
     if in_token {
         out.push(cur);
@@ -349,12 +524,39 @@ pub fn tokenize(line: &str) -> Result<Vec<String>, ParseError> {
     Ok(out)
 }
 
+/// Joins already split arguments (e.g. from a shell) into a command line that [`tokenize`]
+/// splits back into the same arguments.
+#[must_use]
+pub fn join_args<S: AsRef<str>>(args: &[S]) -> String {
+    args.iter().map(|a| quote(a.as_ref()).into_owned()).collect::<Vec<_>>().join(" ")
+}
+
+/// Quotes an argument so that [`tokenize`] returns it unchanged.
 fn quote(s: &str) -> Cow<'_, str> {
     if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
-        s.into()
-    } else {
-        format!("\"{}\"", s.replace('"', "\\\"")).into()
+        return s.into();
     }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in s.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            c => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out.into()
 }
 
 struct Args<'a> {
@@ -489,7 +691,8 @@ impl Command {
             | "cycle-monitor"
             | "cycle-move-to-monitor"
             | "cycle-send-to-monitor"
-            | "cycle-layout" => {
+            | "cycle-layout"
+            | "cycle-move-workspace-to-monitor" => {
                 a.expect(1)?;
                 let c: Cycle = a.parse(0, "cycle direction")?;
                 match name {
@@ -502,6 +705,7 @@ impl Command {
                     "cycle-monitor" => C::CycleMonitor(c),
                     "cycle-move-to-monitor" => C::CycleMoveToMonitor(c),
                     "cycle-send-to-monitor" => C::CycleSendToMonitor(c),
+                    "cycle-move-workspace-to-monitor" => C::CycleMoveWorkspaceToMonitor(c),
                     _ => C::CycleLayout(c),
                 }
             }
@@ -577,6 +781,59 @@ impl Command {
                 a.expect(3)?;
                 C::WorkspaceLayout(a.parse(0, "monitor index")?, a.parse(1, "workspace index")?, a.parse(2, "layout")?)
             }
+            "workspace-name" => {
+                a.expect(3)?;
+                C::WorkspaceName(a.parse(0, "monitor index")?, a.parse(1, "workspace index")?, a.string(2, "name")?)
+            }
+            "container-padding" | "workspace-padding" => {
+                a.expect(3)?;
+                let m: usize = a.parse(0, "monitor index")?;
+                let w: usize = a.parse(1, "workspace index")?;
+                let px: i32 = a.parse(2, "pixels")?;
+                if !(0..=500).contains(&px) {
+                    return Err(ParseError::new(format!("'{name}': pixels must be between 0 and 500")));
+                }
+                if name == "container-padding" { C::ContainerPadding(m, w, px) } else { C::WorkspacePadding(m, w, px) }
+            }
+            "resize-delta" => {
+                a.expect(1)?;
+                let px: i32 = a.parse(0, "pixels")?;
+                if !(1..=2000).contains(&px) {
+                    return Err(ParseError::new("'resize-delta': pixels must be between 1 and 2000"));
+                }
+                C::ResizeDelta(px)
+            }
+            "focus-follows-mouse" | "mouse-follows-focus" => {
+                a.expect(1)?;
+                let on = match a.string(0, "state")?.to_ascii_lowercase().as_str() {
+                    "enable" | "on" | "true" => true,
+                    "disable" | "off" | "false" => false,
+                    other => {
+                        return Err(ParseError::new(format!("'{name}': expected enable or disable, got '{other}'")));
+                    }
+                };
+                if name == "focus-follows-mouse" { C::FocusFollowsMouse(on) } else { C::MouseFollowsFocus(on) }
+            }
+            "cross-monitor-move-behaviour" => {
+                a.expect(1)?;
+                let b = match a.string(0, "behaviour")?.to_ascii_lowercase().replace('_', "-").as_str() {
+                    "insert" => CrossMonitorMove::Insert,
+                    "swap" => CrossMonitorMove::Swap,
+                    "no-op" | "noop" => CrossMonitorMove::NoOp,
+                    other => {
+                        return Err(ParseError::new(format!(
+                            "'{name}': expected insert, swap or no-op, got '{other}'"
+                        )));
+                    }
+                };
+                C::CrossMonitorMoveBehaviour(b)
+            }
+            "new-workspace" => {
+                if items.len() > 1 {
+                    return Err(ParseError::new("'new-workspace' takes at most one argument (the name)"));
+                }
+                C::NewWorkspace(items.first().cloned().unwrap_or_default())
+            }
             "adjust-container-padding" | "adjust-workspace-padding" => {
                 a.expect(2)?;
                 let s: Sizing = a.parse(0, "sizing")?;
@@ -620,6 +877,13 @@ impl Command {
                     "stop" => C::Stop,
                     "quick-save" => C::QuickSave,
                     "quick-load" => C::QuickLoad,
+                    "focus-monitor-at-cursor" => C::FocusMonitorAtCursor,
+                    "move-to-last-workspace" => C::MoveToLastWorkspace,
+                    "send-to-last-workspace" => C::SendToLastWorkspace,
+                    "close-workspace" => C::CloseWorkspace,
+                    "toggle-window-container-behaviour" => C::ToggleWindowContainerBehaviour,
+                    "toggle-lock" => C::ToggleLock,
+                    "toggle-workspace-layer" => C::ToggleWorkspaceLayer,
                     other => return Err(unknown(other)),
                 }
             }
@@ -683,6 +947,22 @@ impl Command {
             C::SendToMonitorWorkspace(..) => "send-to-monitor-workspace",
             C::MoveWorkspaceToMonitor(_) => "move-workspace-to-monitor",
             C::SwapWorkspacesWithMonitor(_) => "swap-workspaces-with-monitor",
+            C::CycleMoveWorkspaceToMonitor(_) => "cycle-move-workspace-to-monitor",
+            C::FocusMonitorAtCursor => "focus-monitor-at-cursor",
+            C::MoveToLastWorkspace => "move-to-last-workspace",
+            C::SendToLastWorkspace => "send-to-last-workspace",
+            C::NewWorkspace(_) => "new-workspace",
+            C::CloseWorkspace => "close-workspace",
+            C::WorkspaceName(..) => "workspace-name",
+            C::ContainerPadding(..) => "container-padding",
+            C::WorkspacePadding(..) => "workspace-padding",
+            C::ResizeDelta(_) => "resize-delta",
+            C::FocusFollowsMouse(_) => "focus-follows-mouse",
+            C::MouseFollowsFocus(_) => "mouse-follows-focus",
+            C::CrossMonitorMoveBehaviour(_) => "cross-monitor-move-behaviour",
+            C::ToggleWindowContainerBehaviour => "toggle-window-container-behaviour",
+            C::ToggleLock => "toggle-lock",
+            C::ToggleWorkspaceLayer => "toggle-workspace-layer",
             C::ChangeLayout(_) => "change-layout",
             C::CycleLayout(_) => "cycle-layout",
             C::FlipLayout(_) => "flip-layout",
@@ -702,12 +982,58 @@ impl Command {
         }
     }
 
+    /// Commands that act on the focused *window* (as opposed to focus, workspace or global
+    /// commands). While an unmanaged window has the focus these are refused unless
+    /// `general.unmanaged_window_operation = "op"`.
+    #[must_use]
+    pub const fn operates_on_window(&self) -> bool {
+        matches!(
+            self,
+            Self::Move(_)
+                | Self::Stack(_)
+                | Self::Unstack
+                | Self::UnstackAll
+                | Self::CycleMove(_)
+                | Self::Promote
+                | Self::ResizeEdge(..)
+                | Self::ResizeAxis(..)
+                | Self::ToggleFloat
+                | Self::ToggleMaximize
+                | Self::ToggleSticky
+                | Self::ToggleLock
+                | Self::Unmanage
+                | Self::Close
+                | Self::Minimize
+                | Self::MoveToWorkspace(_)
+                | Self::SendToWorkspace(_)
+                | Self::MoveToNamedWorkspace(_)
+                | Self::SendToNamedWorkspace(_)
+                | Self::CycleMoveToWorkspace(_)
+                | Self::CycleSendToWorkspace(_)
+                | Self::MoveToLastWorkspace
+                | Self::SendToLastWorkspace
+                | Self::MoveToMonitor(_)
+                | Self::SendToMonitor(_)
+                | Self::CycleMoveToMonitor(_)
+                | Self::CycleSendToMonitor(_)
+                | Self::MoveToMonitorWorkspace(..)
+                | Self::SendToMonitorWorkspace(..)
+                | Self::SendToScratchpad
+        )
+    }
+
     /// Commands that are handled by the daemon rather than the window manager state machine.
     #[must_use]
     pub const fn is_daemon_command(&self) -> bool {
         matches!(
             self,
-            Self::ReloadConfiguration | Self::Stop | Self::QuickSave | Self::QuickLoad | Self::Save(_) | Self::Load(_)
+            Self::ReloadConfiguration
+                | Self::Stop
+                | Self::QuickSave
+                | Self::QuickLoad
+                | Self::Save(_)
+                | Self::Load(_)
+                | Self::FocusMonitorAtCursor
         )
     }
 }
@@ -716,10 +1042,10 @@ impl Command {
 /// whkd or AutoHotkey often contain it).
 fn strip_cli_prefix(line: &str) -> &str {
     for prefix in ["tesserac.exe", "tesserac", "komorebic.exe", "komorebic"] {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
-                return rest.trim_start();
-            }
+        if let Some(rest) = line.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return rest.trim_start();
         }
     }
     line
@@ -734,7 +1060,6 @@ fn canonical_name(name: &str) -> &str {
         "minimise" => "minimize",
         "toggle-maximise" => "toggle-maximize",
         "focus-last" => "focus-last-workspace",
-        "cycle-move-workspace-to-monitor" => "move-workspace-to-monitor",
         other => other,
     }
 }
@@ -782,6 +1107,7 @@ impl fmt::Display for Command {
             | C::CycleMonitor(c)
             | C::CycleMoveToMonitor(c)
             | C::CycleSendToMonitor(c)
+            | C::CycleMoveWorkspaceToMonitor(c)
             | C::CycleLayout(c) => write!(f, "{name} {c}"),
             C::FocusStackWindow(i)
             | C::FocusWorkspace(i)
@@ -809,6 +1135,23 @@ impl fmt::Display for Command {
             C::FlipLayout(a) => write!(f, "{name} {a}"),
             C::WorkspaceLayout(m, w, l) => write!(f, "{name} {m} {w} {}", quote(&l.to_string())),
             C::AdjustContainerPadding(s, px) | C::AdjustWorkspacePadding(s, px) => write!(f, "{name} {s} {px}"),
+            C::ContainerPadding(m, w, px) | C::WorkspacePadding(m, w, px) => write!(f, "{name} {m} {w} {px}"),
+            C::WorkspaceName(m, w, n) => write!(f, "{name} {m} {w} {}", quote(n)),
+            C::NewWorkspace(n) if n.is_empty() => f.write_str(name),
+            C::NewWorkspace(n) => write!(f, "{name} {}", quote(n)),
+            C::ResizeDelta(px) => write!(f, "{name} {px}"),
+            C::FocusFollowsMouse(on) | C::MouseFollowsFocus(on) => {
+                write!(f, "{name} {}", if *on { "enable" } else { "disable" })
+            }
+            C::CrossMonitorMoveBehaviour(b) => write!(
+                f,
+                "{name} {}",
+                match b {
+                    CrossMonitorMove::Insert => "insert",
+                    CrossMonitorMove::Swap => "swap",
+                    CrossMonitorMove::NoOp => "no-op",
+                }
+            ),
             _ => f.write_str(name),
         }
     }
@@ -877,6 +1220,18 @@ mod tests {
             C::Exec("wt.exe -p \"PowerShell\"".into()),
             C::FocusApp("firefox.exe".into()),
             C::Save("C:\\Users\\me\\layout.json".into()),
+            C::Save("C:\\my dir\\".into()),
+            C::Load("say \"hi\" \\\"x".into()),
+            C::NewWorkspace(String::new()),
+            C::NewWorkspace("web stuff".into()),
+            C::WorkspaceName(0, 2, "chat".into()),
+            C::ContainerPadding(1, 2, 10),
+            C::ResizeDelta(40),
+            C::FocusFollowsMouse(true),
+            C::MouseFollowsFocus(false),
+            C::CrossMonitorMoveBehaviour(CrossMonitorMove::NoOp),
+            C::CycleMoveWorkspaceToMonitor(Cycle::Previous),
+            C::ToggleLock,
             C::TogglePause,
             C::Stop,
         ]
@@ -906,6 +1261,12 @@ mod tests {
                 "<horizontal|vertical|horizontal-and-vertical>" => "vertical".into(),
                 "<monitor> <workspace> <layout>" => "0 0 grid".into(),
                 "<increase|decrease> <px>" => "increase 4".into(),
+                "[name]" => String::new(),
+                "<monitor> <workspace> <name>" => "0 1 x".into(),
+                "<monitor> <workspace> <px>" => "0 1 5".into(),
+                "<px>" => "30".into(),
+                "<enable|disable>" => "enable".into(),
+                "<insert|swap|no-op>" => "swap".into(),
                 other => panic!("unhandled usage pattern {other}"),
             };
             let cmd = Command::parse(&format!("{} {arg}", s.name)).unwrap_or_else(|e| panic!("{}: {e}", s.name));
@@ -921,6 +1282,10 @@ mod tests {
         assert_eq!(Command::parse("change-layout BSP").unwrap(), Command::ChangeLayout(Layout::Bsp));
         assert_eq!(Command::parse("Focus-Workspace 0").unwrap(), Command::FocusWorkspace(0));
         assert_eq!(Command::parse("reload").unwrap(), Command::ReloadConfiguration);
+        assert_eq!(
+            Command::parse("cycle-move-workspace-to-monitor next").unwrap(),
+            Command::CycleMoveWorkspaceToMonitor(Cycle::Next)
+        );
     }
 
     #[test]
@@ -945,6 +1310,13 @@ mod tests {
         assert_eq!(tokenize(r#""C:\path\x" "say \"hi\"""#).unwrap(), vec![r"C:\path\x", r#"say "hi""#]);
         assert_eq!(tokenize(r#""""#).unwrap(), vec![""]);
         assert!(tokenize("   ").unwrap().is_empty());
+        // Windows argv rules: 2n backslashes before a quote are n literal backslashes.
+        assert_eq!(tokenize(r#""C:\dir\\""#).unwrap(), vec![r"C:\dir\"]);
+        assert_eq!(tokenize(r#""\\server\share""#).unwrap(), vec![r"\\server\share"]);
+        assert_eq!(tokenize(r#""a\\\"b""#).unwrap(), vec![r#"a\"b"#]);
+        for s in [r"C:\my dir\", r#"say "hi""#, r#"\"x\\"#, "", "plain", r"\\unc\path with space\"] {
+            assert_eq!(tokenize(&quote(s)).unwrap(), vec![s.to_owned()], "roundtrip of {s:?} via {}", quote(s));
+        }
     }
 
     #[test]

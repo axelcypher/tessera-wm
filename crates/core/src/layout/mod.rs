@@ -172,8 +172,11 @@ pub struct Flip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum FlipAxis {
+    /// Mirror left/right.
     Horizontal,
+    /// Mirror top/bottom.
     Vertical,
+    /// Mirror both left/right and top/bottom.
     HorizontalAndVertical,
 }
 
@@ -190,6 +193,7 @@ impl Flip {
         }
     }
 
+    /// Combines two flips (an axis is mirrored if exactly one of them mirrors it).
     #[must_use]
     pub const fn xor(self, other: Self) -> Self {
         Self { horizontal: self.horizontal ^ other.horizontal, vertical: self.vertical ^ other.vertical }
@@ -197,6 +201,7 @@ impl Flip {
 }
 
 impl FlipAxis {
+    /// Name as used by the command language, e.g. `horizontal-and-vertical`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -229,56 +234,65 @@ impl FromStr for FlipAxis {
 }
 
 /// Adjustable proportions of a workspace layout. Every field has a sensible default, so an empty
-/// value means "evenly balanced".
+/// value means "evenly balanced". Each layout family has its own field so that switching layouts
+/// does not distort the proportions of another layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LayoutParams {
-    /// Fraction of the area used by the main container of stack layouts.
+    /// Fraction of the area used by the main container of stack layouts (and the primary
+    /// container of a two-container ultrawide layout).
     pub main_ratio: f32,
     /// Split ratio for each BSP split (index = container index that is split off).
     pub splits: Vec<f32>,
-    /// Relative weights of columns (columns layout, ultrawide columns, horizontal stack items).
+    /// Relative widths of the columns of the `columns` layout.
     pub columns: Vec<f32>,
-    /// Relative weights of rows (rows layout, vertical stack items).
+    /// Relative heights of the rows of the `rows` layout.
     pub rows: Vec<f32>,
+    /// Relative sizes of the stack items of stack layouts (vertical, right-main, horizontal and
+    /// the right column of ultrawide).
+    pub stack: Vec<f32>,
+    /// Relative widths of the three ultrawide columns `[secondary, primary, stack]`.
+    pub ultrawide: Vec<f32>,
     /// First visible container of the scrolling layout.
     pub scroll_offset: usize,
 }
 
 impl Default for LayoutParams {
     fn default() -> Self {
-        Self { main_ratio: 0.5, splits: Vec::new(), columns: Vec::new(), rows: Vec::new(), scroll_offset: 0 }
+        Self {
+            main_ratio: 0.5,
+            splits: Vec::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            stack: Vec::new(),
+            ultrawide: Vec::new(),
+            scroll_offset: 0,
+        }
     }
 }
 
 impl LayoutParams {
+    /// Ratio of BSP split `i` (0.5 when unset).
     #[must_use]
     pub fn split(&self, i: usize) -> f32 {
         sanitize_ratio(self.splits.get(i).copied().unwrap_or(0.5))
     }
 
+    /// The main ratio, clamped to a usable range.
     #[must_use]
     pub fn main(&self) -> f32 {
         sanitize_ratio(self.main_ratio)
     }
 
-    fn weights(v: &[f32], offset: usize, n: usize, default: f32) -> Vec<f32> {
+    /// `n` positive weights taken from `v` (1.0 for missing or invalid entries).
+    #[must_use]
+    pub fn weights(v: &[f32], n: usize) -> Vec<f32> {
         (0..n)
-            .map(|i| match v.get(offset + i) {
+            .map(|i| match v.get(i) {
                 Some(w) if w.is_finite() && *w > 0.0 => *w,
-                _ => default,
+                _ => 1.0,
             })
             .collect()
-    }
-
-    #[must_use]
-    pub fn column_weights(&self, n: usize) -> Vec<f32> {
-        Self::weights(&self.columns, 0, n, 1.0)
-    }
-
-    #[must_use]
-    pub fn row_weights(&self, n: usize) -> Vec<f32> {
-        Self::weights(&self.rows, 0, n, 1.0)
     }
 
     /// Column weights of the ultrawide layout: `[secondary, primary, stack]`.
@@ -286,7 +300,7 @@ impl LayoutParams {
     pub fn ultrawide_weights(&self) -> Vec<f32> {
         let defaults = [1.0, 2.0, 1.0];
         (0..3)
-            .map(|i| match self.columns.get(i) {
+            .map(|i| match self.ultrawide.get(i) {
                 Some(w) if w.is_finite() && *w > 0.0 => *w,
                 _ => defaults[i],
             })
@@ -297,14 +311,18 @@ impl LayoutParams {
 /// Everything needed to arrange a workspace.
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutContext<'a> {
+    /// The layout to compute.
     pub layout: &'a Layout,
     /// Definition of the custom layout if `layout` is [`Layout::Custom`].
     pub custom: Option<&'a CustomLayout>,
+    /// Area to distribute among the containers (the work area minus workspace padding).
     pub area: Rect,
+    /// Number of containers to arrange.
     pub count: usize,
+    /// Adjustable proportions of the workspace.
     pub params: &'a LayoutParams,
+    /// Mirroring configured for the workspace.
     pub flip: Flip,
-    pub focused: usize,
     /// Number of visible columns of the scrolling layout.
     pub scrolling_columns: usize,
 }
@@ -332,8 +350,12 @@ pub fn arrange(ctx: &LayoutContext<'_>) -> Vec<Option<Rect>> {
     let area = ctx.area;
     let raw: Vec<Option<Rect>> = match ctx.layout {
         Layout::Bsp => bsp(area, n, ctx.params).0.into_iter().map(Some).collect(),
-        Layout::Columns => area.split_weighted(Axis::X, &ctx.params.column_weights(n)).into_iter().map(Some).collect(),
-        Layout::Rows => area.split_weighted(Axis::Y, &ctx.params.row_weights(n)).into_iter().map(Some).collect(),
+        Layout::Columns => {
+            area.split_weighted(Axis::X, &LayoutParams::weights(&ctx.params.columns, n)).into_iter().map(Some).collect()
+        }
+        Layout::Rows => {
+            area.split_weighted(Axis::Y, &LayoutParams::weights(&ctx.params.rows, n)).into_iter().map(Some).collect()
+        }
         Layout::VerticalStack | Layout::RightMainVerticalStack => {
             vertical_stack(area, n, ctx.params).into_iter().map(Some).collect()
         }
@@ -341,9 +363,11 @@ pub fn arrange(ctx: &LayoutContext<'_>) -> Vec<Option<Rect>> {
         Layout::UltrawideVerticalStack => ultrawide(area, n, ctx.params).into_iter().map(Some).collect(),
         Layout::Grid => grid(area, n).into_iter().map(Some).collect(),
         Layout::Scrolling => scrolling(area, n, ctx.params, ctx.scrolling_columns),
-        Layout::Custom(_) => match ctx.custom {
-            Some(custom) => custom.arrange(area, n).into_iter().map(Some).collect(),
-            None => bsp(area, n, ctx.params).0.into_iter().map(Some).collect(),
+        Layout::Custom(_) => match ctx.custom.map(|c| c.arrange(area, n)) {
+            // A custom layout must produce exactly one rectangle per container; anything else
+            // (an invalid definition) falls back to BSP instead of hiding windows.
+            Some(rects) if rects.len() == n => rects.into_iter().map(Some).collect(),
+            _ => bsp(area, n, ctx.params).0.into_iter().map(Some).collect(),
         },
     };
     let flip = ctx.effective_flip();
@@ -356,7 +380,7 @@ pub fn arrange(ctx: &LayoutContext<'_>) -> Vec<Option<Rect>> {
 /// Axis used by BSP split `i`.
 #[must_use]
 pub const fn bsp_axis(i: usize) -> Axis {
-    if i % 2 == 0 { Axis::X } else { Axis::Y }
+    if i.is_multiple_of(2) { Axis::X } else { Axis::Y }
 }
 
 /// BSP layout. Returns the container rectangles and, for every split `j`, the area that was split.
@@ -384,7 +408,7 @@ fn vertical_stack(area: Rect, n: usize, params: &LayoutParams) -> Vec<Rect> {
     let (main, stack) = area.split(Axis::X, params.main());
     let mut out = Vec::with_capacity(n);
     out.push(main);
-    out.extend(stack.split_weighted(Axis::Y, &params.row_weights(n - 1)));
+    out.extend(stack.split_weighted(Axis::Y, &LayoutParams::weights(&params.stack, n - 1)));
     out
 }
 
@@ -395,7 +419,7 @@ fn horizontal_stack(area: Rect, n: usize, params: &LayoutParams) -> Vec<Rect> {
     let (main, stack) = area.split(Axis::Y, params.main());
     let mut out = Vec::with_capacity(n);
     out.push(main);
-    out.extend(stack.split_weighted(Axis::X, &params.column_weights(n - 1)));
+    out.extend(stack.split_weighted(Axis::X, &LayoutParams::weights(&params.stack, n - 1)));
     out
 }
 
@@ -415,7 +439,7 @@ fn ultrawide(area: Rect, n: usize, params: &LayoutParams) -> Vec<Rect> {
             let mut out = Vec::with_capacity(n);
             out.push(cols[1]);
             out.push(cols[0]);
-            out.extend(cols[2].split_weighted(Axis::Y, &params.row_weights(n - 2)));
+            out.extend(cols[2].split_weighted(Axis::Y, &LayoutParams::weights(&params.stack, n - 2)));
             out
         }
     }
@@ -484,7 +508,6 @@ mod tests {
             count: n,
             params,
             flip: Flip::default(),
-            focused: 0,
             scrolling_columns: 2,
         }
     }
@@ -630,7 +653,8 @@ mod tests {
             let params = LayoutParams { main_ratio: ratio, splits: vec![ratio; 3], ..LayoutParams::default() };
             let area = Rect::new(-1920, 0, w, h);
             let ctx = LayoutContext { layout: &layout, custom: None, area, count: n, params: &params,
-                flip: Flip { horizontal: flip_h, vertical: flip_v }, focused: focused % n, scrolling_columns: 3 };
+                flip: Flip { horizontal: flip_h, vertical: flip_v }, scrolling_columns: 3 };
+            let _ = focused;
             let rects = arrange(&ctx);
             prop_assert_eq!(rects.len(), n);
             let visible: Vec<Rect> = rects.iter().flatten().copied().collect();

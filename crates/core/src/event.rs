@@ -31,23 +31,39 @@ pub enum Event {
     /// The user started dragging or resizing a window.
     MoveResizeStarted(WindowId),
     /// The user finished dragging or resizing a window.
-    MoveResizeEnded { window: WindowId, rect: Rect, cursor: Point },
+    MoveResizeEnded {
+        /// The window that was dragged or resized.
+        window: WindowId,
+        /// The window's visible frame rectangle after the operation.
+        rect: Rect,
+        /// Mouse cursor position when the operation ended (selects the target monitor and drop
+        /// position).
+        cursor: Point,
+    },
     /// The set of monitors or their geometry changed.
     MonitorsChanged(Vec<MonitorInfo>),
     /// The mouse entered a top level window (used for focus follows mouse).
     MouseEnteredWindow(WindowId),
     /// A scheduled re-check of a window (see [`Effect::Recheck`]).
     Recheck(WindowInfo),
+    /// The window's state changed without a show/hide (e.g. it was maximized or restored via
+    /// its title bar, or moved by the application).
+    WindowStateChanged(WindowInfo),
 }
 
 /// Kind of focus border to draw around a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BorderKind {
+    /// Focused window that is the only window of its container.
     Single,
+    /// Focused window in a container with more than one window (a stack).
     Stack,
+    /// Focused window on a workspace in monocle mode.
     Monocle,
+    /// Focused floating (or otherwise untiled) window.
     Floating,
+    /// Window that does not have the focus (only drawn by the system border implementation).
     Unfocused,
 }
 
@@ -57,7 +73,9 @@ pub enum BorderKind {
 pub enum Effect {
     /// Move/resize a window to a visible frame rectangle.
     Position {
+        /// The window to move.
         window: WindowId,
+        /// Target visible frame rectangle.
         rect: Rect,
         /// The window moves to another monitor (the platform may need to apply the position twice
         /// because of DPI changes).
@@ -71,31 +89,45 @@ pub enum Effect {
     Hide(WindowId),
     /// Activate a window.
     Focus {
+        /// The window to activate.
         window: WindowId,
+        /// Also move the mouse cursor onto the window (mouse follows focus).
         move_cursor: bool,
     },
     /// Give focus to the desktop (used when switching to an empty workspace).
     FocusDesktop {
+        /// Rectangle of the monitor whose desktop receives the focus.
         monitor_rect: Rect,
+        /// Also move the mouse cursor onto that monitor (mouse follows focus).
         move_cursor: bool,
     },
+    /// Minimize a window.
     Minimize(WindowId),
+    /// Maximize a window natively.
     Maximize(WindowId),
+    /// Restore a minimized or maximized window.
     Restore(WindowId),
+    /// Ask a window to close.
     Close(WindowId),
     /// Set (or clear with `None`) the opacity of a window.
     SetAlpha {
+        /// The window to change.
         window: WindowId,
+        /// Opacity from `0` (invisible) to `255` (opaque); `None` removes the transparency.
         alpha: Option<u8>,
     },
     /// Set (or clear with `None`) the border state of a window.
     SetBorder {
+        /// The window to change.
         window: WindowId,
+        /// Border to draw; `None` removes the border.
         kind: Option<BorderKind>,
     },
     /// Ask the platform to send an [`Event::Recheck`] for this window after a delay.
     Recheck {
+        /// The window to re-check.
         window: WindowId,
+        /// Delay before the re-check in milliseconds.
         delay_ms: u64,
     },
     /// Launch a program.

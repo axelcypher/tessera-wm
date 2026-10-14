@@ -50,10 +50,24 @@ pub enum NewWindowBehaviour {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum InsertPosition {
+    /// After the last container.
     #[default]
     End,
+    /// Directly after the focused container.
     AfterFocused,
+    /// Before the first container (the main position).
     Start,
+}
+
+/// What window commands (close, move, ...) do while an unmanaged window has the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum UnmanagedWindowOperation {
+    /// Do nothing (the command fails), so that e.g. `close` cannot hit the window behind a dialog.
+    #[default]
+    NoOp,
+    /// Operate on the managed window that last had focus (komorebi's default).
+    Op,
 }
 
 /// Which monitor a new window (without a placement rule) is assigned to.
@@ -72,12 +86,19 @@ pub enum NewWindowMonitor {
 #[serde(default, deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct GeneralSettings {
+    /// How windows on inactive workspaces are hidden (default `hide`).
     pub window_hiding: HidingBehaviour,
+    /// Focus the window under the mouse cursor (default `false`).
     pub focus_follows_mouse: bool,
+    /// Move the mouse cursor to the focused window (default `true`).
     pub mouse_follows_focus: bool,
+    /// What moving a container past the edge of a monitor does (default `insert`).
     pub cross_monitor_move: CrossMonitorMove,
+    /// Whether new windows get their own container or join the focused stack (default `create`).
     pub new_window: NewWindowBehaviour,
+    /// Position of a newly created container in the layout (default `end`).
     pub new_window_position: InsertPosition,
+    /// Which monitor a new window without a placement rule is assigned to (default `focused`).
     pub new_window_monitor: NewWindowMonitor,
     /// Switch to a window's workspace when it activates itself (e.g. a notification click).
     pub follow_activation: bool,
@@ -95,6 +116,8 @@ pub struct GeneralSettings {
     pub global_work_area_offset: Sides,
     /// Delay before re-checking windows of applications with the `slow-start` option.
     pub slow_start_delay_ms: u64,
+    /// Behaviour of window commands while an unmanaged window (dialog, popup) has the focus.
+    pub unmanaged_window_operation: UnmanagedWindowOperation,
 }
 
 impl Default for GeneralSettings {
@@ -115,6 +138,7 @@ impl Default for GeneralSettings {
             default_workspaces: ["1", "2", "3", "4", "5"].iter().map(|s| (*s).to_owned()).collect(),
             global_work_area_offset: Sides::default(),
             slow_start_delay_ms: 400,
+            unmanaged_window_operation: UnmanagedWindowOperation::NoOp,
         }
     }
 }
@@ -171,7 +195,9 @@ pub enum BorderStyle {
     /// Rounded on Windows 11, square on Windows 10.
     #[default]
     System,
+    /// Rounded corners.
     Rounded,
+    /// Square corners.
     Square,
 }
 
@@ -179,10 +205,15 @@ pub enum BorderStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BorderColors {
+    /// Focused window that is alone in its container.
     pub single: Color,
+    /// Focused window in a stack.
     pub stack: Color,
+    /// Focused window on a workspace in monocle mode.
     pub monocle: Color,
+    /// Focused floating window.
     pub floating: Color,
+    /// Unfocused windows (system implementation only).
     pub unfocused: Color,
 }
 
@@ -203,13 +234,17 @@ impl Default for BorderColors {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BorderSettings {
+    /// Draw focus borders (default `true`).
     pub enabled: bool,
+    /// How borders are drawn (default `system`).
     pub implementation: BorderImplementation,
     /// Width of overlay borders in logical pixels.
     pub width: i32,
     /// Distance between the window and the overlay border (negative values overlap the window).
     pub offset: i32,
+    /// Corner style of overlay borders.
     pub style: BorderStyle,
+    /// Border colours per window state.
     pub colors: BorderColors,
 }
 
@@ -230,6 +265,7 @@ impl Default for BorderSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransparencySettings {
+    /// Make unfocused windows transparent (default `false`).
     pub enabled: bool,
     /// Opacity of unfocused windows (0-255).
     pub alpha: u8,
@@ -245,11 +281,16 @@ impl Default for TransparencySettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Easing {
+    /// Constant speed.
     Linear,
+    /// Cubic ease-out (fast start, slow end).
     #[default]
     EaseOutCubic,
+    /// Cubic ease-in-out (slow start and end).
     EaseInOutCubic,
+    /// Quintic ease-out (stronger deceleration than cubic).
     EaseOutQuint,
+    /// Ease-out that slightly overshoots the target before settling.
     EaseOutBack,
 }
 
@@ -282,9 +323,13 @@ impl Easing {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AnimationSettings {
+    /// Animate window movements (default `false`).
     pub enabled: bool,
+    /// Duration of one animation in milliseconds (default 160).
     pub duration_ms: u32,
+    /// Frames per second of animations (default 60).
     pub fps: u32,
+    /// Easing curve (default `ease-out-cubic`).
     pub easing: Easing,
 }
 
@@ -298,9 +343,12 @@ impl Default for AnimationSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum StackbarMode {
+    /// Never show the stackbar.
     Never,
+    /// Show the stackbar on containers with more than one window.
     #[default]
     OnStack,
+    /// Show the stackbar on every container.
     Always,
 }
 
@@ -308,16 +356,23 @@ pub enum StackbarMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct StackbarSettings {
+    /// When the stackbar is shown (default `on-stack`).
     pub mode: StackbarMode,
     /// Height in logical pixels.
     pub height: i32,
     /// Width of each tab in logical pixels.
     pub tab_width: i32,
+    /// Font family of the tab titles.
     pub font_family: String,
+    /// Font size of the tab titles.
     pub font_size: f32,
+    /// Background colour of the focused window's tab.
     pub focused_background: Color,
+    /// Text colour of the focused window's tab.
     pub focused_text: Color,
+    /// Background colour of the other tabs.
     pub unfocused_background: Color,
+    /// Text colour of the other tabs.
     pub unfocused_text: Color,
 }
 
@@ -341,7 +396,9 @@ impl Default for StackbarSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutRule {
+    /// Minimum number of containers for the rule to apply.
     pub min_windows: usize,
+    /// Layout used from that number of containers on.
     pub layout: Layout,
 }
 
@@ -349,17 +406,23 @@ pub struct LayoutRule {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceSettings {
+    /// Workspace name (unique per monitor).
     pub name: String,
+    /// Layout of the workspace (`None` uses `layout.default`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Layout>,
+    /// Layouts that apply from a minimum number of containers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub layout_rules: Vec<LayoutRule>,
+    /// Container padding in logical pixels (`None` uses `layout.container_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_padding: Option<i32>,
+    /// Workspace padding in logical pixels (`None` uses `layout.workspace_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_padding: Option<i32>,
     /// Whether windows on this workspace are tiled (default true).
     pub tiling: bool,
+    /// Mirroring applied to the layout.
     pub flip: Flip,
 }
 
@@ -378,6 +441,7 @@ impl Default for WorkspaceSettings {
 }
 
 impl WorkspaceSettings {
+    /// Default settings for a workspace with the given name.
     #[must_use]
     pub fn named(name: impl Into<String>) -> Self {
         Self { name: name.into(), ..Self::default() }
@@ -403,6 +467,7 @@ pub struct MonitorMatch {
 }
 
 impl MonitorMatch {
+    /// Returns `true` if no criterion is set.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.index.is_none() && self.id.is_none() && self.name.is_none() && self.serial.is_none()
@@ -419,7 +484,9 @@ pub struct MonitorSettings {
     /// Which physical monitor this entry applies to. Empty = the next unassigned monitor.
     #[serde(rename = "match", skip_serializing_if = "MonitorMatch::is_empty")]
     pub matcher: MonitorMatch,
+    /// Additional insets of this monitor's work area in logical pixels.
     pub work_area_offset: Sides,
+    /// The workspaces of this monitor.
     pub workspaces: Vec<WorkspaceSettings>,
 }
 
@@ -427,7 +494,9 @@ pub struct MonitorSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScratchpadSettings {
+    /// Width of the scratchpad window (pixels or percent of the work area, default 60%).
     pub width: Length,
+    /// Height of the scratchpad window (pixels or percent of the work area, default 60%).
     pub height: Length,
 }
 
@@ -440,15 +509,25 @@ impl Default for ScratchpadSettings {
 /// All settings consumed by the window manager state machine.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WmSettings {
+    /// General behaviour (`[general]`).
     pub general: GeneralSettings,
+    /// Layout defaults (`[layout]`).
     pub layout: LayoutSettings,
+    /// Custom layouts by name (`[layouts.<name>]`).
     pub layouts: BTreeMap<String, CustomLayout>,
+    /// Focus borders (`[border]`).
     pub border: BorderSettings,
+    /// Transparency of unfocused windows (`[transparency]`).
     pub transparency: TransparencySettings,
+    /// Window movement animations (`[animation]`).
     pub animation: AnimationSettings,
+    /// Stackbar appearance (`[stackbar]`).
     pub stackbar: StackbarSettings,
+    /// Per monitor configuration (`[[monitors]]`).
     pub monitors: Vec<MonitorSettings>,
+    /// Window rules (`[[rules]]`).
     pub rules: Vec<Rule>,
+    /// Scratchpad window size (`[scratchpad]`).
     pub scratchpad: ScratchpadSettings,
 }
 

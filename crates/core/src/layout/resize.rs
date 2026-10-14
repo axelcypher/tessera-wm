@@ -16,7 +16,7 @@ const MIN_WEIGHT_FRACTION: f32 = 0.1;
 /// layouts that do not support resizing, return `false`.
 pub fn resize(ctx: &LayoutContext<'_>, params: &mut LayoutParams, idx: usize, edge: Direction, delta_px: i32) -> bool {
     let n = ctx.count;
-    if n < 2 || idx >= n || delta_px == 0 {
+    if n < 2 || idx >= n || delta_px == 0 || !ctx.layout.supports_resize() {
         return false;
     }
     let flip = ctx.effective_flip();
@@ -49,10 +49,10 @@ pub fn resize(ctx: &LayoutContext<'_>, params: &mut LayoutParams, idx: usize, ed
                 (0, Direction::Right) => adjust_ratio(&mut params.main_ratio, delta / area.width as f32),
                 (i, Direction::Left) if i > 0 => adjust_ratio(&mut params.main_ratio, -delta / area.width as f32),
                 (i, Direction::Up) if i > 1 => {
-                    transfer(&mut params.rows, stack_n, i - 1, i - 2, delta, area.height as f32)
+                    transfer(&mut params.stack, stack_n, i - 1, i - 2, delta, area.height as f32)
                 }
                 (i, Direction::Down) if i > 0 && i < n - 1 => {
-                    transfer(&mut params.rows, stack_n, i - 1, i, delta, area.height as f32)
+                    transfer(&mut params.stack, stack_n, i - 1, i, delta, area.height as f32)
                 }
                 _ => false,
             }
@@ -63,10 +63,10 @@ pub fn resize(ctx: &LayoutContext<'_>, params: &mut LayoutParams, idx: usize, ed
                 (0, Direction::Down) => adjust_ratio(&mut params.main_ratio, delta / area.height as f32),
                 (i, Direction::Up) if i > 0 => adjust_ratio(&mut params.main_ratio, -delta / area.height as f32),
                 (i, Direction::Left) if i > 1 => {
-                    transfer(&mut params.columns, stack_n, i - 1, i - 2, delta, area.width as f32)
+                    transfer(&mut params.stack, stack_n, i - 1, i - 2, delta, area.width as f32)
                 }
                 (i, Direction::Right) if i > 0 && i < n - 1 => {
-                    transfer(&mut params.columns, stack_n, i - 1, i, delta, area.width as f32)
+                    transfer(&mut params.stack, stack_n, i - 1, i, delta, area.width as f32)
                 }
                 _ => false,
             }
@@ -132,16 +132,15 @@ fn resize_ultrawide(
         1 => 0,
         _ => 2,
     };
-    if params.columns.len() < 3 {
-        let w = params.ultrawide_weights();
-        params.columns = w;
+    if params.ultrawide.len() < 3 {
+        params.ultrawide = params.ultrawide_weights();
     }
     match edge {
-        Direction::Right if column < 2 => transfer(&mut params.columns, 3, column, column + 1, delta, width),
-        Direction::Left if column > 0 => transfer(&mut params.columns, 3, column, column - 1, delta, width),
-        Direction::Up if idx > 2 => transfer(&mut params.rows, n - 2, idx - 2, idx - 3, delta, area.height as f32),
+        Direction::Right if column < 2 => transfer(&mut params.ultrawide, 3, column, column + 1, delta, width),
+        Direction::Left if column > 0 => transfer(&mut params.ultrawide, 3, column, column - 1, delta, width),
+        Direction::Up if idx > 2 => transfer(&mut params.stack, n - 2, idx - 2, idx - 3, delta, area.height as f32),
         Direction::Down if idx >= 2 && idx < n - 1 => {
-            transfer(&mut params.rows, n - 2, idx - 2, idx - 1, delta, area.height as f32)
+            transfer(&mut params.stack, n - 2, idx - 2, idx - 1, delta, area.height as f32)
         }
         _ => false,
     }
@@ -194,7 +193,6 @@ mod tests {
             count: n,
             params,
             flip,
-            focused: 0,
             scrolling_columns: 2,
         }
     }

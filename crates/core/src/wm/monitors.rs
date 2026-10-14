@@ -1,6 +1,7 @@
 //! Monitor topology handling: matching monitors to configuration, hot-plugging, and restoring
 //! the windows of a monitor that comes back.
 
+use crate::geometry::Rect;
 use crate::model::{Container, FloatingWindow, Monitor, MonitorInfo, Workspace};
 use crate::settings::{MonitorMatch, MonitorSettings};
 use crate::snapshot::{SessionContainer, SessionMonitor, SessionWorkspace};
@@ -205,6 +206,7 @@ impl WindowManager {
             tracing::info!(id = %d.blueprint.id, "monitor reconnected; restoring its workspaces");
             self.reattach_monitor(mi, &d.blueprint);
         }
+        self.rescue_offscreen_windows();
         self.applied.clear();
         self.force_decorations = true;
         self.changed("monitors");
@@ -245,43 +247,88 @@ impl WindowManager {
             focused_workspace: m.focused_workspace,
             workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
         };
-        let origin = Origin { monitor_id: m.info.id.clone() };
-        if self.monitors.is_empty() {
-            return;
-        }
-        let fb = self.fallback_monitor();
-        for (wi, ws) in m.workspaces.iter_mut().enumerate() {
-            let (containers, floating) = ws.drain();
-            let target_wi =
-                if self.monitors[fb].workspaces.len() > wi { wi } else { self.monitors[fb].focused_workspace };
-            for c in containers {
-                for w in c.windows() {
-                    if let Some(entry) = self.windows.get_mut(w) {
-                        // A window that already came from another vanished monitor keeps its
-                        // original home.
-                        entry.origin.get_or_insert_with(|| origin.clone());
-                    }
-                }
-                if let Some(target) = self.monitors[fb].workspaces.get_mut(target_wi) {
-                    let len = target.containers().len();
-                    target.insert_container(len, c);
-                }
-            }
-            for f in floating {
-                if let Some(entry) = self.windows.get_mut(&f.id) {
-                    entry.origin.get_or_insert_with(|| origin.clone());
-                }
-                let area = self.monitor_area(fb);
-                let rect = self.window_rect(f.id).map(|r| area.centered(r.width, r.height));
-                if let Some(target) = self.monitors[fb].workspaces.get_mut(target_wi) {
-                    target.floating.push(FloatingWindow { id: f.id, pending_rect: rect });
-                }
-            }
-        }
+        let contents: Vec<(Vec<Container>, Vec<WindowId>)> = m
+            .workspaces
+            .iter_mut()
+            .map(|ws| {
+                let (containers, floating) = ws.drain();
+                (containers, floating.into_iter().map(|f| f.id).collect())
+            })
+            .collect();
+        self.migrate_to_fallback(&m.info.id, contents);
         // User-minimized windows keep pointing at the old monitor id; they are restored to the
         // fallback monitor if it never comes back (see `restore_minimized`).
         self.detached.retain(|d| d.blueprint.id != blueprint.id);
         self.detached.push(Detached { blueprint, alias: m.alias.clone(), config_index: m.config_index });
+    }
+
+    /// Places the windows of a vanished monitor on the fallback monitor, workspace by workspace
+    /// (same index where possible, else the focused workspace), and tags them with their origin
+    /// so they return when the monitor is connected again.
+    pub(super) fn migrate_to_fallback(&mut self, monitor_id: &str, workspaces: Vec<(Vec<Container>, Vec<WindowId>)>) {
+        if self.monitors.is_empty() {
+            return;
+        }
+        let origin = Origin { monitor_id: monitor_id.to_owned() };
+        let fb = self.fallback_monitor();
+        let area = self.monitor_area(fb);
+        for (wi, (containers, floating)) in workspaces.into_iter().enumerate() {
+            let target_wi =
+                if self.monitors[fb].workspaces.len() > wi { wi } else { self.monitors[fb].focused_workspace };
+            for w in containers.iter().flat_map(|c| c.windows().iter()).chain(floating.iter()) {
+                if let Some(entry) = self.windows.get_mut(w) {
+                    // A window that already came from another vanished monitor keeps its home.
+                    entry.origin.get_or_insert_with(|| origin.clone());
+                }
+            }
+            let rects: Vec<Option<Rect>> = floating.iter().map(|w| self.window_rect(*w)).collect();
+            let Some(target) = self.monitors[fb].workspaces.get_mut(target_wi) else { continue };
+            for c in containers {
+                let len = target.containers().len();
+                target.insert_container(len, c);
+            }
+            for (id, rect) in floating.into_iter().zip(rects) {
+                target
+                    .floating
+                    .push(FloatingWindow { id, pending_rect: rect.map(|r| area.centered(r.width, r.height)) });
+            }
+        }
+    }
+
+    /// Brings sticky and floating windows whose rectangle is no longer on any monitor (or no
+    /// longer on their own monitor) back into view.
+    pub(super) fn rescue_offscreen_windows(&mut self) {
+        if self.monitors.is_empty() {
+            return;
+        }
+        let fb = self.fallback_monitor();
+        for w in self.sticky.clone() {
+            if let Some(r) = self.window_rect(w)
+                && self.monitors.iter().all(|m| m.info.rect.intersection_area(&r) == 0)
+            {
+                let target = self.monitor_area(fb).centered(r.width, r.height);
+                self.queue_position(w, target);
+            }
+        }
+        for mi in 0..self.monitors.len() {
+            let monitor_rect = self.monitors[mi].info.rect;
+            let area = self.monitor_area(mi);
+            let rects: Vec<(usize, usize, Rect)> = self.monitors[mi]
+                .workspaces
+                .iter()
+                .enumerate()
+                .flat_map(|(wi, ws)| ws.floating.iter().enumerate().map(move |(fi, f)| (wi, fi, f.id)))
+                .filter_map(|(wi, fi, id)| self.window_rect(id).map(|r| (wi, fi, r)))
+                .filter(|(_, _, r)| monitor_rect.intersection_area(r) == 0)
+                .collect();
+            for (wi, fi, r) in rects {
+                if let Some(f) = self.monitors[mi].workspaces.get_mut(wi).and_then(|ws| ws.floating.get_mut(fi))
+                    && f.pending_rect.is_none()
+                {
+                    f.pending_rect = Some(area.centered(r.width, r.height));
+                }
+            }
+        }
     }
 
     /// Restores a blueprint onto monitor `mi`, pulling back every window that still carries the

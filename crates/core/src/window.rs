@@ -62,9 +62,13 @@ pub struct WindowFlags {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WindowInfo {
+    /// Window handle.
     pub id: WindowId,
+    /// Id of the owning process.
     pub pid: u32,
+    /// Window title.
     pub title: String,
+    /// Window class name.
     pub class: String,
     /// Executable file name, e.g. `firefox.exe`.
     pub exe: String,
@@ -72,6 +76,7 @@ pub struct WindowInfo {
     pub path: String,
     /// Visible frame rectangle (excluding invisible resize borders).
     pub rect: Rect,
+    /// Window style information.
     pub flags: WindowFlags,
 }
 

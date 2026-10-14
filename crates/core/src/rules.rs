@@ -18,14 +18,19 @@ use crate::window::{WindowInfo, is_system_window};
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Pattern {
+    /// The value equals this string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub equals: Option<String>,
+    /// The value contains this string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contains: Option<String>,
+    /// The value starts with this string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starts_with: Option<String>,
+    /// The value ends with this string.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ends_with: Option<String>,
+    /// The value matches this regular expression.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub regex: Option<String>,
     /// Inverts the condition.
@@ -41,8 +46,11 @@ pub struct Pattern {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Matcher {
+    /// The value equals the string (case-insensitive).
     Equals(String),
+    /// A condition with an explicit operator.
     Pattern(Pattern),
+    /// Every matcher of the list must match.
     All(Vec<Matcher>),
 }
 
@@ -72,16 +80,22 @@ pub enum Enforce {
 }
 
 /// Compatibility options for applications with unusual window behaviour.
+///
+/// Several komorebi options are not needed by Tessera because the behaviour they enable is
+/// built in for every application; they are accepted so migrated configurations stay valid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RuleOption {
-    /// The application hides its window to the tray instead of closing it.
+    /// Accepted for komorebi compatibility. Tessera detects applications that hide their window
+    /// to the tray for every application (a hide that Tessera did not cause unmanages the window).
     TrayAndMultiWindow,
-    /// The application only becomes eligible after it changes its title.
+    /// Accepted for komorebi compatibility. Tessera re-evaluates every unmanaged window when its
+    /// title changes, so applications that only become eligible later are always picked up.
     ObjectNameChange,
     /// Manage the window even though it has the `WS_EX_LAYERED` style.
     Layered,
-    /// The application takes long to create its final window; re-check after a delay.
+    /// The application takes long to create its final window: wait `general.slow_start_delay_ms`
+    /// before managing it (activation events do not shorten the delay).
     SlowStart,
     /// Accepted for komorebi compatibility; has no effect.
     BorderOverflow,
@@ -91,7 +105,9 @@ pub enum RuleOption {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum WorkspaceRef {
+    /// Workspace index (0-based).
     Index(usize),
+    /// Workspace name.
     Name(String),
 }
 
@@ -99,7 +115,9 @@ pub enum WorkspaceRef {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum MonitorRef {
+    /// Monitor index (0-based).
     Index(usize),
+    /// Configured monitor name.
     Name(String),
 }
 
@@ -124,7 +142,9 @@ impl fmt::Display for MonitorRef {
 /// A length in pixels or percent of the reference extent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
+    /// Absolute length in pixels.
     Px(i32),
+    /// Percentage of the reference extent.
     Percent(f32),
 }
 
@@ -210,11 +230,15 @@ impl JsonSchema for Length {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Geometry {
+    /// Horizontal offset from the left edge of the work area (`None` centres the window).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<Length>,
+    /// Vertical offset from the top edge of the work area (`None` centres the window).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<Length>,
+    /// Window width.
     pub width: Length,
+    /// Window height.
     pub height: Length,
 }
 
@@ -237,14 +261,19 @@ pub struct Rule {
     /// Optional human readable name, used in logs and the settings UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Condition on the executable file name, e.g. `firefox.exe`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe: Option<Matcher>,
+    /// Condition on the window class name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<Matcher>,
+    /// Condition on the window title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Matcher>,
+    /// Condition on the full executable path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Matcher>,
+    /// How a matching window is managed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<RuleAction>,
     /// Workspace the window is placed on (name or index on the target monitor).
@@ -253,6 +282,7 @@ pub struct Rule {
     /// Monitor the window is placed on (index or configured monitor name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<MonitorRef>,
+    /// When the placement (`workspace`/`monitor`) is applied.
     #[serde(default, skip_serializing_if = "is_default")]
     pub enforce: Enforce,
     /// Preferred container index within the layout (0 = main position).
@@ -273,6 +303,7 @@ pub struct Rule {
     /// Draw focus borders for this window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border: Option<bool>,
+    /// Compatibility options for applications with unusual window behaviour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<RuleOption>,
 }
@@ -284,22 +315,58 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 /// Errors produced while compiling rules.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RuleError {
+    /// The rule does not set any match condition.
     #[error("rule {index}{name}: has no match condition (set exe, class, title or path)")]
-    NoCondition { index: usize, name: String },
+    NoCondition {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+    },
+    /// A [`Pattern`] does not set exactly one operator.
     #[error("rule {index}{name}: {field} pattern must set exactly one of equals/contains/starts_with/ends_with/regex")]
-    InvalidPattern { index: usize, name: String, field: &'static str },
+    InvalidPattern {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+        /// Window property of the condition (`exe`, `class`, `title` or `path`).
+        field: &'static str,
+    },
+    /// A regular expression failed to compile.
     #[error("rule {index}{name}: invalid {field} regex: {message}")]
-    InvalidRegex { index: usize, name: String, field: &'static str, message: String },
+    InvalidRegex {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+        /// Window property of the condition (`exe`, `class`, `title` or `path`).
+        field: &'static str,
+        /// Error message of the regex compiler.
+        message: String,
+    },
+    /// A condition is an empty list of matchers.
     #[error("rule {index}{name}: empty matcher list for {field}")]
-    EmptyList { index: usize, name: String, field: &'static str },
+    EmptyList {
+        /// Index of the rule in the configuration.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+        /// Window property of the condition (`exe`, `class`, `title` or `path`).
+        field: &'static str,
+    },
 }
 
 /// Window property a condition applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    /// The executable file name.
     Exe,
+    /// The window class name.
     Class,
+    /// The window title.
     Title,
+    /// The full executable path.
     Path,
 }
 
@@ -362,16 +429,27 @@ struct CompiledRule {
 /// The merged result of all rules matching a window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuleOutcome {
+    /// How the window is managed (`None` uses the default heuristics).
     pub action: Option<RuleAction>,
+    /// Workspace the window is placed on.
     pub workspace: Option<WorkspaceRef>,
+    /// Monitor the window is placed on.
     pub monitor: Option<MonitorRef>,
+    /// When the placement is applied.
     pub enforce: Enforce,
+    /// Preferred container index within the layout (0 = main position).
     pub slot: Option<usize>,
+    /// Fixed geometry for floating windows.
     pub geometry: Option<Geometry>,
+    /// Keep the window visible on every workspace of its monitor.
     pub sticky: bool,
+    /// Switch to the target workspace when the window opens there.
     pub follow: bool,
+    /// Allow unfocused-window transparency (default `true`).
     pub transparency: bool,
+    /// Draw focus borders (default `true`).
     pub border: bool,
+    /// Accumulated compatibility options of all matching rules.
     pub options: Vec<RuleOption>,
     /// Indices of the rules that matched, in order.
     pub matched: Vec<usize>,
@@ -397,6 +475,7 @@ impl Default for RuleOutcome {
 }
 
 impl RuleOutcome {
+    /// Returns `true` if a matching rule set the option.
     #[must_use]
     pub fn has_option(&self, o: RuleOption) -> bool {
         self.options.contains(&o)
@@ -449,11 +528,13 @@ impl RuleSet {
         Ok(Self { rules: compiled, has_title_conditions })
     }
 
+    /// Number of rules.
     #[must_use]
     pub fn len(&self) -> usize {
         self.rules.len()
     }
 
+    /// Returns `true` if there are no rules.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
@@ -466,7 +547,8 @@ impl RuleSet {
     }
 
     /// Evaluates all rules against a window and merges the matching ones. Later rules override
-    /// earlier ones for every attribute they set; options are accumulated.
+    /// earlier ones for every attribute they set, except that an `ignore` action always wins;
+    /// options are accumulated.
     #[must_use]
     pub fn evaluate(&self, w: &WindowInfo) -> RuleOutcome {
         let mut out = RuleOutcome::default();
@@ -491,10 +573,13 @@ impl RuleSet {
             }
             let rule = &r.rule;
             out.matched.push(i);
-            if let Some(a) = rule.action {
-                out.action = Some(a);
-            } else if rule.geometry.is_some() || rule.sticky == Some(true) {
-                out.action = Some(RuleAction::Float);
+            // `ignore` always wins (komorebi semantics): later rules cannot re-enable management.
+            if out.action != Some(RuleAction::Ignore) {
+                if let Some(a) = rule.action {
+                    out.action = Some(a);
+                } else if rule.geometry.is_some() || rule.sticky == Some(true) {
+                    out.action = Some(RuleAction::Float);
+                }
             }
             if rule.workspace.is_some() {
                 out.workspace.clone_from(&rule.workspace);
@@ -585,8 +670,11 @@ fn compile_pattern(p: &Pattern, field: Field, index: usize, name: &str) -> Resul
 /// How the window manager should treat a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eligibility {
+    /// Do not manage the window; the string gives the reason (for logs).
     Ignore(&'static str),
+    /// Manage the window as a tiled window.
     Tile,
+    /// Manage the window as a floating window.
     Float,
 }
 
@@ -759,6 +847,15 @@ mod tests {
         assert_eq!(o.enforce, Enforce::Always);
         assert!(o.has_option(RuleOption::SlowStart));
         assert_eq!(o.matched, vec![0, 1]);
+    }
+
+    #[test]
+    fn ignore_always_wins() {
+        let rs = rules(vec![
+            Rule { exe: Some(Matcher::Equals("a.exe".into())), action: Some(RuleAction::Ignore), ..Rule::default() },
+            Rule { exe: Some(Matcher::Equals("a.exe".into())), action: Some(RuleAction::Float), ..Rule::default() },
+        ]);
+        assert_eq!(rs.evaluate(&win("a.exe", "c", "t")).action, Some(RuleAction::Ignore));
     }
 
     #[test]

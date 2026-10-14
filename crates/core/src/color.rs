@@ -13,22 +13,31 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// `{ r = 255, g = 0, b = 0 }` (with optional `a`). Serializes as a hex string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Color {
+    /// Red channel.
     pub r: u8,
+    /// Green channel.
     pub g: u8,
+    /// Blue channel.
     pub b: u8,
+    /// Alpha channel (`0` transparent, `255` opaque).
     pub a: u8,
 }
 
 impl Color {
+    /// Opaque black.
     pub const BLACK: Self = Self::rgb(0, 0, 0);
+    /// Opaque white.
     pub const WHITE: Self = Self::rgb(255, 255, 255);
+    /// Fully transparent black.
     pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
 
+    /// Creates an opaque colour.
     #[must_use]
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 255 }
     }
 
+    /// Creates a colour with alpha.
     #[must_use]
     pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
