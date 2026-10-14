@@ -39,6 +39,14 @@ pub struct Capabilities {
     pub hibernate: bool,
 }
 
+/// The text of a menu entry as Windows' menus take it (V2-N16): `&` marks the next character as
+/// the entry's access key, so a literal `&` is doubled, and a tab separates the accelerator
+/// column, so it becomes a space. "Restart & update" stays "Restart & update".
+#[must_use]
+pub fn menu_text(label: &str) -> String {
+    label.replace('&', "&&").replace('\t', " ")
+}
+
 /// What an entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRun {
@@ -170,6 +178,14 @@ mod tests {
         assert_eq!(sleep_method(true, true), SleepMethod::Suspend, "S3 wins when both are reported");
         assert_eq!(sleep_method(false, true), SleepMethod::DisplayOff, "Modern Standby");
         assert_eq!(sleep_method(false, false), SleepMethod::Unavailable);
+    }
+
+    /// V2-N16: `&` is shown, not taken as the access key marker.
+    #[test]
+    fn menu_texts_keep_ampersands() {
+        assert_eq!(menu_text("Restart & update"), "Restart && update");
+        assert_eq!(menu_text("A&&B\tC"), "A&&&&B C");
+        assert_eq!(menu_text("Lock"), "Lock");
     }
 
     #[test]
