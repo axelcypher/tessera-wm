@@ -945,7 +945,7 @@ pub struct WidgetConfig {
     /// Text font of this widget (default: `bar.font_family`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
-    /// Text and icon size of this widget (default: `bar.font_size`).
+    /// Text and icon size of this widget in device independent pixels (default: `bar.font_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
     /// Text weight of this widget (default: normal).
@@ -1074,7 +1074,7 @@ pub struct BarConfig {
     pub backdrop: Backdrop,
     /// Text font family.
     pub font_family: String,
-    /// Text font size in points.
+    /// Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,

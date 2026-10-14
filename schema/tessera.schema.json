@@ -438,7 +438,7 @@
           "default": "Segoe UI Variable Text"
         },
         "font_size": {
-          "description": "Text font size in points.",
+          "description": "Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).",
           "type": "number",
           "format": "float",
           "default": 13.0
@@ -2982,7 +2982,7 @@
           ]
         },
         "font_size": {
-          "description": "Text and icon size of this widget (default: `bar.font_size`).",
+          "description": "Text and icon size of this widget in device independent pixels (default: `bar.font_size`).",
           "type": [
             "number",
             "null"
