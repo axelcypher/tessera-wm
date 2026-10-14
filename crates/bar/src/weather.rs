@@ -24,11 +24,15 @@ pub const FIRST_RETRY: Duration = Duration::from_secs(2 * 60);
 pub const STALE_AFTER: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// When the weather source asks Open-Meteo again: at most every [`MIN_INTERVAL`] while things
-/// work, sooner (but with exponential backoff) after a failure, and never more than once per
-/// [`MIN_REFETCH`] however often the source is refreshed.
+/// work, sooner (but with exponential backoff) after a failure. However often the source is
+/// refreshed (display on, unlock, resume, a `refresh` click), it asks no sooner than
+/// [`MIN_REFETCH`] after the last forecast, and after a failure no sooner than the backoff or
+/// [`MIN_REFETCH`] after that attempt, whichever comes first (V2-N4).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FetchPolicy {
     last_ok: Option<Instant>,
+    /// The last failed attempt and the backoff after it (cleared by a success).
+    last_failure: Option<(Instant, Duration)>,
     failures: u32,
 }
 
@@ -42,17 +46,23 @@ pub struct Retry {
 }
 
 impl FetchPolicy {
-    /// `None` if a request may be made now, else how long to wait (the last forecast is still
-    /// fresh, i.e. younger than [`MIN_REFETCH`]).
+    /// `None` if a request may be made now, else how long to wait: the last forecast is still
+    /// fresh (younger than [`MIN_REFETCH`]), or the last attempt failed and neither its backoff
+    /// nor [`MIN_REFETCH`] has passed since.
     #[must_use]
     pub fn wait(&self, now: Instant) -> Option<Duration> {
-        let age = now.saturating_duration_since(self.last_ok?);
-        (age < MIN_REFETCH).then(|| MIN_REFETCH - age)
+        let next = match self.last_failure {
+            Some((at, backoff)) => at + backoff.min(MIN_REFETCH),
+            None => self.last_ok? + MIN_REFETCH,
+        };
+        let wait = next.saturating_duration_since(now);
+        (!wait.is_zero()).then_some(wait)
     }
 
     /// Records a successful request.
     pub fn succeeded(&mut self, now: Instant) {
         self.last_ok = Some(now);
+        self.last_failure = None;
         self.failures = 0;
     }
 
@@ -61,6 +71,7 @@ impl FetchPolicy {
         self.failures = self.failures.saturating_add(1);
         let factor = 1u32 << (self.failures - 1).min(8);
         let after = FIRST_RETRY.saturating_mul(factor).min(interval.max(MIN_INTERVAL));
+        self.last_failure = Some((now, after));
         let stale = self.last_ok.is_none_or(|ok| now.saturating_duration_since(ok) >= STALE_AFTER);
         Retry { after, stale }
     }
@@ -322,6 +333,30 @@ mod tests {
         let retry = p.failed(t0 + Duration::from_secs(3600), interval);
         assert_eq!(retry, Retry { after: FIRST_RETRY, stale: false }, "backoff starts again; keep the forecast");
         assert!(p.failed(t0 + STALE_AFTER, interval).stale, "too old to be shown");
+    }
+
+    /// V2-N4: refreshes after a failure wait for the backoff (at most [`MIN_REFETCH`]); the
+    /// scheduled retry goes out on time.
+    #[test]
+    fn refreshes_after_a_failure_are_rate_limited() {
+        let t0 = Instant::now();
+        let interval = Duration::from_secs(30 * 60);
+        let mut p = FetchPolicy::default();
+        let retry = p.failed(t0, interval);
+        assert_eq!(retry.after, FIRST_RETRY);
+        assert_eq!(p.wait(t0 + Duration::from_secs(30)), Some(FIRST_RETRY - Duration::from_secs(30)));
+        assert_eq!(p.wait(t0 + retry.after), None, "the retry itself");
+        // Later failures back off further; a refresh waits at most MIN_REFETCH after an attempt.
+        let t1 = t0 + retry.after;
+        for _ in 0..4 {
+            p.failed(t1, interval);
+        }
+        assert!(p.wait(t1 + Duration::from_secs(60)).is_some());
+        assert_eq!(p.wait(t1 + MIN_REFETCH), None);
+        // A success ends the backoff.
+        p.succeeded(t1 + MIN_REFETCH);
+        assert_eq!(p.wait(t1 + 2 * MIN_REFETCH), None);
+        assert!(p.wait(t1 + MIN_REFETCH + Duration::from_secs(1)).is_some());
     }
 
     #[test]

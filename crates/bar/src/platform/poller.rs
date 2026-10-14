@@ -19,21 +19,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use super::mailbox::Mailbox;
 use super::util::ComApartment;
 use super::{bluetooth, brightness, gpu, weather, wifi};
-use crate::schedule::Scheduler;
+pub(crate) use crate::schedule::PollerMsg;
+use crate::schedule::{Scheduler, coalesce_levels};
 use crate::sources::{PollJob, PollKind, SourceUpdate};
-
-/// Messages to a poller thread.
-#[derive(Debug)]
-pub(crate) enum PollerMsg {
-    /// Another interval.
-    Interval(Duration),
-    /// Take a reading now.
-    Refresh,
-    /// Pause (nobody can see the bar) or resume.
-    Pause(bool),
-    /// Set the level of the source (brightness) in percent.
-    SetLevel(u8),
-}
 
 /// A reading of a probe.
 pub(crate) struct Reading {
@@ -66,15 +54,13 @@ pub(crate) struct Poller {
 }
 
 impl Poller {
-    /// Starts the poller of `job`, paused if `paused`.
+    /// Starts the poller of `job`, paused if `paused` (it then takes its first reading when it
+    /// is resumed).
     pub(crate) fn spawn(mailbox: &Arc<Mailbox>, job: PollJob, paused: bool) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        if paused {
-            let _ = tx.send(PollerMsg::Pause(true));
-        }
         let name = format!("tessera-bar-{}", thread_name(&job.kind));
         let mb = Arc::clone(mailbox);
-        super::spawn_worker(&name, Arc::clone(mailbox), move || run(&mb, &rx, job))?;
+        super::spawn_worker(&name, Arc::clone(mailbox), move || run(&mb, &rx, job, paused))?;
         Ok(Self { tx })
     }
 
@@ -107,7 +93,7 @@ fn open(kind: &PollKind) -> Option<Box<dyn Probe>> {
     })
 }
 
-fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob) {
+fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob, paused: bool) {
     // WMI and WinRT need COM; the other probes do not mind it.
     let _com = ComApartment::multithreaded();
     let Some(mut probe) = open(&job.kind) else {
@@ -115,8 +101,10 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob) {
         return;
     };
     let kind = job.kind.clone();
-    let mut schedule: Scheduler<()> = Scheduler::new();
-    schedule.set_plan(std::slice::from_ref(&job), None, Instant::now(), |_| ());
+    // Paused before anything is due (V2-N3): no reading (for the weather an HTTPS request)
+    // while nobody can see the bar.
+    let mut schedule: Scheduler<()> =
+        Scheduler::started(std::slice::from_ref(&job), None, paused, Instant::now(), |_| ());
     loop {
         let now = Instant::now();
         for j in schedule.due(now) {
@@ -128,27 +116,35 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob) {
             }
             j.run_after(Instant::now(), reading.next);
         }
-        let msg = match schedule.deadline() {
+        let first = match schedule.deadline() {
             Some(d) => rx.recv_deadline(d),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let now = Instant::now();
-        match msg {
-            Ok(PollerMsg::Interval(interval)) => {
-                schedule.set_plan(&[PollJob { kind: kind.clone(), interval }], None, now, |_| ());
-            }
-            Ok(PollerMsg::Refresh) => schedule.refresh(now),
-            Ok(PollerMsg::Pause(paused)) => {
-                schedule.set_paused(paused, now);
-            }
-            Ok(PollerMsg::SetLevel(percent)) => {
-                probe.set_level(percent);
-                // Read the new level back at once (it is posted even if it did not change, so
-                // that a slider snaps back to the real value).
-                schedule.refresh(now);
-            }
-            Err(RecvTimeoutError::Timeout) => {}
+        let first = match first {
+            Ok(msg) => msg,
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // Everything queued meanwhile is handled together; of the levels only the last one is
+        // set (V2-N13).
+        let batch = coalesce_levels(std::iter::once(first).chain(rx.try_iter()));
+        let now = Instant::now();
+        for msg in batch {
+            match msg {
+                PollerMsg::Interval(interval) => {
+                    schedule.set_plan(&[PollJob { kind: kind.clone(), interval }], None, now, |_| ());
+                }
+                PollerMsg::Refresh => schedule.refresh(now),
+                PollerMsg::Pause(paused) => {
+                    schedule.set_paused(paused, now);
+                }
+                PollerMsg::SetLevel(percent) => {
+                    probe.set_level(percent);
+                    // Read the new level back at once (it is posted even if it did not change,
+                    // so that a slider snaps back to the real value).
+                    schedule.refresh(Instant::now());
+                }
+            }
         }
     }
 }

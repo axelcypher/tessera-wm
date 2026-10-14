@@ -1,6 +1,7 @@
 //! Decisions of the shell integration that do not need Windows: whether a bar must be topmost,
 //! when an `ABN_POSCHANGED` re-query has to move a bar, when a bar hides for a fullscreen
-//! application, and when polling pauses because nobody can see the bar.
+//! application, when polling pauses because nobody can see the bar, and which focused taskbar
+//! element the `tray` button may press Enter on.
 
 use tessera_core::Rect;
 
@@ -85,6 +86,35 @@ impl Fullscreen {
             hidden
         })
     }
+}
+
+/// What UI Automation tells about the element that has the keyboard focus (for the `tray`
+/// button).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FocusedElement<'a> {
+    /// The element belongs to the process of the taskbar (`Shell_TrayWnd`).
+    pub in_taskbar_process: bool,
+    /// Its UI Automation id.
+    pub automation_id: &'a str,
+    /// The class of its own window (Win32 controls; empty for XAML elements).
+    pub window_class: &'a str,
+    /// The class of that window's parent.
+    pub parent_class: &'a str,
+}
+
+/// Whether the focused element is the overflow button of the notification area ("show hidden
+/// icons"), the only element the `tray` button may press Enter on (V2-N15): Enter on any other
+/// element of the taskbar would start something else (the Start menu, a tray icon's action).
+///
+/// * Windows 11 22H2 and newer (XAML taskbar): the button with the automation id
+///   `SystemTrayIcon` (the tray icons themselves are `NotifyItemIcon`).
+/// * Windows 10 and the first Windows 11 release: the `Button` window inside `TrayNotifyWnd` (the
+///   other buttons there have their own classes, e.g. `TrayButton`).
+#[must_use]
+pub fn is_overflow_button(e: &FocusedElement<'_>) -> bool {
+    e.in_taskbar_process
+        && (e.automation_id == "SystemTrayIcon"
+            || (e.window_class.eq_ignore_ascii_case("Button") && e.parent_class.eq_ignore_ascii_case("TrayNotifyWnd")))
 }
 
 /// Delays of the re-checks after an `ABN_FULLSCREENAPP` notice: the fullscreen window may
@@ -188,6 +218,31 @@ mod tests {
         assert_eq!(f.reset(), Some(false), "re-registration shows the bar");
         assert_eq!(f.notice(true, true), Some(true));
         assert_eq!(f.recheck(false), Some(false));
+    }
+
+    /// V2-N15: Enter only goes to the overflow button.
+    #[test]
+    fn only_the_overflow_button_gets_enter() {
+        let win11 = FocusedElement { in_taskbar_process: true, automation_id: "SystemTrayIcon", ..Default::default() };
+        assert!(is_overflow_button(&win11));
+        let win10 = FocusedElement {
+            in_taskbar_process: true,
+            automation_id: "1502",
+            window_class: "Button",
+            parent_class: "TrayNotifyWnd",
+        };
+        assert!(is_overflow_button(&win10));
+        for other in [
+            FocusedElement { automation_id: "StartButton", ..win11 },
+            FocusedElement { automation_id: "NotifyItemIcon", ..win11 },
+            FocusedElement { window_class: "TrayButton", ..win10 },
+            FocusedElement { parent_class: "Shell_TrayWnd", ..win10 },
+            FocusedElement { in_taskbar_process: false, ..win11 },
+            FocusedElement { in_taskbar_process: false, ..win10 },
+            FocusedElement::default(),
+        ] {
+            assert!(!is_overflow_button(&other), "{other:?}");
+        }
     }
 
     #[test]

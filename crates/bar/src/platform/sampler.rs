@@ -61,10 +61,10 @@ pub(crate) struct Sampler {
 }
 
 impl Sampler {
-    /// Starts the thread.
-    pub(crate) fn spawn(mailbox: Arc<Mailbox>, plan: SourcePlan) -> std::io::Result<Self> {
+    /// Starts the thread, paused if `paused` (nobody can see the bar).
+    pub(crate) fn spawn(mailbox: Arc<Mailbox>, plan: SourcePlan, paused: bool) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        super::spawn_worker("tessera-bar-sampler", Arc::clone(&mailbox), move || run(&mailbox, &rx, &plan))?;
+        super::spawn_worker("tessera-bar-sampler", Arc::clone(&mailbox), move || run(&mailbox, &rx, &plan, paused))?;
         Ok(Self { tx })
     }
 
@@ -208,9 +208,9 @@ fn wall_clock() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
-fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<SamplerMsg>, plan: &SourcePlan) {
-    let mut schedule: Scheduler<State> = Scheduler::new();
-    schedule.set_plan(&plan.polls, plan.clock_seconds, Instant::now(), State::for_kind);
+fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<SamplerMsg>, plan: &SourcePlan, paused: bool) {
+    let mut schedule: Scheduler<State> =
+        Scheduler::started(&plan.polls, plan.clock_seconds, paused, Instant::now(), State::for_kind);
     loop {
         let now = Instant::now();
         for job in schedule.due(now) {

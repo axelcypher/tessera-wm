@@ -27,6 +27,9 @@ pub enum MediaCmd {
     Changed,
     /// The current session or the list of sessions changed (from an event handler).
     SessionChanged,
+    /// Pause (nobody can see the bar: no session queries, no safety-net poll) or resume (and
+    /// read the session again).
+    Pause(bool),
     /// Unregister the event handlers and end the thread.
     Stop,
 }
@@ -48,6 +51,8 @@ pub struct Burst {
     pub changed: bool,
     /// Requests that are not events, in order (after a [`MediaCmd::Stop`] nothing follows).
     pub commands: Vec<MediaCmd>,
+    /// The last pause request of the burst, if any.
+    pub pause: Option<bool>,
     /// The thread must end.
     pub stop: bool,
 }
@@ -60,6 +65,7 @@ pub fn fold(first: MediaCmd, rest: impl IntoIterator<Item = MediaCmd>) -> Burst 
         match cmd {
             MediaCmd::Changed => burst.changed = true,
             MediaCmd::SessionChanged => burst.session_changed = true,
+            MediaCmd::Pause(paused) => burst.pause = Some(paused),
             MediaCmd::Stop => {
                 burst.stop = true;
                 break;
@@ -111,6 +117,16 @@ mod tests {
         let b = fold(MediaCmd::Interval(Duration::from_secs(20)), []);
         assert_eq!(b.commands, [MediaCmd::Interval(Duration::from_secs(20))]);
         assert!(MediaCmd::Changed.is_event() && !MediaCmd::PlayPause.is_event());
+    }
+
+    /// V2-N18: the last pause request of a burst counts; it is no command for the session.
+    #[test]
+    fn pause_requests_are_folded() {
+        let b = fold(MediaCmd::Pause(true), [MediaCmd::Changed, MediaCmd::Pause(false), MediaCmd::Pause(true)]);
+        assert_eq!(b.pause, Some(true));
+        assert!(b.changed && b.commands.is_empty());
+        assert_eq!(fold(MediaCmd::Changed, []).pause, None);
+        assert!(!MediaCmd::Pause(true).is_event());
     }
 
     #[test]

@@ -260,10 +260,9 @@ impl PopupWindow {
                         Some(PopupEvent::None)
                     }
                     Popup::Slider(s) => {
-                        let step = i16::from(s.level.default_step());
-                        let current = i16::from(s.value.unwrap_or(0));
-                        let value = (current + if up { step } else { -step }).clamp(0, 100);
-                        let (level, value) = (s.level, u8::try_from(value).unwrap_or(0));
+                        // The widget's `step`; nothing while the value is unknown (V2-N12).
+                        let Some(value) = s.wheel(up) else { return Some(PopupEvent::None) };
+                        let level = s.level;
                         self.set_local_value(value);
                         Some(PopupEvent::SetLevel(level, value))
                     }
