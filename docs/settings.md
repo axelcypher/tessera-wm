@@ -55,7 +55,7 @@ Next to each setting:
 | ↺ | The value is written in your file. Click to remove it from the file; the default (shown in the tooltip) applies again. |
 | 🏢 admin default | Not set in your file; the value comes from the machine defaults of your administrator (`%ProgramData%\Tessera\defaults.toml`). Changing it writes your own value. |
 | 🔒 locked | Set by the administrator policy (`%ProgramData%\Tessera\policy.toml`). It is shown read-only with the policy's value. If your file also sets it, the tooltip says so: that value is ignored. |
-| 🔒 partly locked | The policy sets some values inside (for example the entry of one application in a hotkey binding). The other values can be changed, but the whole cannot be replaced, renamed or removed. |
+| 🔒 partly locked | The policy sets some values inside (for example one option of a bar widget). The other values can be changed, but the whole cannot be replaced, renamed or removed. |
 | ⛔ / ⚠ | An error or a warning for this value (hover for the message). |
 
 The values shown are the ones Tessera uses: the settings merge the machine defaults, your file
@@ -135,9 +135,8 @@ it application specific.
   per executable that either run other commands or let the application receive the key.
   **same everywhere** turns it back into the command for all other applications; it is
   available when the binding has such a command (untick *receive the key* first).
-* A binding of which the policy sets a part (🔒 partly locked, e.g. `apps."WindowsTerminal.exe"`)
-  shows that part read-only; the other parts can be changed, but the binding cannot be removed,
-  renamed or turned into another form.
+* A binding the policy sets is locked as a whole (🔒), with its default and all its application
+  entries: the daemon uses the policy's binding and ignores yours for the same keys.
 * **Modes**: each mode has the combination that enters it, the combinations that leave it, the
   *oneshot* option and its own bindings.
 

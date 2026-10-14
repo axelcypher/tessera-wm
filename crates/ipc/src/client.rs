@@ -145,15 +145,13 @@ mod pipe {
                     // until the operation has completed.
                     let mut n = 0u32;
                     // SAFETY: `ov` belongs to the pending operation on this handle.
-                    unsafe {
+                    let completed = unsafe {
                         let _ = CancelIoEx(self.handle.0, Some(&raw const ov));
-                        let _ = GetOverlappedResult(self.handle.0, &raw const ov, &raw mut n, true);
-                    }
-                    return Err(if wait == WAIT_TIMEOUT {
-                        io::Error::new(io::ErrorKind::TimedOut, "the pipe operation timed out")
-                    } else {
-                        io::Error::other("waiting for the pipe failed")
-                    });
+                        GetOverlappedResult(self.handle.0, &raw const ov, &raw mut n, true)
+                    };
+                    // The operation can complete between the timeout and the cancellation; then
+                    // its bytes are in the buffer and must reach the caller.
+                    return super::settle_cancelled(completed.is_ok().then_some(n as usize), wait == WAIT_TIMEOUT);
                 }
             }
             let mut n = 0u32;
@@ -194,9 +192,28 @@ mod pipe {
     }
 }
 
+/// The outcome of an I/O operation that was cancelled because its wait timed out (or failed):
+/// `completed` is its byte count if it completed before the cancellation took effect. Then the
+/// operation counts as done — for a read, the bytes are already in the caller's buffer.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn settle_cancelled(completed: Option<usize>, timed_out: bool) -> io::Result<usize> {
+    match completed {
+        Some(n) => Ok(n),
+        None if timed_out => Err(io::Error::new(io::ErrorKind::TimedOut, "the pipe operation timed out")),
+        None => Err(io::Error::other("waiting for the pipe failed")),
+    }
+}
+
 #[cfg(windows)]
 fn open(path: &str) -> io::Result<Stream> {
     pipe::open(path)
+}
+
+/// Opens `path` as a client (verifying that the server runs as the current user) and closes it
+/// again. Used by a server to find out who holds its pipe name.
+#[cfg(windows)]
+pub(crate) fn probe(path: &str) -> io::Result<()> {
+    open(path).map(drop)
 }
 
 #[cfg(not(windows))]
@@ -221,38 +238,61 @@ fn set_timeout(stream: &mut Stream, timeout: Option<Duration>) -> io::Result<()>
 /// `ERROR_PIPE_BUSY`: every server instance is busy; retry shortly.
 const PIPE_BUSY: i32 = 231;
 
+/// Opens an endpoint, retrying until `deadline` while every server instance is busy.
+fn open_until(path: &str, service: &str, deadline: Instant) -> Result<Stream, ClientError> {
+    loop {
+        match open(path) {
+            Ok(stream) => return Ok(stream),
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
+                return Err(ClientError::Timeout { service: service.to_owned() });
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+                return Err(ClientError::NotRunning { service: service.to_owned() });
+            }
+            Err(e) => return Err(ClientError::Io(e)),
+        }
+    }
+}
+
+/// Whether a failure to open the standard name means that the server may be found under a
+/// private name: the name does not exist, or it belongs to another user.
+fn standard_name_unusable(e: &ClientError) -> bool {
+    match e {
+        ClientError::NotRunning { .. } => true,
+        ClientError::Io(e) => e.kind() == io::ErrorKind::PermissionDenied,
+        _ => false,
+    }
+}
+
 impl Client {
     /// Connects to a service, retrying for up to `timeout` while the server is busy. Responses
     /// are awaited for at most [`DEFAULT_IO_TIMEOUT`] (see [`Client::set_timeout`]).
+    ///
+    /// When the standard name does not exist or is served by another user (pipe name squatting),
+    /// the private name the server published is tried (see `docs/ipc.md`).
     pub fn connect(service: &str, timeout: Duration) -> Result<Self, ClientError> {
-        let path = endpoint(service);
         let deadline = Instant::now() + timeout;
-        loop {
-            match open(&path) {
-                Ok(mut stream) => {
-                    set_timeout(&mut stream, Some(DEFAULT_IO_TIMEOUT))?;
-                    return Ok(Self {
-                        service: service.to_owned(),
-                        connect_timeout: timeout,
-                        io_timeout: Some(DEFAULT_IO_TIMEOUT),
-                        reader: BufReader::new(stream),
-                        partial: Vec::new(),
-                        last_used: Instant::now(),
-                        broken: false,
-                    });
-                }
-                Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-                Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
-                    return Err(ClientError::Timeout { service: service.to_owned() });
-                }
-                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
-                    return Err(ClientError::NotRunning { service: service.to_owned() });
-                }
-                Err(e) => return Err(ClientError::Io(e)),
-            }
-        }
+        let mut stream = match open_until(&endpoint(service), service, deadline) {
+            Ok(stream) => stream,
+            Err(e) if standard_name_unusable(&e) => match crate::private_endpoint(service) {
+                Some(private) => open_until(&private, service, deadline).map_err(|_| e)?,
+                None => return Err(e),
+            },
+            Err(e) => return Err(e),
+        };
+        set_timeout(&mut stream, Some(DEFAULT_IO_TIMEOUT))?;
+        Ok(Self {
+            service: service.to_owned(),
+            connect_timeout: timeout,
+            io_timeout: Some(DEFAULT_IO_TIMEOUT),
+            reader: BufReader::new(stream),
+            partial: Vec::new(),
+            last_used: Instant::now(),
+            broken: false,
+        })
     }
 
     /// Sets how long reads and writes may take (`None` waits forever).
@@ -457,6 +497,25 @@ mod tests {
     fn not_running() {
         let err = Client::connect("does-not-exist-test", Duration::from_millis(10)).unwrap_err();
         assert!(matches!(err, ClientError::NotRunning { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn an_operation_completed_before_its_cancellation_counts() {
+        // N13 (phase 2, attempt 2): data read between the timeout and the cancellation is kept.
+        assert_eq!(settle_cancelled(Some(17), true).unwrap(), 17);
+        assert_eq!(settle_cancelled(None, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(settle_cancelled(None, false).unwrap_err().kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn private_names_are_tried_when_the_standard_name_is_unusable() {
+        assert!(standard_name_unusable(&ClientError::NotRunning { service: "wm".into() }));
+        assert!(standard_name_unusable(&ClientError::Io(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "other user"
+        ))));
+        assert!(!standard_name_unusable(&ClientError::Timeout { service: "wm".into() }));
+        assert!(!standard_name_unusable(&ClientError::Io(io::Error::other("x"))));
     }
 
     #[test]

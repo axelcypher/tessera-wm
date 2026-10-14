@@ -2,11 +2,13 @@
 <!--
   Windows Installer package for Tessera (WiX Toolset v5).
 
-  Build (from the repository root, after `cargo build --release`):
+  Build (from the repository root, after building the release binaries with cargo; note that an
+  XML comment must not contain two hyphens in a row):
     wix build packaging/wix/Tessera.wxs -arch x64 -d Version=0.1.0 -d BinDir=target\release -d RootDir=. -o Tessera.msi
 
   Installs per machine into "Program Files\Tessera", adds the folder to the system PATH (for
-  tesserac) and creates Start menu entries. Upgrades replace older versions in place. A running
+  tesserac), creates Start menu entries and the protected machine configuration folder
+  "ProgramData\Tessera". Upgrades replace older versions in place. A running
   Tessera is closed through the Restart Manager (it restores all windows on WM_ENDSESSION).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -31,6 +33,9 @@
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="MenuFolder" Name="Tessera" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="MachineConfigFolder" Name="Tessera" />
     </StandardDirectory>
 
     <ComponentGroup Id="Binaries" Directory="INSTALLFOLDER">
@@ -58,10 +63,27 @@
       <RegistryValue Root="HKLM" Key="Software\Tessera" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 
+    <!--
+      C:\ProgramData\Tessera for the machine wide defaults.toml and policy.toml. Tessera only applies
+      machine files from a directory that nobody but administrators can change
+      (docs/configuration.md#the-files-must-be-protected); a folder created below ProgramData by
+      other means lets every user add files. The descriptor (owner Administrators; full control
+      for Administrators and SYSTEM, read and execute for Users; inheritance from ProgramData
+      removed) is applied with MsiLockPermissionsEx, also when the folder exists already.
+      Permanent: an uninstall keeps the administrator's files.
+    -->
+    <Component Id="MachineConfigFolder" Directory="MachineConfigFolder" Guid="abbf4285-8a39-4969-b425-cc0153f1ca46" Permanent="yes">
+      <CreateFolder>
+        <PermissionEx Sddl="O:BAG:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)" />
+      </CreateFolder>
+      <RegistryValue Root="HKLM" Key="Software\Tessera" Name="MachineConfigFolder" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
     <Feature Id="Main" Title="Tessera" Level="1">
       <ComponentGroupRef Id="Binaries" />
       <ComponentRef Id="SystemPath" />
       <ComponentRef Id="MenuShortcuts" />
+      <ComponentRef Id="MachineConfigFolder" />
     </Feature>
   </Package>
 </Wix>

@@ -11,10 +11,12 @@
 //! Output: results go to stdout, status messages and diagnostics to stderr, so that e.g.
 //! `tesserac migrate --dry-run > tessera.toml` produces a clean file.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)]
-
+#[macro_use]
+mod out;
 mod format;
 mod log;
+#[cfg(test)]
+mod reference;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -66,15 +68,13 @@ struct CompatFlags {
 impl CompatFlags {
     fn explain(&self) {
         if self.whkd || self.ahk {
-            eprintln!(
-                "note: hotkeys are built into Tessera ([hotkeys] in tessera.toml); whkd/AutoHotkey are not started"
-            );
+            errln!("note: hotkeys are built into Tessera ([hotkeys] in tessera.toml); whkd/AutoHotkey are not started");
         }
         if self.bar {
-            eprintln!("note: Tessera starts its built-in bar when [bar] enabled = true");
+            errln!("note: Tessera starts its built-in bar when [bar] enabled = true");
         }
         if self.masir {
-            eprintln!("note: --masir is not supported and was ignored");
+            errln!("note: --masir is not supported and was ignored");
         }
     }
 }
@@ -159,6 +159,10 @@ enum Sub {
         /// Keep printing new log lines until interrupted (like `tail -f`).
         #[arg(long, short = 'f')]
         follow: bool,
+        /// Whose log: the window manager (default), the bar, the wallpaper/RGB service or the
+        /// settings application.
+        #[arg(long, value_enum, default_value_t)]
+        app: log::App,
     },
     /// Start Tessera automatically at login.
     Autostart {
@@ -329,15 +333,21 @@ fn send_fx(request: &FxRequest) -> Result<Option<String>> {
     expect_ok(client.request(request)?)
 }
 
-fn print_opt(text: Option<String>) {
+fn print_opt(text: Option<String>) -> Result<()> {
     if let Some(t) = text {
-        println!("{t}");
+        outln!("{t}");
     }
+    Ok(())
 }
 
 /// Parses a window manager command; errors are usage errors with a hint to the command list.
+/// An unknown name is compared with the window manager commands **and** `tesserac`'s own
+/// subcommands, so that `tesserac chek` suggests `check`.
 fn parse_command(line: &str) -> Result<Command> {
     Command::parse(line).map_err(|e| {
+        if let Some(name) = e.message.strip_prefix("unknown command '").and_then(|rest| rest.split('\'').next()) {
+            return anyhow!(UsageError(unknown_command_message(name)));
+        }
         let message = e.message.replace("(run `tesserac help` for a list)", "(run `tesserac commands` for the list)");
         let hint = if message.contains("tesserac commands") {
             String::new()
@@ -348,16 +358,68 @@ fn parse_command(line: &str) -> Result<Command> {
     })
 }
 
+/// The message for a name that is neither a subcommand nor a window manager command, with the
+/// most similar of both.
+fn unknown_command_message(name: &str) -> String {
+    use clap::CommandFactory;
+    let cli = Cli::command();
+    let subcommands = cli
+        .get_subcommands()
+        .filter(|s| !s.is_hide_set() && s.get_name() != "help")
+        .flat_map(|s| std::iter::once(s.get_name()).chain(s.get_all_aliases()));
+    let commands = COMMANDS.iter().map(|c| c.name);
+    // On a tie the subcommand wins: `tesserac` subcommands are listed first.
+    let best = subcommands
+        .chain(commands)
+        .map(|candidate| (edit_distance(&name.to_lowercase(), candidate), candidate))
+        .min_by_key(|(distance, _)| *distance);
+    let hint = "run `tesserac --help` for the subcommands and `tesserac commands` for the window manager commands";
+    match best {
+        Some((distance, candidate)) if distance <= 3 && distance < name.chars().count() => {
+            format!("unknown command '{name}' (did you mean '{candidate}'?)\n{hint}")
+        }
+        _ => format!("unknown command '{name}'\n{hint}"),
+    }
+}
+
+/// Levenshtein distance (for suggestions).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut current = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            current[j + 1] = (previous[j] + cost).min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// An explicitly given configuration file must exist: a typo must not silently mean "no
+/// configuration".
+fn explicit_config(config: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    match config {
+        Some(path) if !path.is_file() => {
+            let what = if path.exists() { "is not a file" } else { "does not exist" };
+            bail!("the configuration file {} {what}", path.display())
+        }
+        other => Ok(other),
+    }
+}
+
 fn run_external(args: &[String]) -> Result<()> {
     let command = parse_command(&join_args(args))?;
-    print_opt(expect_ok(send(&Request::Command { command: command.to_string() })?)?);
+    print_opt(expect_ok(send(&Request::Command { command: command.to_string() })?)?)?;
     Ok(())
 }
 
 fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFlags) -> Result<()> {
     compat.explain();
+    let config = explicit_config(config)?;
     if Client::connect(SERVICE_DAEMON, Duration::from_millis(200)).is_ok() {
-        eprintln!("Tessera is already running");
+        errln!("Tessera is already running");
         return Ok(());
     }
     let exe = tessera_common::process::companion_path("tessera");
@@ -374,9 +436,9 @@ fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFla
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(100));
         if Client::connect(SERVICE_DAEMON, Duration::from_millis(100)).is_ok() {
-            eprintln!("Tessera started");
+            errln!("Tessera started");
             if ffm {
-                print_opt(expect_ok(send(&Request::Command { command: "focus-follows-mouse enable".into() })?)?);
+                print_opt(expect_ok(send(&Request::Command { command: "focus-follows-mouse enable".into() })?)?)?;
             }
             return Ok(());
         }
@@ -385,20 +447,31 @@ fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFla
 }
 
 fn cmd_check(config: Option<PathBuf>) -> Result<()> {
-    let loaded = tessera_config::load(config.as_deref()).map_err(|e| anyhow!("{e}"))?;
+    let config = explicit_config(config)?;
+    let loaded = match tessera_config::load(config.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            // Say what Tessera runs with until the problem is fixed.
+            let (_, message) = tessera_config::load_with_fallback(config.as_deref());
+            bail!("{}", message.unwrap_or_else(|| e.to_string()));
+        }
+    };
     for w in &loaded.warnings {
-        println!("{w}");
+        outln!("{w}");
     }
     if !loaded.user_file_exists {
-        println!("note: {} does not exist; the defaults are used", loaded.path.display());
+        outln!("note: {} does not exist; the defaults are used", loaded.path.display());
     }
     for f in &loaded.files {
-        println!("loaded {}", f.display());
+        outln!("loaded {}", f.display());
     }
     if !loaded.locked_keys.is_empty() {
-        println!("locked by policy: {}", loaded.locked_keys.join(", "));
+        outln!("locked by policy: {}", loaded.locked_keys.join(", "));
     }
-    println!(
+    if !loaded.appended_keys.is_empty() {
+        outln!("extended by policy (runtime changes are refused): {}", loaded.appended_keys.join(", "));
+    }
+    outln!(
         "configuration is valid ({} warning{})",
         loaded.warnings.len(),
         if loaded.warnings.len() == 1 { "" } else { "s" }
@@ -415,22 +488,22 @@ fn cmd_init(force: bool, output: Option<PathBuf>) -> Result<PathBuf> {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&path, DEFAULT_CONFIG_TEMPLATE)?;
-    eprintln!("wrote {}", path.display());
+    errln!("wrote {}", path.display());
     Ok(path)
 }
 
 fn cmd_quickstart() -> Result<()> {
     let path = paths::config_file();
     if path.exists() {
-        eprintln!("{} already exists; it was not changed", path.display());
+        errln!("{} already exists; it was not changed", path.display());
     } else {
         cmd_init(false, None)?;
     }
     let found = discover();
     if found.komorebi_json.is_some() || found.whkdrc.is_some() || found.ahk.is_some() {
-        eprintln!("a komorebi configuration was found: convert it with `tesserac migrate` (see docs/migration.md)");
+        errln!("a komorebi configuration was found: convert it with `tesserac migrate` (see docs/migration.md)");
     }
-    eprintln!(
+    errln!(
         "next steps:\n  1. edit {} (or keep the defaults)\n  2. tesserac check\n  3. tesserac start\n  4. tesserac enable-autostart (optional)",
         path.display()
     );
@@ -442,7 +515,7 @@ fn read_optional(path: Option<&Path>, what: &str, why: &str) -> Result<Option<St
     let Some(p) = path else { return Ok(None) };
     let bytes = std::fs::read(p).with_context(|| format!("cannot read {what} {}", p.display()))?;
     let text = tessera_config::decode_text(&bytes).map_err(|e| anyhow!("{}: {e}", p.display()))?;
-    eprintln!("reading {what}: {}{why}", p.display());
+    errln!("reading {what}: {}{why}", p.display());
     Ok(Some(text))
 }
 
@@ -487,7 +560,7 @@ fn migration_files(args: &MigrateArgs, komorebi_text: Option<&str>) -> Migration
             .filter(|p| {
                 let exists = p.is_file();
                 if !exists {
-                    eprintln!("warning: {} (app_specific_configuration_path) does not exist", p.display());
+                    errln!("warning: {} (app_specific_configuration_path) does not exist", p.display());
                 }
                 exists
             })
@@ -606,37 +679,37 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         match tessera_config::load_from_str(&Sources::standard(Some(&path)), &text, &LoadOptions::standard()) {
             Ok(loaded) => {
                 for w in loaded.warnings.iter().filter(|w| w.severity == Severity::Warning) {
-                    eprintln!("{w}");
+                    errln!("{w}");
                 }
                 Vec::new()
             }
             Err(ConfigError::Invalid(diagnostics)) => diagnostics.iter().map(ToString::to_string).collect(),
             Err(e) => vec![e.to_string()],
         };
-    eprintln!(
+    errln!(
         "migrated: {}, approximated: {}, skipped: {}",
         report.count(ReportLevel::Migrated),
         report.count(ReportLevel::Approximated),
         report.count(ReportLevel::Skipped)
     );
     if args.report {
-        eprintln!("{}", report.to_markdown());
+        errln!("{}", report.to_markdown());
     }
     match (report.hotkey_bindings, &hotkey_file) {
-        (Some(0), Some(file)) => eprintln!(
+        (Some(0), Some(file)) => errln!(
             "warning: {} produced no hotkey bindings; Tessera's default bindings were used instead (see the report)",
             file.display()
         ),
-        (Some(_), _) => eprintln!(
+        (Some(_), _) => errln!(
             "hotkeys were migrated: stop whkd/AutoHotkey before starting Tessera, or set [hotkeys] enabled = false"
         ),
         (None, _) => {}
     }
     for e in &errors {
-        eprintln!("{e}");
+        errln!("{e}");
     }
     if args.dry_run {
-        print!("{text}");
+        out!("{text}");
         if !errors.is_empty() {
             bail!("the migrated configuration is invalid (see the errors above)");
         }
@@ -654,8 +727,8 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     std::fs::write(&path, &text)?;
     let report_path = path.with_extension("migration-report.md");
     std::fs::write(&report_path, report.to_markdown())?;
-    eprintln!("wrote {}", path.display());
-    eprintln!("wrote {} (read it: it lists everything that was approximated or skipped)", report_path.display());
+    errln!("wrote {}", path.display());
+    errln!("wrote {} (read it: it lists everything that was approximated or skipped)", report_path.display());
     if !errors.is_empty() {
         bail!(
             "the configuration was written with --force but is invalid; Tessera will not load it until the errors are fixed"
@@ -666,10 +739,10 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
 
 fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
     let exe = tessera_common::process::companion_path("tessera");
-    let config = config.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
+    let config = explicit_config(config)?.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
     let args: Vec<&str> = config.as_deref().map(|c| vec!["--config", c]).unwrap_or_default();
     tessera_common::autostart::enable_with_args(&exe, &args)?;
-    println!("Tessera starts at login ({})", exe.display());
+    outln!("Tessera starts at login ({})", exe.display());
     Ok(())
 }
 
@@ -678,24 +751,29 @@ fn cmd_monitor_information(json: bool) -> Result<()> {
     // The order used by [[monitors]] entries without `match`: left to right, then top to bottom.
     monitors.sort_by_key(|m| (m.rect.x, m.rect.y, m.id.clone()));
     if json {
-        println!("{}", serde_json::to_string_pretty(&monitors)?);
+        outln!("{}", serde_json::to_string_pretty(&monitors)?);
         return Ok(());
     }
     if monitors.is_empty() {
-        eprintln!("no monitors found (monitor information is only available on Windows)");
+        errln!("no monitors found (monitor information is only available on Windows)");
         return Ok(());
     }
     for (i, m) in monitors.iter().enumerate() {
-        println!("Monitor {i}{}: {}", if m.primary { " (primary)" } else { "" }, m.name);
-        println!("  id:        {}", m.id);
-        println!("  serial:    {}", if m.serial.is_empty() { "-" } else { &m.serial });
-        println!(
+        outln!("Monitor {i}{}: {}", if m.primary { " (primary)" } else { "" }, m.name);
+        outln!("  id:        {}", m.id);
+        outln!("  serial:    {}", if m.serial.is_empty() { "-" } else { &m.serial });
+        outln!(
             "  position:  {},{} {}x{} (work area {}x{})",
-            m.rect.x, m.rect.y, m.rect.width, m.rect.height, m.work_area.width, m.work_area.height
+            m.rect.x,
+            m.rect.y,
+            m.rect.width,
+            m.rect.height,
+            m.work_area.width,
+            m.work_area.height
         );
-        println!("  scale:     {}%", m.dpi * 100 / 96);
+        outln!("  scale:     {}%", m.dpi * 100 / 96);
         let matcher = if m.serial.is_empty() { format!("id = {:?}", m.id) } else { format!("serial = {:?}", m.serial) };
-        println!("  tessera:   [[monitors]] match = {{ {matcher} }}");
+        outln!("  tessera:   [[monitors]] match = {{ {matcher} }}");
     }
     Ok(())
 }
@@ -722,44 +800,44 @@ fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Sub::Start { config, ffm, clean_state, await_configuration: _, tcp_port, compat } => {
             if tcp_port.is_some() {
-                eprintln!("note: --tcp-port is not supported (use the named pipe, see docs/ipc.md)");
+                errln!("note: --tcp-port is not supported (use the named pipe, see docs/ipc.md)");
             }
             cmd_start(config, ffm, clean_state, &compat)
         }
         Sub::Stop { compat: _ } => {
-            print_opt(expect_ok(send(&Request::Command { command: "stop".into() })?)?);
+            print_opt(expect_ok(send(&Request::Command { command: "stop".into() })?)?)?;
             Ok(())
         }
         Sub::Ping => {
-            print_opt(expect_ok(send(&Request::Ping)?)?);
+            print_opt(expect_ok(send(&Request::Ping)?)?)?;
             Ok(())
         }
         Sub::State { json } => match send(&Request::State)? {
             Response::State { state } if json => {
-                println!("{}", serde_json::to_string_pretty(&state)?);
+                outln!("{}", serde_json::to_string_pretty(&state)?);
                 Ok(())
             }
             Response::State { state } => {
-                print!("{}", format::state_tree(&state));
+                out!("{}", format::state_tree(&state));
                 Ok(())
             }
-            other => expect_ok(other).map(print_opt),
+            other => expect_ok(other).and_then(print_opt),
         },
         Sub::VisibleWindows => match send(&Request::State)? {
             Response::State { state } => {
-                println!("{}", serde_json::to_string_pretty(&visible_windows(&state))?);
+                outln!("{}", serde_json::to_string_pretty(&visible_windows(&state))?);
                 Ok(())
             }
-            other => expect_ok(other).map(print_opt),
+            other => expect_ok(other).and_then(print_opt),
         },
         Sub::Query { what } => {
             if what == "list" {
                 for q in tessera_core::wm::QUERIES {
-                    println!("{q}");
+                    outln!("{q}");
                 }
                 return Ok(());
             }
-            print_opt(expect_ok(send(&Request::Query { what })?)?);
+            print_opt(expect_ok(send(&Request::Query { what })?)?)?;
             Ok(())
         }
         Sub::Subscribe { fx } => {
@@ -767,33 +845,33 @@ fn run(cli: Cli) -> Result<()> {
             let subscription =
                 if fx { client.subscribe(&FxRequest::Subscribe)? } else { client.subscribe(&Request::Subscribe)? };
             for n in subscription {
-                println!("{}", serde_json::to_string(&n?)?);
+                outln!("{}", serde_json::to_string(&n?)?);
             }
             Ok(())
         }
         Sub::Commands => {
-            print!("{}", format::command_table(COMMANDS));
+            out!("{}", format::command_table(COMMANDS));
             Ok(())
         }
         Sub::Check { config } => cmd_check(config),
         Sub::Schema | Sub::StaticConfigSchema => {
-            println!("{}", Config::json_schema());
+            outln!("{}", Config::json_schema());
             Ok(())
         }
         Sub::Init { force, output } => cmd_init(force, output).map(drop),
         Sub::Quickstart => cmd_quickstart(),
         Sub::Migrate(args) => cmd_migrate(&args),
-        Sub::Log { lines, follow } => log::cmd_log(lines, follow),
+        Sub::Log { lines, follow, app } => log::cmd_log(lines, follow, app),
         Sub::Autostart { action } => {
             match action {
                 AutostartAction::Enable => cmd_autostart_enable(None)?,
                 AutostartAction::Disable => {
                     tessera_common::autostart::disable()?;
-                    println!("autostart disabled");
+                    outln!("autostart disabled");
                 }
                 AutostartAction::Status => match tessera_common::autostart::current() {
-                    Some(cmd) => println!("enabled: {cmd}"),
-                    None => println!("disabled"),
+                    Some(cmd) => outln!("enabled: {cmd}"),
+                    None => outln!("disabled"),
                 },
             }
             Ok(())
@@ -801,13 +879,13 @@ fn run(cli: Cli) -> Result<()> {
         Sub::EnableAutostart { config, ffm, compat } => {
             compat.explain();
             if ffm {
-                eprintln!("note: set general.focus_follows_mouse = true in tessera.toml to enable focus follows mouse");
+                errln!("note: set general.focus_follows_mouse = true in tessera.toml to enable focus follows mouse");
             }
             cmd_autostart_enable(config)
         }
         Sub::DisableAutostart => {
             tessera_common::autostart::disable()?;
-            println!("autostart disabled");
+            outln!("autostart disabled");
             Ok(())
         }
         Sub::MonitorInformation { json } => cmd_monitor_information(json),
@@ -822,19 +900,19 @@ fn run(cli: Cli) -> Result<()> {
                 FxAction::Pause => FxRequest::SetPaused { paused: true },
                 FxAction::Resume => FxRequest::SetPaused { paused: false },
             };
-            print_opt(send_fx(&request)?);
+            print_opt(send_fx(&request)?)?;
             Ok(())
         }
         Sub::Paths => {
-            println!("config:   {}", paths::config_file().display());
-            println!("data:     {}", paths::data_dir().display());
-            println!("logs:     {}", paths::log_dir().display());
-            println!("session:  {}", paths::session_file().display());
+            outln!("config:   {}", paths::config_file().display());
+            outln!("data:     {}", paths::data_dir().display());
+            outln!("logs:     {}", paths::log_dir().display());
+            outln!("session:  {}", paths::session_file().display());
             if let Some(p) = paths::machine_defaults_file() {
-                println!("defaults: {}", p.display());
+                outln!("defaults: {}", p.display());
             }
             if let Some(p) = paths::machine_policy_file() {
-                println!("policy:   {}", p.display());
+                outln!("policy:   {}", p.display());
             }
             Ok(())
         }
@@ -846,8 +924,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
+        // The reader of the output went away (`tesserac schema | head`): nothing left to do.
+        Err(e) if e.downcast_ref::<out::StdoutClosed>().is_some() => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e:#}");
+            errln!("error: {e:#}");
             if e.downcast_ref::<NotRunning>().is_some() {
                 ExitCode::from(3)
             } else if e.downcast_ref::<UsageError>().is_some() {
@@ -908,6 +988,35 @@ mod tests {
         assert!(text.contains("did you mean 'focus'") && text.contains("tesserac commands"), "{text}");
         let text = parse_command("zzzzzz").unwrap_err().to_string();
         assert!(text.contains("tesserac commands") && !text.contains("tesserac help"), "{text}");
+        assert!(!text.contains("did you mean"), "nothing is similar: {text}");
+        // Wrong arguments of a known command keep the parser's message.
+        let text = parse_command("focus sideways").unwrap_err().to_string();
+        assert!(text.contains("sideways") && text.contains("tesserac commands"), "{text}");
+    }
+
+    #[test]
+    fn subcommand_typos_suggest_subcommands() {
+        // N9 (phase 2, attempt 2): `chek` suggested the window manager command `exec`.
+        for (typo, expected) in
+            [("chek", "did you mean 'check'"), ("migrte", "did you mean 'migrate'"), ("CHECK", "did you mean 'check'")]
+        {
+            let text = parse_command(typo).unwrap_err().to_string();
+            assert!(text.contains(expected), "{typo}: {text}");
+        }
+        let text = parse_command("retil").unwrap_err().to_string();
+        assert!(text.contains("did you mean 'retile'"), "{text}");
+        assert_eq!(edit_distance("chek", "check"), 1);
+    }
+
+    #[test]
+    fn explicit_configuration_files_must_exist() {
+        // N8 (phase 2, attempt 2): a typo in --config must not mean "no configuration".
+        let missing = std::env::temp_dir().join(format!("tesserac-missing-{}.toml", std::process::id()));
+        let err = explicit_config(Some(missing.clone())).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "{err}");
+        let err = explicit_config(Some(std::env::temp_dir())).unwrap_err().to_string();
+        assert!(err.contains("is not a file"), "{err}");
+        assert!(explicit_config(None).unwrap().is_none());
     }
 
     #[test]

@@ -19,6 +19,15 @@ Security on Windows:
   processes of the same user, but not from sandboxed (low integrity) processes.
 * The daemon creates the pipe with `FILE_FLAG_FIRST_PIPE_INSTANCE`: it never serves a pipe name
   that another process created first.
+* **Pipe name taken by another user.** The name is predictable, and named pipes are visible to
+  every user of the machine, so another user can create it first (on a terminal server, for
+  example). The daemon then probes the pipe: if it is served by another user (or every instance
+  stays busy), it serves under a private name instead — the standard name followed by 128
+  random bits — and writes that name to `%LOCALAPPDATA%\Tessera\ipc\<service>.pipe`, which
+  other users can neither read nor write. `tessera-ipc` clients read that file when the standard
+  name does not exist or belongs to another user. Scripts that connect to the pipe directly
+  should do the same (see the example). If the name is held by the same user, another instance
+  is running and the daemon does not start a second one.
 * Clients open the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (the server may
   identify the client but cannot impersonate it) and verify that the server process runs as the
   same user (`GetNamedPipeServerProcessId` and the process token; for an elevated server whose
@@ -32,7 +41,11 @@ PowerShell example:
 ```powershell
 $sid  = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $sess = (Get-Process -Id $PID).SessionId
-$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', "tessera-wm-$sess-$sid", 'InOut')
+$name = "tessera-wm-$sess-$sid"
+# Written by the daemon while another user holds the standard name (see above).
+$private = "$env:LOCALAPPDATA\Tessera\ipc\wm.pipe"
+if (Test-Path $private) { $name = Split-Path -Leaf (Get-Content $private) }
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', $name, 'InOut')
 $pipe.Connect(2000)
 $w = New-Object System.IO.StreamWriter($pipe); $w.AutoFlush = $true
 $r = New-Object System.IO.StreamReader($pipe)
@@ -55,7 +68,7 @@ $r.ReadLine()    # {"status":"ok"}
 |---|---|
 | Server | The first complete request must arrive within **5 s** after connecting. |
 | Server | A connection without a request for **30 s** is closed (subscriptions are exempt). |
-| Client (`tessera-ipc`) | A response must arrive within **7 s** (`Client::set_timeout`). Connections idle for longer than 20 s, or whose previous request failed, are re-established before the next request. |
+| Client (`tessera-ipc`) | A response must arrive within **7 s** (`Client::set_timeout`). Connections idle for longer than 20 s, or whose previous request failed, are re-established before the next request. Data that arrives while a read times out is kept: a notification line interrupted by `Subscription::set_timeout` continues with the next read. |
 | Daemon | A command that the window manager does not answer within 5 s gets an `error` response. |
 
 ## Requests to the window manager (`wm`)
@@ -188,15 +201,15 @@ After `{"type":"subscribe"}` is answered with `ok`, the connection only carries 
 one per line, until either side closes it:
 
 ```json
-{"event":"focus","state":{ ... },"data":null}
-{"event":"workspace","state":{ ... },"data":null}
+{"event":"focus","state":{ ... }}
+{"event":"workspace","state":{ ... }}
 ```
 
 | Field | Meaning |
 |---|---|
 | `event` | What happened: `focus`, `workspace`, `layout`, `stack`, `float`, `sticky`, `maximize`, `resize`, `retile`, `lock`, `scratchpad`, `title`, `window-managed`, `window-unmanaged`, `window-moved`, `window-minimized`, `window-restored`, `window-destroyed`, `rule-enforced`, `monitors`, `pause`, `settings`, `session-restored`. New events may be added. |
 | `state` | The window manager state after the change (`null` for FX notifications). |
-| `data` | Service specific payload (`null` or absent if none). |
+| `data` | Service specific payload; the field is left out when there is none. |
 
 Each notification is serialized once and sent to every subscriber. A subscriber that reads too
 slowly misses notifications; it then receives
