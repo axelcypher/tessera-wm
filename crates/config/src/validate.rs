@@ -310,11 +310,31 @@ fn bar(c: &mut Checker, cfg: &Config) {
     c.range_f("bar.padding", f64::from(b.padding), 0.0, 200.0);
     c.range_f("bar.widget_spacing", f64::from(b.widget_spacing), 0.0, 100.0);
     c.range_f("bar.widget_padding", f64::from(b.widget_padding), 0.0, 100.0);
+    floating_bar(c, cfg);
     let sections = |c: &mut Checker, base: &str, lists: [(&str, Option<&Vec<String>>); 3]| {
         for (section, list) in lists {
             for (i, name) in list.into_iter().flatten().enumerate() {
-                if b.widget(name).is_some() || b.widgets.contains_key(name) {
+                if b.widgets.contains_key(name) {
                     // A table without a type is reported with the widget tables below.
+                    continue;
+                }
+                if let Some((kind, _)) = b.widget(name) {
+                    // A built-in kind used by name without a table: the kinds that need options.
+                    let path = format!("{base}.{section}[{i}]");
+                    match kind {
+                        WidgetKind::Weather => c.error(
+                            path,
+                            format!(
+                                "the weather widget needs a place: add [bar.widgets.{name}] with location = \"Berlin\" \
+                                 or latitude and longitude"
+                            ),
+                        ),
+                        WidgetKind::Custom => c.error(
+                            path,
+                            format!("custom widgets need a command: add [bar.widgets.{name}] with command = \"...\""),
+                        ),
+                        _ => {}
+                    }
                     continue;
                 }
                 let kinds: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.name()).collect();
@@ -350,6 +370,15 @@ fn bar(c: &mut Checker, cfg: &Config) {
         };
         if kind == WidgetKind::Custom && w.command.as_deref().is_none_or(|s| s.trim().is_empty()) {
             c.error(format!("{base}.command"), "custom widgets need a command");
+        }
+        if kind == WidgetKind::Clock {
+            // V2-N9: the bar falls back to `%H:%M` (and only logs it) for an invalid format; a
+            // warning, like the fallback, keeps the rest of the configuration usable.
+            for (key, format) in [("format", &w.format), ("alt_format", &w.alt_format), ("tooltip", &w.tooltip)] {
+                if let Some(message) = format.as_deref().and_then(crate::bar::clock_format_error) {
+                    c.warn(format!("{base}.{key}"), message);
+                }
+            }
         }
         if let Some(ms) = w.interval_ms {
             let min = kind.min_interval_ms() as i64;
@@ -409,6 +438,37 @@ fn bar(c: &mut Checker, cfg: &Config) {
         if !b.referenced_widgets().any(|r| r == name) {
             c.warn(base, "widget is defined but not placed in bar.left, bar.center, bar.right or an override");
         }
+    }
+}
+
+/// A bar with `reserve_space = false` floats above the windows: Windows does not shrink the work
+/// area for it, so only a work area offset keeps tiled windows clear of it. Warns when no monitor
+/// has an offset at the bar's edge that is at least as large as the bar.
+fn floating_bar(c: &mut Checker, cfg: &Config) {
+    let b = &cfg.bar;
+    if !b.enabled || b.reserve_space {
+        return;
+    }
+    let band = i64::from(b.height) + i64::from(b.margin.top.max(0)) + i64::from(b.margin.bottom.max(0));
+    let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match b.position {
+        crate::bar::BarPosition::Top => ("top", cfg.general.global_work_area_offset.top, |s| s.top),
+        crate::bar::BarPosition::Bottom => ("bottom", cfg.general.global_work_area_offset.bottom, |s| s.bottom),
+    };
+    let largest = cfg
+        .monitors
+        .iter()
+        .map(|m| i64::from(global) + i64::from(of(&m.work_area_offset)))
+        .fold(i64::from(global), i64::max);
+    if largest < band {
+        c.warn(
+            "bar.reserve_space",
+            format!(
+                "the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
+                 work area offset is {largest} px: tiled windows reach under the bar. Set \
+                 general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset), or \
+                 reserve_space = true"
+            ),
+        );
     }
 }
 
@@ -698,6 +758,48 @@ mod tests {
         // Style options have ranges.
         let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
         assert_eq!(e.len(), 4, "{e:?}");
+    }
+
+    /// V2-N5: a weather or custom widget placed by its kind's name without a table can never
+    /// show anything.
+    #[test]
+    fn placed_widgets_that_need_a_table() {
+        let e = errors("[bar]\nright = [\"weather\", \"clock\"]");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("bar.right[0]") && e[0].contains("[bar.widgets.weather]"), "{e:?}");
+        let e = errors("[bar]\nleft = [\"custom\"]\n[[bar.overrides]]\ncenter = [\"weather\"]");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("bar.left[0]") && e[0].contains("command"), "{e:?}");
+        assert!(e[1].contains("bar.overrides[0].center[0]"), "{e:?}");
+        assert!(errors("[bar]\nright = [\"weather\"]\n[bar.widgets.weather]\nlocation = \"Berlin\"").is_empty());
+    }
+
+    /// V2-N9: clock formats are checked with the bar's strftime parser.
+    #[test]
+    fn clock_formats() {
+        let w = warnings("[bar.widgets.clock]\nformat = \"%a %#d. %b\"\nalt_format = \"%H:%M\"\ntooltip = \"%Q\"");
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("bar.widgets.clock.format") && w[0].contains("%-d"), "{w:?}");
+        assert!(w[1].contains("bar.widgets.clock.tooltip"), "{w:?}");
+        assert!(warnings("[bar.widgets.clock]\nformat = \"{icon} %-d.%m. %H:%M:%S 100%%\"").is_empty());
+        let w = warnings("[bar.widgets.date]\ntype = \"clock\"\nformat = \"%{icon}H\"\n[bar]\nleft = [\"date\"]");
+        assert_eq!(w.len(), 1, "a % before {{icon}} does not continue after it: {w:?}");
+        assert!(warnings("[bar.widgets.cpu]\nformat = \"%#\"").is_empty(), "only clocks use strftime");
+    }
+
+    /// V2-M2: a bar that does not reserve space needs a work area offset at its edge.
+    #[test]
+    fn floating_bar_and_work_area_offset() {
+        let w = warnings("[bar]\nreserve_space = false\nheight = 30\nmargin = { top = 4 }");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("bar.reserve_space") && w[0].contains("global_work_area_offset.top = 34"), "{w:?}");
+        assert!(warnings("[general]\nglobal_work_area_offset = { top = 40 }\n[bar]\nreserve_space = false").is_empty());
+        assert!(warnings("[[monitors]]\nwork_area_offset = { top = 32 }\n[bar]\nreserve_space = false").is_empty());
+        let w = warnings(
+            "[general]\nglobal_work_area_offset = { top = 40 }\n[bar]\nreserve_space = false\nposition = \"bottom\"",
+        );
+        assert!(w[0].contains("global_work_area_offset.bottom = 32"), "{w:?}");
+        assert!(warnings("[bar]\nreserve_space = false\nenabled = false").is_empty());
     }
 
     #[test]

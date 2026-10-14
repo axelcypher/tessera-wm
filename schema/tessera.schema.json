@@ -488,7 +488,7 @@
           }
         },
         "monitors": {
-          "description": "Monitors that show a bar: `\"all\"`, `\"primary\"` or a list of monitor indices.",
+          "description": "Monitors that show a bar: `\"all\"`, `\"primary\"` or a list of monitor indices, names and\n`\"primary\"`.",
           "$ref": "#/$defs/BarMonitors",
           "default": "all"
         },
@@ -593,7 +593,7 @@
       "additionalProperties": false
     },
     "BarMonitor": {
-      "description": "A monitor in a [`BarMonitors`] list: its index, or a name.\n\nA name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as\nshown by `tesserac monitor-information`, e.g. `\"DELL U2720Q\"`) contains it, or whose device\nid equals it; case is ignored.",
+      "description": "A monitor: its index, \"primary\" or a name (matches the [[monitors]] name, a part of the model name or the device id; case is ignored)",
       "anyOf": [
         {
           "description": "Monitor index (as in `tesserac state`).",
@@ -602,8 +602,13 @@
           "minimum": 0
         },
         {
+          "description": "The primary monitor.",
+          "const": "primary"
+        },
+        {
           "description": "Monitor name.",
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         }
       ]
     },
@@ -630,7 +635,7 @@
           "$ref": "#/$defs/BarMonitorKeyword"
         },
         {
-          "description": "Monitor indices and names.",
+          "description": "Monitor indices, names and `\"primary\"`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/BarMonitor"
