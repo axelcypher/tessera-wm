@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Windows Installer package for Tessera (WiX Toolset v5).
+
+  Build (from the repository root, after `cargo build --release`):
+    wix build packaging/wix/Tessera.wxs -arch x64 -d Version=0.1.0 -d BinDir=target\release -d RootDir=. -o Tessera.msi
+
+  Installs per machine into "Program Files\Tessera", adds the folder to the system PATH (for
+  tesserac) and creates Start menu entries. Upgrades replace older versions in place. A running
+  Tessera is closed through the Restart Manager (it restores all windows on WM_ENDSESSION).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Tessera"
+           Manufacturer="Tessera contributors"
+           Version="$(var.Version)"
+           UpgradeCode="8d4fe21d-5c60-487b-9497-97aaf47ce2ce"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+    <SummaryInformation Description="Tessera tiling window manager" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Tessera is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="TesseraIcon" SourceFile="$(var.RootDir)\packaging\tessera.ico" />
+    <Property Id="ARPPRODUCTICON" Value="TesseraIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/axelcypher/windowmanager" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/axelcypher/windowmanager/tree/main/docs" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Tessera" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MenuFolder" Name="Tessera" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="Binaries" Directory="INSTALLFOLDER">
+      <Component><File Id="tessera.exe" Source="$(var.BinDir)\tessera.exe" KeyPath="yes" /></Component>
+      <Component><File Id="tesserac.exe" Source="$(var.BinDir)\tesserac.exe" KeyPath="yes" /></Component>
+      <Component><File Id="tessera_bar.exe" Source="$(var.BinDir)\tessera-bar.exe" KeyPath="yes" /></Component>
+      <Component><File Id="tessera_fx.exe" Source="$(var.BinDir)\tessera-fx.exe" KeyPath="yes" /></Component>
+      <Component><File Id="tessera_settings.exe" Source="$(var.BinDir)\tessera-settings.exe" KeyPath="yes" /></Component>
+      <Component><File Id="LICENSE" Source="$(var.RootDir)\LICENSE" Name="LICENSE.txt" KeyPath="yes" /></Component>
+      <Component><File Id="schema" Source="$(var.RootDir)\schema\tessera.schema.json" KeyPath="yes" /></Component>
+    </ComponentGroup>
+
+    <!-- tesserac on the PATH. -->
+    <Component Id="SystemPath" Directory="INSTALLFOLDER" Guid="893502fa-68bf-45be-b6be-1f54ce19c4a9">
+      <Environment Id="TesseraPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      <RegistryValue Root="HKLM" Key="Software\Tessera" Name="Path" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="MenuShortcuts" Directory="MenuFolder" Guid="056c63c5-efab-4a42-92b6-954a04cbb62e">
+      <Shortcut Id="TesseraShortcut" Name="Tessera" Description="Start the Tessera window manager"
+                Target="[INSTALLFOLDER]tessera.exe" WorkingDirectory="INSTALLFOLDER" Icon="TesseraIcon" />
+      <Shortcut Id="SettingsShortcut" Name="Tessera Settings" Description="Configure Tessera"
+                Target="[INSTALLFOLDER]tessera-settings.exe" WorkingDirectory="INSTALLFOLDER" Icon="TesseraIcon" />
+      <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\Tessera" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Tessera" Level="1">
+      <ComponentGroupRef Id="Binaries" />
+      <ComponentRef Id="SystemPath" />
+      <ComponentRef Id="MenuShortcuts" />
+    </Feature>
+  </Package>
+</Wix>

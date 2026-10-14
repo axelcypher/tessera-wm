@@ -1,0 +1,110 @@
+name: Release
+
+# Builds the Windows release artifacts: a portable zip, an MSI installer and SHA-256 checksums.
+# Pushing a tag `vX.Y.Z` publishes a GitHub release; running the workflow manually only builds
+# the artifacts (a dry run of the packaging).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: Build and package (Windows x64)
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Determine the version
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($tag -ne $cargo) { throw "Tag v$tag does not match the workspace version $cargo in Cargo.toml" }
+          }
+          # Windows Installer versions are numeric only (major.minor.patch).
+          $msi = ($cargo -split '[-+]')[0]
+          "version=$cargo" >> $env:GITHUB_OUTPUT
+          "msi=$msi" >> $env:GITHUB_OUTPUT
+          "prerelease=$(if ($cargo -match '-') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --workspace --release --locked
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "Tessera-${{ steps.version.outputs.version }}-windows-x64"
+          $stage = "dist/$name"
+          New-Item -ItemType Directory -Force -Path $stage, "$stage/docs" | Out-Null
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+            Copy-Item "target/release/$exe.exe" $stage
+          }
+          Copy-Item LICENSE, README.md "$stage/"
+          Copy-Item schema/tessera.schema.json "$stage/"
+          Copy-Item docs/*.md "$stage/docs/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse -Force $stage
+
+      - name: MSI installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          wix build packaging/wix/Tessera.wxs -arch x64 `
+            -d Version=${{ steps.version.outputs.msi }} -d BinDir=target\release -d RootDir=. `
+            -o "dist/Tessera-${{ steps.version.outputs.version }}-x64.msi"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tessera-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tessera-${{ needs.package.outputs.version }}
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(needs.package.outputs.version, '-') }}
+          fail_on_unmatched_files: true
