@@ -121,7 +121,8 @@ When the session locks, the displays sleep or the PC suspends (with `off_when_id
 LEDs are set to black and stay black without further traffic: WLED gets black with the realtime
 timeout 255 ("stay in realtime mode until the next packet", sent three times because UDP may
 lose a packet), Nanoleaf panels and OpenRGB devices keep the black frame, Govee lights are
-switched off, and the Razer session keeps showing black. Before the PC suspends, the service
+switched off (the command is sent three times as well, 0.1 s apart), and the Razer session
+keeps showing black. Before the PC suspends, the service
 waits up to 0.4 s until the black was sent.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
@@ -472,8 +473,9 @@ More tips:
   60222 (per panel: id, R, G, B, W, transition time 100 ms). Unchanged frames are not sent; the
   panels keep the last frame. On exit the remembered effect is selected again.
 * **Govee LAN API** (UDP port 4003): `turn`, `brightness` and `colorwc` commands, at most ten
-  colours per second, only when the colour changes. Answers (sent by the light to port 4002) are
-  not read.
+  colours per second, only when the colour changes; `turn` (on and off, also on exit) is sent
+  three times, 0.1 s apart, because a lost datagram is not noticed. Answers (sent by the light
+  to port 4002) are not read.
 
 The Nanoleaf and Govee backends were developed against the published API documentation and
 tested against simulated devices; real hardware has not been tested yet. Please report
