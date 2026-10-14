@@ -284,8 +284,18 @@ where
             Reply::Subscribe => {
                 let mut subscription = fanout.subscribe();
                 write_json(&mut write, &Response::ok()).await?;
+                // Anything the client sends from now on is ignored; reading it only serves to
+                // notice a disconnect right away (instead of at the next notification).
+                let mut discard = [0u8; 512];
                 loop {
-                    let line = match subscription.rx.recv().await {
+                    let received = tokio::select! {
+                        received = subscription.rx.recv() => received,
+                        read = reader.read(&mut discard) => match read {
+                            Ok(0) | Err(_) => return Ok(()),
+                            Ok(_) => continue,
+                        },
+                    };
+                    let line = match received {
                         Ok(line) => Some(line),
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::debug!(skipped, "subscriber lagged; skipping notifications");
@@ -481,6 +491,31 @@ mod tests {
         let mut c = fanout.subscribe();
         tx.send(Notification { event: "layout".into(), state: None, data: None }).unwrap();
         assert!(c.rx.recv().await.unwrap().starts_with(b"{\"event\":\"layout\""));
+    }
+
+    #[tokio::test]
+    async fn subscribers_that_disconnect_are_released_immediately() {
+        let (tx, _) = broadcast::channel(16);
+        let fanout = Arc::new(Fanout::new(tx.clone()));
+        let (client, server) = tokio::io::duplex(4096);
+        let handler = Arc::new(|_req: crate::Request, _peer: Peer| async { Reply::Subscribe });
+        let task = tokio::spawn(handle_connection(server, Peer::unknown(), handler, fanout, ServeOptions::default()));
+        let (mut client_read, mut client_write) = tokio::io::split(client);
+        client_write.write_all(b"{\"type\":\"subscribe\"}\n").await.unwrap();
+        let mut ok = [0u8; 16];
+        let n = client_read.read(&mut ok).await.unwrap();
+        assert!(ok[..n].starts_with(b"{\"status\":\"ok\"}"));
+        assert_eq!(tx.receiver_count(), 1);
+        drop(client_write);
+        drop(client_read);
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap().unwrap();
+        for _ in 0..100 {
+            if tx.receiver_count() == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tx.receiver_count(), 0, "no notification was needed to notice the disconnect");
     }
 
     #[tokio::test]

@@ -104,6 +104,22 @@ fn client_requests_time_out() {
 }
 
 #[test]
+fn a_late_response_is_never_taken_for_the_next_request() {
+    // After a timeout the client reconnects, so the answer to the timed out request (which
+    // arrives later on the old connection) cannot be mistaken for the next answer.
+    let server = start("late", ServeOptions::default(), channel());
+    let mut client = Client::connect(&server.service, Duration::from_secs(1)).unwrap();
+    client.set_timeout(Some(Duration::from_millis(300))).unwrap();
+    let err = client.request(&Request::Command { command: "sleep".into() }).unwrap_err();
+    assert!(matches!(err, ClientError::Timeout { .. }), "{err:?}");
+    client.set_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(
+        client.request(&Request::Command { command: "echo".into() }).unwrap(),
+        Response::Text { text: "echo".into() }
+    );
+}
+
+#[test]
 fn silent_and_idle_connections_are_closed() {
     let options = ServeOptions {
         first_request_timeout: Duration::from_millis(300),

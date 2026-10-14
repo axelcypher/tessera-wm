@@ -59,7 +59,12 @@ pub struct Client {
     connect_timeout: Duration,
     io_timeout: Option<Duration>,
     reader: BufReader<Stream>,
+    /// Bytes of a line that was only partially received when a read timed out.
+    partial: Vec<u8>,
     last_used: Instant,
+    /// A request failed in the middle (e.g. timed out): a late response could still arrive, so the
+    /// connection must not be used for the next request.
+    broken: bool,
 }
 
 #[cfg(windows)]
@@ -231,7 +236,9 @@ impl Client {
                         connect_timeout: timeout,
                         io_timeout: Some(DEFAULT_IO_TIMEOUT),
                         reader: BufReader::new(stream),
+                        partial: Vec::new(),
                         last_used: Instant::now(),
+                        broken: false,
                     });
                 }
                 Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && Instant::now() < deadline => {
@@ -270,15 +277,19 @@ impl Client {
 
     /// Sends a request and waits for its response.
     ///
-    /// A connection that was idle long enough for the server to close it is re-established
-    /// first, so long-lived clients (the bar) do not need to handle idle disconnects.
+    /// The connection is re-established first when it was idle long enough for the server to
+    /// close it, or when the previous request failed midway (so that a late response is never
+    /// taken for the answer to this request). Long-lived clients (the bar) therefore do not need
+    /// to handle these cases.
     pub fn request<Q: Serialize>(&mut self, request: &Q) -> Result<Response, ClientError> {
-        if self.last_used.elapsed() >= RECONNECT_AFTER_IDLE {
+        if self.broken || self.last_used.elapsed() >= RECONNECT_AFTER_IDLE {
             self.reconnect()?;
         }
-        self.send(request)?;
-        let response = self.receive();
+        let response = self.send(request).and_then(|()| self.receive());
         self.last_used = Instant::now();
+        if matches!(response, Err(ClientError::Timeout { .. } | ClientError::Io(_) | ClientError::Closed)) {
+            self.broken = true;
+        }
         response
     }
 
@@ -304,7 +315,7 @@ impl Client {
     }
 
     fn receive<T: DeserializeOwned>(&mut self) -> Result<T, ClientError> {
-        let line = match read_line_limited(&mut self.reader) {
+        let line = match read_line_limited(&mut self.reader, &mut self.partial) {
             Ok(line) => line.ok_or(ClientError::Closed)?,
             Err(ClientError::Io(e)) => return Err(self.timeout_error(e)),
             Err(e) => return Err(e),
@@ -370,12 +381,17 @@ fn truncate(s: &str) -> &str {
 }
 
 /// Reads one line, refusing lines longer than [`MAX_MESSAGE_SIZE`]. Returns `None` on EOF.
-fn read_line_limited<R: BufRead>(reader: &mut R) -> Result<Option<String>, ClientError> {
-    let mut buf = Vec::new();
-    let n = reader.by_ref().take(MAX_MESSAGE_SIZE as u64 + 1).read_until(b'\n', &mut buf)?;
-    if n == 0 {
+///
+/// `partial` keeps the bytes of a line whose reading was interrupted by a timeout, so that the
+/// next call continues the same line instead of starting in its middle.
+fn read_line_limited<R: BufRead>(reader: &mut R, partial: &mut Vec<u8>) -> Result<Option<String>, ClientError> {
+    let limit = (MAX_MESSAGE_SIZE + 1).saturating_sub(partial.len()) as u64;
+    // On an error `read_until` leaves the bytes read so far in `partial`.
+    let n = reader.by_ref().take(limit).read_until(b'\n', partial)?;
+    if n == 0 && partial.is_empty() {
         return Ok(None);
     }
+    let mut buf = std::mem::take(partial);
     if buf.last() != Some(&b'\n') {
         if buf.len() > MAX_MESSAGE_SIZE {
             return Err(ClientError::Protocol("message too large".into()));
@@ -395,13 +411,46 @@ mod tests {
 
     #[test]
     fn line_reader_limits() {
+        let mut partial = Vec::new();
         let mut r = BufReader::new(&b"hello\r\nworld"[..]);
-        assert_eq!(read_line_limited(&mut r).unwrap().as_deref(), Some("hello"));
-        assert!(matches!(read_line_limited(&mut r), Err(ClientError::Closed)), "unterminated line");
+        assert_eq!(read_line_limited(&mut r, &mut partial).unwrap().as_deref(), Some("hello"));
+        assert!(matches!(read_line_limited(&mut r, &mut partial), Err(ClientError::Closed)), "unterminated line");
         let mut empty = BufReader::new(&b""[..]);
-        assert!(read_line_limited(&mut empty).unwrap().is_none());
+        assert!(read_line_limited(&mut empty, &mut partial).unwrap().is_none());
         let mut bad = BufReader::new(&b"\xff\xfe\n"[..]);
-        assert!(matches!(read_line_limited(&mut bad), Err(ClientError::Protocol(_))));
+        assert!(matches!(read_line_limited(&mut bad, &mut partial), Err(ClientError::Protocol(_))));
+    }
+
+    /// A reader that delivers a line in two parts with a timeout in between.
+    struct Interrupted(Vec<io::Result<Vec<u8>>>);
+
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            match self.0.remove(0) {
+                Ok(data) => {
+                    buf[..data.len()].copy_from_slice(&data);
+                    Ok(data.len())
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_interrupted_by_a_timeout_is_continued() {
+        let mut r = BufReader::new(Interrupted(vec![
+            Ok(b"{\"event\":".to_vec()),
+            Err(io::Error::new(io::ErrorKind::TimedOut, "timeout")),
+            Ok(b"\"focus\"}\n".to_vec()),
+        ]));
+        let mut partial = Vec::new();
+        assert!(matches!(read_line_limited(&mut r, &mut partial), Err(ClientError::Io(_))));
+        assert_eq!(partial, b"{\"event\":");
+        assert_eq!(read_line_limited(&mut r, &mut partial).unwrap().as_deref(), Some("{\"event\":\"focus\"}"));
+        assert!(partial.is_empty());
     }
 
     #[test]
