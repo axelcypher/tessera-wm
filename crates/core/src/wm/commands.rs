@@ -1,11 +1,12 @@
 //! Execution of user commands.
 
-use crate::command::{Command, Cycle, ResizeAxis};
+use crate::command::{Command, Cycle, ResizeAxis, RuleField, RuntimeRule};
 use crate::event::Effect;
 use crate::geometry::{Direction, Rect, scale_i32};
 use crate::layout::{Layout, LayoutContext, LayoutParams, resize};
 use crate::model::{Container, FloatingWindow, Workspace};
 use crate::navigation::find_neighbor;
+use crate::rules::{MonitorRef, WorkspaceRef};
 use crate::settings::{CrossMonitorMove, NewWindowBehaviour, UnmanagedWindowOperation};
 use crate::window::WindowId;
 
@@ -138,6 +139,25 @@ impl WindowManager {
             C::CrossMonitorMoveBehaviour(b) => {
                 self.cross_monitor_move = *b;
                 self.changed("settings");
+                return Ok(());
+            }
+            C::ToggleFloatOverride => {
+                self.float_override = !self.float_override;
+                self.changed("settings");
+                return Ok(());
+            }
+            C::AddRule { rule, field, id } => return self.cmd_add_rule(rule, *field, id),
+            C::ClearWorkspaceRules(m, w) => {
+                let (m, w) = (*m, *w);
+                return self.retain_runtime_rules(|r| {
+                    !(r.monitor == Some(MonitorRef::Index(m)) && r.workspace == Some(WorkspaceRef::Index(w)))
+                });
+            }
+            C::ClearAllWorkspaceRules => return self.retain_runtime_rules(|r| r.workspace.is_none()),
+            C::GlobalWorkAreaOffset(sides) => {
+                self.settings.general.global_work_area_offset = *sides;
+                self.applied.clear();
+                self.changed("layout");
                 return Ok(());
             }
             C::ToggleWindowContainerBehaviour => {
@@ -352,6 +372,39 @@ impl WindowManager {
                 self.changed("workspace");
                 Ok(())
             }
+            C::PromoteWindow(d) => self.cmd_promote_window(*d),
+            C::CycleStackIndex(c) => self.with_focused_container(|container, _| container.cycle_focused_position(*c)),
+            C::NamedWorkspaceLayout(name, layout) => {
+                let (mi, wi) = self.named_workspace(name)?;
+                self.set_layout(mi, wi, layout.clone())
+            }
+            C::NamedWorkspacePadding(name, px) | C::NamedWorkspaceContainerPadding(name, px) => {
+                let (mi, wi) = self.named_workspace(name)?;
+                let container = matches!(cmd, C::NamedWorkspaceContainerPadding(..));
+                if let Some(ws) = self.ws_mut(mi, wi) {
+                    let slot = if container { &mut ws.container_padding } else { &mut ws.workspace_padding };
+                    *slot = Some((*px).clamp(0, 500));
+                }
+                self.invalidate_workspace(mi, wi);
+                self.changed("layout");
+                Ok(())
+            }
+            C::NamedWorkspaceTiling(name, on) => {
+                let (mi, wi) = self.named_workspace(name)?;
+                if let Some(ws) = self.ws_mut(mi, wi) {
+                    ws.tiling = *on;
+                }
+                self.invalidate_workspace(mi, wi);
+                self.changed("layout");
+                Ok(())
+            }
+            C::MonitorWorkAreaOffset(mi, sides) => {
+                let m = self.monitors.get_mut(*mi).ok_or(CommandError::NoSuchMonitor(*mi))?;
+                m.work_area_offset = *sides;
+                self.applied.clear();
+                self.changed("layout");
+                Ok(())
+            }
             C::ContainerPadding(m, w, px) | C::WorkspacePadding(m, w, px) => {
                 self.check_workspace(*m, *w)?;
                 let container = matches!(cmd, C::ContainerPadding(..));
@@ -452,6 +505,11 @@ impl WindowManager {
             C::FocusApp(exe) => self.cmd_focus_app(exe),
             // Handled above.
             C::TogglePause
+            | C::ToggleFloatOverride
+            | C::AddRule { .. }
+            | C::ClearWorkspaceRules(..)
+            | C::ClearAllWorkspaceRules
+            | C::GlobalWorkAreaOffset(_)
             | C::ToggleFocusFollowsMouse
             | C::ToggleMouseFollowsFocus
             | C::ToggleCrossMonitorMoveBehaviour
@@ -483,6 +541,80 @@ impl WindowManager {
     fn focused_ws_index(&self) -> Result<(usize, usize), CommandError> {
         let m = self.monitors.get(self.focused_monitor).ok_or(CommandError::NoMonitors)?;
         Ok((self.focused_monitor, m.focused_workspace))
+    }
+
+    fn cmd_add_rule(&mut self, rule: &RuntimeRule, field: RuleField, id: &str) -> Result<(), CommandError> {
+        use crate::rules::{Enforce, Matcher, Pattern, Rule, RuleAction, RuleOption};
+        let matcher = match field {
+            RuleField::Exe | RuleField::Path => Matcher::Equals(id.to_owned()),
+            // komorebi's legacy matching for classes and titles: prefix or suffix.
+            RuleField::Class | RuleField::Title => {
+                let escaped = regex::escape(id);
+                Matcher::Pattern(Pattern { regex: Some(format!("^{escaped}|{escaped}$")), ..Pattern::default() })
+            }
+        };
+        let mut new = Rule {
+            name: Some(format!("runtime: {}", Command::AddRule { rule: rule.clone(), field, id: id.to_owned() })),
+            ..Rule::default()
+        };
+        match field {
+            RuleField::Exe => new.exe = Some(matcher),
+            RuleField::Class => new.class = Some(matcher),
+            RuleField::Title => new.title = Some(matcher),
+            RuleField::Path => new.path = Some(matcher),
+        }
+        match rule {
+            RuntimeRule::Float => new.action = Some(RuleAction::Float),
+            RuntimeRule::Manage => new.action = Some(RuleAction::Manage),
+            RuntimeRule::Ignore => new.action = Some(RuleAction::Ignore),
+            RuntimeRule::Layered => new.options.push(RuleOption::Layered),
+            RuntimeRule::Tray => new.options.push(RuleOption::TrayAndMultiWindow),
+            RuntimeRule::Workspace { monitor, workspace, initial } => {
+                self.check_workspace(*monitor, *workspace)?;
+                new.monitor = Some(MonitorRef::Index(*monitor));
+                new.workspace = Some(WorkspaceRef::Index(*workspace));
+                new.enforce = if *initial { Enforce::Initial } else { Enforce::Always };
+            }
+            RuntimeRule::NamedWorkspace { name, initial } => {
+                self.named_workspace(name)?;
+                new.workspace = Some(WorkspaceRef::Name(name.clone()));
+                new.enforce = if *initial { Enforce::Initial } else { Enforce::Always };
+            }
+        }
+        let mut runtime = self.runtime_rules.clone();
+        runtime.push(new);
+        let enforce = matches!(
+            rule,
+            RuntimeRule::Workspace { initial: false, .. } | RuntimeRule::NamedWorkspace { initial: false, .. }
+        );
+        self.set_runtime_rules(runtime, enforce)
+    }
+
+    fn retain_runtime_rules(&mut self, keep: impl Fn(&crate::rules::Rule) -> bool) -> Result<(), CommandError> {
+        let runtime = self.runtime_rules.iter().filter(|r| keep(r)).cloned().collect();
+        self.set_runtime_rules(runtime, false)
+    }
+
+    /// Replaces the runtime rules and re-evaluates managed windows. Rules decide how windows are
+    /// managed when they appear; enforced workspace rules also move existing windows.
+    fn set_runtime_rules(&mut self, runtime: Vec<crate::rules::Rule>, enforce: bool) -> Result<(), CommandError> {
+        let rules =
+            super::compile_rules(&self.settings.rules, &runtime).map_err(|e| CommandError::Invalid(e.to_string()))?;
+        self.runtime_rules = runtime;
+        self.rules = rules;
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for w in &ids {
+            if let Some(m) = self.windows.get_mut(w) {
+                m.rule = self.rules.evaluate(&m.info);
+            }
+        }
+        if enforce {
+            for w in ids {
+                self.enforce_rules(w);
+            }
+        }
+        self.changed("settings");
+        Ok(())
     }
 
     fn check_workspace(&self, mi: usize, wi: usize) -> Result<(), CommandError> {
@@ -869,6 +1001,25 @@ impl WindowManager {
             return Ok(());
         }
         let Some(c) = self.take_container(mi, wi, ci) else { return Ok(()) };
+        if let Some(ws) = self.ws_mut(mi, wi) {
+            ws.insert_container(0, c);
+            ws.set_focused(0);
+        }
+        self.request_focus(Some(w), true);
+        self.changed("window-moved");
+        Ok(())
+    }
+
+    fn cmd_promote_window(&mut self, dir: Direction) -> Result<(), CommandError> {
+        let focused = self.focused()?;
+        let Focused::Tiled { mi, wi, ci, .. } = focused else { return Err(CommandError::NoFocusedWindow) };
+        let rects = self.arrange_workspace(mi, wi);
+        let origin = self.origin_rect(focused, &rects);
+        let target = self
+            .directional_neighbor(mi, wi, Some(ci), origin, &rects, dir)
+            .ok_or_else(|| CommandError::Invalid(format!("there is no container {dir} of the focused one")))?;
+        let Some(c) = self.take_container(mi, wi, target) else { return Ok(()) };
+        let w = c.focused_window();
         if let Some(ws) = self.ws_mut(mi, wi) {
             ws.insert_container(0, c);
             ws.set_focused(0);

@@ -10,7 +10,7 @@ use std::str::FromStr;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::geometry::Direction;
+use crate::geometry::{Direction, Sides};
 use crate::layout::{FlipAxis, Layout};
 use crate::settings::CrossMonitorMove;
 
@@ -36,6 +36,52 @@ impl Cycle {
             Self::Previous => (index + len - 1) % len,
         }
     }
+}
+
+/// The window property a runtime rule matches (komorebic identifier kinds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuleField {
+    /// Executable name, matched exactly (case-insensitive).
+    Exe,
+    /// Window class, matched at the start or the end (komorebi's legacy matching).
+    Class,
+    /// Window title, matched at the start or the end (komorebi's legacy matching).
+    Title,
+    /// Full executable path, matched exactly (case-insensitive).
+    Path,
+}
+
+/// What a runtime rule does (see [`Command::AddRule`]).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RuntimeRule {
+    /// Float matching windows.
+    Float,
+    /// Manage matching windows even if the heuristics would skip them.
+    Manage,
+    /// Never manage matching windows.
+    Ignore,
+    /// The application uses layered windows (komorebi `identify-layered-application`).
+    Layered,
+    /// The application hides to the tray (komorebi `identify-tray-application`; accepted for
+    /// compatibility, Tessera handles such windows without a rule).
+    Tray,
+    /// Place matching windows on a workspace.
+    Workspace {
+        /// Monitor index.
+        monitor: usize,
+        /// Workspace index.
+        workspace: usize,
+        /// Only place new windows (`initial-workspace-rule`) instead of enforcing the place.
+        initial: bool,
+    },
+    /// Place matching windows on a named workspace.
+    NamedWorkspace {
+        /// Workspace name.
+        name: String,
+        /// Only place new windows (`initial-named-workspace-rule`).
+        initial: bool,
+    },
 }
 
 /// Whether a size grows or shrinks.
@@ -225,6 +271,38 @@ pub enum Command {
     ToggleLock,
     /// Move focus between the tiling and the floating layer of the workspace.
     ToggleWorkspaceLayer,
+    /// Toggle `general.float_override` (new windows float unless a rule says otherwise).
+    ToggleFloatOverride,
+    /// Move the container in a direction (from the focused one) to the main position.
+    PromoteWindow(Direction),
+    /// Move the focused window forward/backward inside its stack.
+    CycleStackIndex(Cycle),
+    /// Set the layout of a workspace by name.
+    NamedWorkspaceLayout(String, Layout),
+    /// Set the workspace padding of a workspace by name.
+    NamedWorkspacePadding(String, i32),
+    /// Set the container padding of a workspace by name.
+    NamedWorkspaceContainerPadding(String, i32),
+    /// Enable or disable tiling on a workspace by name.
+    NamedWorkspaceTiling(String, bool),
+    /// Set the global work area offset (left, top, right, bottom) until the next reload.
+    GlobalWorkAreaOffset(Sides),
+    /// Set the work area offset of a monitor until the next reload or display change.
+    MonitorWorkAreaOffset(usize, Sides),
+    // Runtime rules (kept until the daemon restarts; configuration reloads keep them).
+    /// Add a rule for windows whose `field` matches `id`.
+    AddRule {
+        /// What the rule does.
+        rule: RuntimeRule,
+        /// Matched window property.
+        field: RuleField,
+        /// Value to match.
+        id: String,
+    },
+    /// Remove the runtime workspace rules that target a workspace (monitor, workspace index).
+    ClearWorkspaceRules(usize, usize),
+    /// Remove all runtime workspace rules.
+    ClearAllWorkspaceRules,
     // Scratchpad and applications.
     /// Hide the focused window in the scratchpad.
     SendToScratchpad,
@@ -412,6 +490,81 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     spec("toggle-lock", "", "Window", "Keep the focused container at its position when others are added or removed"),
     spec("toggle-workspace-layer", "", "Window", "Move focus between the tiling and the floating layer"),
+    spec("toggle-float-override", "", "Global", "Toggle whether new windows float unless a rule says otherwise"),
+    spec(
+        "promote-window",
+        "<left|right|up|down>",
+        "Focus",
+        "Move the container in a direction to the main position and focus it",
+    ),
+    spec("cycle-stack-index", "<next|previous>", "Stacks", "Move the focused window forward/backward in its stack"),
+    spec("named-workspace-layout", "<name> <layout>", "Layout", "Set the layout of a workspace by name"),
+    spec("named-workspace-padding", "<name> <pixels>", "Layout", "Set the workspace padding of a workspace by name"),
+    spec(
+        "named-workspace-container-padding",
+        "<name> <pixels>",
+        "Layout",
+        "Set the container padding of a workspace by name",
+    ),
+    spec(
+        "named-workspace-tiling",
+        "<name> <enable|disable>",
+        "Workspace",
+        "Enable/disable tiling on a named workspace",
+    ),
+    spec(
+        "global-work-area-offset",
+        "<left> <top> <right> <bottom>",
+        "Global",
+        "Reserve space at the screen edges of every monitor (until the next reload)",
+    ),
+    spec(
+        "monitor-work-area-offset",
+        "<monitor> <left> <top> <right> <bottom>",
+        "Monitor",
+        "Reserve space at the edges of one monitor (until the next reload)",
+    ),
+    spec("float-rule", "<exe|class|title|path> <id>", "Rules", "Float matching windows (runtime rule)"),
+    spec("manage-rule", "<exe|class|title|path> <id>", "Rules", "Always manage matching windows (runtime rule)"),
+    spec("ignore-rule", "<exe|class|title|path> <id>", "Rules", "Never manage matching windows (runtime rule)"),
+    spec(
+        "identify-layered-application",
+        "<exe|class|title|path> <id>",
+        "Rules",
+        "Allow layered windows of an application to be managed (runtime rule)",
+    ),
+    spec(
+        "identify-tray-application",
+        "<exe|class|title|path> <id>",
+        "Rules",
+        "Accepted for komorebic compatibility (tray applications need no rule in Tessera)",
+    ),
+    spec(
+        "workspace-rule",
+        "<exe|class|title|path> <id> <monitor> <workspace>",
+        "Rules",
+        "Keep matching windows on a workspace (runtime rule)",
+    ),
+    spec(
+        "named-workspace-rule",
+        "<exe|class|title|path> <id> <workspace name>",
+        "Rules",
+        "Keep matching windows on a named workspace (runtime rule)",
+    ),
+    spec(
+        "initial-workspace-rule",
+        "<exe|class|title|path> <id> <monitor> <workspace>",
+        "Rules",
+        "Open matching windows on a workspace (runtime rule)",
+    ),
+    spec(
+        "initial-named-workspace-rule",
+        "<exe|class|title|path> <id> <workspace name>",
+        "Rules",
+        "Open matching windows on a named workspace (runtime rule)",
+    ),
+    spec("clear-workspace-rules", "<monitor> <workspace>", "Rules", "Remove the runtime rules targeting a workspace"),
+    spec("clear-all-workspace-rules", "", "Rules", "Remove all runtime workspace rules"),
     spec("send-to-scratchpad", "", "Scratchpad", "Hide the focused window in the scratchpad"),
     spec("toggle-scratchpad", "", "Scratchpad", "Show/hide the scratchpad window (cycles through multiple)"),
     spec("focus-app", "<exe>", "Window", "Focus the first window of an application, switching workspace if needed"),
@@ -592,6 +745,25 @@ impl Args<'_> {
         raw.parse::<T>().map_err(|e| ParseError::new(format!("'{}': invalid {what} '{raw}': {e}", self.name)))
     }
 
+    fn toggle(&self, i: usize) -> Result<bool, ParseError> {
+        match self.string(i, "state")?.to_ascii_lowercase().as_str() {
+            "enable" | "on" | "true" => Ok(true),
+            "disable" | "off" | "false" => Ok(false),
+            other => Err(ParseError::new(format!("'{}': expected enable or disable, got '{other}'", self.name))),
+        }
+    }
+
+    fn sides(&self, first: usize) -> Result<Sides, ParseError> {
+        let v = |i: usize, what: &str| -> Result<i32, ParseError> {
+            let px: i32 = self.parse(first + i, what)?;
+            if !(-2000..=2000).contains(&px) {
+                return Err(ParseError::new(format!("'{}': {what} must be between -2000 and 2000", self.name)));
+            }
+            Ok(px)
+        };
+        Ok(Sides { left: v(0, "left")?, top: v(1, "top")?, right: v(2, "right")?, bottom: v(3, "bottom")? })
+    }
+
     fn string(&self, i: usize, what: &str) -> Result<String, ParseError> {
         self.items
             .get(i)
@@ -617,7 +789,19 @@ macro_rules! simple_enum_parse {
 
 simple_enum_parse!(Cycle, "next" => Cycle::Next, "previous" => Cycle::Previous, "prev" => Cycle::Previous);
 simple_enum_parse!(Sizing, "increase" => Sizing::Increase, "inc" => Sizing::Increase, "decrease" => Sizing::Decrease, "dec" => Sizing::Decrease);
+simple_enum_parse!(RuleField, "exe" => RuleField::Exe, "class" => RuleField::Class, "title" => RuleField::Title, "path" => RuleField::Path);
 simple_enum_parse!(ResizeAxis, "horizontal" => ResizeAxis::Horizontal, "vertical" => ResizeAxis::Vertical);
+
+impl fmt::Display for RuleField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Exe => "exe",
+            Self::Class => "class",
+            Self::Title => "title",
+            Self::Path => "path",
+        })
+    }
+}
 
 impl fmt::Display for Cycle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -673,12 +857,13 @@ impl Command {
         let a = Args { name, items: &items };
         use Command as C;
         let cmd = match name {
-            "focus" | "move" | "stack" => {
+            "focus" | "move" | "stack" | "promote-window" => {
                 a.expect(1)?;
                 let d: Direction = a.parse(0, "direction")?;
                 match name {
                     "focus" => C::Focus(d),
                     "move" => C::Move(d),
+                    "promote-window" => C::PromoteWindow(d),
                     _ => C::Stack(d),
                 }
             }
@@ -828,6 +1013,75 @@ impl Command {
                 };
                 C::CrossMonitorMoveBehaviour(b)
             }
+            "cycle-stack-index" => {
+                a.expect(1)?;
+                C::CycleStackIndex(a.parse(0, "cycle direction")?)
+            }
+            "named-workspace-layout" => {
+                a.expect(2)?;
+                C::NamedWorkspaceLayout(a.string(0, "workspace name")?, a.parse(1, "layout")?)
+            }
+            "named-workspace-padding" | "named-workspace-container-padding" => {
+                a.expect(2)?;
+                let ws = a.string(0, "workspace name")?;
+                let px: i32 = a.parse(1, "pixels")?;
+                if !(0..=500).contains(&px) {
+                    return Err(ParseError::new(format!("'{name}': pixels must be between 0 and 500")));
+                }
+                if name == "named-workspace-padding" {
+                    C::NamedWorkspacePadding(ws, px)
+                } else {
+                    C::NamedWorkspaceContainerPadding(ws, px)
+                }
+            }
+            "named-workspace-tiling" => {
+                a.expect(2)?;
+                C::NamedWorkspaceTiling(a.string(0, "workspace name")?, a.toggle(1)?)
+            }
+            "global-work-area-offset" => {
+                a.expect(4)?;
+                C::GlobalWorkAreaOffset(a.sides(0)?)
+            }
+            "monitor-work-area-offset" => {
+                a.expect(5)?;
+                C::MonitorWorkAreaOffset(a.parse(0, "monitor index")?, a.sides(1)?)
+            }
+            "float-rule"
+            | "manage-rule"
+            | "ignore-rule"
+            | "identify-layered-application"
+            | "identify-tray-application" => {
+                a.expect(2)?;
+                let rule = match name {
+                    "float-rule" => RuntimeRule::Float,
+                    "manage-rule" => RuntimeRule::Manage,
+                    "ignore-rule" => RuntimeRule::Ignore,
+                    "identify-layered-application" => RuntimeRule::Layered,
+                    _ => RuntimeRule::Tray,
+                };
+                C::AddRule { rule, field: a.parse(0, "identifier kind")?, id: a.string(1, "identifier")? }
+            }
+            "workspace-rule" | "initial-workspace-rule" => {
+                a.expect(4)?;
+                let rule = RuntimeRule::Workspace {
+                    monitor: a.parse(2, "monitor index")?,
+                    workspace: a.parse(3, "workspace index")?,
+                    initial: name == "initial-workspace-rule",
+                };
+                C::AddRule { rule, field: a.parse(0, "identifier kind")?, id: a.string(1, "identifier")? }
+            }
+            "named-workspace-rule" | "initial-named-workspace-rule" => {
+                a.expect(3)?;
+                let rule = RuntimeRule::NamedWorkspace {
+                    name: a.string(2, "workspace name")?,
+                    initial: name == "initial-named-workspace-rule",
+                };
+                C::AddRule { rule, field: a.parse(0, "identifier kind")?, id: a.string(1, "identifier")? }
+            }
+            "clear-workspace-rules" => {
+                a.expect(2)?;
+                C::ClearWorkspaceRules(a.parse(0, "monitor index")?, a.parse(1, "workspace index")?)
+            }
             "new-workspace" => {
                 if items.len() > 1 {
                     return Err(ParseError::new("'new-workspace' takes at most one argument (the name)"));
@@ -884,6 +1138,8 @@ impl Command {
                     "toggle-window-container-behaviour" => C::ToggleWindowContainerBehaviour,
                     "toggle-lock" => C::ToggleLock,
                     "toggle-workspace-layer" => C::ToggleWorkspaceLayer,
+                    "toggle-float-override" => C::ToggleFloatOverride,
+                    "clear-all-workspace-rules" => C::ClearAllWorkspaceRules,
                     other => return Err(unknown(other)),
                 }
             }
@@ -963,6 +1219,28 @@ impl Command {
             C::ToggleWindowContainerBehaviour => "toggle-window-container-behaviour",
             C::ToggleLock => "toggle-lock",
             C::ToggleWorkspaceLayer => "toggle-workspace-layer",
+            C::ToggleFloatOverride => "toggle-float-override",
+            C::PromoteWindow(_) => "promote-window",
+            C::CycleStackIndex(_) => "cycle-stack-index",
+            C::NamedWorkspaceLayout(..) => "named-workspace-layout",
+            C::NamedWorkspacePadding(..) => "named-workspace-padding",
+            C::NamedWorkspaceContainerPadding(..) => "named-workspace-container-padding",
+            C::NamedWorkspaceTiling(..) => "named-workspace-tiling",
+            C::GlobalWorkAreaOffset(_) => "global-work-area-offset",
+            C::MonitorWorkAreaOffset(..) => "monitor-work-area-offset",
+            C::AddRule { rule, .. } => match rule {
+                RuntimeRule::Float => "float-rule",
+                RuntimeRule::Manage => "manage-rule",
+                RuntimeRule::Ignore => "ignore-rule",
+                RuntimeRule::Layered => "identify-layered-application",
+                RuntimeRule::Tray => "identify-tray-application",
+                RuntimeRule::Workspace { initial: false, .. } => "workspace-rule",
+                RuntimeRule::Workspace { initial: true, .. } => "initial-workspace-rule",
+                RuntimeRule::NamedWorkspace { initial: false, .. } => "named-workspace-rule",
+                RuntimeRule::NamedWorkspace { initial: true, .. } => "initial-named-workspace-rule",
+            },
+            C::ClearWorkspaceRules(..) => "clear-workspace-rules",
+            C::ClearAllWorkspaceRules => "clear-all-workspace-rules",
             C::ChangeLayout(_) => "change-layout",
             C::CycleLayout(_) => "cycle-layout",
             C::FlipLayout(_) => "flip-layout",
@@ -995,6 +1273,7 @@ impl Command {
                 | Self::UnstackAll
                 | Self::CycleMove(_)
                 | Self::Promote
+                | Self::PromoteWindow(_)
                 | Self::ResizeEdge(..)
                 | Self::ResizeAxis(..)
                 | Self::ToggleFloat
@@ -1097,7 +1376,7 @@ impl fmt::Display for Command {
         use Command as C;
         let name = self.name();
         match self {
-            C::Focus(d) | C::Move(d) | C::Stack(d) => write!(f, "{name} {d}"),
+            C::Focus(d) | C::Move(d) | C::Stack(d) | C::PromoteWindow(d) => write!(f, "{name} {d}"),
             C::CycleStack(c)
             | C::CycleFocus(c)
             | C::CycleMove(c)
@@ -1140,6 +1419,25 @@ impl fmt::Display for Command {
             C::NewWorkspace(n) if n.is_empty() => f.write_str(name),
             C::NewWorkspace(n) => write!(f, "{name} {}", quote(n)),
             C::ResizeDelta(px) => write!(f, "{name} {px}"),
+            C::CycleStackIndex(c) => write!(f, "{name} {c}"),
+            C::NamedWorkspaceLayout(n, l) => write!(f, "{name} {} {}", quote(n), quote(&l.to_string())),
+            C::NamedWorkspacePadding(n, px) | C::NamedWorkspaceContainerPadding(n, px) => {
+                write!(f, "{name} {} {px}", quote(n))
+            }
+            C::NamedWorkspaceTiling(n, on) => {
+                write!(f, "{name} {} {}", quote(n), if *on { "enable" } else { "disable" })
+            }
+            C::GlobalWorkAreaOffset(s) => write!(f, "{name} {} {} {} {}", s.left, s.top, s.right, s.bottom),
+            C::MonitorWorkAreaOffset(m, s) => write!(f, "{name} {m} {} {} {} {}", s.left, s.top, s.right, s.bottom),
+            C::AddRule { rule, field, id } => {
+                write!(f, "{name} {field} {}", quote(id))?;
+                match rule {
+                    RuntimeRule::Workspace { monitor, workspace, .. } => write!(f, " {monitor} {workspace}"),
+                    RuntimeRule::NamedWorkspace { name: ws, .. } => write!(f, " {}", quote(ws)),
+                    _ => Ok(()),
+                }
+            }
+            C::ClearWorkspaceRules(m, w) => write!(f, "{name} {m} {w}"),
             C::FocusFollowsMouse(on) | C::MouseFollowsFocus(on) => {
                 write!(f, "{name} {}", if *on { "enable" } else { "disable" })
             }
@@ -1234,6 +1532,42 @@ mod tests {
             C::ToggleLock,
             C::TogglePause,
             C::Stop,
+            C::ToggleFloatOverride,
+            C::PromoteWindow(Direction::Right),
+            C::CycleStackIndex(Cycle::Previous),
+            C::NamedWorkspaceLayout("web stuff".into(), Layout::Columns),
+            C::NamedWorkspacePadding("dev".into(), 12),
+            C::NamedWorkspaceContainerPadding("dev".into(), 0),
+            C::NamedWorkspaceTiling("dev".into(), false),
+            C::GlobalWorkAreaOffset(Sides { left: 0, top: 40, right: 0, bottom: -5 }),
+            C::MonitorWorkAreaOffset(1, Sides { left: 10, top: 0, right: 10, bottom: 0 }),
+            C::AddRule { rule: RuntimeRule::Float, field: RuleField::Exe, id: "calc.exe".into() },
+            C::AddRule { rule: RuntimeRule::Ignore, field: RuleField::Title, id: "Picture in picture".into() },
+            C::AddRule { rule: RuntimeRule::Manage, field: RuleField::Class, id: "Chrome_WidgetWin_1".into() },
+            C::AddRule { rule: RuntimeRule::Layered, field: RuleField::Exe, id: "steam.exe".into() },
+            C::AddRule { rule: RuntimeRule::Tray, field: RuleField::Path, id: "C:\\Apps\\x.exe".into() },
+            C::AddRule {
+                rule: RuntimeRule::Workspace { monitor: 0, workspace: 2, initial: false },
+                field: RuleField::Exe,
+                id: "code.exe".into(),
+            },
+            C::AddRule {
+                rule: RuntimeRule::Workspace { monitor: 1, workspace: 0, initial: true },
+                field: RuleField::Exe,
+                id: "slack.exe".into(),
+            },
+            C::AddRule {
+                rule: RuntimeRule::NamedWorkspace { name: "chat room".into(), initial: false },
+                field: RuleField::Exe,
+                id: "teams.exe".into(),
+            },
+            C::AddRule {
+                rule: RuntimeRule::NamedWorkspace { name: "web".into(), initial: true },
+                field: RuleField::Title,
+                id: "Mozilla \"Firefox\"".into(),
+            },
+            C::ClearWorkspaceRules(0, 2),
+            C::ClearAllWorkspaceRules,
         ]
     }
 
@@ -1267,6 +1601,14 @@ mod tests {
                 "<px>" => "30".into(),
                 "<enable|disable>" => "enable".into(),
                 "<insert|swap|no-op>" => "swap".into(),
+                "<name> <layout>" => "dev columns".into(),
+                "<name> <pixels>" => "dev 4".into(),
+                "<name> <enable|disable>" => "dev disable".into(),
+                "<left> <top> <right> <bottom>" => "0 40 0 0".into(),
+                "<monitor> <left> <top> <right> <bottom>" => "1 0 40 0 0".into(),
+                "<exe|class|title|path> <id>" => "exe app.exe".into(),
+                "<exe|class|title|path> <id> <monitor> <workspace>" => "class \"Chrome Widget\" 0 1".into(),
+                "<exe|class|title|path> <id> <workspace name>" => "title Teams chat".into(),
                 other => panic!("unhandled usage pattern {other}"),
             };
             let cmd = Command::parse(&format!("{} {arg}", s.name)).unwrap_or_else(|e| panic!("{}: {e}", s.name));

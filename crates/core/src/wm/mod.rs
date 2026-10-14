@@ -189,6 +189,15 @@ fn validate_settings(settings: &WmSettings) -> Result<RuleSet, SettingsError> {
     Ok(RuleSet::compile(&settings.rules)?)
 }
 
+/// Compiles the configured rules followed by the runtime rules.
+fn compile_rules(configured: &[crate::rules::Rule], runtime: &[crate::rules::Rule]) -> Result<RuleSet, SettingsError> {
+    if runtime.is_empty() {
+        return Ok(RuleSet::compile(configured)?);
+    }
+    let all: Vec<crate::rules::Rule> = configured.iter().chain(runtime).cloned().collect();
+    Ok(RuleSet::compile(&all)?)
+}
+
 /// Registry entry of a managed window.
 #[derive(Debug, Clone)]
 struct ManagedWindow {
@@ -251,6 +260,11 @@ pub struct WindowManager {
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
+    /// `general.float_override`, toggled at runtime.
+    float_override: bool,
+    /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
+    /// configured rules. They survive configuration reloads but not restarts.
+    runtime_rules: Vec<crate::rules::Rule>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
     /// ago): a hide notification of such a window is never the application's doing.
     self_hidden: BTreeSet<WindowId>,
@@ -295,6 +309,7 @@ impl WindowManager {
             cross_monitor_move: settings.general.cross_monitor_move,
             new_window: settings.general.new_window,
             resize_delta: settings.general.resize_delta.clamp(1, MAX_RESIZE_DELTA),
+            float_override: settings.general.float_override,
             settings,
             rules,
             monitors: Vec::new(),
@@ -309,6 +324,7 @@ impl WindowManager {
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeSet::new(),
+            runtime_rules: Vec::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -425,7 +441,8 @@ impl WindowManager {
 
     /// Replaces the settings (configuration hot reload). On error the old settings stay active.
     pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
-        let rules = validate_settings(&settings)?;
+        validate_settings(&settings)?;
+        let rules = compile_rules(&settings.rules, &self.runtime_rules)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
@@ -434,6 +451,7 @@ impl WindowManager {
         self.cross_monitor_move = settings.general.cross_monitor_move;
         self.new_window = settings.general.new_window;
         self.resize_delta = settings.general.resize_delta.clamp(1, MAX_RESIZE_DELTA);
+        self.float_override = settings.general.float_override;
         self.settings = settings;
         for id in self.windows.keys().copied().collect::<Vec<_>>() {
             if let Some(m) = self.windows.get_mut(&id) {
@@ -860,7 +878,7 @@ impl WindowManager {
         }
         let outcome = self.rules.evaluate(&info);
         let opts = ClassifyOptions {
-            float_override: self.settings.general.float_override,
+            float_override: self.float_override,
             float_non_resizable: self.settings.general.float_non_resizable,
             elevated: self.elevated,
             forced,

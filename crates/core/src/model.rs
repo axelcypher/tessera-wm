@@ -142,6 +142,20 @@ impl Container {
         }
     }
 
+    /// Moves the focused window one position forward/backward in the stack (wrapping); it keeps
+    /// the focus.
+    pub fn cycle_focused_position(&mut self, cycle: crate::command::Cycle) {
+        let len = self.windows.len();
+        if len < 2 {
+            return;
+        }
+        let from = self.focused.min(len - 1);
+        let to = cycle.apply(from, len);
+        let w = self.windows.remove(from);
+        self.windows.insert(to, w);
+        self.focused = to;
+    }
+
     /// Takes all windows out of the container.
     pub fn drain(&mut self) -> Vec<WindowId> {
         self.focused = 0;

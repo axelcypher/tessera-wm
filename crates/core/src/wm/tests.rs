@@ -1473,6 +1473,16 @@ const COMMANDS: &[&str] = &[
     "focus-stack-window 0",
     "promote-focus",
     "change-layout ultrawide-vertical-stack",
+    "cycle-stack-index next",
+    "toggle-float-override",
+    "named-workspace-layout 2 grid",
+    "named-workspace-tiling 3 disable",
+    "float-rule exe app5.exe",
+    "workspace-rule exe app6.exe 0 2",
+    "initial-named-workspace-rule exe app4.exe 3",
+    "clear-all-workspace-rules",
+    "global-work-area-offset 0 20 0 0",
+    "monitor-work-area-offset 0 0 0 0 30",
 ];
 
 fn op() -> impl Strategy<Value = Op> {
@@ -2588,4 +2598,124 @@ fn review2_oracle_regressions() {
     for ops in minimize {
         run_ops(HidingBehaviour::Minimize, ops);
     }
+}
+
+// --------------------------------------------------------------------------------------------
+// komorebic compatibility commands added after review 2
+// --------------------------------------------------------------------------------------------
+
+#[test]
+fn runtime_rules_float_ignore_and_workspace() {
+    let mut h = Harness::dual();
+    h.cmd("float-rule exe calc.exe").unwrap();
+    let c = h.spawn(1, "calc.exe");
+    assert!(matches!(h.wm.locate(c), Some(Location::Floating { .. })), "new matching windows float");
+    h.cmd("ignore-rule title \"Picture in picture\"").unwrap();
+    let p = h.spawn_with(2, "browser.exe", |i| i.title = "Picture in picture".into());
+    assert!(!h.wm.is_managed(p));
+    // An enforced workspace rule moves existing windows too.
+    let code = h.spawn(3, "code.exe");
+    assert_eq!(h.workspace_of(code), Some((0, 0)));
+    h.cmd("workspace-rule exe code.exe 1 2").unwrap();
+    assert_eq!(h.workspace_of(code), Some((1, 2)));
+    // An initial rule only places new windows.
+    let slack = h.spawn(4, "slack.exe");
+    h.cmd("initial-workspace-rule exe slack.exe 1 1").unwrap();
+    assert_eq!(h.workspace_of(slack), Some((0, 0)));
+    let slack2 = h.spawn(5, "slack.exe");
+    assert_eq!(h.workspace_of(slack2), Some((1, 1)));
+    // Runtime rules survive a configuration reload.
+    h.wm.update_settings(settings()).unwrap();
+    let c2 = h.spawn(6, "calc.exe");
+    assert!(matches!(h.wm.locate(c2), Some(Location::Floating { .. })));
+    // Clearing removes workspace rules.
+    h.cmd("clear-workspace-rules 1 1").unwrap();
+    let slack3 = h.spawn(7, "slack.exe");
+    assert_ne!(h.workspace_of(slack3), Some((1, 1)));
+    h.cmd("clear-all-workspace-rules").unwrap();
+    assert!(h.cmd("workspace-rule exe x.exe 5 0").is_err(), "unknown monitor");
+    assert!(h.cmd("named-workspace-rule exe x.exe nowhere").is_err(), "unknown workspace");
+    h.assert_consistent();
+}
+
+#[test]
+fn legacy_class_matching_for_runtime_rules() {
+    let mut h = Harness::single();
+    h.cmd("float-rule class Chrome_WidgetWin").unwrap();
+    let a = h.spawn_with(1, "chrome.exe", |i| i.class = "Chrome_WidgetWin_1".into());
+    assert!(matches!(h.wm.locate(a), Some(Location::Floating { .. })), "prefix matches");
+    let b = h.spawn_with(2, "other.exe", |i| i.class = "MyChrome_WidgetWin_Host".into());
+    assert!(matches!(h.wm.locate(b), Some(Location::Tiled { .. })), "a match in the middle does not");
+}
+
+#[test]
+fn named_workspace_setters() {
+    let mut h = Harness::dual();
+    h.cmd("named-workspace-layout 3 columns").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[2].layout, Layout::Columns);
+    h.cmd("named-workspace-padding 2 20").unwrap();
+    h.cmd("named-workspace-container-padding 2 4").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[1].workspace_padding, Some(20));
+    assert_eq!(h.wm.monitors()[0].workspaces[1].container_padding, Some(4));
+    h.cmd("named-workspace-tiling 1 disable").unwrap();
+    assert!(!h.wm.monitors()[0].workspaces[0].tiling);
+    assert!(matches!(h.cmd("named-workspace-layout nope bsp"), Err(CommandError::NoSuchNamedWorkspace(_))));
+}
+
+#[test]
+fn toggle_float_override() {
+    let mut h = Harness::single();
+    h.cmd("toggle-float-override").unwrap();
+    let a = h.spawn(1, "a.exe");
+    assert!(matches!(h.wm.locate(a), Some(Location::Floating { .. })));
+    h.cmd("toggle-float-override").unwrap();
+    let b = h.spawn(2, "b.exe");
+    assert!(matches!(h.wm.locate(b), Some(Location::Tiled { .. })));
+}
+
+#[test]
+fn cycle_stack_index_reorders_the_stack() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("stack left").unwrap();
+    let ws = &h.wm.monitors()[0].workspaces[0];
+    assert_eq!(ws.containers()[0].windows(), &[a, b]);
+    h.cmd("cycle-stack-index previous").unwrap();
+    let ws = &h.wm.monitors()[0].workspaces[0];
+    assert_eq!(ws.containers()[0].windows(), &[b, a]);
+    assert_eq!(h.focused(), Some(b), "the moved window keeps the focus");
+    h.assert_consistent();
+}
+
+#[test]
+fn work_area_offsets_at_runtime() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("global-work-area-offset 0 40 0 0").unwrap();
+    assert_eq!(h.rect(a), Rect::new(0, 40, 1000, 760));
+    h.cmd("monitor-work-area-offset 0 10 0 10 0").unwrap();
+    assert_eq!(h.rect(a), Rect::new(10, 40, 980, 760));
+    assert!(h.cmd("monitor-work-area-offset 7 0 0 0 0").is_err());
+    // A reload restores the configured offsets.
+    h.wm.update_settings(settings()).unwrap();
+    h.settle();
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800));
+}
+
+#[test]
+fn promote_window_in_direction() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    let c = h.spawn(3, "c.exe");
+    // BSP: a left, b top right, c bottom right (focused).
+    h.cmd("promote-window up").unwrap();
+    let ws = &h.wm.monitors()[0].workspaces[0];
+    assert_eq!(ws.containers()[0].focused_window(), b);
+    assert_eq!(h.focused(), Some(b));
+    assert_eq!(h.rect(b), Rect::new(0, 0, 500, 800));
+    assert!(h.cmd("promote-window left").is_err(), "nothing left of the main container");
+    let _ = (a, c);
+    h.assert_consistent();
 }

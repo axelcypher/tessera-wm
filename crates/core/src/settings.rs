@@ -12,13 +12,20 @@ use crate::layout::{CustomLayout, Flip, Layout};
 use crate::rules::{Length, Rule};
 
 /// How windows on inactive workspaces are hidden.
+///
+/// komorebi's default, "cloak", relies on undocumented shell COM interfaces whose identifiers
+/// and layouts change between Windows builds (a recurring source of breakage). Tessera only uses
+/// documented APIs and offers these two behaviours instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HidingBehaviour {
-    /// `SW_HIDE`: windows disappear from the taskbar while their workspace is inactive.
+    /// `SW_HIDE`: windows disappear from the taskbar while their workspace is inactive. Every
+    /// state change is unambiguous, so this is the most robust behaviour.
     #[default]
     Hide,
-    /// Minimize: windows stay in the taskbar; restoring one switches to its workspace.
+    /// Minimize: windows stay in the taskbar; restoring one switches to its workspace. A
+    /// minimize the user performs within a few milliseconds of a workspace switch can be taken
+    /// for Tessera's own (both look identical to Windows).
     Minimize,
 }
 

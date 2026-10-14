@@ -450,7 +450,7 @@ impl WindowManager {
     }
 
     /// Moves a window to its rule target if the rule is enforced permanently.
-    fn enforce_rules(&mut self, w: WindowId) {
+    pub(super) fn enforce_rules(&mut self, w: WindowId) {
         let Some(m) = self.windows.get(&w) else { return };
         if m.rule.enforce != Enforce::Always || !m.rule.has_placement() || m.minimized.is_some() {
             return;
