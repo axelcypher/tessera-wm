@@ -6,11 +6,16 @@
 //! process start time). Window handles are reused, so a later instance only touches a listed
 //! window if its identity still matches: after a reboot or once the application restarted, the
 //! entry is ignored and a foreign window that happens to get the same handle is left alone.
+//!
+//! Each hidden window also records how it was hidden (`SW_HIDE` or minimizing): the next
+//! instance may use another hiding behaviour, and a window hidden by minimizing that is invisible
+//! by now was hidden by its application since, which must stay so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use tessera_core::WindowId;
+use tessera_core::settings::HidingBehaviour;
 use tessera_core::snapshot::SessionWindow;
 
 /// Contents of the recovery file.
@@ -21,6 +26,9 @@ pub struct RecoveryState {
     /// Windows hidden by Tessera.
     #[serde(default)]
     pub hidden: Vec<SessionWindow>,
+    /// The windows of `hidden` that Tessera hid by minimizing them (the others with `SW_HIDE`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minimized: Vec<WindowId>,
     /// Windows Tessera made layered/transparent. A window stays listed until it is destroyed:
     /// resetting the opacity of a window that is opaque already does nothing.
     #[serde(default)]
@@ -40,6 +48,8 @@ impl RecoveryState {
 pub struct Tracked {
     /// Windows hidden by Tessera.
     pub hidden: BTreeMap<WindowId, SessionWindow>,
+    /// Windows of `hidden` hidden by minimizing (entries for other windows are meaningless).
+    pub minimized: BTreeSet<WindowId>,
     /// Windows made transparent by Tessera.
     pub transparent: BTreeMap<WindowId, SessionWindow>,
     /// Windows whose title bar Tessera removed.
@@ -53,9 +63,33 @@ impl Tracked {
         RecoveryState {
             version: RecoveryState::VERSION,
             hidden: self.hidden.values().cloned().collect(),
+            minimized: self.minimized.iter().copied().filter(|w| self.hidden.contains_key(w)).collect(),
             transparent: self.transparent.values().cloned().collect(),
             captionless: self.captionless.values().cloned().collect(),
         }
+    }
+
+    /// How a hidden window was hidden.
+    #[must_use]
+    pub fn hiding(&self, window: WindowId) -> HidingBehaviour {
+        if self.minimized.contains(&window) { HidingBehaviour::Minimize } else { HidingBehaviour::Hide }
+    }
+
+    /// Records a window Tessera hides (with the identity it has now) and how.
+    pub fn hide(&mut self, identity: SessionWindow, how: HidingBehaviour) {
+        let w = identity.id;
+        self.hidden.insert(w, identity);
+        if how == HidingBehaviour::Minimize {
+            self.minimized.insert(w);
+        } else {
+            self.minimized.remove(&w);
+        }
+    }
+
+    /// Drops a window from the hidden windows. Returns whether it was listed.
+    pub fn unhide(&mut self, window: WindowId) -> bool {
+        self.minimized.remove(&window);
+        self.hidden.remove(&window).is_some()
     }
 
     /// Adds the entries of a recovery file (entries already tracked keep their identity).
@@ -67,6 +101,7 @@ impl Tracked {
         for w in state.hidden {
             self.hidden.entry(w.id).or_insert(w);
         }
+        self.minimized.extend(state.minimized);
         for w in state.transparent {
             self.transparent.entry(w.id).or_insert(w);
         }
@@ -77,7 +112,7 @@ impl Tracked {
 
     /// Drops everything recorded about a window.
     pub fn forget(&mut self, window: WindowId) -> bool {
-        let a = self.hidden.remove(&window).is_some();
+        let a = self.unhide(window);
         let b = self.transparent.remove(&window).is_some();
         let c = self.captionless.remove(&window).is_some();
         a || b || c

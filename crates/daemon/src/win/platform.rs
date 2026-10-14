@@ -101,11 +101,38 @@ fn show_async(h: HWND, cmd: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW
     }
 }
 
-/// Shows a window without activating it, restoring it if it is minimized.
-pub fn show_window(h: HWND) {
-    // SAFETY: IsIconic only reads window state.
-    let iconic = unsafe { IsIconic(h).as_bool() };
-    show_async(h, if iconic { SW_SHOWNOACTIVATE } else { SW_SHOWNA });
+/// Whether a window is visible (minimized windows are).
+fn is_visible(h: HWND) -> bool {
+    // SAFETY: IsWindowVisible accepts any value.
+    unsafe { IsWindowVisible(h).as_bool() }
+}
+
+/// Whether a window is minimized.
+fn is_iconic(h: HWND) -> bool {
+    // SAFETY: IsIconic accepts any value.
+    unsafe { IsIconic(h).as_bool() }
+}
+
+/// Shows a window Tessera hid, without activating it, the way it was hidden. A window hidden
+/// with `SW_HIDE` is shown with `SW_SHOWNA`, which keeps a window the user minimized minimized
+/// (only the user restores what the user minimized). A window Tessera minimized to hide it is
+/// restored, even if it is not minimized yet: the minimize request may still be queued for the
+/// window's thread (`IsIconic` is false until it ran), and `SW_SHOWNA` would then leave the
+/// window minimized for good. Minimizing never makes a window invisible: an invisible window was
+/// hidden by its application since (closed to the tray) and stays hidden.
+pub fn undo_hide(h: HWND, how: HidingBehaviour) {
+    undo_hide_of(h, how, is_visible(h));
+}
+
+/// [`undo_hide`] of a window that is visible, or becomes visible through requests that are
+/// already queued (`shown`). Returns whether a request was posted.
+fn undo_hide_of(h: HWND, how: HidingBehaviour, shown: bool) -> bool {
+    match how {
+        HidingBehaviour::Hide => show_async(h, SW_SHOWNA),
+        HidingBehaviour::Minimize if shown => show_async(h, SW_SHOWNOACTIVATE),
+        HidingBehaviour::Minimize => return false,
+    }
+    true
 }
 
 /// The effect executor.
@@ -126,8 +153,8 @@ pub struct WinPlatform {
     /// The visible frame each window was last asked to take (the cursor follows the focus to
     /// where the window is going, not where it was).
     targets: HashMap<WindowId, Rect>,
-    /// Windows this executor hid.
-    hidden: HashSet<WindowId>,
+    /// Windows this executor hid, with the hiding behaviour used (it can change at runtime).
+    hidden: HashMap<WindowId, HidingBehaviour>,
     /// Positions of minimized windows, applied when they are shown (frame, moved to another
     /// monitor).
     deferred: HashMap<WindowId, (Rect, bool)>,
@@ -135,6 +162,9 @@ pub struct WinPlatform {
     deferred_restore: HashSet<WindowId>,
     /// Hidden windows whose native maximization must end when they are shown.
     deferred_unmaximize: HashSet<WindowId>,
+    /// Windows hidden with `SW_HIDE` that this executor asked to show again (see
+    /// [`Self::shown`]).
+    unhiding: HashSet<WindowId>,
     dwm_border_unsupported: bool,
     /// File descriptions of executables by path (application specific hotkeys).
     descriptions: HashMap<String, Option<String>>,
@@ -165,10 +195,11 @@ impl WinPlatform {
             style: StyleWorker::spawn()?,
             offsets: HashMap::new(),
             targets: HashMap::new(),
-            hidden: HashSet::new(),
+            hidden: HashMap::new(),
             deferred: HashMap::new(),
             deferred_restore: HashSet::new(),
             deferred_unmaximize: HashSet::new(),
+            unhiding: HashSet::new(),
             dwm_border_unsupported: false,
             descriptions: HashMap::new(),
         })
@@ -246,23 +277,51 @@ impl WinPlatform {
         }
     }
 
+    /// Whether a window is visible, or becomes visible once its thread processed a show request
+    /// of this executor that may still be queued: a window hidden with `SW_HIDE` looks
+    /// invisible until then, and must not be taken for one its application hid. (Whether the
+    /// request ran cannot be observed: the window may also look visible because the `SW_HIDE`
+    /// before it has not run yet. An invisible window that is minimized was minimized by
+    /// Tessera after the show ran and hidden by its application since: windows hidden with
+    /// `SW_HIDE` are not minimized.)
+    fn shown(&self, w: WindowId) -> bool {
+        let h = hwnd(w);
+        is_visible(h) || (self.unhiding.contains(&w) && !is_iconic(h))
+    }
+
     fn show(&mut self, w: WindowId) {
         let h = hwnd(w);
-        self.hidden.remove(&w);
+        let shown = self.shown(w);
+        // Shown the way it was hidden: the hiding behaviour may have changed since.
+        let hidden_by = self.hidden.remove(&w);
+        // Hidden with `SW_HIDE` (by this executor, or by a previous instance if invisible).
+        let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !is_visible(h));
         let unmaximize = self.deferred_unmaximize.remove(&w);
-        if self.deferred_restore.remove(&w) {
+        let posted = if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
+            true
         } else {
-            match self.hiding {
-                // SW_SHOWNA keeps a window the user minimized minimized: only the user restores
-                // what the user minimized.
-                HidingBehaviour::Hide => show_async(h, SW_SHOWNA),
-                // Tessera minimized the window to hide it: restore it.
-                HidingBehaviour::Minimize => show_window(h),
-            }
+            let posted = match hidden_by {
+                Some(how) => undo_hide_of(h, how, shown),
+                // Hidden by a previous instance (crash recovery, restored session), maybe with
+                // another hiding behaviour: the window's state tells how. Tessera hides either
+                // with SW_HIDE (invisible) or by minimizing (visible and iconic).
+                None if is_visible(h) && is_iconic(h) => {
+                    show_async(h, SW_SHOWNOACTIVATE);
+                    true
+                }
+                None => {
+                    show_async(h, SW_SHOWNA);
+                    true
+                }
+            };
             if unmaximize {
                 self.unmaximize(w);
             }
+            posted
+        };
+        if posted && unhide {
+            self.unhiding.insert(w);
         }
         if let Some((rect, cross_monitor)) = self.deferred.remove(&w) {
             // Queued behind the show request, so the window is restored when it moves.
@@ -277,12 +336,20 @@ impl WinPlatform {
 
     fn hide(&mut self, w: WindowId) {
         let h = hwnd(w);
-        self.hidden.insert(w);
+        self.hidden.insert(w, self.hiding);
+        let shown = self.shown(w);
         if self.animation.enabled {
             self.mover.send(MoveCmd::Cancel(h.0 as isize));
         }
         match self.hiding {
-            HidingBehaviour::Hide => show_async(h, SW_HIDE),
+            HidingBehaviour::Hide => {
+                self.unhiding.remove(&w);
+                show_async(h, SW_HIDE);
+            }
+            // Minimizing an invisible window would show it (as a taskbar button): its application
+            // hid it a moment ago (the notification is still on its way). Nothing to hide. (A
+            // window Tessera showed a moment ago is minimized: the show request runs first.)
+            HidingBehaviour::Minimize if !shown => {}
             HidingBehaviour::Minimize => show_async(h, SW_SHOWMINNOACTIVE),
         }
     }
@@ -292,7 +359,7 @@ impl WinPlatform {
         // SAFETY: read-only state queries.
         let (visible, iconic, zoomed) =
             unsafe { (IsWindowVisible(h).as_bool(), IsIconic(h).as_bool(), IsZoomed(h).as_bool()) };
-        if self.hidden.contains(&w) || !visible {
+        if self.hidden.contains_key(&w) || !visible {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_unmaximize.insert(w);
         } else if iconic {
@@ -306,7 +373,7 @@ impl WinPlatform {
     fn restore(&mut self, w: WindowId) {
         let h = hwnd(w);
         // SAFETY: read-only state query.
-        if self.hidden.contains(&w) || !unsafe { IsWindowVisible(h).as_bool() } {
+        if self.hidden.contains_key(&w) || !unsafe { IsWindowVisible(h).as_bool() } {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_restore.insert(w);
         } else {
@@ -539,8 +606,11 @@ impl Platform for WinPlatform {
                     cursor_into(monitor_rect);
                 }
             }
-            Effect::Minimize(w) => show_async(hwnd(w), SW_MINIMIZE),
-            Effect::Maximize(w) => show_async(hwnd(w), SW_MAXIMIZE),
+            // Both would show an invisible window: its application hid it after the user's
+            // request was issued (the notification is still on its way).
+            Effect::Minimize(w) if is_visible(hwnd(w)) => show_async(hwnd(w), SW_MINIMIZE),
+            Effect::Maximize(w) if is_visible(hwnd(w)) => show_async(hwnd(w), SW_MAXIMIZE),
+            Effect::Minimize(_) | Effect::Maximize(_) => {}
             Effect::Restore(w) => self.restore(w),
             Effect::Unmaximize(w) => self.unmaximize(w),
             Effect::Close(w) => {
@@ -621,6 +691,10 @@ impl Platform for WinPlatform {
         self.style.send(StyleCmd::RestoreTitlebar { hwnd: hwnd(window).0 as isize });
     }
 
+    fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
+        self.hidden.insert(window, how);
+    }
+
     fn quit(&mut self) {
         self.ui.send(UiCmd::Quit);
     }
@@ -632,6 +706,7 @@ impl Platform for WinPlatform {
         self.deferred.remove(&window);
         self.deferred_restore.remove(&window);
         self.deferred_unmaximize.remove(&window);
+        self.unhiding.remove(&window);
         let raw = hwnd(window).0 as isize;
         self.style.send(StyleCmd::Forget(raw));
         if self.animation.enabled {
