@@ -8,7 +8,7 @@ Tessera consists of a few executables that must live in the **same directory**:
 | `tesserac.exe` | Command line client (komorebic compatible). |
 | `tessera-bar.exe` | The built-in status bar, started by the daemon when `[bar] enabled = true`. |
 | `tessera-fx.exe` | Animated wallpapers and RGB control, started when `[wallpaper]` or `[rgb]` is enabled. |
-| `tessera-settings.exe` | The settings application (tray menu → Settings). |
+| `tessera-settings.exe` | The settings application (tray menu → Settings, see [settings.md](settings.md)). Needs an OpenGL 2.0 capable graphics driver. |
 
 Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica/acrylic bar backdrops) need Windows 11.
 

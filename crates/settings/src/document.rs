@@ -773,6 +773,20 @@ workspace = "chat"
         assert_eq!(unchanged_lines, USER.lines().count() - 3, "only three lines differ");
     }
 
+    /// The example of docs/settings.md ("Saving").
+    #[test]
+    fn documented_example() {
+        let before = "[general]\n# bigger steps for my 4k screen\nresize_delta = 50   # px\n\n# chat apps\n[[rules]]\nexe = \"Discord.exe\"\nworkspace = \"chat\"\n";
+        let mut d = doc(before);
+        d.set(&p("general.resize_delta"), Value::Integer(75)).unwrap();
+        let mut rule = Table::new();
+        rule.insert("exe".into(), Value::String("Spotify.exe".into()));
+        rule.insert("workspace".into(), Value::String("music".into()));
+        d.insert_element(&p("rules"), 1, Value::Table(rule)).unwrap();
+        let after = "[general]\n# bigger steps for my 4k screen\nresize_delta = 75   # px\n\n# chat apps\n[[rules]]\nexe = \"Discord.exe\"\nworkspace = \"chat\"\n\n[[rules]]\nexe = \"Spotify.exe\"\nworkspace = \"music\"\n";
+        assert_eq!(d.render().unwrap(), after);
+    }
+
     #[test]
     fn reset_removes_the_key() {
         let mut d = doc(USER);

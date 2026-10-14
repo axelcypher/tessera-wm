@@ -1,5 +1,5 @@
 //! Operating system specific helpers. Everything Windows specific of the settings application
-//! lives in [`windows`]; other platforms (development builds) get simple fallbacks.
+//! lives in the `windows` submodule; other platforms (development builds) get simple fallbacks.
 
 #[cfg(windows)]
 mod windows;
