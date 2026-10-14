@@ -55,6 +55,7 @@ pub(crate) struct Live {
     pub windows: Vec<OpenWindow>,
     pub packages: Packages,
     pub packages_pending: bool,
+    pub packages_loaded: bool,
 }
 
 impl Live {
@@ -98,8 +99,8 @@ pub(crate) struct UiState {
     pub hotkey_filter: String,
     /// Field to scroll to (from the problems list).
     pub highlight: Option<KeyPath>,
-    /// Selected open window of the rule builder.
-    pub rule_window: Option<usize>,
+    /// Selected open window of the rule builder (window id).
+    pub rule_window: Option<u64>,
     pub rule_draft: Option<crate::rules::RuleDraft>,
     pub rule_filter: String,
     /// Selected bar widget.
@@ -313,10 +314,12 @@ pub(crate) fn edit_int(
     let lo = min.unwrap_or(i64::MIN);
     let hi = max.unwrap_or(i64::MAX);
     let speed = if hi.saturating_sub(lo) <= 300 { 0.1 } else { 1.0 };
-    if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed)).changed() {
+    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed));
+    if resp.changed() {
         ctx.set(path, Value::Integer(v));
     }
-    if ui.ctx().memory(|m| m.focused().is_none()) {
+    // One undo step per drag or typed value.
+    if resp.drag_stopped() || resp.lost_focus() {
         ctx.doc.end_edit();
     }
 }
@@ -333,8 +336,12 @@ pub(crate) fn edit_float(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX);
     let speed = if hi - lo <= 2.0 { 0.01 } else { 0.1 };
-    if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed).max_decimals(3)).changed() {
+    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed).max_decimals(3));
+    if resp.changed() {
         ctx.set(path, Value::Float(v));
+    }
+    if resp.drag_stopped() || resp.lost_focus() {
+        ctx.doc.end_edit();
     }
 }
 

@@ -221,6 +221,7 @@ impl App {
                 Event::Packages(p) => {
                     self.live.packages = p;
                     self.live.packages_pending = false;
+                    self.live.packages_loaded = true;
                 }
                 Event::StartStop(result) => match result {
                     Ok(m) => self.notice(NoticeKind::Success, m),
@@ -266,21 +267,28 @@ impl App {
         }
     }
 
-    fn save(&mut self) {
+    /// Starts saving; returns whether a save was started.
+    fn save(&mut self) -> bool {
         if self.saving {
-            return;
+            return false;
         }
         if let Some(e) = &self.load_error {
             self.notice(NoticeKind::Error, format!("Saving is disabled because the file could not be read: {e}"));
-            return;
+            return false;
         }
         if !self.doc.can_save() {
             self.notice(NoticeKind::Error, s::SAVE_BLOCKED);
-            return;
+            return false;
         }
         match self.doc.render() {
-            Ok(text) => self.send_save(text, self.doc.disk().fingerprint),
-            Err(e) => self.dialog = Some(Dialog::PatchFailed(e.to_string())),
+            Ok(text) => {
+                self.send_save(text, self.doc.disk().fingerprint);
+                true
+            }
+            Err(e) => {
+                self.dialog = Some(Dialog::PatchFailed(e.to_string()));
+                false
+            }
         }
     }
 
@@ -590,7 +598,8 @@ impl App {
             }
             _ => {}
         }
-        if matches!(self.page, Page::Wallpaper | Page::Rgb) && !self.live.packages_pending {
+        if matches!(self.page, Page::Wallpaper | Page::Rgb) && !self.live.packages_pending && !self.live.packages_loaded
+        {
             self.live.packages_pending = true;
             let ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             let extra = fx::directories(&ctx);
@@ -610,7 +619,13 @@ impl App {
         }
         let page = self.page;
         let config_arg = self.config_arg.clone();
+        // Edits while a save is in flight would be replaced by the saved content: the page is
+        // read-only for the few milliseconds a save takes.
+        let saving = self.saving;
         egui::ScrollArea::vertical().id_salt(page.name()).auto_shrink([false, false]).show(ui, |ui| {
+            if saving {
+                ui.disable();
+            }
             let mut ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             match page {
                 Page::General => pages::general(ui, &mut ctx),
@@ -643,8 +658,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let errors = self.doc.problems().has_errors();
                         if ui.add_enabled(!errors, egui::Button::new(s::SAVE_AND_CLOSE)).clicked() {
-                            self.close_after_save = true;
-                            self.save();
+                            self.close_after_save = self.save();
                             keep = false;
                         }
                         if ui.button(s::CLOSE_WITHOUT_SAVING).clicked() {

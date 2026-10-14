@@ -168,6 +168,11 @@ fn kind_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>, c
             _ if matches!(inner.kind(), Kind::Bool) => {
                 widgets::edit_tristate(ui, ctx, path, current.and_then(Value::as_bool));
             }
+            _ if matches!(inner.kind(), Kind::Enum { .. }) => {
+                let v = current.and_then(Value::as_str).map(str::to_owned);
+                let options = enum_options(ctx, inner);
+                optional_enum(ui, ctx, path, v.as_deref(), &options);
+            }
             Some(_) => {
                 // Use the type specific editor of the inner node.
                 match inner.type_name() {
@@ -195,21 +200,62 @@ fn scalar(node: Node<'_>) -> bool {
     matches!(node.kind(), Kind::Bool | Kind::Integer { .. } | Kind::Number { .. } | Kind::String | Kind::Enum { .. })
 }
 
-/// A union of scalar shapes (e.g. a workspace given as index or name): one text field; numbers
-/// and booleans are stored as such when an alternative accepts them, otherwise text.
+/// A union of scalar shapes (e.g. a workspace given as index or name): one text field. Text
+/// that is valid TOML for an accepted shape is stored as that value (`2` is a number, `"2"` a
+/// string); any other text is stored as a string when strings are accepted.
 fn scalar_union(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, alts: &[Node<'_>], current: Option<&Value>) {
-    let display = current.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
+    let display = current.map(|v| union_display(v, alts)).unwrap_or_default();
     let alts: Vec<Node<'_>> = alts.to_vec();
-    widgets::buffered_text(ui, ctx, path, display, 160.0, move |text| {
-        let t = text.trim();
-        if let Ok(v) = value::parse_inline(t)
-            && !v.is_str()
-            && alts.iter().any(|a| a.matches(&v))
-        {
-            return Ok(v);
+    widgets::buffered_text(ui, ctx, path, display, 160.0, move |text| parse_union(text, &alts));
+    ui.label(RichText::new("?").weak())
+        .on_hover_text("A number is an index; put text that looks like a number in quotes, e.g. \"2\".");
+}
+
+/// How a value of a scalar union is shown: strings that would read as another shape are quoted.
+fn union_display(v: &Value, alts: &[Node<'_>]) -> String {
+    match v.as_str() {
+        Some(s) => match parse_union(s, alts) {
+            Ok(Value::String(_)) => s.to_owned(),
+            _ => value::to_inline(v),
+        },
+        None => v.to_string(),
+    }
+}
+
+fn parse_union(text: &str, alts: &[Node<'_>]) -> Result<Value, String> {
+    let t = text.trim();
+    if let Ok(v) = value::parse_inline(t)
+        && alts.iter().any(|a| a.matches(&v))
+    {
+        return Ok(v);
+    }
+    let v = Value::String(t.to_owned());
+    if alts.iter().any(|a| a.matches(&v)) { Ok(v) } else { Err("not an accepted value".to_owned()) }
+}
+
+/// A choice that may be left unset.
+fn optional_enum(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: Option<&str>,
+    options: &[(String, Option<String>)],
+) {
+    let shown = current.unwrap_or(s::NOT_SET);
+    egui::ComboBox::from_id_salt(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+        if ui.selectable_label(current.is_none(), s::NOT_SET).clicked() && current.is_some() {
+            ctx.reset(path);
         }
-        let v = Value::String(t.to_owned());
-        if alts.iter().any(|a| a.matches(&v)) { Ok(v) } else { Err("not an accepted value".to_owned()) }
+        for (value, description) in options {
+            let resp = ui.selectable_label(current == Some(value.as_str()), value);
+            let resp = match description {
+                Some(d) => resp.on_hover_text(d),
+                None => resp,
+            };
+            if resp.clicked() && current != Some(value.as_str()) {
+                ctx.set(path, Value::String(value.clone()));
+            }
+        }
     });
 }
 
@@ -462,5 +508,34 @@ pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
                 _ => field(ui, ctx, &p),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::Schema;
+
+    #[test]
+    fn index_or_name_fields() {
+        let schema = Schema::new(crate::backend::config::schema_json());
+        let node = schema.node_at(&KeyPath::parse("rules[0].workspace"), None).unwrap().non_null();
+        let Kind::Union(alts) = node.kind() else { panic!("workspace is index or name") };
+        assert_eq!(parse_union("2", &alts), Ok(Value::Integer(2)));
+        assert_eq!(parse_union("\"2\"", &alts), Ok(Value::String("2".into())));
+        assert_eq!(parse_union(" web ", &alts), Ok(Value::String("web".into())));
+        assert_eq!(parse_union("true", &alts), Ok(Value::String("true".into())));
+        assert_eq!(union_display(&Value::String("2".into()), &alts), "\"2\"");
+        assert_eq!(union_display(&Value::String("web".into()), &alts), "web");
+        assert_eq!(union_display(&Value::Integer(1), &alts), "1");
+        // Simple values become grid rows, lists and tables are blocks.
+        let simple = |p: &str| is_simple(schema.node_at(&KeyPath::parse(p), None).unwrap());
+        assert!(simple("general.resize_delta"));
+        assert!(simple("rules[0].exe"));
+        assert!(simple("border.colors.single"));
+        assert!(!simple("general.default_workspaces"));
+        assert!(!simple("border.colors"));
+        let named = toml::from_str::<toml::Table>("name = \"x\"").map(Value::Table).unwrap();
+        assert_eq!(element_title(&named, 0), "1: x");
     }
 }

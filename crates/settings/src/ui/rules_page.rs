@@ -56,14 +56,14 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                         ui.label(RichText::new(h).weak());
                     }
                     ui.end_row();
-                    for (i, w) in ctx.live.windows.iter().enumerate() {
+                    for w in &ctx.live.windows {
                         let text = format!("{} {} {}", w.exe, w.class, w.title).to_lowercase();
                         if !filter.is_empty() && !text.contains(&filter) {
                             continue;
                         }
-                        let selected = ctx.state.rule_window == Some(i);
+                        let selected = ctx.state.rule_window == Some(w.id);
                         if ui.selectable_label(selected, &w.exe).clicked() {
-                            ctx.state.rule_window = Some(i);
+                            ctx.state.rule_window = Some(w.id);
                             ctx.state.rule_draft = Some(RuleDraft::for_window(w));
                         }
                         ui.label(RichText::new(&w.class).monospace().small());
@@ -74,11 +74,14 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                     }
                 });
             });
-            let Some(index) = ctx.state.rule_window else {
+            let Some(id) = ctx.state.rule_window else {
                 widgets::hint(ui, "Select a window to create a rule for it.");
                 return;
             };
-            let Some(window) = ctx.live.windows.get(index).cloned() else { return };
+            let Some(window) = ctx.live.windows.iter().find(|w| w.id == id).cloned() else {
+                widgets::hint(ui, "The selected window was closed; select another one.");
+                return;
+            };
             let Some(mut draft) = ctx.state.rule_draft.clone() else { return };
             draft_form(ui, ctx, &window, &mut draft);
             let table = draft.to_table(&window);
