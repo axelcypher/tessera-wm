@@ -1,6 +1,6 @@
-//! "Import from komorebi": choose the komorebi files, preview the converted configuration and
-//! the migration report, then load the result into the editor (nothing is written until the
-//! user saves).
+//! "Import from komorebi / yasb": choose the komorebi files and/or yasb's bar configuration,
+//! preview the converted configuration and the migration report, then load the result into the
+//! editor (nothing is written until the user saves).
 
 use std::path::PathBuf;
 
@@ -14,7 +14,7 @@ use super::widgets;
 /// State of the dialog.
 #[derive(Debug, Default)]
 pub(crate) struct ImportDialog {
-    paths: [String; 5],
+    paths: [String; 7],
     pub(crate) pending: bool,
     pub(crate) result: Option<Result<MigrationPreview, String>>,
     show_report: bool,
@@ -29,14 +29,34 @@ pub(crate) enum ImportAction {
     Load(String),
 }
 
-const LABELS: [&str; 5] = ["komorebi.json", "applications.json", "whkdrc", "komorebi.ahk", "komorebi.bar.json"];
+const LABELS: [&str; 7] = [
+    "komorebi.json",
+    "applications.json",
+    "whkdrc",
+    "komorebi.ahk",
+    "komorebi.bar.json",
+    "yasb config.yaml",
+    "yasb styles.css",
+];
 
-fn to_strings(files: &KomorebiFiles) -> [String; 5] {
+/// Index of yasb's `config.yaml` and `styles.css` in the fields.
+const YASB_CONFIG: usize = 5;
+const YASB_STYLES: usize = 6;
+
+fn to_strings(files: &KomorebiFiles) -> [String; 7] {
     let f = |p: &Option<PathBuf>| p.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-    [f(&files.komorebi_json), f(&files.applications_json), f(&files.whkdrc), f(&files.ahk), f(&files.bar_json)]
+    [
+        f(&files.komorebi_json),
+        f(&files.applications_json),
+        f(&files.whkdrc),
+        f(&files.ahk),
+        f(&files.bar_json),
+        f(&files.yasb_config),
+        f(&files.yasb_styles),
+    ]
 }
 
-fn to_files(paths: &[String; 5]) -> KomorebiFiles {
+fn to_files(paths: &[String; 7]) -> KomorebiFiles {
     let p = |s: &String| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
     KomorebiFiles {
         komorebi_json: p(&paths[0]),
@@ -44,6 +64,20 @@ fn to_files(paths: &[String; 5]) -> KomorebiFiles {
         whkdrc: p(&paths[2]),
         ahk: p(&paths[3]),
         bar_json: p(&paths[4]),
+        yasb_config: p(&paths[YASB_CONFIG]),
+        yasb_styles: p(&paths[YASB_STYLES]),
+    }
+}
+
+/// The hint of an empty field.
+fn placeholder(index: usize, paths: &[String; 7]) -> String {
+    if index != YASB_STYLES {
+        return "not used".to_owned();
+    }
+    // Like `tesserac migrate --yasb`: the stylesheet next to config.yaml.
+    match adapter::yasb_styles_path(&to_files(paths)) {
+        Some(found) => format!("{} (next to config.yaml)", found.display()),
+        None => "styles.css next to config.yaml, if there is one".to_owned(),
     }
 }
 
@@ -60,14 +94,19 @@ impl ImportDialog {
             widgets::hint(ui, s::IMPORT_INTRO);
             egui::Grid::new("import-files").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 for (i, label) in LABELS.iter().enumerate() {
+                    let hint = placeholder(i, &self.paths);
                     ui.label(*label);
-                    ui.add(egui::TextEdit::singleline(&mut self.paths[i]).desired_width(480.0).hint_text("not used"));
+                    ui.add(egui::TextEdit::singleline(&mut self.paths[i]).desired_width(480.0).hint_text(hint));
                     ui.end_row();
                 }
             });
+            widgets::hint(ui, s::IMPORT_YASB_HINT);
             ui.horizontal(|ui| {
                 if ui.button("Find the other files next to komorebi.json").clicked() && !self.paths[0].trim().is_empty() {
+                    // The yasb files are not next to komorebi.json; keep what was entered.
+                    let yasb = [self.paths[YASB_CONFIG].clone(), self.paths[YASB_STYLES].clone()];
                     self.paths = to_strings(&adapter::discover_near(std::path::Path::new(self.paths[0].trim())));
+                    [self.paths[YASB_CONFIG], self.paths[YASB_STYLES]] = yasb;
                 }
                 if ui.add_enabled(!self.pending, egui::Button::new(s::IMPORT_PREVIEW)).clicked() {
                     self.pending = true;
@@ -127,10 +166,14 @@ mod tests {
         let files = KomorebiFiles {
             komorebi_json: Some("C:/k/komorebi.json".into()),
             whkdrc: Some("w".into()),
+            yasb_config: Some("C:/u/.config/yasb/config.yaml".into()),
             ..KomorebiFiles::default()
         };
         let strings = to_strings(&files);
         assert_eq!(strings[1], "");
+        assert_eq!(strings[YASB_CONFIG], "C:/u/.config/yasb/config.yaml");
         assert_eq!(to_files(&strings), files);
+        assert_eq!(placeholder(0, &strings), "not used");
+        assert!(placeholder(YASB_STYLES, &strings).contains("next to config.yaml"));
     }
 }
