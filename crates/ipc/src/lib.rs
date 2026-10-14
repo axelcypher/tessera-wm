@@ -252,7 +252,7 @@ pub struct ServeOptions {
 /// Default of [`ServeOptions::first_request_timeout`].
 pub const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default of [`ServeOptions::idle_timeout`].
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Default for ServeOptions {
     fn default() -> Self {

@@ -11,8 +11,10 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::msg::{IpcCall, Msg};
 
-/// How long a client waits for the manager before it gets an error.
-const MANAGER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a client waits for the manager before it gets an error (shorter than the client's
+/// own timeout, `tessera_ipc::DEFAULT_IO_TIMEOUT`, so that clients see this explanation).
+const MANAGER_TIMEOUT: Duration = Duration::from_secs(5);
+const _: () = assert!(MANAGER_TIMEOUT.as_millis() < tessera_ipc::DEFAULT_IO_TIMEOUT.as_millis());
 
 async fn handle(tx: Sender<Msg>, request: Request, peer: Peer) -> Reply {
     match request {

@@ -54,9 +54,9 @@ $r.ReadLine()    # {"status":"ok"}
 | Who | Limit |
 |---|---|
 | Server | The first complete request must arrive within **5 s** after connecting. |
-| Server | A connection without a request for **60 s** is closed (subscriptions are exempt). |
-| Client (`tessera-ipc`) | A response must arrive within **15 s** (`Client::set_timeout`). Connections idle for longer than 50 s are re-established before the next request. |
-| Daemon | A command that the window manager does not answer within 10 s gets an `error` response. |
+| Server | A connection without a request for **30 s** is closed (subscriptions are exempt). |
+| Client (`tessera-ipc`) | A response must arrive within **7 s** (`Client::set_timeout`). Connections idle for longer than 20 s, or whose previous request failed, are re-established before the next request. |
+| Daemon | A command that the window manager does not answer within 5 s gets an `error` response. |
 
 ## Requests to the window manager (`wm`)
 

@@ -13,9 +13,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{IDLE_TIMEOUT, MAX_MESSAGE_SIZE, MAX_REQUEST_SIZE, Notification, Response, endpoint};
 
-/// How long a client waits for a response by default. Longer than the daemon's own limit for
-/// commands (10 s), so that a slow window manager produces the daemon's error message.
-pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a client waits for a response by default. Slightly longer than the daemon's own
+/// limit for commands (5 s), so that a slow window manager produces the daemon's error message.
+pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// A connection idle for longer than this is re-established before the next request, because
 /// the server closes idle connections after [`IDLE_TIMEOUT`].

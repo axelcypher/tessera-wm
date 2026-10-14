@@ -206,8 +206,12 @@ enum Line {
     TooLarge,
 }
 
+/// Upper bound of the bytes of an oversized request that are read and discarded so that the
+/// error response reaches the client (the connection is closed afterwards in any case).
+const MAX_DRAIN: usize = 4 * MAX_MESSAGE_SIZE;
+
 /// Reads one request of at most `max` bytes. An oversized request is drained up to its line
-/// break (at most [`MAX_MESSAGE_SIZE`] bytes) so that the error response reaches the client.
+/// break (at most [`MAX_DRAIN`] bytes) so that the error response reaches the client.
 async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>, max: usize) -> io::Result<Line> {
     buf.clear();
     let n = (&mut *reader).take(max as u64 + 1).read_until(b'\n', buf).await?;
@@ -227,7 +231,7 @@ async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>
     }
     let mut drained = n;
     let mut chunk = Vec::with_capacity(8192);
-    while drained <= MAX_MESSAGE_SIZE {
+    while drained <= MAX_DRAIN {
         chunk.clear();
         let m = (&mut *reader).take(64 * 1024).read_until(b'\n', &mut chunk).await?;
         if m == 0 || chunk.last() == Some(&b'\n') {
