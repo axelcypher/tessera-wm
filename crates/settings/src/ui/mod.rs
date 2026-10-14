@@ -23,6 +23,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::backend::config as adapter;
 use crate::backend::ipc::DaemonStatus;
 use crate::document::{Document, Origin};
+use crate::raw_text::{self, PendingText, RawText, SavePlan};
 use crate::storage::{DiskState, StorageError};
 use crate::strings as s;
 use crate::validation::Severity;
@@ -70,11 +71,15 @@ enum Dialog {
     Conflict(Box<DiskState>),
     PatchFailed(String),
     SaveRefused(String),
+    /// Saving with stale text in the TOML editor: apply it or not?
+    StaleText,
 }
 
 struct Notice {
     kind: NoticeKind,
     text: String,
+    /// The outcome of saving: replaced by the next outcome.
+    about_saving: bool,
 }
 
 struct App {
@@ -92,7 +97,7 @@ struct App {
     allow_close: bool,
     dialog: Option<Dialog>,
     external: Option<DiskState>,
-    raw: advanced::RawEditor,
+    raw: RawText,
     import: Option<import::ImportDialog>,
     entered: Option<Page>,
 }
@@ -142,7 +147,7 @@ impl App {
             allow_close: false,
             dialog: None,
             external: None,
-            raw: advanced::RawEditor::default(),
+            raw: RawText::default(),
             import: None,
             entered: None,
         };
@@ -159,9 +164,18 @@ impl App {
     }
 
     fn notice(&mut self, kind: NoticeKind, text: impl Into<String>) {
-        self.notices.push(Notice { kind, text: text.into() });
+        self.notices.push(Notice { kind, text: text.into(), about_saving: false });
         if self.notices.len() > 4 {
             self.notices.remove(0);
+        }
+    }
+
+    /// A notice about the outcome of saving; it replaces the previous one.
+    fn save_notice(&mut self, kind: NoticeKind, text: impl Into<String>) {
+        self.notices.retain(|n| !n.about_saving);
+        self.notice(kind, text);
+        if let Some(n) = self.notices.last_mut() {
+            n.about_saving = true;
         }
     }
 
@@ -192,10 +206,10 @@ impl App {
                 }
                 Event::Command { command, reason, result } => match (reason, result) {
                     (CommandReason::Reload, Ok(_)) => {
-                        self.notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.")
+                        self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.")
                     }
                     (CommandReason::Reload, Err(e)) => {
-                        self.notice(
+                        self.save_notice(
                             NoticeKind::Error,
                             format!("Saved, but Tessera reported a problem when reloading: {e}"),
                         );
@@ -205,7 +219,7 @@ impl App {
                     }
                     (CommandReason::User, Err(e)) => self.notice(NoticeKind::Error, format!("{command}: {e}")),
                 },
-                Event::Saved { text, result } => self.saved(ctx, &text, result),
+                Event::Saved { text, result, notes } => self.saved(ctx, &text, result, &notes),
                 Event::Read { reason, result } => match result {
                     Ok(disk) => self.disk_read(reason, disk),
                     Err(e) => self.notice(NoticeKind::Error, e.to_string()),
@@ -241,7 +255,7 @@ impl App {
         match reason {
             ReadReason::Reload | ReadReason::Conflict => {
                 self.doc.reload(disk);
-                self.raw.reset();
+                self.raw.revert();
                 self.external = None;
                 self.notice(NoticeKind::Info, "Reloaded tessera.toml from disk.");
             }
@@ -249,11 +263,11 @@ impl App {
                 if disk.fingerprint == self.doc.disk().fingerprint {
                     return; // Our own save, or a touch without changes.
                 }
-                if self.doc.is_dirty() || self.raw.has_unapplied() {
+                if self.doc.is_dirty() || self.raw.has_unapplied() || self.saving {
                     self.external = Some(disk);
                 } else {
                     self.doc.reload(disk);
-                    self.raw.reset();
+                    self.raw.revert();
                     self.notice(NoticeKind::Info, "tessera.toml was changed by another program and has been reloaded.");
                 }
             }
@@ -267,28 +281,52 @@ impl App {
         }
     }
 
-    /// Starts saving; returns whether a save was started.
-    fn save(&mut self) -> bool {
+    /// Saves (Ctrl+S, the Save button, "Save and close"): text typed into the TOML editor is
+    /// included or the user is asked about it ([`raw_text::plan_save`]); nothing is written when
+    /// the file already has the content. With `close_after_save` set, the window closes once the
+    /// file is saved (or there was nothing to save).
+    fn save(&mut self, ctx: &egui::Context, pending: PendingText) {
         if self.saving {
-            return false;
+            self.save_notice(NoticeKind::Info, s::WAIT_FOR_SAVE);
+            return;
         }
         if let Some(e) = &self.load_error {
-            self.notice(NoticeKind::Error, format!("Saving is disabled because the file could not be read: {e}"));
-            return false;
+            let text = format!("Saving is disabled because the file could not be read: {e}");
+            self.close_after_save = false;
+            self.save_notice(NoticeKind::Error, text);
+            return;
         }
-        if !self.doc.can_save() {
-            self.notice(NoticeKind::Error, s::SAVE_BLOCKED);
-            return false;
+        match raw_text::plan_save(&mut self.doc, &mut self.raw, pending) {
+            SavePlan::Write(text) => self.send_save(text, self.doc.disk().fingerprint),
+            SavePlan::Unchanged => {
+                self.save_notice(NoticeKind::Info, s::NOTHING_TO_SAVE);
+                self.close_if_requested(ctx);
+            }
+            SavePlan::InvalidText(e) => {
+                self.close_after_save = false;
+                self.page = Page::Advanced;
+                self.save_notice(NoticeKind::Error, format!("{}: {}", s::TEXT_INVALID, raw_text::summary(&e)));
+            }
+            SavePlan::StaleText => self.dialog = Some(Dialog::StaleText),
+            SavePlan::Blocked => {
+                self.close_after_save = false;
+                self.save_notice(NoticeKind::Error, s::SAVE_BLOCKED);
+            }
+            SavePlan::PatchFailed(e) => self.dialog = Some(Dialog::PatchFailed(e)),
         }
-        match self.doc.render() {
-            Ok(text) => {
-                self.send_save(text, self.doc.disk().fingerprint);
-                true
-            }
-            Err(e) => {
-                self.dialog = Some(Dialog::PatchFailed(e.to_string()));
-                false
-            }
+    }
+
+    /// Closes the window after "Save and close" if nothing is left unsaved; otherwise asks again.
+    fn close_if_requested(&mut self, ctx: &egui::Context) {
+        if !std::mem::take(&mut self.close_after_save) {
+            return;
+        }
+        if self.doc.is_dirty() || self.raw.has_unapplied() {
+            // Changed while saving, or text the user chose to leave in the TOML editor.
+            self.dialog = Some(Dialog::ConfirmClose);
+        } else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -297,12 +335,13 @@ impl App {
         self.worker.send(Job::Save { path: self.path.clone(), text, bom: self.doc.disk().bom, expected });
     }
 
-    fn saved(&mut self, ctx: &egui::Context, text: &str, result: Result<DiskState, StorageError>) {
+    fn saved(&mut self, ctx: &egui::Context, text: &str, result: Result<DiskState, StorageError>, notes: &[String]) {
         self.saving = false;
         match result {
             Ok(disk) => {
+                // Edits made meanwhile stay (unsaved), and so does text typed into the TOML
+                // editor that was not applied.
                 self.doc.saved(text, disk);
-                self.raw.reset();
                 self.external = None;
                 if !self.worker.is_watching() {
                     self.worker.watch(&self.path);
@@ -312,18 +351,24 @@ impl App {
                     .effective_value(&crate::keypath::KeyPath::parse("daemon.watch_config"))
                     .and_then(toml::Value::as_bool)
                     .unwrap_or(true);
-                if self.live.running() && !watching {
+                if !notes.is_empty() {
+                    self.save_notice(
+                        NoticeKind::Error,
+                        format!(
+                            "Saved, but Tessera will not load the configuration until your administrator fixes the \
+                             machine configuration files:\n{}",
+                            notes.join("\n")
+                        ),
+                    );
+                } else if self.live.running() && !watching {
                     self.worker
                         .send(Job::Command { command: "reload-configuration".into(), reason: CommandReason::Reload });
                 } else if self.live.running() {
-                    self.notice(NoticeKind::Success, "Saved. Tessera applies the changes automatically.");
+                    self.save_notice(NoticeKind::Success, "Saved. Tessera applies the changes automatically.");
                 } else {
-                    self.notice(NoticeKind::Success, "Saved. The changes apply when Tessera starts.");
+                    self.save_notice(NoticeKind::Success, "Saved. The changes apply when Tessera starts.");
                 }
-                if self.close_after_save {
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                self.close_if_requested(ctx);
             }
             Err(StorageError::Conflict(current)) => {
                 self.close_after_save = false;
@@ -335,7 +380,7 @@ impl App {
             }
             Err(e) => {
                 self.close_after_save = false;
-                self.notice(NoticeKind::Error, format!("Not saved: {e}"));
+                self.save_notice(NoticeKind::Error, format!("Not saved: {e}"));
             }
         }
     }
@@ -343,7 +388,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
-            self.save();
+            self.save(ctx, PendingText::Include);
         }
         let no_focus = ctx.memory(|m| m.focused().is_none());
         if no_focus && self.state.capture.is_none() {
@@ -397,20 +442,24 @@ impl App {
                 }
             });
             ui.separator();
+            let typed = self.raw.has_unapplied();
             let dirty = self.doc.is_dirty();
             let errors = self.doc.problems().has_errors();
-            let can_save =
-                !self.saving && self.load_error.is_none() && !errors && (dirty || self.doc.origin() != Origin::Disk);
+            // Typed text of the TOML editor is checked when saving (it may also fix the errors).
+            let can_save = !self.saving
+                && self.load_error.is_none()
+                && (typed || (!errors && (dirty || self.doc.origin() != Origin::Disk)));
             let save = ui.add_enabled(can_save, egui::Button::new(RichText::new(s::SAVE).strong()));
             let save =
                 if errors { save.on_disabled_hover_text(s::SAVE_BLOCKED) } else { save.on_hover_text(s::SAVE_HINT) };
             if save.clicked() {
-                self.save();
+                let ctx = ui.ctx().clone();
+                self.save(&ctx, PendingText::Include);
             }
             if self.saving {
                 ui.spinner();
             }
-            if ui.add_enabled(dirty, egui::Button::new(s::DISCARD)).on_hover_text(s::DISCARD_HINT).clicked() {
+            if ui.add_enabled(dirty || typed, egui::Button::new(s::DISCARD)).on_hover_text(s::DISCARD_HINT).clicked() {
                 self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
             }
             let (undo, redo) = self.doc.history();
@@ -429,6 +478,8 @@ impl App {
                 .on_hover_text(format!("The edited configuration file:\n{}", self.path.display()));
             if !self.doc.disk().exists() {
                 ui.label(RichText::new(s::NEW_FILE).italics());
+            } else if typed && !dirty {
+                ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
             } else if dirty {
                 ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING))
                     .on_hover_text(format!("{} changed value(s)", self.doc.changes().len()));
@@ -482,6 +533,9 @@ impl App {
                     ui.label(RichText::new(format!("⛔{errors}")).color(widgets::ERROR).small());
                 } else if warnings > 0 {
                     ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::WARNING).small());
+                }
+                if page == Page::Advanced && self.raw.has_unapplied() {
+                    ui.label(RichText::new("⏺").color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
                 }
             });
         }
@@ -550,7 +604,7 @@ impl App {
                     ui.label(RichText::new(s::EXTERNAL_CHANGE).color(widgets::WARNING));
                     if ui.button(s::EXTERNAL_RELOAD).clicked() {
                         self.doc.reload(disk.clone());
-                        self.raw.reset();
+                        self.raw.revert();
                         self.external = None;
                     }
                     if ui.button(s::EXTERNAL_MERGE).clicked() {
@@ -568,7 +622,16 @@ impl App {
         }
     }
 
+    /// Merges the edits into a new version of the file. Valid, current text typed into the TOML
+    /// editor is part of the edits; other typed text stays in the editor (then out of date).
     fn merge(&mut self, disk: DiskState) {
+        if self.raw.has_unapplied()
+            && !self.raw.is_stale(&self.doc)
+            && self.raw.check().is_ok()
+            && let Err(e) = self.raw.apply(&mut self.doc)
+        {
+            self.notice(NoticeKind::Error, e);
+        }
         match self.doc.rebase(disk) {
             Ok(conflicts) if conflicts.is_empty() => {
                 self.notice(NoticeKind::Info, "Merged your changes into the new version of the file. Review and save.");
@@ -582,7 +645,6 @@ impl App {
             }
             Err(e) => self.notice(NoticeKind::Error, format!("Cannot merge: {e}")),
         }
-        self.raw.reset();
     }
 
     fn page_entered(&mut self) {
@@ -619,13 +681,9 @@ impl App {
         }
         let page = self.page;
         let config_arg = self.config_arg.clone();
-        // Edits while a save is in flight would be replaced by the saved content: the page is
-        // read-only for the few milliseconds a save takes.
-        let saving = self.saving;
+        // The pages stay editable while a save is in flight: `Document::saved` keeps edits made
+        // meanwhile.
         egui::ScrollArea::vertical().id_salt(page.name()).auto_shrink([false, false]).show(ui, |ui| {
-            if saving {
-                ui.disable();
-            }
             let mut ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             match page {
                 Page::General => pages::general(ui, &mut ctx),
@@ -655,11 +713,16 @@ impl App {
                 Dialog::ConfirmClose => {
                     ui.heading(s::CLOSE_TITLE);
                     ui.label(s::CLOSE_TEXT);
+                    let typed = self.raw.has_unapplied();
+                    if typed {
+                        ui.label(s::CLOSE_TEXT_RAW);
+                    }
                     ui.horizontal(|ui| {
                         let errors = self.doc.problems().has_errors();
-                        if ui.add_enabled(!errors, egui::Button::new(s::SAVE_AND_CLOSE)).clicked() {
-                            self.close_after_save = self.save();
+                        if ui.add_enabled(typed || !errors, egui::Button::new(s::SAVE_AND_CLOSE)).clicked() {
+                            self.close_after_save = true;
                             keep = false;
+                            self.save(ctx, PendingText::Include);
                         }
                         if ui.button(s::CLOSE_WITHOUT_SAVING).clicked() {
                             self.allow_close = true;
@@ -680,7 +743,7 @@ impl App {
                     }
                     if ui.button(s::CONFLICT_RELOAD).clicked() {
                         self.doc.reload((**current).clone());
-                        self.raw.reset();
+                        self.raw.revert();
                         keep = false;
                     }
                     if ui.button(s::CONFLICT_OVERWRITE).clicked() {
@@ -691,6 +754,23 @@ impl App {
                         keep = false;
                     }
                     if ui.button(s::CANCEL).clicked() {
+                        self.close_after_save = false;
+                        keep = false;
+                    }
+                }
+                Dialog::StaleText => {
+                    ui.heading(s::STALE_TITLE);
+                    ui.label(s::STALE_TEXT);
+                    if ui.button(s::STALE_APPLY).clicked() {
+                        keep = false;
+                        self.save(ctx, PendingText::ApplyStale);
+                    }
+                    if ui.button(s::STALE_LEAVE).clicked() {
+                        keep = false;
+                        self.save(ctx, PendingText::Leave);
+                    }
+                    if ui.button(s::CANCEL).clicked() {
+                        self.close_after_save = false;
                         keep = false;
                     }
                 }
@@ -707,6 +787,7 @@ impl App {
                             keep = false;
                         }
                         if ui.button(s::CANCEL).clicked() {
+                            self.close_after_save = false;
                             keep = false;
                         }
                     });
@@ -722,6 +803,9 @@ impl App {
             }
         });
         if modal.should_close() && !matches!(dialog, Dialog::Conflict(_)) {
+            if matches!(dialog, Dialog::StaleText | Dialog::PatchFailed(_)) {
+                self.close_after_save = false;
+            }
             keep = false;
         }
         if keep {
@@ -759,15 +843,12 @@ impl App {
                 import::ImportAction::Preview(files) => {
                     self.worker.send(Job::Migrate { files, target: self.path.clone() });
                 }
+                import::ImportAction::Load(_) if self.saving => self.notice(NoticeKind::Info, s::WAIT_FOR_SAVE),
                 import::ImportAction::Load(text) => {
                     match self.doc.replace_text(&text) {
                         Ok(()) => {
-                            self.raw.reset();
-                            self.notice(
-                                NoticeKind::Success,
-                                "The komorebi configuration was loaded into the editor. Review it and save to write tessera.toml \
-                                 (the previous file is kept as tessera.toml.bak).",
-                            );
+                            self.raw.revert();
+                            self.notice(NoticeKind::Success, s::IMPORT_LOADED);
                         }
                         Err(e) => self.notice(NoticeKind::Error, e),
                     }

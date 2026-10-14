@@ -360,28 +360,39 @@ pub fn validate(effective: &Table) -> Vec<Problem> {
 }
 
 /// The authoritative check before writing: loads `text` as if it were the content of
-/// `user_file`, together with the machine files, exactly like the daemon will. Returns the
-/// error messages; problems that only exist because of the machine files do not block saving
-/// (the user cannot fix them).
-pub fn check_before_save(user_file: &Path, text: &str) -> Result<(), Vec<String>> {
-    let standard = cfg::Sources::standard(Some(user_file));
+/// `user_file`, together with the machine files, exactly like the daemon will.
+///
+/// * The daemon loads it: `Ok` without notes.
+/// * The machine files fail on their own (Tessera refuses to start whatever the user file
+///   contains, and only an administrator can fix them) and `text` loads on its own: `Ok` with
+///   the reasons as notes, so that the user can still save their own changes and is told why
+///   Tessera will not load them yet.
+/// * Otherwise: `Err` with the error messages; nothing must be written.
+pub fn check_before_save(user_file: &Path, text: &str) -> Result<Vec<String>, Vec<String>> {
+    check_with_sources(&cfg::Sources::standard(Some(user_file)), text, &cfg::LoadOptions::standard())
+}
+
+fn check_with_sources(
+    sources: &cfg::Sources,
+    text: &str,
+    options: &cfg::LoadOptions,
+) -> Result<Vec<String>, Vec<String>> {
     let messages = |e: cfg::ConfigError| match e {
         cfg::ConfigError::Invalid(diagnostics) => diagnostics.iter().map(ToString::to_string).collect(),
         other => vec![other.to_string()],
     };
-    match cfg::load_from_str(&standard, text, &cfg::LoadOptions::standard()) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let alone = cfg::Sources { machine_defaults: None, user: standard.user.clone(), policy: None };
-            match cfg::load_from_str(&alone, text, &cfg::LoadOptions::standard()) {
-                // The file is fine on its own: the machine files are the problem.
-                Ok(_) => {
-                    tracing::warn!("the configuration only fails together with the machine files: {e}");
-                    Ok(())
-                }
-                Err(_) => Err(messages(e)),
-            }
+    let Err(combined) = cfg::load_from_str(sources, text, options) else { return Ok(Vec::new()) };
+    if cfg::load_from_str(sources, "", options).is_ok() {
+        // The machine files load without the user file: the combination is the user's to fix.
+        return Err(messages(combined));
+    }
+    let alone = cfg::Sources { machine_defaults: None, user: sources.user.clone(), policy: None };
+    match cfg::load_from_str(&alone, text, options) {
+        Ok(_) => {
+            tracing::warn!("the machine configuration files do not load: {combined}");
+            Ok(messages(combined))
         }
+        Err(own) => Err(messages(own)),
     }
 }
 
@@ -604,10 +615,40 @@ mod tests {
     #[test]
     fn pre_save_check() {
         let file = std::env::temp_dir().join(format!("tessera-settings-check-{}.toml", std::process::id()));
-        assert!(check_before_save(&file, "[general]\nresize_delta = 30\n").is_ok());
+        assert_eq!(check_before_save(&file, "[general]\nresize_delta = 30\n"), Ok(Vec::new()));
         let errors = check_before_save(&file, "[general]\nresize_delta = 0\n").unwrap_err();
         assert!(errors.iter().any(|e| e.contains("resize_delta")), "{errors:?}");
         assert!(check_before_save(&file, "[general\n").is_err());
+    }
+
+    /// The exception of the pre-save check: only machine files that fail on their own let a
+    /// file through (with a note); a file that fails together with valid machine files is
+    /// refused.
+    #[test]
+    fn pre_save_check_with_machine_files() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-check-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let defaults = dir.join("defaults.toml");
+        let sources = cfg::Sources { machine_defaults: Some(defaults.clone()), user: dir.join("u.toml"), policy: None };
+        let options = cfg::LoadOptions::unverified();
+        // Valid machine defaults that bind alt+h and alt+r: a user binding of the same
+        // combination is not a duplicate, but a semantic error of the combination (a mode
+        // entered with a globally bound combination) is the user's to fix.
+        std::fs::write(&defaults, "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n\"alt+r\" = \"retile\"\n").unwrap();
+        assert_eq!(check_with_sources(&sources, "[hotkeys.bindings]\n\"Alt + H\" = \"close\"\n", &options), Ok(vec![]));
+        let mode = "[hotkeys.modes.resize]\nenter = \"alt+r\"\n";
+        let alone = cfg::Sources { machine_defaults: None, ..sources.clone() };
+        assert_eq!(check_with_sources(&alone, mode, &options), Ok(vec![]), "valid on its own");
+        let errors = check_with_sources(&sources, mode, &options).unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("global binding")), "{errors:?}");
+        // Machine defaults that fail on their own: the user's own valid file can be saved, with
+        // a note; an invalid user file is still refused.
+        std::fs::write(&defaults, "[general]\nresize_delta = 0\n").unwrap();
+        let notes = check_with_sources(&sources, "[general]\nfocus_follows_mouse = true\n", &options).unwrap();
+        assert!(notes.iter().any(|n| n.contains("resize_delta")), "{notes:?}");
+        assert!(check_with_sources(&sources, "[general]\nbogus = 1\n", &options).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -17,7 +17,8 @@
 //! | [`document`] | The model: user layer, machine defaults, policy locks, effective values, validation, undo. |
 //! | [`patch`] | Applies the edits to the original `toml_edit` document (format preserving, verified). |
 //! | [`line_endings`] | Keeps the line endings of the file (outside of string values). |
-//! | [`storage`] | Fingerprints, atomic save with backup, conflict detection. |
+//! | [`storage`] | Fingerprints, atomic save with backups, symbolic/hard links, conflict detection. |
+//! | [`raw_text`] | The text of the TOML editor and how saving treats text that was not applied. |
 //! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
 //! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
 //! | [`packages`] | Wallpaper/effect packages and their parameters. |
@@ -45,6 +46,7 @@ pub mod line_endings;
 pub mod packages;
 pub mod patch;
 pub mod platform;
+pub mod raw_text;
 pub mod rules;
 pub mod schema;
 pub mod storage;
