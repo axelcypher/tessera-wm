@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::support::*;
-use crate::govee::MIN_INTERVAL;
+use crate::govee::{MIN_INTERVAL, POWER_REPEAT_INTERVAL};
 use crate::{ConnectionState, DeviceManager};
 
 const T: Duration = Duration::from_secs(5);
@@ -33,6 +33,21 @@ fn color(data: &Value) -> [u64; 3] {
     [c["r"].as_u64().unwrap(), c["g"].as_u64().unwrap(), c["b"].as_u64().unwrap()]
 }
 
+/// Every command until `quiet` passes without one.
+fn drain(udp: &UdpMock, quiet: Duration) -> Vec<(String, Value)> {
+    std::iter::from_fn(|| next(udp, quiet)).collect()
+}
+
+fn turn(on: bool) -> (String, Value) {
+    ("turn".into(), json!({ "value": u8::from(on) }))
+}
+
+/// The first command that is not a copy of `turn(skip)` (copies of a `turn` command follow it
+/// within [`POWER_REPEAT_INTERVAL`]s).
+fn next_skipping(udp: &UdpMock, skip: bool) -> Option<(String, Value)> {
+    std::iter::from_fn(|| next(udp, T)).find(|c| *c != turn(skip))
+}
+
 #[test]
 fn a_light_shows_the_average_of_its_sample_points() {
     let udp = UdpMock::new();
@@ -42,7 +57,7 @@ fn a_light_shows_the_average_of_its_sample_points() {
         next(&udp, Duration::from_millis(5))
     });
     // On, own brightness 100 %, then the colour: red averages the four points along x.
-    assert_eq!(first, ("turn".into(), json!({ "value": 1 })));
+    assert_eq!(first, turn(true));
     assert_eq!(next(&udp, T), Some(("brightness".into(), json!({ "value": 100 }))));
     let (cmd, data) = next(&udp, T).unwrap();
     assert_eq!(cmd, "colorwc");
@@ -53,26 +68,30 @@ fn a_light_shows_the_average_of_its_sample_points() {
     assert_eq!(status(&m, "Lamp").state, ConnectionState::Connected);
     assert_eq!(status(&m, "Lamp").led_count, Some(1), "one colour, whatever the sample count");
 
-    // The same colour is not sent again.
+    // The same colour is not sent again; "on" is repeated twice in case UDP lost it.
     for _ in 0..10 {
         m.render(&gradient, 1.0);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(next(&udp, Duration::from_millis(150)).is_none());
+    assert_eq!(drain(&udp, Duration::from_millis(250)), [turn(true), turn(true)]);
 
-    // Off switches the light off; the next frame switches it on again with the colour.
+    // Off switches the light off (three times, then nothing); the next frame switches it on
+    // again with the colour.
     m.all_off();
     assert!(m.wait_off(T));
-    assert_eq!(next(&udp, T), Some(("turn".into(), json!({ "value": 0 }))));
-    assert!(next(&udp, Duration::from_millis(150)).is_none(), "nothing while off");
+    let started = Instant::now();
+    assert_eq!(next(&udp, T), Some(turn(false)));
+    assert_eq!(drain(&udp, Duration::from_millis(250)), [turn(false), turn(false)], "nothing else while off");
+    assert!(started.elapsed() >= POWER_REPEAT_INTERVAL * 2, "the copies are spread out");
     m.render(&|_, _| [1.0, 0.0, 0.0], 1.0);
-    assert_eq!(next(&udp, T), Some(("turn".into(), json!({ "value": 1 }))));
-    let (cmd, data) = next(&udp, T).unwrap();
+    assert_eq!(next(&udp, T), Some(turn(true)));
+    let (cmd, data) = next_skipping(&udp, true).unwrap();
     assert_eq!((cmd.as_str(), color(&data)), ("colorwc", [255, 0, 0]), "the brightness is set once per session");
 
-    // Shutdown switches it off.
+    // Shutdown switches it off, three times as well.
     drop(m);
-    assert_eq!(next(&udp, T), Some(("turn".into(), json!({ "value": 0 }))));
+    assert_eq!(next_skipping(&udp, true), Some(turn(false)));
+    assert_eq!(drain(&udp, Duration::from_millis(250)), [turn(false), turn(false)]);
 }
 
 #[test]
@@ -90,9 +109,14 @@ fn colour_changes_are_rate_limited() {
     let receiver = std::thread::spawn(move || {
         let mut colours = Vec::new();
         while start.elapsed() < window {
-            if let Some((cmd, data)) = next(&udp, Duration::from_millis(20)) {
-                assert_eq!(cmd, "colorwc");
-                colours.push((Instant::now(), color(&data)));
+            match next(&udp, Duration::from_millis(20)) {
+                // The copies of the "on" command that preceded the first colour.
+                Some((cmd, data)) if cmd == "turn" => assert_eq!(data, json!({ "value": 1 })),
+                Some((cmd, data)) => {
+                    assert_eq!(cmd, "colorwc");
+                    colours.push((Instant::now(), color(&data)));
+                }
+                None => {}
             }
         }
         (udp, colours)
@@ -113,7 +137,7 @@ fn colour_changes_are_rate_limited() {
     }
     // The last colour is delivered even when the canvas stops changing.
     m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
-    let last = wait_for("the final colour", T, || next(&udp, Duration::from_millis(5)));
+    let last = wait_for("the final colour", T, || next(&udp, Duration::from_millis(5)).filter(|c| c.0 != "turn"));
     assert_eq!(color(&last.1), [0, 0, 255]);
 }
 

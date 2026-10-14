@@ -130,7 +130,9 @@ Examples:
 | `{"type":"ping"}` | `pong` |
 
 The content of the `json` responses is described in [wallpapers.md](wallpapers.md) and
-[rgb.md](rgb.md).
+[rgb.md](rgb.md). Each entry of `list-devices` also carries `leds`: the canvas position of every
+LED in LED order as `[x, y]`, from 0 to 1 measured from the top-left corner of the canvas
+(`tesserac fx devices --leds` draws them).
 
 ## Responses
 

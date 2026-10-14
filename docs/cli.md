@@ -304,7 +304,12 @@ Usage: `tesserac fx effects`
 
 List RGB devices.
 
-Usage: `tesserac fx devices`
+Usage: `tesserac fx devices [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--leds` | Draw where the LEDs of every device sit on the canvas (a text preview of the layout). |
+| `--positions` | Include the canvas position of every LED (`leds: [[x, y], ...]`, 0-1 from the top-left corner). |
 
 ### `tesserac fx pause`
 

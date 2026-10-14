@@ -9,7 +9,8 @@
 //! service sleeps until then (or until something else changes) instead of polling.
 //!
 //! Times are local wall clock times ([`WallTime`]); converting one into a real duration
-//! (across daylight saving changes) is the job of the [`LocalClock`].
+//! (across daylight saving changes) is the job of the [`LocalClock`], whose arithmetic is the
+//! pure [`real_time_until`].
 
 use std::time::Duration;
 
@@ -128,6 +129,64 @@ pub trait LocalClock: Send {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
+/// The UTC offset of the system's local time zone at the UTC instant `utc_ms` (milliseconds
+/// since 1970), in milliseconds.
+fn system_offset_ms(utc_ms: i64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    chrono::DateTime::from_timestamp_millis(utc_ms)
+        .map_or(0, |t| i64::from(chrono::Local.offset_from_utc_datetime(&t.naive_utc()).fix().local_minus_utc()) * 1000)
+}
+
+/// Milliseconds since 1970-01-01 00:00 of a wall time, as if the wall clock were UTC.
+fn wall_ms(at: WallTime) -> i64 {
+    at.days * i64::from(DAY_MS) + i64::from(at.millis)
+}
+
+/// The real time from `now` until the local wall clock next shows `at` (zero if that is not
+/// after `now`), in a time zone whose UTC offset at the UTC instant `t` is `offset(t)`. `now`
+/// and `t` are milliseconds since 1970-01-01 UTC; offsets are milliseconds east of UTC.
+///
+/// * A wall time that occurs once is converted with the offset in effect at that moment.
+/// * A wall time that occurs twice (the repeated hour when daylight saving time ends) is due at
+///   its first occurrence that is not before `now`: at 02:10 in the first pass through the
+///   repeated hour, 02:30 is twenty minutes away, and so it is in the second pass.
+/// * A wall time skipped when daylight saving time starts (the clock jumps from 02:00 to 03:00)
+///   is due when the clock jumps past it, at 03:00.
+///
+/// Time zones are assumed to change their offset at most once within a day of `at`.
+pub fn real_time_until(at: WallTime, now: i64, offset: impl Fn(i64) -> i64) -> Duration {
+    const DAY: i64 = DAY_MS as i64;
+    let local = wall_ms(at);
+    // The offsets in effect a day before and a day after are the candidates for `at`.
+    let (before, after) = (offset(local - DAY), offset(local + DAY));
+    let occurrence = |o: i64| {
+        let utc = local - o;
+        (offset(utc) == o).then_some(utc)
+    };
+    let target = match (occurrence(before), occurrence(after)) {
+        (Some(a), Some(b)) if a != b => {
+            let (first, second) = (a.min(b), a.max(b));
+            if first >= now { first } else { second }
+        }
+        (Some(t), _) | (None, Some(t)) => t,
+        (None, None) => {
+            // Skipped: the first instant whose wall time is `at` or later. The offset changes
+            // once between `lo` and `hi`: lo + offset(lo) < local <= hi + offset(hi).
+            let (mut lo, mut hi) = (local - before.max(after), local - before.min(after));
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if mid + offset(mid) >= local {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            hi
+        }
+    };
+    Duration::from_millis(u64::try_from(target.saturating_sub(now)).unwrap_or(0))
+}
+
 impl LocalClock for SystemClock {
     fn now(&self) -> LocalTime {
         use chrono::{Datelike, Timelike};
@@ -143,21 +202,7 @@ impl LocalClock for SystemClock {
     }
 
     fn until(&self, at: WallTime) -> Duration {
-        use chrono::TimeZone;
-        let Some(date) = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
-            .and_then(|epoch| epoch.checked_add_signed(chrono::TimeDelta::days(at.days)))
-        else {
-            return Duration::ZERO;
-        };
-        let Some(naive) =
-            date.and_hms_milli_opt(0, 0, 0, 0).map(|d| d + chrono::TimeDelta::milliseconds(at.millis.into()))
-        else {
-            return Duration::ZERO;
-        };
-        // A wall time skipped by a daylight saving change happens when the clock jumps past it.
-        let target = (0..4)
-            .find_map(|hours| chrono::Local.from_local_datetime(&(naive + chrono::TimeDelta::hours(hours))).earliest());
-        target.map_or(Duration::ZERO, |t| (t - chrono::Local::now()).to_std().unwrap_or(Duration::ZERO))
+        real_time_until(at, chrono::Utc::now().timestamp_millis(), system_offset_ms)
     }
 }
 
@@ -180,7 +225,9 @@ fn entry_choice(entry: &WallpaperSchedule, now: WallTime) -> Option<&str> {
     let n = entry.playlist.len();
     let interval = entry.interval_minutes.filter(|m| *m > 0).map_or(i64::MAX, i64::from);
     let slot = now.minutes().div_euclid(interval);
-    let index = if entry.shuffle && n > 1 {
+    // Two wallpapers can only alternate (any other order shows one of them twice in a row at
+    // the boundary between rounds), so a shuffled playlist of two keeps its order.
+    let index = if entry.shuffle && n > 2 {
         shuffled(entry, slot.div_euclid(n as i64))[usize::try_from(slot.rem_euclid(n as i64)).unwrap_or(0)]
     } else {
         usize::try_from(slot.rem_euclid(n.max(1) as i64)).unwrap_or(0)
@@ -188,8 +235,10 @@ fn entry_choice(entry: &WallpaperSchedule, now: WallTime) -> Option<&str> {
     entry.playlist.get(index).map(String::as_str)
 }
 
-/// The order of a shuffled playlist in round `round`: a permutation that depends only on the
-/// round and the playlist, and that does not show the last wallpaper of the previous round first.
+/// The order of a shuffled playlist of three or more wallpapers in round `round`: a permutation
+/// that depends only on the round and the playlist, and that does not show the last wallpaper of
+/// the previous round first. The previous round is compared in its unadjusted order, which ends
+/// with the same wallpaper as the order shown: the adjustment only swaps the first two entries.
 fn shuffled(entry: &WallpaperSchedule, round: i64) -> Vec<usize> {
     let order = |round: i64| {
         let mut seed = Fnv1a::default();
@@ -369,6 +418,103 @@ mod tests {
         }
         orders.dedup();
         assert!(orders.len() > 10, "the order changes between rounds");
+    }
+
+    /// Slots (from 0) at which a playlist shows the same wallpaper as in the slot before.
+    fn repeats(schedule: &[WallpaperSchedule], interval: i64, slots: i64) -> Vec<i64> {
+        let names: Vec<&str> =
+            (0..slots).map(|slot| pick(schedule, 0, WallTime::from_minutes(slot * interval)).unwrap().1).collect();
+        (1..slots).filter(|&s| names[s as usize] == names[s as usize - 1]).collect()
+    }
+
+    #[test]
+    fn shuffled_playlists_never_repeat_a_wallpaper_at_round_boundaries() {
+        // Two wallpapers alternate (the only order without a repeat).
+        let two = vec![playlist(&["a", "b"], 10, true)];
+        assert!(repeats(&two, 10, 400).is_empty());
+        assert_eq!(pick(&two, 0, at(0, 0, 0)), Some((0, "a")));
+        assert_eq!(pick(&two, 0, at(0, 0, 10)), Some((0, "b")));
+        for names in [&["a", "b", "c"][..], &["a", "b", "c", "d"], &["a", "b", "c", "d", "e", "f", "g"]] {
+            let schedule = vec![playlist(names, 7, true)];
+            assert!(repeats(&schedule, 7, 1000).is_empty(), "{names:?}");
+        }
+    }
+
+    /// UTC milliseconds of a civil date and hour.
+    fn utc(y: i32, m: u32, d: u32, h: i64, min: i64) -> i64 {
+        (days_from_civil(y, m, d) * 24 + h) * 3_600_000 + min * 60_000
+    }
+
+    /// Central European time with the daylight saving periods of 2026 and 2027 (CET = UTC+1,
+    /// CEST = UTC+2 from 01:00 UTC on the last Sunday of March to 01:00 UTC on the last Sunday
+    /// of October).
+    fn berlin(t: i64) -> i64 {
+        let summer = (utc(2026, 3, 29, 1, 0)..utc(2026, 10, 25, 1, 0)).contains(&t)
+            || (utc(2027, 3, 28, 1, 0)..utc(2027, 10, 31, 1, 0)).contains(&t);
+        if summer { 7_200_000 } else { 3_600_000 }
+    }
+
+    /// Eastern time (UTC−5, daylight saving time UTC−4 from 2026-03-08 07:00 UTC to 2026-11-01
+    /// 06:00 UTC).
+    fn new_york(t: i64) -> i64 {
+        if (utc(2026, 3, 8, 7, 0)..utc(2026, 11, 1, 6, 0)).contains(&t) { -4 * 3_600_000 } else { -5 * 3_600_000 }
+    }
+
+    fn wall(y: i32, m: u32, d: u32, h: u32, min: u32) -> WallTime {
+        LocalTime::from_civil(y, m, d, (h * 60 + min) * 60_000).unwrap().wall
+    }
+
+    fn minutes(d: Duration) -> f64 {
+        d.as_secs_f64() / 60.0
+    }
+
+    #[test]
+    fn wall_times_convert_across_daylight_saving_changes() {
+        // An ordinary afternoon: 12:00 CEST -> 13:00 CEST.
+        let now = utc(2026, 10, 14, 10, 0);
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 14, 13, 0), now, berlin)), 60.0);
+        // Already past: zero.
+        assert_eq!(real_time_until(wall(2026, 10, 14, 11, 0), now, berlin), Duration::ZERO);
+        // Across midnight and a whole day.
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 15, 12, 0), now, berlin)), 24.0 * 60.0);
+
+        // Spring forward (2027-03-28, 02:00 CET -> 03:00 CEST): 02:30 does not exist and is due
+        // when the clock jumps past it, at 03:00 CEST = 01:00 UTC.
+        let now = utc(2027, 3, 28, 0, 50); // 01:50 CET
+        assert_eq!(minutes(real_time_until(wall(2027, 3, 28, 2, 30), now, berlin)), 10.0);
+        assert_eq!(minutes(real_time_until(wall(2027, 3, 28, 2, 0), now, berlin)), 10.0);
+        assert_eq!(minutes(real_time_until(wall(2027, 3, 28, 3, 0), now, berlin)), 10.0);
+        assert_eq!(minutes(real_time_until(wall(2027, 3, 28, 3, 30), now, berlin)), 40.0);
+        assert_eq!(minutes(real_time_until(wall(2027, 3, 28, 1, 55), now, berlin)), 5.0);
+
+        // Fall back (2026-10-25, 03:00 CEST -> 02:00 CET): 02:00-03:00 occurs twice. In the
+        // first pass (02:10 CEST = 00:10 UTC) 02:30 is the CEST one, 20 minutes away ...
+        let first = utc(2026, 10, 25, 0, 10);
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 25, 2, 30), first, berlin)), 20.0);
+        // ... and 03:00 is 03:00 CET, after the repeated hour.
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 25, 3, 0), first, berlin)), 110.0);
+        // In the second pass (02:10 CET = 01:10 UTC) 02:30 is the CET one, also 20 minutes away.
+        let second = utc(2026, 10, 25, 1, 10);
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 25, 2, 30), second, berlin)), 20.0);
+        assert_eq!(minutes(real_time_until(wall(2026, 10, 25, 3, 0), second, berlin)), 50.0);
+        // A time of the first pass that has passed is not due again in the second pass of the
+        // same wall clock time (02:05 at 02:10 CET is over).
+        assert_eq!(real_time_until(wall(2026, 10, 25, 2, 5), second, berlin), Duration::ZERO);
+
+        // West of UTC: New York springs forward at 02:00 EST (07:00 UTC) and falls back at
+        // 02:00 EDT (06:00 UTC).
+        let now = utc(2026, 3, 8, 6, 45); // 01:45 EST
+        assert_eq!(minutes(real_time_until(wall(2026, 3, 8, 2, 30), now, new_york)), 15.0);
+        assert_eq!(minutes(real_time_until(wall(2026, 3, 8, 3, 30), now, new_york)), 45.0);
+        let now = utc(2026, 11, 1, 5, 20); // 01:20 EDT, first pass
+        assert_eq!(minutes(real_time_until(wall(2026, 11, 1, 1, 40), now, new_york)), 20.0);
+        let now = utc(2026, 11, 1, 6, 20); // 01:20 EST, second pass
+        assert_eq!(minutes(real_time_until(wall(2026, 11, 1, 1, 40), now, new_york)), 20.0);
+
+        // A time zone without daylight saving time.
+        let utc_zone = |_| 0;
+        let now = utc(2026, 1, 1, 12, 0);
+        assert_eq!(minutes(real_time_until(wall(2026, 1, 1, 12, 30), now, utc_zone)), 30.0);
     }
 
     #[test]

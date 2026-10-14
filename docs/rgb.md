@@ -13,7 +13,10 @@ shared, animated picture. Five backends are supported:
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
 
 Philips Hue (Entertainment API, DTLS) and the vendors' own SDKs (Corsair iCUE, Logitech G HUB)
-are not supported directly; use OpenRGB for Corsair and Logitech devices.
+are not supported directly; use OpenRGB for Corsair and Logitech devices. Unlike SignalRGB
+there is no graphical layout editor: devices are placed with coordinates in `tessera.toml`,
+and `tesserac fx devices --leds` shows the result as a text drawing
+([Checking the layout](#checking-the-layout)).
 
 RGB is off by default. Turn it on with `[rgb] enabled = true` in `tessera.toml`; the
 wallpaper/RGB service (`tessera-fx`) then connects to the configured devices.
@@ -86,6 +89,37 @@ per zone, from top to bottom (a matrix zone is as tall as its number of rows, an
 row); its matrix LEDs sit at their cell centres. A device restricted to one `zone` uses that
 zone's matrix, if it has one.
 
+### Checking the layout
+
+There is no graphical layout editor (as in SignalRGB): devices are placed with the numbers
+above. To check the result, `tesserac fx devices --leds` draws where the running service put
+every LED (after `auto` layouts, rotation and the canvas aspect ratio are applied), one letter
+per device, the first LED of each device in lower case so the direction shows, `*` where
+devices overlap:
+
+```text
+LED positions on the RGB canvas (x to the right, y down; lower case: the first LED of a device, *: LEDs of several devices)
++----------------------------------------------------------------+
+|aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|A                                                              A|
+|A                                                              A|
+|A                                                              A|
+|A                         bBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                                                              A|
+…
++----------------------------------------------------------------+
+A  Backlight (wled): 120 LEDs, first at (0.000, 0.000), last at (0.000, 0.033)
+B  Keyboard (razer): 132 LEDs, first at (0.409, 0.236), last at (0.591, 0.431)
+-  Fan (openrgb): LED positions not known (connecting)
+```
+
+The drawing assumes a 16:9 canvas (64 × 18 characters). `tesserac fx devices --positions`
+lists the exact canvas position of every LED (`leds: [[x, y], …]`, 0–1 from the top-left
+corner) instead. Devices whose LED count is not known yet (still connecting) have no positions.
+
 ### Colour pipeline
 
 For every LED, the canvas colour (sRGB, `0.0–1.0` per channel) goes through these steps, in
@@ -121,14 +155,19 @@ When the session locks, the displays sleep or the PC suspends (with `off_when_id
 LEDs are set to black and stay black without further traffic: WLED gets black with the realtime
 timeout 255 ("stay in realtime mode until the next packet", sent three times because UDP may
 lose a packet), Nanoleaf panels and OpenRGB devices keep the black frame, Govee lights are
-switched off, and the Razer session keeps showing black. Before the PC suspends, the service
+switched off (the command is sent three times as well, 0.1 s apart), and the Razer session
+keeps showing black. Before the PC suspends, the service
 waits up to 0.4 s until the black was sent.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
 black, WLED strips get a final black frame and return to their own effect after one second, the
 Razer session is ended (Synapse takes over again), Nanoleaf panels get the effect they showed
 before Tessera took over (or black, if that was a solid colour or a temporary effect from the
-app), and Govee lights are switched off.
+app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
+(a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
+Only after an unclean exit of `tessera-fx` (a crash, a forced restart) the effect from before is
+unknown: the panels still show Tessera's stream when it starts again, and they are set to black
+on the next exit.
 
 ## Reference
 
@@ -462,13 +501,15 @@ More tips:
   and `CHROMA_CUSTOM2` (mouse). Only plain `http` on the local machine is used.
 * **Nanoleaf OpenAPI**, external control version 2 (older firmware that only offers version 1
   is not supported). `GET /api/v1/{token}/panelLayout/layout` for
-  the panels, `GET …/effects/select` to remember the current effect, `PUT …/effects` with
+  the panels, `GET …/effects/select` to remember the current effect (unless it is
+  `*ExtControl*`, Tessera's own stream after a reconnect), `PUT …/effects` with
   `"animType": "extControl", "extControlVersion": "v2"` to take over, then UDP frames to port
   60222 (per panel: id, R, G, B, W, transition time 100 ms). Unchanged frames are not sent; the
   panels keep the last frame. On exit the remembered effect is selected again.
 * **Govee LAN API** (UDP port 4003): `turn`, `brightness` and `colorwc` commands, at most ten
-  colours per second, only when the colour changes. Answers (sent by the light to port 4002) are
-  not read.
+  colours per second, only when the colour changes; `turn` (on and off, also on exit) is sent
+  three times, 0.1 s apart, because a lost datagram is not noticed. Answers (sent by the light
+  to port 4002) are not read.
 
 The Nanoleaf and Govee backends were developed against the published API documentation and
 tested against simulated devices; real hardware has not been tested yet. Please report

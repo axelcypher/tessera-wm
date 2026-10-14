@@ -6,8 +6,10 @@
 //!    and Lines controllers and connectors, shape types 1, 12, 16, 19 and 20) are skipped.
 //!    Every remaining panel is one LED; with `layout = "auto"` it sits at its position in the
 //!    arrangement (fitted into the device rectangle, y pointing up as in the Nanoleaf app).
-//! 2. `GET …/effects/select` remembers the current effect, so it can be selected again when
-//!    Tessera lets go of the panels.
+//! 2. `GET …/effects/select` tells the current effect, so it can be selected again when
+//!    Tessera lets go of the panels. It is remembered across reconnects: while Tessera streams,
+//!    the controller reports `*ExtControl*`, which a reconnect must not take for the user's
+//!    effect (only an effect the user chose meanwhile replaces the remembered one).
 //! 3. `PUT …/effects` with `{"write":{"command":"display","animType":"extControl",
 //!    "extControlVersion":"v2"}}` switches to external control.
 //! 4. Frames go to UDP port 60222: `nPanels` (u16, big endian), then per panel `panelId`
@@ -16,7 +18,9 @@
 //!    last frame without keepalives (also black while "all off").
 //! 5. On shutdown the remembered effect is selected again (`PUT …/effects`
 //!    `{"select":"<name>"}`); for the special effects whose names start with `*` (solid
-//!    colours, the app's temporary effects) the panels are set to black instead.
+//!    colours, the app's temporary effects) the panels are set to black instead. So they are
+//!    when Tessera started while the panels were still streaming after an unclean exit: the
+//!    effect from before is not known then.
 //!
 //! The auth token comes from the configuration (`token`): hold the controller's power button
 //! for 5–7 seconds until the LED flashes, then `POST http://host:16021/api/v1/new` within 30
@@ -153,8 +157,6 @@ pub(crate) struct Session {
     base: Url,
     socket: UdpSocket,
     panels: Arc<[Panel]>,
-    /// The effect selected before Tessera took over.
-    previous: Option<String>,
     packet: Vec<u8>,
     /// Last colours sent (`None` before the first frame).
     last: Option<Vec<Rgb>>,
@@ -168,12 +170,14 @@ pub(crate) struct Nanoleaf {
     port: u16,
     token: String,
     peer: String,
+    /// The effect the panels showed before Tessera took over (kept across reconnects).
+    previous: Option<String>,
 }
 
 impl Nanoleaf {
     pub(crate) fn new(host: String, port: u16, token: String) -> Self {
         let peer = net::peer(&host, port);
-        Self { host, port, token, peer }
+        Self { host, port, token, peer, previous: None }
     }
 
     fn api_error(&self, endpoint: &str, status: u16) -> WorkerError {
@@ -234,10 +238,15 @@ impl Backend for Nanoleaf {
         let panels: Arc<[Panel]> = parse_layout(&response.body)
             .map_err(|e| WorkerError::Failed(format!("unexpected answer from Nanoleaf {}: {e}", self.peer)))?
             .into();
-        let previous = match self.request(&mut client, &base, Method::Get, "effects/select", None, ctx)? {
+        let selected = match self.request(&mut client, &base, Method::Get, "effects/select", None, ctx)? {
             r if r.status == 200 => serde_json::from_slice::<String>(&r.body).ok(),
             _ => None,
         };
+        // After a reconnect the controller still shows our stream (`*ExtControl*`): only an
+        // effect the user chose meanwhile replaces the remembered one.
+        if let Some(effect) = selected.filter(|e| restorable(e)) {
+            self.previous = Some(effect);
+        }
         let response = self.request(&mut client, &base, Method::Put, "effects", Some(EXT_CONTROL), ctx)?;
         if !matches!(response.status, 200 | 204) {
             return Err(self.api_error("external control", response.status));
@@ -251,14 +260,13 @@ impl Backend for Nanoleaf {
         let socket = UdpSocket::bind(local).map_err(|e| format!("cannot open a UDP socket: {e}"))?;
         socket.connect(addr).map_err(|e| format!("cannot reach Nanoleaf {}: {e}", self.peer))?;
         socket.set_write_timeout(Some(ctx.timing.io)).map_err(|e| format!("cannot set up the UDP socket: {e}"))?;
-        debug!("Nanoleaf {}: {} panels, previous effect {previous:?}", self.peer, panels.len());
+        debug!("Nanoleaf {}: {} panels, previous effect {:?}", self.peer, panels.len(), self.previous);
         ctx.set_discovered(Discovered::Nanoleaf(panels.clone()));
         Ok(Session {
             client,
             base,
             socket,
             panels,
-            previous,
             packet: Vec::with_capacity(2 + 8 * MAX_PANELS),
             last: None,
             next: Vec::new(),
@@ -296,7 +304,7 @@ impl Backend for Nanoleaf {
     }
 
     fn close(&mut self, mut session: Session, ctx: &mut Ctx) {
-        if let Some(effect) = session.previous.clone().filter(|e| restorable(e)) {
+        if let Some(effect) = self.previous.clone() {
             let body = serde_json::json!({ "select": effect }).to_string();
             let base = session.base.clone();
             match self.request(&mut session.client, &base, Method::Put, "effects", Some(body.as_bytes()), ctx) {
