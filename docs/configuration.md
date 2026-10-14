@@ -493,8 +493,9 @@ allowed: `"alt+h"`, `"Ctrl + Shift + Enter"`, `"win+oem_4"`.
   `bracketleft` (`oem_4`), `backslash` (`oem_5`), `bracketright` (`oem_6`), `quote` (`oem_7`),
   `oem_102`, `multiply`, `add`, `subtract`, `decimal`, `divide`, `volume_mute`, `volume_down`,
   `volume_up`, `media_next`, `media_prev`, `media_stop`, `media_play_pause`.
-* The value is one command or a list of commands executed in order. `tesserac commands` lists all
-  commands; they use komorebic's syntax (a `komorebic` prefix is accepted).
+* The value is one command or a list of commands executed in order. The
+  [command reference](commands.md) (or `tesserac commands`) lists all commands; they use
+  komorebic's syntax (a `komorebic` prefix is accepted).
 
 Two bindings with the same combination (in any spelling) are an error, and a binding without
 modifiers is a warning (it blocks typing that key).

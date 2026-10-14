@@ -1708,4 +1708,44 @@ mod tests {
         assert_eq!(serde_json::to_string(&c).unwrap(), "\"move-to-workspace 2\"");
         assert!(serde_json::from_str::<Command>("\"nope\"").is_err());
     }
+
+    /// `docs/commands.md` is generated from [`COMMANDS`]; regenerate it with
+    /// `TESSERA_BLESS=1 cargo test -p tessera-core commands_reference`.
+    #[test]
+    fn commands_reference_is_current() {
+        let mut out = String::from(
+            "# Command reference\n\n\
+             <!-- Generated from crates/core/src/command.rs (COMMANDS); run\n     \
+             `TESSERA_BLESS=1 cargo test -p tessera-core commands_reference` after changing it. -->\n\n\
+             Commands are typed after `tesserac` (`tesserac focus left`), bound to hotkeys\n\
+             (`\"alt+h\" = \"focus left\"`), used as bar click actions and sent over the IPC pipe\n\
+             (`{\"type\": \"command\", \"command\": \"focus left\"}`). The syntax is komorebic's: a\n\
+             `komorebic` prefix, komorebic's names and British/American spellings are accepted, and\n\
+             `tesserac commands` prints this list.\n\n\
+             `<a|b>` is one of the given values, `[x]` is optional, monitors and workspaces are\n\
+             counted from 0. Arguments with spaces are quoted (`exec \"C:\\Program Files\\app.exe\"`).\n",
+        );
+        let mut categories: Vec<&str> = Vec::new();
+        for c in COMMANDS {
+            if !categories.contains(&c.category) {
+                categories.push(c.category);
+            }
+        }
+        for category in categories {
+            out.push_str(&format!("\n## {category}\n\n| Command | Arguments | Description |\n|---|---|---|\n"));
+            for c in COMMANDS.iter().filter(|c| c.category == category) {
+                let args = if c.args.is_empty() { String::new() } else { format!("`{}`", c.args.replace('|', "\\|")) };
+                out.push_str(&format!("| `{}` | {args} | {}. |\n", c.name, c.description.trim_end_matches('.')));
+            }
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/commands.md");
+        if std::env::var_os("TESSERA_BLESS").is_some() {
+            std::fs::write(&path, &out).unwrap();
+        }
+        let current = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+        assert!(
+            current == out,
+            "docs/commands.md is outdated: run `TESSERA_BLESS=1 cargo test -p tessera-core commands_reference`"
+        );
+    }
 }

@@ -70,7 +70,7 @@ Requests are objects with a `type`:
 | `{"type":"subscribe"}` | `ok`, then notifications |
 | `{"type":"ping"}` | `pong` |
 
-`command` takes every command of `tesserac commands` in komorebic syntax, e.g.
+`command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
 change a setting locked by the machine policy are refused with an `error` (see
 [configuration.md](configuration.md#locked-keys)).

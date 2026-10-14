@@ -56,12 +56,15 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | Document | Content |
 |---|---|
 | [docs/installation.md](docs/installation.md) | Install, autostart (also elevated), uninstall |
+| [docs/daemon.md](docs/daemon.md) | Running Tessera: what it does to windows, crash recovery, monitors, files, limits |
 | [docs/configuration.md](docs/configuration.md) | Every section and key, layering, machine defaults and policy |
+| [docs/commands.md](docs/commands.md) | Every command for `tesserac`, hotkeys, bar actions and scripts |
 | [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
 | [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
 | [docs/bar.md](docs/bar.md) | The status bar and its widgets |
 | [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers |
 | [docs/rgb.md](docs/rgb.md) | RGB device control |
+| [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
 
 ## Command line
 
