@@ -7,14 +7,16 @@
 //! 2. enumerate: `REQUEST_CONTROLLER_COUNT`, then `REQUEST_CONTROLLER_DATA` per controller;
 //! 3. match the configured devices against the controllers ([`derive`]) and switch every
 //!    controller that is driven to its "Direct" mode (`SETCUSTOMMODE`) once per enumeration;
-//! 4. send `UPDATELEDS` for every driven controller whose colours changed;
+//! 4. send `UPDATELEDS` (or `UPDATEZONELEDS`) for every driven controller (or zone) whose
+//!    colours changed;
 //! 5. drain unsolicited packets between frames; `DEVICE_LIST_UPDATED` triggers a new (debounced)
 //!    enumeration.
 //!
-//! **Zones.** A device restricted to one `zone` is merged into its controller's full LED buffer,
-//! so each controller is updated by one atomic `UPDATELEDS` even when several devices share it.
-//! LEDs of a driven controller that no device covers are black. When a controller stops being
-//! driven (its device was removed from the configuration) it is set to black once.
+//! **Zones.** A device that covers a whole controller (no `zone`, or an auto-added controller)
+//! is sent with `UPDATELEDS`. Devices restricted to a `zone` are sent with `UPDATEZONELEDS`, one
+//! packet per changed zone, so zones that no device covers keep whatever OpenRGB shows there.
+//! Colours are compared per controller (or per zone) and only changes are sent. LEDs that stop
+//! being driven (their device was removed from the configuration) are set to black once.
 
 pub(crate) mod protocol;
 
@@ -130,18 +132,24 @@ fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
     if out.is_empty() { "none".into() } else { out }
 }
 
+/// The part of a controller a configured device is bound to.
+#[derive(Debug)]
+struct Binding {
+    controller: usize,
+    /// Zone index, when the device is restricted to one zone.
+    zone: Option<usize>,
+    offset: usize,
+    len: usize,
+    geometry: Arc<AutoGeometry>,
+}
+
 /// Binds a configured device to a controller (or one of its zones).
 ///
 /// The device takes the first controller, in server order, whose name contains the device's
 /// `match` (case-insensitive) and whose requested part is not taken by an earlier device. So
 /// two devices with the same `match` bind to two identical controllers, and devices with
 /// different zones can share a controller.
-fn bind(
-    spec: &DeviceSpec,
-    controllers: &[Controller],
-    claims: &mut [Claim],
-    peer: &str,
-) -> Result<(usize, usize, usize, Arc<AutoGeometry>), String> {
+fn bind(spec: &DeviceSpec, controllers: &[Controller], claims: &mut [Claim], peer: &str) -> Result<Binding, String> {
     let candidates: Vec<usize> =
         (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(&spec.matcher)).collect();
     if candidates.is_empty() {
@@ -152,15 +160,22 @@ fn bind(
         ));
     }
     let Some(zone_name) = &spec.zone else {
-        let Some(&index) = candidates.iter().find(|&&i| claims[i] == Claim::Free) else {
-            return Err(format!("every controller matching \"{}\" is already used by another device", spec.matcher));
+        let free: Vec<usize> = candidates.iter().copied().filter(|&i| claims[i] == Claim::Free).collect();
+        let Some(&index) = free.iter().find(|&&i| controllers[i].led_count > 0) else {
+            return Err(match free.first() {
+                Some(&i) => format!("controller \"{}\" has no LEDs", controllers[i].name),
+                None => format!("every controller matching \"{}\" is already used by another device", spec.matcher),
+            });
         };
         let c = &controllers[index];
-        if c.led_count == 0 {
-            return Err(format!("controller \"{}\" has no LEDs", c.name));
-        }
         claims[index] = Claim::Whole;
-        return Ok((index, 0, c.led_count, c.geometry.clone()));
+        return Ok(Binding {
+            controller: index,
+            zone: None,
+            offset: 0,
+            len: c.led_count,
+            geometry: c.geometry.clone(),
+        });
     };
     let needle = zone_name.to_lowercase();
     let mut found = false;
@@ -184,7 +199,13 @@ fn bind(
             Claim::Zones(taken) => taken.push(zone),
             claim => *claim = Claim::Zones(vec![zone]),
         }
-        return Ok((index, z.offset, z.len, z.geometry.clone()));
+        return Ok(Binding {
+            controller: index,
+            zone: Some(zone),
+            offset: z.offset,
+            len: z.len,
+            geometry: z.geometry.clone(),
+        });
     }
     if found {
         Err(format!("zone \"{zone_name}\" of every controller matching \"{}\" is already used", spec.matcher))
@@ -230,15 +251,20 @@ pub(crate) fn derive(
         let mut entry = status(&spec.name, None);
         if enumerated {
             match bind(spec, controllers, &mut claims, peer) {
-                Ok((controller, offset, len, geometry)) => {
-                    entry.led_count = u32::try_from(len).ok();
+                Ok(b) => {
+                    entry.led_count = u32::try_from(b.len).ok();
                     out.targets.push(Target {
                         name: spec.name.clone(),
                         placement: spec.placement,
                         calibration: spec.calibration,
-                        led_count: len,
-                        geometry,
-                        sink: Sink::OpenRgb { controller, offset },
+                        led_count: b.len,
+                        geometry: b.geometry,
+                        // Zone indices come from a u16 count.
+                        sink: Sink::OpenRgb {
+                            controller: b.controller,
+                            offset: b.offset,
+                            zone: b.zone.map(|z| z as u32),
+                        },
                     });
                 }
                 // While disconnected, the connection error is the more useful message.
@@ -272,7 +298,7 @@ pub(crate) fn derive(
                 calibration: Calibration::NEUTRAL,
                 led_count: c.led_count,
                 geometry: c.geometry.clone(),
-                sink: Sink::OpenRgb { controller: index, offset: 0 },
+                sink: Sink::OpenRgb { controller: index, offset: 0, zone: None },
             });
             out.statuses.push(Entry { key: StatusKey::Auto(row), status: status(&name, Some(c.led_count)) });
             names.push(name);
@@ -466,14 +492,47 @@ fn fetch(conn: &mut Conn, version: u32, ctx: &Ctx) -> Result<Fetch, WorkerError>
     Ok(Fetch::Done(controllers))
 }
 
+/// The part of a controller this client drives.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Owned {
+    /// Not driven: the controller keeps whatever OpenRGB shows.
+    #[default]
+    Nothing,
+    /// All LEDs, updated with one `UPDATELEDS`.
+    Whole,
+    /// These zones (ascending indices), each updated with `UPDATEZONELEDS`.
+    Zones(Vec<u32>),
+}
+
+impl Owned {
+    /// What the targets drive of controller `controller`.
+    fn wanted(targets: &[Target], controller: usize) -> Self {
+        let mut zones = Vec::new();
+        for t in targets {
+            match t.sink {
+                Sink::OpenRgb { controller: c, zone: None, .. } if c == controller => return Self::Whole,
+                Sink::OpenRgb { controller: c, zone: Some(z), .. } if c == controller => zones.push(z),
+                _ => {}
+            }
+        }
+        if zones.is_empty() {
+            return Self::Nothing;
+        }
+        zones.sort_unstable();
+        zones.dedup();
+        Self::Zones(zones)
+    }
+}
+
 /// Per-controller send state.
 #[derive(Debug, Default)]
 struct Slot {
-    /// The controller is driven (switched to direct mode).
-    owned: bool,
-    /// `last` was sent on this connection.
+    owned: Owned,
+    /// `last` was sent on this connection (for the current ownership).
     sent: bool,
+    /// Colours of all LEDs of the controller as last sent (LEDs outside owned zones are unused).
     last: Vec<Rgb>,
+    /// Colours to send next.
     next: Vec<Rgb>,
 }
 
@@ -521,27 +580,46 @@ impl Session {
         self.sync_ownership(ctx)
     }
 
-    /// Switches newly targeted controllers to direct mode and turns released ones off.
+    /// Switches newly driven controllers to direct mode (`SETCUSTOMMODE`, once per enumeration)
+    /// and turns LEDs that are no longer driven off once.
     fn sync_ownership(&mut self, ctx: &Ctx) -> Result<(), WorkerError> {
         let (targets, _) = ctx.targets();
-        for (index, (slot, controller)) in self.slots.iter_mut().zip(self.controllers.iter()).enumerate() {
-            let wanted = targets.iter().any(|t| matches!(t.sink, Sink::OpenRgb { controller: c, .. } if c == index));
+        let Self { conn, controllers, slots, .. } = self;
+        for (index, (slot, controller)) in slots.iter_mut().zip(controllers.iter()).enumerate() {
+            let wanted = Owned::wanted(&targets, index);
             if wanted == slot.owned {
                 continue;
             }
             // The index is below MAX_CONTROLLERS.
             let dev_idx = index as u32;
-            if wanted {
-                if !controller.direct {
-                    warn!(
-                        "OpenRGB controller \"{}\" has no Direct mode; it may not show per-LED colours",
-                        controller.name
-                    );
+            match (&slot.owned, &wanted) {
+                (Owned::Nothing, _) => {
+                    if !controller.direct {
+                        warn!(
+                            "OpenRGB controller \"{}\" has no Direct mode; it may not show per-LED colours",
+                            controller.name
+                        );
+                    }
+                    conn.send(|b| protocol::set_custom_mode(b, dev_idx))?;
                 }
-                self.conn.send(|b| protocol::set_custom_mode(b, dev_idx))?;
-            } else {
-                let black = vec![BLACK; controller.led_count];
-                self.conn.send(|b| protocol::update_leds(b, dev_idx, &black))?;
+                (Owned::Whole, Owned::Whole) => {}
+                (Owned::Whole, _) => {
+                    let black = vec![BLACK; controller.led_count];
+                    conn.send(|b| protocol::update_leds(b, dev_idx, &black))?;
+                }
+                (Owned::Zones(old), _) => {
+                    for &zone in old {
+                        let kept = match &wanted {
+                            Owned::Whole => true,
+                            Owned::Zones(new) => new.contains(&zone),
+                            Owned::Nothing => false,
+                        };
+                        if let (false, Some(z)) = (kept, controller.zones.get(zone as usize)) {
+                            let black = vec![BLACK; z.len];
+                            conn.send(|b| protocol::update_zone_leds(b, dev_idx, zone, &black))?;
+                        }
+                    }
+                }
             }
             slot.owned = wanted;
             slot.sent = false;
@@ -553,7 +631,7 @@ impl Session {
     fn compose(&mut self, targets: &[Target], frame: Option<&Frame>) {
         for (slot, controller) in self.slots.iter_mut().zip(self.controllers.iter()) {
             slot.next.clear();
-            if slot.owned {
+            if slot.owned != Owned::Nothing {
                 slot.next.resize(controller.led_count, BLACK);
             }
         }
@@ -562,7 +640,7 @@ impl Session {
         for target in targets {
             let range = start..start + target.led_count;
             start = range.end;
-            let Sink::OpenRgb { controller, offset } = target.sink else { continue };
+            let Sink::OpenRgb { controller, offset, .. } = target.sink else { continue };
             let destination =
                 self.slots.get_mut(controller).and_then(|s| s.next.get_mut(offset..offset + target.led_count));
             if let (Some(dst), Some(src)) = (destination, frame.colors.get(range)) {
@@ -571,14 +649,34 @@ impl Session {
         }
     }
 
-    /// Sends `UPDATELEDS` for every driven controller whose colours changed.
+    /// Sends the colours that changed: `UPDATELEDS` for whole controllers, `UPDATEZONELEDS` for
+    /// each changed zone of controllers driven zone by zone.
     fn flush_changed(&mut self) -> Result<(), WorkerError> {
-        for (index, slot) in self.slots.iter_mut().enumerate() {
-            if !slot.owned || (slot.sent && slot.next == slot.last) {
-                continue;
+        let Self { conn, controllers, slots, .. } = self;
+        for (index, (slot, controller)) in slots.iter_mut().zip(controllers.iter()).enumerate() {
+            let dev_idx = index as u32;
+            match &slot.owned {
+                Owned::Nothing => continue,
+                Owned::Whole => {
+                    if slot.sent && slot.next == slot.last {
+                        continue;
+                    }
+                    protocol::update_leds(&mut conn.wbuf, dev_idx, &slot.next);
+                    conn.flush()?;
+                }
+                Owned::Zones(zones) => {
+                    for &zone in zones {
+                        let Some(z) = controller.zones.get(zone as usize) else { continue };
+                        let range = z.offset..z.offset + z.len;
+                        let Some(next) = slot.next.get(range.clone()) else { continue };
+                        if slot.sent && slot.last.get(range) == Some(next) {
+                            continue;
+                        }
+                        protocol::update_zone_leds(&mut conn.wbuf, dev_idx, zone, next);
+                        conn.flush()?;
+                    }
+                }
             }
-            protocol::update_leds(&mut self.conn.wbuf, index as u32, &slot.next);
-            self.conn.flush()?;
             std::mem::swap(&mut slot.next, &mut slot.last);
             slot.sent = true;
         }
@@ -750,10 +848,10 @@ mod tests {
         assert_eq!(
             sinks,
             [
-                ("Stick A".into(), Sink::OpenRgb { controller: 0, offset: 0 }, 5),
-                ("Stick B".into(), Sink::OpenRgb { controller: 1, offset: 0 }, 5),
-                ("Fans".into(), Sink::OpenRgb { controller: 2, offset: 10 }, 20),
-                ("Pump".into(), Sink::OpenRgb { controller: 2, offset: 0 }, 10),
+                ("Stick A".into(), Sink::OpenRgb { controller: 0, offset: 0, zone: None }, 5),
+                ("Stick B".into(), Sink::OpenRgb { controller: 1, offset: 0, zone: None }, 5),
+                ("Fans".into(), Sink::OpenRgb { controller: 2, offset: 10, zone: Some(1) }, 20),
+                ("Pump".into(), Sink::OpenRgb { controller: 2, offset: 0, zone: Some(0) }, 10),
             ]
         );
         let errors: Vec<Option<String>> = d.statuses.iter().map(|e| e.status.error.clone()).collect();
@@ -780,6 +878,36 @@ mod tests {
         assert_eq!(d.statuses[3].status.led_count, Some(20));
         assert_eq!(d.statuses[3].status.state, ConnectionState::Connected);
         assert_eq!(d.statuses[2].status.state, ConnectionState::Failed);
+    }
+
+    #[test]
+    fn whole_controller_devices_skip_controllers_without_leds() {
+        let cs = [
+            TestController::new("Strip", &[("A", 0)]),
+            TestController::new("Strip", &[("A", 3)]),
+            TestController::new("Dark", &[]),
+        ];
+        let specs = [spec(0, "Strip", "strip", None), spec(1, "Dark", "dark", None)];
+        let d = derive("h:1", &specs, false, &connected(), &discovered(&cs));
+        assert_eq!(d.targets.len(), 1);
+        assert_eq!(d.targets[0].sink, Sink::OpenRgb { controller: 1, offset: 0, zone: None });
+        assert_eq!(d.statuses[1].status.error.as_deref(), Some("controller \"Dark\" has no LEDs"));
+    }
+
+    #[test]
+    fn ownership_is_whole_or_a_set_of_zones() {
+        let target = |controller: usize, zone: Option<u32>| Target {
+            name: String::new(),
+            placement: Placement { rect: Rect::new(0.0, 0.0, 1.0, 1.0), layout: LedLayout::Auto, reverse: false },
+            calibration: Calibration::NEUTRAL,
+            led_count: 1,
+            geometry: Arc::new(AutoGeometry::Line),
+            sink: Sink::OpenRgb { controller, offset: 0, zone },
+        };
+        let targets = [target(0, Some(3)), target(0, Some(1)), target(1, Some(2)), target(1, None), target(0, Some(1))];
+        assert_eq!(Owned::wanted(&targets, 0), Owned::Zones(vec![1, 3]));
+        assert_eq!(Owned::wanted(&targets, 1), Owned::Whole);
+        assert_eq!(Owned::wanted(&targets, 2), Owned::Nothing);
     }
 
     #[test]

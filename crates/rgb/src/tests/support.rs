@@ -83,9 +83,14 @@ pub(crate) enum Event {
     Version(u32),
     Name(String),
     Count,
-    Data { index: u32, version: Option<u32> },
+    Data {
+        index: u32,
+        version: Option<u32>,
+    },
     CustomMode(u32),
     Update(u32, Vec<Rgb>),
+    /// `UPDATEZONELEDS`: controller, zone, colours.
+    ZoneUpdate(u32, u32, Vec<Rgb>),
     Other(u32),
     Disconnected,
 }
@@ -168,6 +173,18 @@ impl MockOpenRgb {
 
     pub(crate) fn last_update(&self, index: u32) -> Option<Vec<Rgb>> {
         self.updates(index).pop()
+    }
+
+    /// All colour updates received for zone `zone` of controller `index`.
+    pub(crate) fn zone_updates(&self, index: u32, zone: u32) -> Vec<Vec<Rgb>> {
+        self.state()
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::ZoneUpdate(i, z, colors) if *i == index && *z == zone => Some(colors.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Changes the controller list and tells the client (`DEVICE_LIST_UPDATED`).
@@ -263,6 +280,17 @@ fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicB
                     let colors = body[6..].chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
                     assert!(body[6..].chunks_exact(4).all(|c| c[3] == 0));
                     state.events.push(Event::Update(header.dev_idx, colors));
+                }
+                id::RGBCONTROLLER_UPDATEZONELEDS => {
+                    assert_eq!(u32_at(&body, 0) as usize, body.len(), "UPDATEZONELEDS data size");
+                    let zone = u32_at(&body, 4);
+                    let n = u16::from_le_bytes([body[8], body[9]]) as usize;
+                    assert_eq!(body.len(), 10 + 4 * n);
+                    let leds = state.controllers[header.dev_idx as usize].zones[zone as usize].leds as usize;
+                    assert_eq!(n, leds, "a zone update carries exactly the zone's LEDs");
+                    assert!(body[10..].chunks_exact(4).all(|c| c[3] == 0));
+                    let colors = body[10..].chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect();
+                    state.events.push(Event::ZoneUpdate(header.dev_idx, zone, colors));
                 }
                 other => state.events.push(Event::Other(other)),
             }

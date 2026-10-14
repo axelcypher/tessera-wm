@@ -134,7 +134,9 @@ pub(crate) struct Frame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sink {
     /// LEDs `offset..offset + led_count` of controller `controller` (index in the enumeration).
-    OpenRgb { controller: usize, offset: usize },
+    /// `zone` is set when the device is restricted to that zone (index in the controller); such
+    /// devices are updated with `UPDATEZONELEDS`, leaving the controller's other zones alone.
+    OpenRgb { controller: usize, offset: usize, zone: Option<u32> },
     /// The whole WLED strip.
     Wled,
     /// One Razer device category.

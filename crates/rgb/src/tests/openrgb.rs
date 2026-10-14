@@ -69,31 +69,38 @@ fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
 }
 
 #[test]
-fn configured_zone_devices_are_merged_into_the_controller_buffer() {
-    let server =
-        MockOpenRgb::start(vec![TestController::new("ASUS Motherboard", &[("Header 1", 2), ("Header 2", 4)])], Some(3));
+fn zone_devices_update_only_their_zones() {
+    let board = || TestController::new("ASUS Motherboard", &[("Header 1", 2), ("Header 2", 4), ("Header 3", 1)]);
+    let server = MockOpenRgb::start(vec![board()], Some(3));
     let port = server.port();
-    let cfg = config(json!({
-        "enabled": true,
-        "fps": 120,
-        "brightness": 0.5,
-        "openrgb": { "host": "127.0.0.1", "port": port, "auto_add": false },
-        "devices": [
-            {
-                "name": "Fans", "backend": "openrgb", "match": "motherboard", "zone": "header 2",
-                "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "layout": "horizontal", "white_point": "#ff8000"
-            },
-            { "name": "Ghost", "backend": "openrgb", "match": "nothing" }
-        ]
-    }));
-    let mut m = manager(&cfg);
+    let device = |name: &str, zone: &str, x: f32| {
+        json!({
+            "name": name, "backend": "openrgb", "match": "motherboard", "zone": zone,
+            "x": x, "y": 0.0, "width": 1.0, "height": 1.0, "layout": "horizontal", "white_point": "#ff8000"
+        })
+    };
+    let cfg = |devices: serde_json::Value| {
+        config(json!({
+            "enabled": true,
+            "fps": 120,
+            "brightness": 0.5,
+            "openrgb": { "host": "127.0.0.1", "port": port, "auto_add": false },
+            "devices": devices
+        }))
+    };
+    let mut m = manager(&cfg(
+        json!([device("Fans", "header 2", 0.0), { "name": "Ghost", "backend": "openrgb", "match": "nothing" }]),
+    ));
+    let sample = |x: f32, _: f32| [x, 0.8, 1.0];
     let got = wait_for("colours for the zone", T, || {
-        m.render(&|x, _| [x, 0.8, 1.0], 1.0);
-        server.last_update(0)
+        m.render(&sample, 1.0);
+        server.zone_updates(0, 1).pop()
     });
-    // Header 1 is not covered by any device and stays black. Header 2: brightness 0.5, white
-    // point (255, 128, 0): r = x * 0.5, g = 0.8 * 0.5 * 128/255 = 0.2008 -> 51, b = 0.
-    assert_eq!(got, [[0, 0, 0], [0, 0, 0], [16, 51, 0], [48, 51, 0], [80, 51, 0], [112, 51, 0]]);
+    // Brightness 0.5, white point (255, 128, 0): r = x * 0.5, g = 0.8 * 0.5 * 128/255 = 0.2008
+    // -> 51, b = 0. Header 1 and 3 are not touched at all.
+    assert_eq!(got, [[16, 51, 0], [48, 51, 0], [80, 51, 0], [112, 51, 0]]);
+    assert!(server.updates(0).is_empty(), "no whole-controller update for a zone device");
+    assert!(server.zone_updates(0, 0).is_empty() && server.zone_updates(0, 2).is_empty());
     let fans = status(&m, "Fans");
     assert_eq!((fans.state, fans.led_count), (ConnectionState::Connected, Some(4)));
     let ghost = status(&m, "Ghost");
@@ -105,7 +112,36 @@ fn configured_zone_devices_are_merged_into_the_controller_buffer() {
                 .as_str()
         )
     );
+
+    // A second device on another zone of the same controller: one SETCUSTOMMODE in total,
+    // each zone gets its own updates.
+    m.update_config(&cfg(json!([device("Fans", "header 2", 0.0), device("Pump", "Header 3", 0.0)])));
+    let pump = wait_for("colours for the second zone", T, || {
+        m.render(&sample, 1.0);
+        server.zone_updates(0, 2).pop()
+    });
+    assert_eq!(pump, [[64, 51, 0]]);
     assert_eq!(server.events().iter().filter(|e| matches!(e, Event::CustomMode(_))).count(), 1);
+
+    // Unchanged zones are not resent: only the moved device's zone is updated.
+    let fans_before = server.zone_updates(0, 1).len();
+    m.update_config(&cfg(json!([device("Fans", "header 2", 0.0), device("Pump", "Header 3", -0.25)])));
+    wait_for("the moved device", T, || {
+        m.render(&sample, 1.0);
+        (server.zone_updates(0, 2).last() == Some(&vec![[32, 51, 0]])).then_some(())
+    });
+    assert_eq!(server.zone_updates(0, 1).len(), fans_before);
+
+    // Removing a device turns its zone off once; the other zone keeps streaming.
+    m.update_config(&cfg(json!([device("Fans", "header 2", 0.0)])));
+    wait_for("the released zone", T, || {
+        m.render(&sample, 1.0);
+        (server.zone_updates(0, 2).last() == Some(&vec![[0, 0, 0]])).then_some(())
+    });
+    // Shutdown turns the remaining zone off with a zone update as well.
+    drop(m);
+    assert_eq!(server.zone_updates(0, 1).last(), Some(&vec![[0, 0, 0]; 4]));
+    assert!(server.updates(0).is_empty());
 }
 
 #[test]

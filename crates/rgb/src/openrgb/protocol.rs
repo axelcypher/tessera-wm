@@ -49,10 +49,9 @@ pub(crate) mod packet {
     /// Server → client notification, no body: the controller list changed.
     pub(crate) const DEVICE_LIST_UPDATED: u32 = 100;
     /// Client → server: `u32 data_size`, `u16 count`, `count × [r, g, b, 0]`.
-    ///
-    /// (`RGBCONTROLLER_UPDATEZONELEDS` = 1051 additionally carries a `u32` zone index; this
-    /// client always sends whole controllers, see the module docs of `openrgb`.)
     pub(crate) const RGBCONTROLLER_UPDATELEDS: u32 = 1050;
+    /// Client → server: `u32 data_size`, `u32 zone`, `u16 count`, `count × [r, g, b, 0]`.
+    pub(crate) const RGBCONTROLLER_UPDATEZONELEDS: u32 = 1051;
     /// Client → server, no body: switch to the "Direct" (or custom) mode.
     pub(crate) const RGBCONTROLLER_SETCUSTOMMODE: u32 = 1100;
 }
@@ -148,15 +147,32 @@ pub(crate) fn set_custom_mode(out: &mut Vec<u8>, index: u32) {
     packet(out, index, packet::RGBCONTROLLER_SETCUSTOMMODE, &[]);
 }
 
-/// `RGBCONTROLLER_UPDATELEDS` for controller `index`. At most `u16::MAX` colours are sent
-/// (the protocol limit; controllers never report more).
+/// `RGBCONTROLLER_UPDATELEDS` for controller `index`: the colours of all its LEDs. At most
+/// `u16::MAX` colours are sent (the protocol limit; controllers never report more).
 pub(crate) fn update_leds(out: &mut Vec<u8>, index: u32, colors: &[Rgb]) {
+    color_packet(out, index, packet::RGBCONTROLLER_UPDATELEDS, None, colors);
+}
+
+/// `RGBCONTROLLER_UPDATEZONELEDS` for zone `zone` of controller `index`: the colours of the
+/// zone's LEDs, leaving the rest of the controller untouched.
+pub(crate) fn update_zone_leds(out: &mut Vec<u8>, index: u32, zone: u32, colors: &[Rgb]) {
+    color_packet(out, index, packet::RGBCONTROLLER_UPDATEZONELEDS, Some(zone), colors);
+}
+
+/// `u32 data_size` (the whole body, itself included), the optional `u32 zone`, `u16 count`,
+/// then `count × [r, g, b, 0]` (an OpenRGB `RGBColor` is `0x00BBGGRR`, little endian).
+fn color_packet(out: &mut Vec<u8>, index: u32, id: u32, zone: Option<u32>, colors: &[Rgb]) {
     let colors = &colors[..colors.len().min(usize::from(u16::MAX))];
-    // 4 + 2 + 4 * 65535 always fits in a u32.
-    let data_size = (4 + 2 + 4 * colors.len()) as u32;
+    let zone_len = if zone.is_some() { 4 } else { 0 };
+    // At most 4 + 4 + 2 + 4 * 65535 bytes: always fits in a u32.
+    let data_size = (4 + zone_len + 2 + 4 * colors.len()) as u32;
     out.clear();
-    Header { dev_idx: index, id: packet::RGBCONTROLLER_UPDATELEDS, size: data_size }.encode(out);
+    out.reserve(HEADER_LEN + data_size as usize);
+    Header { dev_idx: index, id, size: data_size }.encode(out);
     out.extend_from_slice(&data_size.to_le_bytes());
+    if let Some(zone) = zone {
+        out.extend_from_slice(&zone.to_le_bytes());
+    }
     out.extend_from_slice(&(colors.len() as u16).to_le_bytes());
     for c in colors {
         out.extend_from_slice(&[c[0], c[1], c[2], 0]);
@@ -554,6 +570,17 @@ mod tests {
         update_leds(&mut out, 0, &vec![[9, 9, 9]; 70_000]);
         assert_eq!(&out[20..22], &u16::MAX.to_le_bytes());
         assert_eq!(out.len(), 16 + 6 + 4 * usize::from(u16::MAX));
+    }
+
+    #[test]
+    fn update_zone_leds_encoding() {
+        let mut out = Vec::new();
+        update_zone_leds(&mut out, 2, 5, &[[1, 2, 3]]);
+        let h = header_of(&out);
+        assert_eq!(h, Header { dev_idx: 2, id: packet::RGBCONTROLLER_UPDATEZONELEDS, size: 14 });
+        assert_eq!(&out[16..], &[14, 0, 0, 0, 5, 0, 0, 0, 1, 0, 1, 2, 3, 0]);
+        update_zone_leds(&mut out, 0, 0, &[]);
+        assert_eq!(&out[16..], &[10, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
