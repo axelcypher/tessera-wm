@@ -52,7 +52,7 @@ makes the bar translucent.
 | `enabled` | `true` | Run the bar. When it is set to `false` while the bar runs, the bar exits. |
 | `position` | `"top"` | `"top"` or `"bottom"` edge of the monitor. |
 | `height` | `32` | Height of the bar (16–200). |
-| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices and names, see [Multiple monitors](#multiple-monitors). |
+| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices, names and `"primary"`, see [Multiple monitors](#multiple-monitors). |
 | `margin` | all `0` | Space around the bar, `{ top = 4, left = 8, right = 8, bottom = 0 }`. A margin gives a floating look; the reserved space includes the top and bottom margin. |
 | `padding` | `8` | Space between the bar's edges and the first and last widget (0–200). |
 | `corner_radius` | `0` | Corner radius of the bar background (0–100). |
@@ -66,9 +66,9 @@ makes the bar translucent.
 | `critical_color` | `"#f38ba8"` | Text of widgets above their `critical` threshold. |
 | `backdrop` | `"none"` | Material behind a translucent `background`: `"blur"` (Windows 10 and 11), `"acrylic"` (blur with noise, Windows 10 1803 or newer; blur on older systems) or `"mica"` (Windows 11 22H2 or newer). See [Backdrops](#backdrops). |
 | `font_family` | `"Segoe UI Variable Text"` | Text font. Falls back to Segoe UI when it is not installed (Windows 10). |
-| `font_size` | `13` | Text size (4–72). |
+| `font_size` | `13` | Text size in logical pixels like all lengths (4–72; 13 is about 10 pt). |
 | `icon_font_family` | `"Segoe Fluent Icons"` | Font of the widget icons. Falls back to Segoe MDL2 Assets (Windows 10), then to the text font. Any icon font works, e.g. a Nerd Font, together with your own `icon` glyphs. |
-| `reserve_space` | `true` | Reserve the bar's band at the monitor edge (as a shell "AppBar"), so that maximised and tiled windows never overlap it. With `false` the bar floats on top of the work area and stays above other windows; give the window manager a work area offset to keep tiled windows clear of it. |
+| `reserve_space` | `true` | Reserve the bar's band at the monitor edge (as a shell "AppBar"), so that maximised and tiled windows never overlap it. With `false` the bar floats on top of the work area and stays above other windows; give the window manager a work area offset of at least the bar's height (and margins) at its edge to keep tiled windows clear of it (`tesserac check` warns when there is none). |
 | `hide_on_fullscreen` | `true` | Hide the bar while a fullscreen application (video, game, presentation) covers its monitor. |
 | `widget_spacing` | `6` | Space between widgets and between the cells of a widget (0–100). |
 | `widget_padding` | `8` | Horizontal padding inside each widget cell (0–100). |
@@ -191,8 +191,9 @@ Formats mix text with placeholders in braces:
 
 A placeholder the widget does not know is shown as written, so typos are easy to spot. Clock
 formats are [chrono strftime](https://docs.rs/chrono/latest/chrono/format/strftime/) strings
-(`%H:%M`, `%a %d.%m.`, `%I:%M %p`, …) that may contain `{icon}`. An invalid clock format is
-reported in the log and the default (`%H:%M`) is used instead.
+(`%H:%M`, `%a %d.%m.`, `%I:%M %p`, …) that may contain `{icon}`; a day or hour without a
+leading zero is `%-d` or `%-H` (Windows' `%#d` is not understood). An invalid clock format is
+reported by `tesserac check` and in the log, and the default (`%H:%M`) is used instead.
 
 ## Widget reference
 
@@ -370,7 +371,7 @@ video decode, copy, …) summed over all processes, read from the performance co
 
 The current weather from [Open-Meteo](https://open-meteo.com) (free, no API key, no account).
 **Opt-in:** nothing is requested unless a `weather` widget is placed on a bar, and it needs a
-place:
+place (`tesserac check` reports a placed weather widget without one):
 
 ```toml
 [bar]
@@ -394,7 +395,8 @@ units = "metric"             # or "imperial"
   timeouts, so a slow network never delays the bar. After a failure the widget keeps the last
   forecast and retries after 2, 4, 8, … minutes; when nothing succeeded for two hours it hides.
   Refreshes (waking the display, the `refresh` action) request again only when the last forecast
-  is older than five minutes.
+  is older than five minutes, and after a failure not before the next retry is due (at most five
+  minutes after the failed request).
 
 ### `tray`
 
@@ -404,10 +406,12 @@ that the tray icons stay reachable when the taskbar is hidden behind the bar or 
 - Placeholders: `{icon}` (a chevron). Default format `{icon}`; left or right click opens the
   overflow.
 - It works like the keyboard does: Win+B moves the focus to the notification area, then Enter
-  opens the overflow; Enter is only sent once the taskbar has the focus. It needs Explorer's
-  taskbar (auto-hide is fine), and it does nothing when Win+B is bound in `[keys]`. With
-  *Hidden icon menu* turned off in the taskbar settings there is no overflow button and Enter
-  opens the first tray icon instead.
+  opens the overflow. Enter is only sent when the taskbar is the foreground window and UI
+  Automation reports that its overflow button has the focus (checked right before the key is
+  sent), so it can never reach another window or another element of the taskbar. It needs
+  Explorer's taskbar (auto-hide is fine), and it does nothing (a warning is logged) when Win+B
+  is bound in `[keys]` or when *Hidden icon menu* is turned off in the taskbar settings (there
+  is no overflow button then).
 
 Tessera does **not** draw the tray icons itself. Replacing the notification area means taking
 over `Shell_TrayWnd` from Explorer: the icons of every running application are lost whenever
@@ -447,7 +451,8 @@ Runs `command` and shows the first non-blank line of its output.
   for shell features. It runs in your home folder.
 - A program without a path is searched in Tessera's own folder, the system folder, the Windows
   folder and then `PATH` (not in the current folder); `.exe` is added to a name without an
-  extension. Batch files (`.bat`, `.cmd`) must be started with `cmd /c`.
+  extension. Batch files (`.bat`, `.cmd`, also written as `run.bat.` or `run.bat::$DATA`) must
+  be started with `cmd /c`.
 - Output is decoded as UTF-8, or in the console's OEM code page when it is not valid UTF-8;
   control characters and escape sequences are removed and the line is limited to 256
   characters.
@@ -472,7 +477,7 @@ An icon that opens a menu with **Lock**, **Sleep**, **Sign out**, **Restart…**
 - `menu` replaces the entries. An entry is a built-in action — `lock`, `sleep`, `hibernate`,
   `sign-out`, `restart`, `shut-down`, `display-off` or `separator` — or a table with a `label`
   and either an `action` or a `command` (any `tesserac` command, e.g. `exec`), and optionally
-  `confirm = true/false` to ask first (or not):
+  `confirm = true/false` to ask first (or not). Labels are shown as written (`&` included):
 
 ```toml
 [bar.widgets.power]
@@ -520,7 +525,7 @@ list they can be mixed with commands and run in order):
 | `toggle-mute` | Mute or unmute (`volume`, `microphone`). |
 | `increase`, `decrease` | Change the level by `step` (`volume`, `microphone`, `brightness`). |
 | `play-pause`, `next-track`, `previous-track` | Control the media session (from any widget). |
-| `refresh` | Sample the polled sources now (e.g. run custom commands again; the weather only when its last forecast is older than five minutes). |
+| `refresh` | Sample the polled sources now (e.g. run custom commands again; the weather only when its last forecast is older than five minutes and no retry after a failure is pending). |
 
 An action that means nothing for a widget (e.g. `toggle-mute` on a clock) does nothing.
 
@@ -543,8 +548,10 @@ pressed again.
 
 - **Calendar** (`clock`): the month with today highlighted; the arrows (or the mouse wheel)
   change the month, a click on the title returns to today. Month and weekday names are English.
-- **Slider** (`volume`, `microphone`, `brightness`): drag or click the track, scroll over it,
-  or click the speaker / microphone button to mute. The value follows changes made elsewhere.
+- **Slider** (`volume`, `microphone`, `brightness`): drag or click the track, scroll over it
+  (by the widget's `step`), or click the speaker / microphone button to mute. The value follows
+  changes made elsewhere. While the brightness is dragged, only the latest value is sent to the
+  display.
 
 ## Multiple monitors
 
@@ -557,7 +564,8 @@ monitors = [0, 2]
 ```
 
 - `"all"` – every monitor; `"primary"` – the primary monitor only; a list – the monitors with
-  these indices or names, e.g. `[0, "DELL U2720Q"]`.
+  these indices or names, and the primary monitor for `"primary"`, e.g. `[0, "DELL U2720Q"]` or
+  `["primary", "DELL U2720Q"]`.
 - Indices are the window manager's monitor indices, as shown by `tesserac state` and used in
   commands such as `focus-monitor`. The bar matches its monitors to the window manager's by
   their device id, so the numbering is always the window manager's. While the daemon is not
@@ -780,8 +788,11 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
   and never blocks the bar. Wi-Fi, Bluetooth, brightness, GPU and weather each have a thread of
   their own, started only while such a widget is placed, so a slow reading delays only its own
   widget.
-- Polling pauses while the session is locked or the display is off, and everything is sampled
-  again at once when the bar becomes visible.
+- Polling pauses while the session is locked or the display is off (the media session is not
+  read either), also for sources that start meanwhile and for a bar that starts in a locked
+  session, and everything is sampled again at once when the bar becomes visible.
+- Window manager events (focus, windows, workspaces) only update the widgets; the bars and
+  their sources are only reconsidered when the monitors' indices or names change.
 - Repeated identical problems (for example a daemon connection that keeps failing the same way)
   are logged once, not every few seconds.
 
@@ -818,8 +829,10 @@ the window manager daemon. The
 bar connects automatically when the daemon starts and shows them again within a few seconds.
 
 **Windows overlap the bar.** Keep `reserve_space = true`. With `reserve_space = false` the bar
-floats above the work area; configure a work area offset in the window manager so that tiled
-windows leave room for it.
+floats above the work area; configure a work area offset in the window manager
+(`general.global_work_area_offset` or a `[[monitors]]` `work_area_offset`) of at least the bar's
+height and margins, so that tiled windows leave room for it. `tesserac check` warns when no
+offset does. With `reserve_space = true` an offset comes on top of the reserved band.
 
 **The bar hides or does not hide over fullscreen applications.** That is `hide_on_fullscreen`.
 Windows decides what counts as fullscreen; a maximised window is not fullscreen.

@@ -198,7 +198,7 @@ A whkdrc replaces Tessera's default bindings completely.
 | (the file exists) | `bar.enabled = true` | |
 | `monitor` / `monitor.index` | `bar.monitors = [index]` | Approximated: add more indices to show it elsewhere. `monitor.work_area_offset` is not needed (Tessera's bar reserves its own space). |
 | `font_family`, `font_size`, `height`, `widget_spacing` | same keys | |
-| `position` (`start` = top left corner, `end` = size) | `bar.position`, `bar.margin` | Approximated: a bar starting more than twice its height (at least 100 px) below the top edge → `position = "bottom"`; otherwise `"top"` with `start.y` as `margin.top`; `start.x` → `margin.left`. The width is reported, not converted. |
+| `position` (`start` = top left corner in screen coordinates, `end` = size) | `bar.position`, `bar.margin` | Approximated. A bar starting at most twice its height (at least 100 px) below the origin is a top bar with `start.y` as `margin.top`. Further down, it is a bottom bar when it ends at the bottom edge of a common monitor height (720 … 4320 px) and a top bar when it starts at the top edge of a monitor below another one; `start.y` is then not a margin. `start.x` → `margin.left`, unless it is negative or more than half the bar's width: then it is the position of a monitor beside the first one and is reported instead. The width is reported, not converted. |
 | `background`, `transparency_alpha` | `bar.background` (alpha from `transparency_alpha`, in any order) | |
 | `theme` (Catppuccin) | `bar.accent`, `background`, `foreground`, `muted`, `border_color`, `warning_color`, `critical_color` | Base16 is reported. No other colour is converted. |
 | `left_widgets`, `center_widgets`, `right_widgets` | `bar.left`, `bar.center`, `bar.right` | All three start empty: a missing section stays empty. Disabled widgets are left out. A kind used more than once gets numbered names (`clock`, `clock-2`, with `type = "clock"`). |
@@ -213,11 +213,20 @@ A whkdrc replaces Tessera's default bindings completely.
 
 ### Bar and work area offsets
 
-Users of an external bar usually reserve space with a top work area offset. To avoid two bars or
-a doubled gap:
+Users of an external bar usually keep tiled windows clear of it with a top work area offset. How
+the migrated offsets work with Tessera's bar depends on `bar.reserve_space`:
 
-* **`komorebi.bar.json` or a yasb bar migrated:** the bar is enabled and the top offsets of the monitors that
-  show it are reduced by the bar height (Tessera's bar reserves its own space).
+* **`komorebi.bar.json`, or a yasb bar that reserves space** (`windows_app_bar: true`, or not
+  given): the bar is enabled with `reserve_space = true`. Windows then shrinks the work area by
+  the bar's band itself, and work area offsets come on top of it, so the top offsets of the
+  monitors that show the bar are reduced by the bar's height (and margins) to avoid a doubled
+  gap. With the bar on every monitor the global offset is reduced first; with the bar on some
+  monitors (by index) their `[[monitors]]` offsets compensate. An offset of a monitor selected
+  by name or as `primary`, which the migration cannot assign to an entry, is reported instead.
+* **A yasb bar that floats** (`windows_app_bar: false` → `reserve_space = false`): the bar does
+  not reserve space and floats above the windows, like the yasb bar did, so the offsets are kept:
+  they are what keeps tiled windows clear of it. The report says when they are smaller than the
+  bar (`tesserac check` warns about that as well).
 * **No bar configuration, but a top offset:** another bar is assumed and `bar.enabled = false` is
   written (approximated, with a note how to switch).
 * **Neither:** Tessera's bar stays enabled (its default); the report says so.
@@ -231,15 +240,17 @@ tesserac migrate --dry-run --report --yasb $env:USERPROFILE\.config\yasb\config.
 `--yasb` migrates the bar of a yasb configuration together with the komorebi files (which are
 found as usual); `komorebi.bar.json` is then only read when `--bar` names it, and the yasb bar
 wins. yasb's YAML is read with a YAML 1.2 parser; the `\udb80\udf43` escapes that many yasb
-configurations use for Nerd Font icons are accepted.
+configurations use for Nerd Font icons are accepted. Anchors and aliases (`*name`) work; a file
+whose aliases expand to more than 100 000 values (nested aliases grow exponentially) is refused
+with a message.
 
 ### config.yaml
 
 | yasb | Tessera | Notes |
 |---|---|---|
 | the first enabled entry of `bars` | `[bar]` (`enabled = true`) | Disabled bars are reported. |
-| further `bars` | `[[bar.overrides]]` for their `screens` (position, height, padding, widgets) | Approximated: blur and window flags are the same on every monitor; a second bar on the same monitor replaces the first. |
-| `screens: ['*']`, `['primary']`, names | `bar.monitors = "all"`, `"primary"`, names | Names are matched against the model, alias and device id (`tesserac monitor-information`). |
+| further `bars` | `[[bar.overrides]]` for their `screens` (position, height, padding, widgets); their screens are added to `bar.monitors` | Approximated: blur and window flags are the same on every monitor; a second bar on a monitor that already has one replaces it there (reported). |
+| `screens: ['*']`, `['primary']`, names, `['primary', 'DELL U2720Q']` | `bar.monitors = "all"`, `"primary"`, names, `["primary", "DELL U2720Q"]` | Names are matched against the model, alias and device id (`tesserac monitor-information`); `"primary"` can stand next to them. |
 | `alignment.position` | `bar.position` | `alignment.center` is approximated (the bar spans its monitor). |
 | `dimensions.height` | `bar.height` | A `width` other than `100%` is reported. |
 | `padding` | `bar.padding` (the larger of left and right) | Top and bottom are part of the height. |
@@ -255,7 +266,7 @@ Widgets (`type` → Tessera kind):
 | `komorebi.workspaces.WorkspaceWidget` | `workspaces` | `label_workspace_btn`, `_active_btn`, `_populated_btn`, `_empty_btn` → `format`, `active_format`, `populated_format`, `empty_format` (`{index}`, `{name}`); `label_offline` → `offline_label`; `hide_if_offline` → `offline_label = ""`; `hide_empty_workspaces` → `hide_empty`; `enable_scroll_switching: false` disables the wheel. `label_zero_index` is approximated (Tessera counts from 1). |
 | `komorebi.active_layout.ActiveLayoutWidget` | `layout` | `{icon}`, `{layout_name}` → `{layout}`; `layout_icons` → `icons` (`vertical_stack` → `vertical-stack`, ...; `maximised` is reported); `layouts` → `[layout] cycle`. |
 | `yasb.active_window.ActiveWindowWidget` | `title` | `{win[title]}`, `{win[class_name]}`, `{win[process][name]}` → `{title}`, `{class}`, `{exe}`; `max_length`. |
-| `yasb.clock.ClockWidget` | `clock` | `{%a %H:%M}` → strftime (`%` in the text around it is escaped); `calendar.show_week_numbers` → `week_numbers`; `timezones` is approximated (local time). |
+| `yasb.clock.ClockWidget` | `clock` | `{%a %H:%M}` → strftime (`%` in the text around it is escaped). Windows' flags are translated: `%#d`, `%#H`, … (no leading zero) → `%-d`, `%-H`, …; `%#a`, `%#p`, … → `%a`, `%p`, …; `%#c`, `%#x` → `%c`, `%x` (approximated). A format the bar cannot use is reported and the widget keeps its default. `calendar.show_week_numbers` → `week_numbers`; `timezones` is approximated (local time). |
 | `yasb.cpu.CpuWidget`, `yasb.memory.MemoryWidget` | `cpu`, `memory` | `{info[percent][total]}`; `{virtual_mem_free}`, `_percent`, `_total`, `_avail`, `_used`, `_outof`. Histograms are reported. |
 | `yasb.disk.DiskWidget` | `disk` | `volume_label` → `path` (`"D"` → `D:\`); `{space[used][percent]}`, `{space[used\|free\|total][mb\|gb\|tb]}` → `{percent}%`, `{used:GB}`, ... |
 | `yasb.traffic.TrafficWidget` | `network` | `{download_speed}`, `{upload_speed}` → `{down}`, `{up}`. |
@@ -291,13 +302,14 @@ For every widget:
 ### styles.css
 
 The stylesheet is read with a small CSS reader: comments, `:root { --name: value }` variables
-with `var(--name, fallback)`, and plain rules (`@media` and other at-rules are skipped). Colours
-may be `#rgb`, `#rrggbb(aa)`, `rgb()`, `rgba()` (also with percentages), `transparent` and the
-basic colour names; lengths `px` or `pt`.
+with `var(--name, fallback)` (the fallback may be a function such as `rgb(…)`), and plain rules
+(`@media` and other at-rules are skipped). Class names and variable names are case-sensitive, as
+in yasb: `.TopBar` matches `class_name: 'TopBar'`. Colours may be `#rgb`, `#rrggbb(aa)`, `rgb()`,
+`rgba()` (also with percentages), `transparent` and the basic colour names; lengths `px` or `pt`.
 
 | Selector | Properties | Tessera |
 |---|---|---|
-| `*`, `.yasb-bar` (or the bar's `class_name`), `.widget .label` | `font-family` (first family), `font-size`, `color` | `font_family`, `font_size`, `foreground` |
+| `.widget .label` (or `.label`), `*`, `.yasb-bar` (or the bar's `class_name`) | `font-family` (first family), `font-size`, `color` | `font_family`, `font_size`, `foreground`: the rule that styles the text most directly wins (`.label` over `*` over the bar's rule, as in Qt style sheets, which do not inherit them); the losing rules are reported as not migrated |
 | `.yasb-bar` | `background(-color)`, `border-radius`, `border` | `background`, `corner_radius`, `border_width` / `border_color` |
 | `.widget` | `background(-color)`, `padding` (left), `margin` (left + right), `border-radius` | `widget_background`, `widget_padding`, `widget_spacing`, `widget_corner_radius` |
 | `.widget:hover` | `background(-color)` | `widget_hover_background` |
