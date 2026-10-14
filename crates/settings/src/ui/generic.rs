@@ -484,7 +484,8 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
         let name = ctx.state.new_keys.entry(path.clone()).or_default();
         ui.add(egui::TextEdit::singleline(name).hint_text("new entry name").desired_width(180.0));
         let name = name.trim().to_owned();
-        let exists = entries.contains(&name);
+        // Also an existing key combination in another spelling (binding tables).
+        let exists = entries.contains(&name) || (!name.is_empty() && ctx.value(&path.key(name.clone())).is_some());
         if ui.add_enabled(!name.is_empty() && !exists, egui::Button::new(s::ADD)).clicked() {
             let v = extra.default_value().unwrap_or_else(|| Value::Table(toml::Table::new()));
             ctx.set(&path.key(name), v);

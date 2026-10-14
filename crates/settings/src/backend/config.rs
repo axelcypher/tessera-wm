@@ -4,12 +4,13 @@
 //! changes of that API only need to be followed here. The rest of the crate works with plain
 //! TOML values ([`toml::Table`]), [`KeyPath`]s and the types defined below.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use tessera_config as cfg;
 use toml::{Table, Value};
 
-use crate::keypath::KeyPath;
+use crate::keypath::{KeyPath, Seg};
 use crate::validation::{Problem, Severity};
 
 /// The default location of the user configuration file.
@@ -70,7 +71,11 @@ pub struct Layers {
     pub machine: Table,
     /// Built-in defaults, machine defaults and the machine policy.
     pub policy: Table,
-    /// Keys set by the policy (read-only for the user).
+    /// The values the policy sets for its locked keys, as the loader merges them on top of the
+    /// user file (only the locked keys; hotkeys in canonical spelling).
+    pub policy_values: Table,
+    /// Keys set by the policy (read-only for the user). Leaf keys, exactly like the loader's
+    /// `locked_keys`, but as unambiguous segments (`apps."WindowsTerminal.exe"`).
     pub locked: Vec<KeyPath>,
     /// Arrays the policy appends entries to (`[policy] append`), with the appended entries. The
     /// user edits only their own entries; the policy's entries are added after them.
@@ -138,12 +143,28 @@ pub fn layers_from(defaults: Option<PathBuf>, policy: Option<PathBuf>, options: 
         &cfg::Sources { machine_defaults: defaults.clone(), user: absent.clone(), policy: None },
         options,
     );
-    let with_policy = cfg::load_from_with(&cfg::Sources { machine_defaults: defaults, user: absent, policy }, options);
+    let with_policy = cfg::load_from_with(
+        &cfg::Sources { machine_defaults: defaults, user: absent, policy: policy.clone() },
+        options,
+    );
     match (base, with_policy) {
         (Ok(base), Ok(with_policy)) => {
             layers.machine = Table::try_from(&base.config).unwrap_or_else(|_| layers.builtin.clone());
             layers.policy = Table::try_from(&with_policy.config).unwrap_or_else(|_| layers.machine.clone());
-            layers.locked = with_policy.locked_keys.iter().map(|k| KeyPath::parse(k)).collect();
+            // The policy file as the loader merged it (only if the loader applied it, i.e. it
+            // passed the trust check): it resolves the dotted lock keys and supplies the values.
+            let raw_policy = policy
+                .as_deref()
+                .filter(|p| with_policy.files.iter().any(|f| f.as_path() == *p))
+                .and_then(policy_table);
+            let trees: Vec<&Table> = raw_policy.iter().chain([&layers.policy]).collect();
+            layers.locked = locked_paths(&with_policy.locked_keys, &trees);
+            layers.policy_values = Table::new();
+            for key in &layers.locked {
+                if let Some(v) = trees.iter().find_map(|t| crate::value::get(t, key)) {
+                    let _ = crate::value::set(&mut layers.policy_values, key, v.clone());
+                }
+            }
             layers.machine_keys =
                 crate::value::diff(&layers.builtin, &layers.machine).into_iter().map(|c| c.path).collect();
             layers.appended = appended_arrays(&layers);
@@ -175,6 +196,131 @@ fn appended_arrays(layers: &Layers) -> Vec<(KeyPath, Vec<Value>)> {
             Some((c.path, all.get(below..).map(<[Value]>::to_vec).unwrap_or_default()))
         })
         .collect()
+}
+
+/// The policy file as the loader merges it: its table without the `[policy]` section, with the
+/// hotkeys in canonical spelling. `None` if it cannot be read (again).
+fn policy_table(path: &Path) -> Option<Table> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = cfg::decode_text(&bytes).ok()?;
+    let mut table: Table = toml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    table.remove("policy");
+    canonicalize_hotkeys(&mut table);
+    Some(table)
+}
+
+/// The paths of the keys the loader reports as locked.
+///
+/// The loader joins the segments of a locked key with dots without quoting them
+/// (`hotkeys.bindings.alt+h.apps.WindowsTerminal.exe`), so a key containing a dot cannot be
+/// split again by its text alone. The keys are therefore looked up in the trees of policy values
+/// (the first tree that contains a key wins); keys found nowhere are split at every dot.
+fn locked_paths(keys: &[String], trees: &[&Table]) -> Vec<KeyPath> {
+    fn walk(t: &Table, prefix: &KeyPath, joined: &str, wanted: &HashSet<&str>, out: &mut Vec<(String, KeyPath)>) {
+        for (k, v) in t {
+            let path = prefix.key(k.clone());
+            let text = if joined.is_empty() { k.clone() } else { format!("{joined}.{k}") };
+            for candidate in [text.clone(), path.to_string()] {
+                if wanted.contains(candidate.as_str()) {
+                    out.push((candidate, path.clone()));
+                }
+            }
+            if let Value::Table(inner) = v {
+                walk(inner, &path, &text, wanted, out);
+            }
+        }
+    }
+    let mut remaining: HashSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut paths: Vec<KeyPath> = Vec::new();
+    for tree in trees {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut found = Vec::new();
+        walk(tree, &KeyPath::root(), "", &remaining, &mut found);
+        for (key, path) in found {
+            remaining.remove(key.as_str());
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    // Keys that are in no tree (e.g. a value the configuration types do not serialize).
+    for key in keys.iter().filter(|k| remaining.contains(k.as_str())) {
+        let path = KeyPath::parse(key);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The canonical spelling of a key combination (`Alt + H` → `alt+h`), as the loader compares
+/// hotkeys; `None` if `text` is not a valid key combination.
+#[must_use]
+pub fn canonical_hotkey(text: &str) -> Option<String> {
+    parse_hotkey(text).ok()
+}
+
+/// Whether the table at `path` holds hotkey bindings (`hotkeys.bindings` or
+/// `hotkeys.modes.<mode>.bindings`): the loader compares their keys by key combination.
+#[must_use]
+pub fn is_binding_table(path: &KeyPath) -> bool {
+    let key = |s: &Seg, name: &str| matches!(s, Seg::Key(k) if k == name);
+    match path.segments() {
+        [h, b] => key(h, "hotkeys") && key(b, "bindings"),
+        [h, m, Seg::Key(_), b] => key(h, "hotkeys") && key(m, "modes") && key(b, "bindings"),
+        _ => false,
+    }
+}
+
+/// The keys of a binding table as the loader merges them: `(written, merged)` pairs in the
+/// order of the table. The loader rewrites every key into its canonical spelling unless that
+/// spelling is already present (then both stay, and the validation reports the duplicate).
+#[must_use]
+pub fn binding_keys(bindings: &Table) -> Vec<(String, String)> {
+    let mut present: HashSet<String> = bindings.keys().cloned().collect();
+    let mut out = Vec::with_capacity(bindings.len());
+    for key in bindings.keys() {
+        let merged = match canonical_hotkey(key) {
+            Some(canonical) if canonical != *key && !present.contains(&canonical) => {
+                present.remove(key);
+                present.insert(canonical.clone());
+                canonical
+            }
+            _ => key.clone(),
+        };
+        out.push((key.clone(), merged));
+    }
+    out
+}
+
+/// Rewrites the keys of the binding tables of one configuration layer into their canonical
+/// spelling, like the loader does for every layer before merging (see [`binding_keys`]). The
+/// bindings keep their order.
+pub fn canonicalize_hotkeys(table: &mut Table) {
+    fn rewrite(bindings: &mut Table) {
+        for (written, merged) in binding_keys(bindings) {
+            if written != merged {
+                let entries = std::mem::take(bindings);
+                bindings
+                    .extend(entries.into_iter().map(|(k, v)| if k == written { (merged.clone(), v) } else { (k, v) }));
+            }
+        }
+    }
+    let Some(Value::Table(hotkeys)) = table.get_mut("hotkeys") else { return };
+    if let Some(Value::Table(bindings)) = hotkeys.get_mut("bindings") {
+        rewrite(bindings);
+    }
+    if let Some(Value::Table(modes)) = hotkeys.get_mut("modes") {
+        for (_, mode) in modes.iter_mut() {
+            if let Value::Table(mode) = mode
+                && let Some(Value::Table(bindings)) = mode.get_mut("bindings")
+            {
+                rewrite(bindings);
+            }
+        }
+    }
 }
 
 /// Deep-merges `overlay` into `base` with the precedence rules of the configuration loader
@@ -462,6 +608,75 @@ mod tests {
         let errors = check_before_save(&file, "[general]\nresize_delta = 0\n").unwrap_err();
         assert!(errors.iter().any(|e| e.contains("resize_delta")), "{errors:?}");
         assert!(check_before_save(&file, "[general\n").is_err());
+    }
+
+    #[test]
+    fn hotkey_canonicalization_like_the_loader() {
+        let t: Table = toml::from_str(
+            "[hotkeys.bindings]\n\"Alt + H\" = \"focus left\"\n\"x\" = \"close\"\n\"Win+Enter\" = \"retile\"\n\"alt+l\" = \"focus right\"\n\"Alt+L\" = \"close\"\n[hotkeys.modes.resize.bindings]\n\"Shift + H\" = \"retile\"\n",
+        )
+        .unwrap();
+        let bindings = t["hotkeys"]["bindings"].as_table().unwrap();
+        let keys = binding_keys(bindings);
+        assert_eq!(
+            keys,
+            [
+                ("Alt + H".to_owned(), "alt+h".to_owned()),
+                ("x".to_owned(), "x".to_owned()),
+                ("Win+Enter".to_owned(), "win+enter".to_owned()),
+                ("alt+l".to_owned(), "alt+l".to_owned()),
+                ("Alt+L".to_owned(), "Alt+L".to_owned()),
+            ],
+            "a key whose canonical spelling is present stays (the duplicate is reported)"
+        );
+        let mut c = t.clone();
+        canonicalize_hotkeys(&mut c);
+        let order: Vec<&String> = c["hotkeys"]["bindings"].as_table().unwrap().keys().collect();
+        assert_eq!(order, ["alt+h", "x", "win+enter", "alt+l", "Alt+L"], "the order is kept");
+        assert!(c["hotkeys"]["modes"]["resize"]["bindings"].get("shift+h").is_some());
+        // Exactly what the loader merges.
+        let dir = std::env::temp_dir().join(format!("tessera-settings-canon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = cfg::Sources { machine_defaults: None, user: dir.join("u.toml"), policy: None };
+        let text = "[hotkeys.bindings]\n\"Alt + H\" = \"focus left\"\n\"Win+Enter\" = \"retile\"\n";
+        let loaded = cfg::load_from_str(&sources, text, &cfg::LoadOptions::unverified()).unwrap();
+        let mut mine: Table = toml::from_str(text).unwrap();
+        canonicalize_hotkeys(&mut mine);
+        let theirs = Table::try_from(&loaded.config).unwrap();
+        for key in mine["hotkeys"]["bindings"].as_table().unwrap().keys() {
+            assert!(theirs["hotkeys"]["bindings"].get(key).is_some(), "{key}");
+        }
+        assert!(is_binding_table(&KeyPath::parse("hotkeys.bindings")));
+        assert!(is_binding_table(&KeyPath::parse("hotkeys.modes.resize.bindings")));
+        assert!(!is_binding_table(&KeyPath::parse("hotkeys.modes")));
+        assert!(!is_binding_table(&KeyPath::parse("bar.widgets")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_keys_with_dots_are_resolved() {
+        let policy: Table = toml::from_str(
+            "[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"WindowsTerminal.exe\" = \"pass\" }\n",
+        )
+        .unwrap();
+        let keys = vec![
+            "hotkeys.bindings.alt+h.default".to_owned(),
+            "hotkeys.bindings.alt+h.apps.WindowsTerminal.exe".to_owned(),
+            "general.not_serialized".to_owned(),
+        ];
+        let paths: Vec<String> = locked_paths(&keys, &[&policy]).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            paths,
+            [
+                "hotkeys.bindings.\"alt+h\".default",
+                "hotkeys.bindings.\"alt+h\".apps.\"WindowsTerminal.exe\"",
+                "general.not_serialized"
+            ]
+        );
+        // Quoted keys (should the loader quote them one day) are found as well.
+        let quoted = vec!["hotkeys.bindings.\"alt+h\".apps.\"WindowsTerminal.exe\"".to_owned()];
+        assert_eq!(locked_paths(&quoted, &[&policy]).len(), 1);
+        assert_eq!(locked_paths(&quoted, &[&policy])[0].last_key(), Some("WindowsTerminal.exe"));
     }
 
     #[test]

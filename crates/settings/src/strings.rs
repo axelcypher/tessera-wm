@@ -57,6 +57,9 @@ pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 pub const LOCKED: &str = "🔒";
 pub const LOCKED_HINT: &str = "Locked by your administrator";
 pub const LOCKED_LABEL: &str = "locked";
+pub const PARTLY_LOCKED_LABEL: &str = "partly locked";
+pub const PARTLY_LOCKED_HINT: &str = "Some values inside are set by your administrator's policy. The others can be \
+                                      changed, but this cannot be replaced or removed as a whole.";
 pub const MACHINE_LABEL: &str = "admin default";
 pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
