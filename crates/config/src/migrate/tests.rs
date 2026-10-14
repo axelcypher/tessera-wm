@@ -135,6 +135,8 @@ fn full() -> (Config, MigrationReport) {
         bar_json: Some(BAR_JSON.into()),
         custom_layouts: layouts,
         extra_applications_json: Vec::new(),
+        yasb_config: None,
+        yasb_styles: None,
     })
 }
 

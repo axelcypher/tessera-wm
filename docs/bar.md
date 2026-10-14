@@ -728,6 +728,15 @@ format = "{output} processes"
   without an equivalent, ...) is listed in the migration report, see
   [migration.md](migration.md#komorebibarjson) for the complete mapping.
 
+## Migrating from yasb
+
+`tesserac migrate --yasb path\to\config.yaml` converts a yasb bar: the bars and their screens,
+the placed widgets with their labels (placeholders translated, HTML markup removed), callbacks,
+intervals and the widget options Tessera has, and from `styles.css` (next to `config.yaml`, or
+`--yasb-styles`) the fonts, colours, paddings, margins, corner radii and borders of the bar, the
+widgets and the workspace buttons. Everything that is not converted is listed in the report;
+see [migration.md](migration.md#yasb) for the complete mapping.
+
 ## Command line and exit codes
 
 ```text

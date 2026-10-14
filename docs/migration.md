@@ -8,6 +8,7 @@
 | `applications.json` (application specific configuration) | `[[rules]]` |
 | `whkdrc` **or** `komorebi.ahk` | `[hotkeys]` (Tessera has built-in hotkeys) |
 | `komorebi.bar.json` | `[bar]` |
+| yasb's `config.yaml` and `styles.css` (instead of `komorebi.bar.json`) | `[bar]`, `[[bar.overrides]]`, `[layout] cycle` |
 
 Every decision is written to a report next to the configuration
 (`tessera.migration-report.md`) in three groups: **migrated** (converted 1:1), **approximated**
@@ -29,7 +30,9 @@ tesserac check                           # validate the result (migrate already 
 | `--applications <file>` | `applications.json`. Default: the file(s) named by `app_specific_configuration_path` (resolved relative to `komorebi.json`), else `applications.json` next to `komorebi.json`. |
 | `--whkd <file>` | `whkdrc`. Default: next to `komorebi.json`, else `%WHKD_CONFIG_HOME%\whkdrc` or `%USERPROFILE%\.config\whkdrc`. |
 | `--ahk <file>` | `komorebi.ahk` (only used when no whkdrc is migrated). |
-| `--bar <file>` | `komorebi.bar.json`. Default: next to `komorebi.json`. |
+| `--bar <file>` | `komorebi.bar.json`. Default: next to `komorebi.json` (not with `--yasb`). |
+| `--yasb <config.yaml>` | Migrate a yasb bar (see [yasb](#yasb)). |
+| `--yasb-styles <styles.css>` | yasb's stylesheet. Default: `styles.css` next to `config.yaml`. |
 | `--output <file>` | Where to write (default: the user configuration). |
 | `--dry-run` | Print the TOML to stdout only (`tesserac migrate --dry-run > tessera.toml` works). |
 | `--report` | Also print the report (Markdown) to stderr. |
@@ -212,11 +215,98 @@ A whkdrc replaces Tessera's default bindings completely.
 Users of an external bar usually reserve space with a top work area offset. To avoid two bars or
 a doubled gap:
 
-* **`komorebi.bar.json` migrated:** the bar is enabled and the top offsets of the monitors that
+* **`komorebi.bar.json` or a yasb bar migrated:** the bar is enabled and the top offsets of the monitors that
   show it are reduced by the bar height (Tessera's bar reserves its own space).
 * **No bar configuration, but a top offset:** another bar is assumed and `bar.enabled = false` is
   written (approximated, with a note how to switch).
 * **Neither:** Tessera's bar stays enabled (its default); the report says so.
+
+## yasb
+
+```powershell
+tesserac migrate --dry-run --report --yasb $env:USERPROFILE\.config\yasb\config.yaml
+```
+
+`--yasb` migrates the bar of a yasb configuration together with the komorebi files (which are
+found as usual); `komorebi.bar.json` is then only read when `--bar` names it, and the yasb bar
+wins. yasb's YAML is read with a YAML 1.2 parser; the `\udb80\udf43` escapes that many yasb
+configurations use for Nerd Font icons are accepted.
+
+### config.yaml
+
+| yasb | Tessera | Notes |
+|---|---|---|
+| the first enabled entry of `bars` | `[bar]` (`enabled = true`) | Disabled bars are reported. |
+| further `bars` | `[[bar.overrides]]` for their `screens` (position, height, padding, widgets) | Approximated: blur and window flags are the same on every monitor; a second bar on the same monitor replaces the first. |
+| `screens: ['*']`, `['primary']`, names | `bar.monitors = "all"`, `"primary"`, names | Names are matched against the model, alias and device id (`tesserac monitor-information`). |
+| `alignment.position` | `bar.position` | `alignment.center` is approximated (the bar spans its monitor). |
+| `dimensions.height` | `bar.height` | A `width` other than `100%` is reported. |
+| `padding` | `bar.padding` (the larger of left and right) | Top and bottom are part of the height. |
+| `blur_effect.enabled`, `.acrylic`, `.round_corners` | `backdrop = "blur"` / `"acrylic"`, `corner_radius = 8` | `dark_mode`, `border_color` are reported. |
+| `window_flags.windows_app_bar`, `.hide_on_fullscreen` | `reserve_space`, `hide_on_fullscreen` | `always_on_top` is approximated, `auto_hide` reported. |
+| `widgets.left` / `center` / `right` | `bar.left` / `center` / `right` | Only placed widgets are migrated, under their yasb names (with `type` when the name is not a Tessera kind). Unplaced widgets are reported. |
+| `watch_config`, `watch_stylesheet` | — | Tessera reloads its configuration on change. `komorebi` start/stop commands are not needed. |
+
+Widgets (`type` → Tessera kind):
+
+| yasb widget | Tessera | Placeholders |
+|---|---|---|
+| `komorebi.workspaces.WorkspaceWidget` | `workspaces` | `label_workspace_btn`, `_active_btn`, `_populated_btn`, `_empty_btn` → `format`, `active_format`, `populated_format`, `empty_format` (`{index}`, `{name}`); `label_offline` → `offline_label`; `hide_if_offline` → `offline_label = ""`; `hide_empty_workspaces` → `hide_empty`; `enable_scroll_switching: false` disables the wheel. `label_zero_index` is approximated (Tessera counts from 1). |
+| `komorebi.active_layout.ActiveLayoutWidget` | `layout` | `{icon}`, `{layout_name}` → `{layout}`; `layout_icons` → `icons` (`vertical_stack` → `vertical-stack`, ...; `maximised` is reported); `layouts` → `[layout] cycle`. |
+| `yasb.active_window.ActiveWindowWidget` | `title` | `{win[title]}`, `{win[class_name]}`, `{win[process][name]}` → `{title}`, `{class}`, `{exe}`; `max_length`. |
+| `yasb.clock.ClockWidget` | `clock` | `{%a %H:%M}` → strftime (`%` in the text around it is escaped); `calendar.show_week_numbers` → `week_numbers`; `timezones` is approximated (local time). |
+| `yasb.cpu.CpuWidget`, `yasb.memory.MemoryWidget` | `cpu`, `memory` | `{info[percent][total]}`; `{virtual_mem_free}`, `_percent`, `_total`, `_avail`, `_used`, `_outof`. Histograms are reported. |
+| `yasb.disk.DiskWidget` | `disk` | `volume_label` → `path` (`"D"` → `D:\`); `{space[used][percent]}`, `{space[used\|free\|total][mb\|gb\|tb]}` → `{percent}%`, `{used:GB}`, ... |
+| `yasb.traffic.TrafficWidget` | `network` | `{download_speed}`, `{upload_speed}` → `{down}`, `{up}`. |
+| `yasb.volume.VolumeWidget`, `yasb.microphone.MicrophoneWidget` | `volume`, `microphone` | `{icon}`, `{level}` → `{volume}%`; `scroll_step` → `step`. Icon lists are reported (Tessera has its own level icons). |
+| `yasb.brightness.BrightnessWidget` | `brightness` | `{icon}`, `{percent}`; `scroll_step` → `step`. |
+| `yasb.media.MediaWidget` | `media` | `{title}`, `{artist}`, `{album}`; `max_field_size.label` → `max_length` (approximated). Thumbnails and controls are reported. |
+| `yasb.battery.BatteryWidget` | `battery` | `{icon}`, `{percent}`, `{time_remaining}` → `{time}`, `{is_charging}` → `{status}`. |
+| `yasb.wifi.WifiWidget`, `yasb.bluetooth.BluetoothWidget` | `wifi`, `bluetooth` | `{wifi_icon}`, `{wifi_name}`, `{wifi_strength}` → `{icon}`, `{ssid}`, `{signal}`; `{device_name}`, `{device_count}`, `{status}` → `{devices}`, `{connected}`, `{state}`. |
+| `yasb.gpu.GpuWidget` | `gpu` | `{info[utilization]}`, `{info[mem_used]}` → `{percent}`, `{memory}` (Tessera reads every GPU vendor). |
+| `yasb.weather.WeatherWidget` | `weather` | `location`, `units`; `{temp}`, `{min_temp}`, `{max_temp}` → `{temp}{unit}`, ...; `{location}`, `{humidity}`, `{conditions}` → `{place}`, `{humidity}%`, `{condition}`. Open-Meteo needs no `api_key`; at least every 10 minutes. A widget without `location` is not migrated. |
+| `yasb.language.LanguageWidget` | `keyboard-layout` | `{lang[language_code]}` → `{lang}`; `{lang[language_code]}-{lang[country_code]}` and `{lang[full_name]}` → `{name}`. |
+| `yasb.power_menu.PowerMenuWidget` | `power` | `buttons` → `menu` in file order with their labels (`shutdown`, `restart`, `signout`, `sleep`, `hibernate`, `lock`; `force_*` approximated; `cancel` dropped). |
+| `yasb.custom.CustomWidget` | `custom` | `exec_options.run_cmd` → `command` (`use_shell: true` → `cmd /c …`), `run_interval` → `interval_ms` (at least 1 s); `{data}` → `{output}`. JSON output (`{data[key]}`) is reported. |
+| `yasb.systray.SystrayWidget` | `tray` | Approximated: a button that opens the taskbar's hidden icons. |
+| other widgets (home, notifications, github, taskbar, glazewm, ...) | — | Reported and removed from the bar. |
+
+For every widget:
+
+* `label` / `label_alt` → `format` / `alt_format`. HTML markup (`<span>`) is removed; the text
+  and icon characters inside it are kept, so Nerd Font icons need a Nerd Font as
+  `bar.font_family` (taken from `styles.css`; the report says when the font does not look like
+  one). Placeholders without an equivalent are removed and reported.
+* `update_interval` → `interval_ms` (milliseconds; seconds for `disk`, `weather` and `language`,
+  as in yasb).
+* `callbacks.on_left` / `on_middle` / `on_right` → `on_click` / `on_middle_click` /
+  `on_right_click`: `exec …` → `exec …`, `toggle_label` → `toggle-alt`, `toggle_calendar` and
+  the `toggle_*_menu` callbacks → `popup` (clock, volume, microphone, brightness, power),
+  `toggle_mute` → `toggle-mute`, `do_nothing` → `[]`, `next_layout` / `prev_layout` →
+  `cycle-layout next/previous`, `toggle_monocle`, `toggle_tiling`, `toggle_float`,
+  `toggle_pause`, `flip_layout`, media controls; other callbacks are reported.
+* Visual options (`animation`, shadows, icon lists, thumbnails, ...) are reported together.
+
+### styles.css
+
+The stylesheet is read with a small CSS reader: comments, `:root { --name: value }` variables
+with `var(--name, fallback)`, and plain rules (`@media` and other at-rules are skipped). Colours
+may be `#rgb`, `#rrggbb(aa)`, `rgb()`, `rgba()` (also with percentages), `transparent` and the
+basic colour names; lengths `px` or `pt`.
+
+| Selector | Properties | Tessera |
+|---|---|---|
+| `*`, `.yasb-bar` (or the bar's `class_name`), `.widget .label` | `font-family` (first family), `font-size`, `color` | `font_family`, `font_size`, `foreground` |
+| `.yasb-bar` | `background(-color)`, `border-radius`, `border` | `background`, `corner_radius`, `border_width` / `border_color` |
+| `.widget` | `background(-color)`, `padding` (left), `margin` (left + right), `border-radius` | `widget_background`, `widget_padding`, `widget_spacing`, `widget_corner_radius` |
+| `.widget:hover` | `background(-color)` | `widget_hover_background` |
+| `.komorebi-workspaces .ws-btn.active` | `background(-color)` or `color` | `accent` |
+| `.komorebi-workspaces .ws-btn` | `color` | `muted` |
+| a widget's class (`.clock-widget`, the `class_name` option), also with `.label`, `.widget-container` or `:hover` | `color`, `background(-color)`, `font-family`, `font-size`, `font-weight`, `padding`, `margin`, `border-radius`, `border` | the widget's `foreground`, `background` (`hover_background`), `font_family`, `font_size`, `font_weight`, `padding`, `margin`, `corner_radius`, `border_width` / `border_color` |
+
+Every other selector (icons, hover effects, popups, menus, states such as `.label.alt`) and every
+unsupported property of a migrated rule is listed in the report. Gradients and images are not
+converted.
 
 ## After the migration
 

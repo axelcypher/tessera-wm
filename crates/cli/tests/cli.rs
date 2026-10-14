@@ -241,6 +241,52 @@ fn migrate_warns_when_a_hotkey_file_yields_nothing() {
     assert!(!cfg.hotkeys.bindings.is_empty(), "Tessera's default bindings are used");
 }
 
+const YASB_CONFIG: &str = r#"
+bars:
+  main:
+    dimensions: { height: 30 }
+    widgets:
+      left: ["ws"]
+      right: ["clock", "github"]
+widgets:
+  ws:
+    type: "komorebi.workspaces.WorkspaceWidget"
+    options: { label_workspace_btn: "{name}", hide_empty_workspaces: true }
+  clock:
+    type: "yasb.clock.ClockWidget"
+    options: { label: "<span></span> {%H:%M}" }
+  github:
+    type: "yasb.github.GithubWidget"
+"#;
+
+#[test]
+fn migrate_converts_a_yasb_bar() {
+    let sb = Sandbox::new("yasb");
+    let config = sb.write("home/.config/yasb/config.yaml", YASB_CONFIG);
+    sb.write(
+        "home/.config/yasb/styles.css",
+        ".yasb-bar { background-color: #1e1e2e; } .clock-widget .label { color: #89b4fa; }",
+    );
+    let run = sb.run(&["migrate", "--dry-run", "--report", "--yasb", config.to_str().unwrap()]);
+    run.expect(0);
+    let out = run.stdout();
+    assert!(out.contains("Migrated from yasb"), "{out}");
+    let cfg = tessera_config::parse_str(&out, "stdout").unwrap();
+    assert_eq!(cfg.bar.left, ["ws"]);
+    assert_eq!(cfg.bar.right, ["clock"]);
+    assert_eq!(cfg.bar.height, 30);
+    assert_eq!(cfg.bar.background, tessera_core::Color::rgb(0x1e, 0x1e, 0x2e));
+    assert_eq!(cfg.bar.widgets["clock"].format.as_deref(), Some("\u{f017} %H:%M"));
+    assert_eq!(cfg.bar.widgets["clock"].foreground, Some(tessera_core::Color::rgb(0x89, 0xb4, 0xfa)));
+    assert_eq!(cfg.bar.widgets["ws"].hide_empty, Some(true));
+    let err = run.stderr();
+    assert!(err.contains("styles.css (next to config.yaml)"), "{err}");
+    assert!(err.contains("yasb.github.GithubWidget"), "the report lists what was skipped: {err}");
+    // --yasb-styles needs --yasb; a missing file is an error.
+    sb.run(&["migrate", "--dry-run", "--yasb-styles", "x.css"]).expect(2);
+    sb.run(&["migrate", "--dry-run", "--yasb", sb.path("home/none.yaml").to_str().unwrap()]).expect(1);
+}
+
 #[test]
 fn migrate_reads_utf16_files() {
     let sb = Sandbox::new("utf16");
