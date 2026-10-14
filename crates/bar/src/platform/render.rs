@@ -1,0 +1,87 @@
+//! Executes the drawing operations of a frame ([`crate::scene`]) with Direct2D.
+//!
+//! Coordinates are DIPs: the device context's DPI is the bar's monitor DPI, so Direct2D maps
+//! them to physical pixels. Errors of individual drawing calls are reported by `EndDraw`
+//! (see [`super::gfx::Surface::draw`]).
+
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
+};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+use windows_numerics::Vector2;
+
+use super::gfx::{Fonts, color};
+use crate::scene::{Op, RectF};
+
+fn d2d_rect(r: &RectF) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }
+}
+
+fn rounded(r: &RectF, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: radius, radiusY: radius }
+}
+
+/// Draws `ops` onto `dc`, which must be between `BeginDraw` and `EndDraw`. `text(widget, cell)`
+/// returns the cached text layout of a cell.
+pub(crate) fn execute<'a>(
+    dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    ops: &[Op],
+    fonts: &Fonts,
+    text: impl Fn(usize, usize) -> Option<&'a IDWriteTextLayout>,
+) {
+    let transparent = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+    // SAFETY: the device context is in a BeginDraw/EndDraw pair (guaranteed by the caller);
+    // every pointer passed below refers to a local that outlives the call.
+    unsafe { dc.Clear(Some(&raw const transparent)) };
+    for op in ops {
+        match op {
+            Op::Fill { rect, radius, color: c } => {
+                let c = color(*c);
+                // SAFETY: see above.
+                unsafe {
+                    brush.SetColor(&raw const c);
+                    if *radius > 0.0 {
+                        let r = rounded(rect, *radius);
+                        dc.FillRoundedRectangle(&raw const r, brush);
+                    } else {
+                        let r = d2d_rect(rect);
+                        dc.FillRectangle(&raw const r, brush);
+                    }
+                }
+            }
+            Op::Stroke { rect, radius, width, color: c } => {
+                let c = color(*c);
+                let r = rounded(rect, *radius);
+                // SAFETY: see above.
+                unsafe {
+                    brush.SetColor(&raw const c);
+                    dc.DrawRoundedRectangle(&raw const r, brush, *width, None::<&ID2D1StrokeStyle>);
+                }
+            }
+            Op::Text { widget, cell, rect, color: c, trim } => {
+                let Some(layout) = text(*widget, *cell) else { continue };
+                if let Err(e) = fonts.fit(layout, rect.width, rect.height, *trim) {
+                    tracing::debug!("cannot fit the text of widget {widget}: {e}");
+                    continue;
+                }
+                let c = color(*c);
+                let clip = d2d_rect(rect);
+                // SAFETY: see above; the clip is pushed and popped within this block.
+                unsafe {
+                    brush.SetColor(&raw const c);
+                    dc.PushAxisAlignedClip(&raw const clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    dc.DrawTextLayout(
+                        Vector2 { X: rect.x, Y: rect.y },
+                        layout,
+                        brush,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    );
+                    dc.PopAxisAlignedClip();
+                }
+            }
+        }
+    }
+}
