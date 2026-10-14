@@ -60,7 +60,10 @@ therefore cannot freeze window management; at worst its own transparency changes
 - `minimize`: windows stay in the taskbar; restoring one from the taskbar switches to its
   workspace. If you minimize a window within a few milliseconds of a workspace switch, Windows
   reports exactly the same thing as Tessera's own minimize, so that minimize may be taken for
-  Tessera's.
+  Tessera's. An application that hides one of these minimized windows (closing to the tray,
+  for example) keeps it hidden: Tessera stops managing the window when its workspace comes into
+  view instead of showing it, and when the application shows it again Tessera restores it and
+  tiles it on the current workspace.
 
 komorebi's default, "cloak", depends on undocumented shell COM interfaces whose identifiers and
 layouts change between Windows builds. Tessera only uses documented APIs.

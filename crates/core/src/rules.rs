@@ -510,34 +510,40 @@ pub struct RuleSet {
 impl RuleSet {
     /// Compiles the rules, validating patterns and regular expressions.
     pub fn compile(rules: &[Rule]) -> Result<Self, RuleError> {
-        let mut compiled = Vec::with_capacity(rules.len());
-        let mut has_title_conditions = false;
-        for (index, rule) in rules.iter().enumerate() {
-            let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
-            let mut conditions = Vec::new();
-            for (field, matcher) in [
-                (Field::Exe, &rule.exe),
-                (Field::Class, &rule.class),
-                (Field::Title, &rule.title),
-                (Field::Path, &rule.path),
-            ] {
-                let Some(m) = matcher else { continue };
-                let mut patterns = Vec::new();
-                flatten(m, field, index, &name, &mut patterns)?;
-                if patterns.is_empty() {
-                    return Err(RuleError::EmptyList { index, name, field: field.name() });
-                }
-                if field == Field::Title {
-                    has_title_conditions = true;
-                }
-                conditions.push((field, patterns));
-            }
-            if conditions.is_empty() {
-                return Err(RuleError::NoCondition { index, name });
-            }
-            compiled.push(CompiledRule { conditions, rule: rule.clone() });
+        let mut set = Self { rules: Vec::with_capacity(rules.len()), has_title_conditions: false };
+        for rule in rules {
+            set.push(rule)?;
         }
-        Ok(Self { rules: compiled, has_title_conditions })
+        Ok(set)
+    }
+
+    /// Compiles one more rule and appends it (it is evaluated after all others).
+    pub fn push(&mut self, rule: &Rule) -> Result<(), RuleError> {
+        let index = self.rules.len();
+        let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
+        let mut conditions = Vec::new();
+        let mut title = false;
+        for (field, matcher) in [
+            (Field::Exe, &rule.exe),
+            (Field::Class, &rule.class),
+            (Field::Title, &rule.title),
+            (Field::Path, &rule.path),
+        ] {
+            let Some(m) = matcher else { continue };
+            let mut patterns = Vec::new();
+            flatten(m, field, index, &name, &mut patterns)?;
+            if patterns.is_empty() {
+                return Err(RuleError::EmptyList { index, name, field: field.name() });
+            }
+            title |= field == Field::Title;
+            conditions.push((field, patterns));
+        }
+        if conditions.is_empty() {
+            return Err(RuleError::NoCondition { index, name });
+        }
+        self.has_title_conditions |= title;
+        self.rules.push(CompiledRule { conditions, rule: rule.clone() });
+        Ok(())
     }
 
     /// Number of rules.
@@ -563,8 +569,14 @@ impl RuleSet {
     /// options are accumulated.
     #[must_use]
     pub fn evaluate(&self, w: &WindowInfo) -> RuleOutcome {
-        let mut out = RuleOutcome::default();
-        if self.rules.is_empty() {
+        self.evaluate_from(w, 0, RuleOutcome::default())
+    }
+
+    /// Continues an evaluation: merges the rules from index `start` on into `out` (the outcome
+    /// of the rules before `start`). Used when rules are appended.
+    #[must_use]
+    pub fn evaluate_from(&self, w: &WindowInfo, start: usize, mut out: RuleOutcome) -> RuleOutcome {
+        if self.rules.len() <= start {
             return out;
         }
         let lowered = [w.exe.to_lowercase(), w.class.to_lowercase(), w.title.to_lowercase(), w.path.to_lowercase()];
@@ -574,7 +586,7 @@ impl RuleSet {
             Field::Title => &lowered[2],
             Field::Path => &lowered[3],
         };
-        for (i, r) in self.rules.iter().enumerate() {
+        for (i, r) in self.rules.iter().enumerate().skip(start) {
             let all = r.conditions.iter().all(|(field, patterns)| {
                 let value = field.get(w);
                 let low = lower(*field);

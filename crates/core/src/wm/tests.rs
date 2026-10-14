@@ -300,8 +300,22 @@ impl Harness {
                 }
             }
             Effect::Maximize(id) => {
+                // SW_MAXIMIZE fills the monitor that contains (most of) the window, else the
+                // primary one.
+                let target = self.os.get(id).map(|o| {
+                    let r = o.info.rect;
+                    self.wm
+                        .monitor_for_rect(&r)
+                        .or_else(|| self.wm.monitors().iter().position(|m| m.info.primary))
+                        .or_else(|| (!self.wm.monitors().is_empty()).then_some(0))
+                        .and_then(|mi| self.wm.monitors().get(mi).map(|m| m.info.rect))
+                        .unwrap_or(r)
+                });
                 if let Some(o) = self.os.get_mut(id) {
                     o.info.flags.maximized = true;
+                    if let Some(t) = target {
+                        o.info.rect = t;
+                    }
                 }
             }
             Effect::Close(id) => {
@@ -447,7 +461,7 @@ impl Harness {
     fn assert_consistent(&self) {
         for id in self.wm.managed_windows() {
             let Some(o) = self.os.get(&id) else { continue };
-            if self.wm.windows.get(&id).is_some_and(|m| m.minimized.is_some()) {
+            if self.wm.windows.get(&id).is_some_and(|m| m.minimized.is_some() || m.parked.is_some()) {
                 continue;
             }
             let desired = self.wm.is_desired_visible(id);
@@ -1268,10 +1282,22 @@ fn reload_keeps_windows_when_workspaces_are_removed() {
     s.monitors[0].workspaces[0].layout = Some(Layout::Columns);
     h.wm.update_settings(s).unwrap();
     h.settle();
-    assert_eq!(h.wm.monitors()[0].workspaces.len(), 1);
-    assert_eq!(h.workspace_of(x), Some((0, 0)));
-    assert!(h.os_visible(x));
+    // The workspace removed from the configuration stays while it has windows (nothing moves
+    // windows behind the user's back); empty ones are removed.
+    let names: Vec<&str> = h.wm.monitors()[0].workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, vec!["a", "c"]);
+    assert_eq!(h.wm.monitors()[0].workspaces[0].layout, Layout::Columns);
+    assert_eq!(h.workspace_of(x), Some((0, 1)));
+    assert!(h.os_visible(x), "the focused workspace stays focused");
     h.assert_consistent();
+    // Once it is empty, the next reload removes it.
+    h.destroy(x);
+    let mut s = settings();
+    s.monitors =
+        vec![MonitorSettings { workspaces: vec![WorkspaceSettings::named("a")], ..MonitorSettings::default() }];
+    h.wm.update_settings(s).unwrap();
+    h.settle();
+    assert_eq!(h.wm.monitors()[0].workspaces.len(), 1);
 }
 
 #[test]
@@ -2453,7 +2479,9 @@ fn review2_minimized_restore_after_workspace_moved() {
     h.user_restore(a);
     let (mi, wi) = h.workspace_of(a).unwrap();
     assert_eq!(mi, 1);
-    assert_eq!(h.wm.monitors()[mi].workspaces[wi].name, "3");
+    // The moved workspace (renamed to stay unique on monitor B), not B's own workspace "3".
+    assert_eq!(wi, h.wm.monitors()[1].workspaces.len() - 1);
+    assert_eq!(h.wm.monitors()[mi].workspaces[wi].name, "3 (2)");
 }
 
 /// N-3: workspace names stay unique per monitor when workspaces move.
@@ -2761,7 +2789,7 @@ fn cloaked_windows_leave_the_layout() {
     h.os.get_mut(&b).unwrap().info.flags.cloaked = true;
     let info = h.info(b);
     h.event(Event::WindowHidden(info));
-    assert!(!h.wm.is_managed(b));
+    assert!(h.wm.locate(b).is_none(), "b is parked outside the layout");
     assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800), "a takes the whole monitor");
     h.os.get_mut(&b).unwrap().info.flags.cloaked = false;
     let info = h.info(b);
@@ -3006,4 +3034,845 @@ fn h_window_info(id: WindowId, exe: &str) -> WindowInfo {
         flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
         ..WindowInfo::default()
     }
+}
+
+// ============================================================================================
+// REVIEW 3 (phase 1) – confirmation tests of the reviewer (prefix rv3_). Tests that are expected
+// to FAIL on d62e291 confirm a finding; the others verify fixes of review 2.
+// ============================================================================================
+
+fn rv3_maximize_natively_at(h: &mut Harness, id: WindowId, monitor_rect: Rect) {
+    let o = h.os.get_mut(&id).unwrap();
+    o.info.flags.maximized = true;
+    o.info.rect = monitor_rect;
+    let info = h.info(id);
+    h.event(Event::WindowStateChanged(info));
+}
+
+fn rv3_name_of(h: &Harness, id: WindowId) -> String {
+    let (mi, wi) = h.workspace_of(id).expect("window has a workspace");
+    h.wm.monitors()[mi].workspaces[wi].name.clone()
+}
+
+/// Simulates a switch to another virtual desktop and back as the daemon reports it:
+/// EVENT_OBJECT_CLOAKED of a managed window -> WindowHidden, EVENT_OBJECT_UNCLOAKED -> WindowShown
+/// (crates/daemon/src/manager.rs on_raw). Windows hidden with SW_HIDE are left alone.
+fn rv3_virtual_desktop_round_trip(h: &mut Harness) {
+    let ids: Vec<WindowId> = h.os.iter().filter(|(_, o)| o.visible).map(|(id, _)| *id).collect();
+    for id in &ids {
+        h.os.get_mut(id).unwrap().info.flags.cloaked = true;
+        if h.wm.is_managed(*id) {
+            let info = h.info(*id);
+            h.event(Event::WindowHidden(info));
+        }
+    }
+    for id in &ids {
+        h.os.get_mut(id).unwrap().info.flags.cloaked = false;
+        let info = h.info(*id);
+        h.event(Event::WindowShown(info));
+    }
+}
+
+/// NEU-1 (Mittel): a natively maximized window must follow its workspace to the other monitor.
+#[test]
+fn rv3_move_workspace_to_monitor_with_maximized_window() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    rv3_maximize_natively_at(&mut h, a, Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    h.cmd("move-workspace-to-monitor 1").unwrap();
+    h.flush();
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1), "the workspace with a is on monitor B now");
+    assert_eq!(
+        h.wm.monitor_for_rect(&h.rect(a)),
+        Some(1),
+        "a must be on monitor B, but it is still maximized on monitor A: {:?}",
+        h.rect(a)
+    );
+}
+
+/// NEU-1 (variant): swap-workspaces-with-monitor.
+#[test]
+fn rv3_swap_workspaces_with_maximized_window() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("focus-monitor 1").unwrap();
+    let b = h.spawn(2, "b.exe");
+    assert_eq!(h.workspace_of(b), Some((1, 0)));
+    h.cmd("focus-monitor 0").unwrap();
+    h.click(a);
+    rv3_maximize_natively_at(&mut h, a, Rect::new(0, 0, 1000, 800));
+    h.cmd("swap-workspaces-with-monitor 1").unwrap();
+    h.flush();
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1));
+    assert_eq!(h.wm.monitor_for_rect(&h.rect(b)), Some(0), "b moved to monitor A");
+    assert_eq!(h.wm.monitor_for_rect(&h.rect(a)), Some(1), "a still covers monitor A: {:?}", h.rect(a));
+}
+
+/// NEU-2 (Mittel): session restore with minimize-hiding drops every window Tessera minimized
+/// to hide it (inactive workspaces): `adopt` runs `classify`, which rejects minimized windows.
+#[test]
+fn rv3_session_restore_with_minimize_hiding() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s.clone(), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("send-to-workspace 1").unwrap(); // b is minimized by Tessera
+    assert!(h.os[&b].minimized);
+    let session = h.wm.session();
+    assert!(session.hidden.contains(&b));
+    let mut alive = BTreeMap::new();
+    alive.insert(a, h.info(a));
+    alive.insert(b, h.info(b));
+    let mut wm = WindowManager::new(s).unwrap();
+    wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), 0);
+    let orphans = wm.restore_session(&session, &alive);
+    assert_eq!(wm.locate(a).and_then(|l| l.workspace()), Some((0, 0)));
+    assert_eq!(
+        wm.locate(b).and_then(|l| l.workspace()),
+        Some((0, 1)),
+        "b must be restored to workspace 2 (orphans: {orphans:?})"
+    );
+}
+
+/// NEU-3 (Mittel): with minimize-hiding, a switch to another virtual desktop and back makes
+/// Tessera forget every window it minimized; they never return to their workspace.
+#[test]
+fn rv3_virtual_desktop_switch_minimize_hiding() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("send-to-workspace 1").unwrap(); // b minimized by Tessera
+    rv3_virtual_desktop_round_trip(&mut h);
+    assert!(h.wm.is_managed(a));
+    assert!(h.wm.is_managed(b), "b (on workspace 2) is no longer managed after the desktop switch");
+    assert_eq!(h.workspace_of(b), Some((0, 1)));
+}
+
+/// NEU-3 (hide-hiding): the layout of the visible workspace is rebuilt from scratch after a
+/// virtual desktop round trip (stacks, floating state and order are lost).
+#[test]
+fn rv3_virtual_desktop_switch_keeps_layout() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    let c = h.spawn(3, "c.exe");
+    h.cmd("stack left").unwrap(); // c joins b's container
+    let f = h.spawn(4, "f.exe");
+    h.cmd("toggle-float").unwrap();
+    let before: Vec<Vec<WindowId>> =
+        h.wm.monitors()[0].workspaces[0].containers().iter().map(|c| c.windows().to_vec()).collect();
+    assert_eq!(before.len(), 2);
+    rv3_virtual_desktop_round_trip(&mut h);
+    let after: Vec<Vec<WindowId>> =
+        h.wm.monitors()[0].workspaces[0].containers().iter().map(|c| c.windows().to_vec()).collect();
+    assert!(matches!(h.wm.locate(f), Some(Location::Floating { .. })), "f is no longer floating");
+    assert_eq!(after, before, "stacks and order are rebuilt");
+    let _ = (a, b, c);
+}
+
+/// NEU-4 (Niedrig): a configuration reload after move-workspace-to-monitor renames workspaces
+/// by index: windows end up on workspaces with other names (and rules by name follow).
+#[test]
+fn rv3_reload_after_move_workspace_keeps_names() {
+    let mut h = Harness::dual();
+    h.cmd("focus-workspace 2").unwrap();
+    let b = h.spawn(2, "b.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("move-workspace-to-monitor 1").unwrap();
+    assert_eq!(rv3_name_of(&h, b), "3");
+    let a_before = rv3_name_of(&h, a);
+    h.wm.update_settings(settings()).unwrap();
+    h.settle();
+    let (a_after, b_after) = (rv3_name_of(&h, a), rv3_name_of(&h, b));
+    assert_eq!(
+        (a_after.as_str(), b_after.as_str()),
+        (a_before.as_str(), "3"),
+        "workspaces renamed/merged by the reload"
+    );
+}
+
+/// NEU-5 (Niedrig/Mittel): with minimize-hiding, shutdown_effects restores every window the
+/// user minimized (Show == restore in that mode); `hidden_windows()` reports them as hidden.
+#[test]
+fn rv3_shutdown_keeps_user_minimized_windows_minimized() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.user_minimize(a);
+    assert!(h.wm.windows[&a].minimized.is_some());
+    let reported_hidden = h.wm.hidden_windows().any(|x| x == a);
+    let effects = h.wm.shutdown_effects();
+    assert!(
+        !effects.contains(&Effect::Show(a)),
+        "shutdown shows (= restores) the user-minimized window: {effects:?} (hidden_windows reports it: {reported_hidden})"
+    );
+}
+
+/// NEU-6 (Niedrig): a native maximization by the user shortly (< 2.5 s) after Tessera ended
+/// one is discarded as "stale" (`unmaximizing` is only cleared by a report that says "not
+/// maximized", which the daemon does not send because the core already stores "false").
+#[test]
+fn rv3_user_maximize_shortly_after_unmaximize_is_tracked() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    h.cmd("toggle-maximize").unwrap();
+    h.cmd("toggle-maximize").unwrap(); // Tessera ends the maximization (Unmaximize)
+    assert!(!h.os[&a].info.flags.maximized);
+    h.now += 500;
+    rv3_maximize_natively_at(&mut h, a, Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a), "the user's maximization is ignored");
+}
+
+/// NEU-7 (Niedrig): a user-minimized sticky or scratchpad window loses its role.
+#[test]
+fn rv3_minimized_sticky_window_stays_sticky() {
+    let mut h = Harness::single();
+    h.spawn(1, "a.exe");
+    let s = h.spawn(2, "s.exe");
+    h.cmd("toggle-sticky").unwrap();
+    assert!(matches!(h.wm.locate(s), Some(Location::Sticky(_))));
+    h.user_minimize(s);
+    h.user_restore(s);
+    assert!(matches!(h.wm.locate(s), Some(Location::Sticky(_))), "now {:?}", h.wm.locate(s));
+}
+
+// --------------------------------------------------------------------------------------------
+// REVIEW 3: extended property test (native maximize/restore by the user, configuration reload,
+// daemon restart with session restore) with two additional oracles:
+//  * a visible, natively maximized window in the tree is on the monitor of its workspace;
+//  * a window that is minimized in the OS although neither the user nor the application did it
+//    (Tessera minimized it) is still managed (otherwise it never returns to its workspace).
+// --------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum Op3 {
+    Base(Op),
+    NativeMaximize(u8),
+    NativeRestore(u8),
+    Reload,
+    Restart,
+    /// The user switches to another virtual desktop and back (the shell cloaks and uncloaks
+    /// every visible window); the arrangement must be exactly the same afterwards.
+    DesktopRoundTrip,
+}
+
+fn op3() -> impl Strategy<Value = Op3> {
+    prop_oneof![
+        12 => op().prop_map(Op3::Base),
+        1 => (0u8..12).prop_map(Op3::NativeMaximize),
+        1 => (0u8..12).prop_map(Op3::NativeRestore),
+        1 => Just(Op3::Reload),
+        1 => Just(Op3::Restart),
+        1 => Just(Op3::DesktopRoundTrip),
+    ]
+}
+
+fn rv3_monitor_rect_of(h: &Harness, r: &Rect) -> Option<Rect> {
+    h.wm.monitor_for_rect(r).map(|mi| h.wm.monitors()[mi].info.rect)
+}
+
+fn rv3_assert_maximized_on_own_monitor(h: &Harness) {
+    for (id, o) in &h.os {
+        if !(o.visible && !o.minimized && o.info.flags.maximized) {
+            continue;
+        }
+        if let Some(Location::Tiled { monitor: mi, workspace: wi, .. }) = h.wm.locate(*id)
+            && h.wm.is_desired_visible(*id)
+            && h.wm.monitors()[mi].workspaces[wi].tiling
+        {
+            assert_eq!(
+                h.wm.monitor_for_rect(&o.info.rect),
+                Some(mi),
+                "maximized window {id} is shown on another monitor than its workspace ({:?})",
+                o.info.rect
+            );
+        }
+    }
+}
+
+fn rv3_assert_tessera_minimized_are_managed(h: &Harness, hiding: HidingBehaviour) {
+    if hiding != HidingBehaviour::Minimize {
+        return;
+    }
+    for (id, o) in &h.os {
+        if o.minimized && o.visible && !h.user_minimized.contains(id) && !h.app_hidden.contains(id) {
+            assert!(h.wm.is_managed(*id), "window {id} was minimized by Tessera but is no longer managed");
+        }
+    }
+}
+
+fn rv3_restart(h: &mut Harness, hiding: HidingBehaviour, tessera_hidden: &BTreeSet<WindowId>) {
+    h.flush();
+    let session = h.wm.session();
+    let alive: BTreeMap<WindowId, WindowInfo> =
+        session.window_ids().into_iter().filter(|id| h.os.contains_key(id)).map(|id| (id, h.info(id))).collect();
+    let monitors: Vec<MonitorInfo> = h.wm.monitors().iter().map(|m| m.info.clone()).collect();
+    let mut wm = WindowManager::new(property_settings(hiding)).unwrap();
+    h.tick();
+    wm.handle_event(Event::MonitorsChanged(monitors), h.now);
+    let _ = wm.restore_session(&session, &alive);
+    h.wm = wm;
+    h.settle();
+    // Initial enumeration (visible, not minimized, unmanaged).
+    let ids: Vec<WindowId> = h.os.keys().copied().collect();
+    for id in &ids {
+        let o = &h.os[id];
+        if o.visible && !o.minimized && !h.wm.is_managed(*id) {
+            let info = h.info(*id);
+            h.event(Event::WindowShown(info));
+        }
+    }
+    // Crash recovery of the daemon: windows the previous instance hid and that were not taken
+    // over again are shown.
+    for id in tessera_hidden {
+        if let Some(o) = h.os.get(id)
+            && (!o.visible || o.minimized)
+            && !h.wm.is_managed(*id)
+            && !h.user_minimized.contains(id)
+        {
+            h.apply(&Effect::Show(*id));
+            h.settle();
+        }
+    }
+    h.flush();
+}
+
+fn run_ops3(hiding: HidingBehaviour, ops: &[Op3]) {
+    let s = property_settings(hiding);
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
+    // Windows Tessera hid or minimized (the daemon's recovery list).
+    let mut tessera_hidden: BTreeSet<WindowId> = BTreeSet::new();
+    for op in ops {
+        match op {
+            Op3::Base(Op::Delay(_) | Op::TimeJump | Op::SpawnBatched(_)) => {}
+            Op3::Base(base) => run_one(&mut h, base),
+            Op3::NativeMaximize(n) => {
+                let id = w(u64::from(*n) + 1);
+                if h.os_visible(id) && !h.os[&id].info.flags.maximized {
+                    let r = h.rect(id);
+                    let m = rv3_monitor_rect_of(&h, &r)
+                        .or_else(|| h.wm.monitors().iter().find(|m| m.info.primary).map(|m| m.info.rect))
+                        .or_else(|| h.wm.monitors().first().map(|m| m.info.rect))
+                        .unwrap_or(r);
+                    let o = h.os.get_mut(&id).unwrap();
+                    o.info.flags.maximized = true;
+                    o.info.rect = m;
+                    let info = h.info(id);
+                    h.event(Event::WindowStateChanged(info));
+                }
+            }
+            Op3::NativeRestore(n) => {
+                let id = w(u64::from(*n) + 1);
+                if h.os_visible(id) && h.os[&id].info.flags.maximized {
+                    h.os.get_mut(&id).unwrap().info.flags.maximized = false;
+                    let info = h.info(id);
+                    h.event(Event::WindowStateChanged(info));
+                }
+            }
+            Op3::Reload => {
+                h.tick();
+                h.wm.update_settings(property_settings(hiding)).unwrap();
+                h.settle();
+            }
+            Op3::Restart => {
+                if std::env::var_os("RV3_NO_RESTART").is_none() {
+                    rv3_restart(&mut h, hiding, &tessera_hidden);
+                }
+            }
+            Op3::DesktopRoundTrip => {
+                // Windows their application hid while minimize-hiding kept them minimized are
+                // released when they would come into view (also transiently while the windows
+                // around them are parked); they are not part of the comparison.
+                if !h.wm.is_paused() && h.wm.app_hidden.is_empty() {
+                    let before = arrangement(&h);
+                    rv3_virtual_desktop_round_trip(&mut h);
+                    assert_eq!(arrangement(&h), before, "a virtual desktop round trip changed the arrangement");
+                } else {
+                    rv3_virtual_desktop_round_trip(&mut h);
+                }
+            }
+        }
+        // The daemon's recovery list: windows Tessera hid (not the ones the user minimized).
+        for (id, v) in &h.wm.known_visible {
+            if !*v && h.wm.windows.get(id).is_some_and(|m| m.minimized.is_none()) {
+                tessera_hidden.insert(*id);
+            }
+        }
+        tessera_hidden.retain(|id| h.os.get(id).is_some_and(|o| !o.visible || o.minimized));
+        h.wm.check_invariants().unwrap_or_else(|e| panic!("invariant violated after {op:?}: {e}"));
+        h.assert_no_lost_windows();
+        h.assert_user_intent();
+        rv3_assert_tessera_minimized_are_managed(&h, hiding);
+        if !h.wm.is_paused() {
+            h.assert_consistent();
+            rv3_assert_maximized_on_own_monitor(&h);
+        }
+    }
+}
+
+/// One base operation (same semantics as in `run_ops`, all echoes delivered immediately).
+fn run_one(h: &mut Harness, op: &Op) {
+    match op {
+        Op::Spawn(n) => {
+            let id = w(u64::from(*n) + 1);
+            if !h.os.contains_key(&id) {
+                h.spawn(u64::from(*n) + 1, &format!("app{n}.exe"));
+            }
+        }
+        Op::Destroy(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os.contains_key(&id) {
+                h.destroy(id);
+            }
+        }
+        Op::AppHide(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os.get(&id).is_some_and(|o| o.visible) {
+                h.app_hide(id);
+            }
+        }
+        Op::AppShow(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os.get(&id).is_some_and(|o| !o.visible) {
+                h.os.get_mut(&id).unwrap().visible = true;
+                h.app_hidden.remove(&id);
+                h.notify(Echo::Shown(id));
+            }
+        }
+        Op::Click(n) => h.click(w(u64::from(*n) + 1)),
+        Op::Minimize(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os.get(&id).is_some_and(|o| o.visible && !o.minimized) {
+                h.user_minimize(id);
+            }
+        }
+        Op::Restore(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os.get(&id).is_some_and(|o| o.minimized) {
+                h.user_restore(id);
+            }
+        }
+        Op::Drag(n, dx, dy) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os_visible(id) {
+                let r = h.rect(id);
+                let moved = Rect::new(r.x + i32::from(*dx), r.y + i32::from(*dy), r.width, r.height);
+                // Windows restores a maximized window when it is dragged.
+                h.os.get_mut(&id).unwrap().info.flags.maximized = false;
+                h.os.get_mut(&id).unwrap().info.rect = moved;
+                h.event(Event::MoveResizeStarted(id));
+                h.event(Event::MoveResizeEnded { window: id, rect: moved, cursor: moved.center() });
+            }
+        }
+        Op::Cmd(i) => {
+            if COMMANDS[*i].starts_with("focus-app") && h.wm.is_managed(w(4)) {
+                // Explicitly restores the (managed) app3 window.
+                h.user_minimized.remove(&w(4));
+            }
+            let _ = h.cmd(COMMANDS[*i]);
+        }
+        Op::DragResize(n, dw, dh) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os_visible(id) && !h.os[&id].info.flags.maximized {
+                let r = h.rect(id);
+                let resized =
+                    Rect::new(r.x, r.y, (r.width + i32::from(*dw)).max(50), (r.height + i32::from(*dh)).max(50));
+                h.os.get_mut(&id).unwrap().info.rect = resized;
+                h.event(Event::MoveResizeStarted(id));
+                h.event(Event::MoveResizeEnded {
+                    window: id,
+                    rect: resized,
+                    cursor: Point::new(resized.right(), resized.bottom()),
+                });
+            }
+        }
+        Op::DpiDrag(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os_visible(id) {
+                let r = h.rect(id);
+                let target = if r.x >= 1000 { Point::new(300, 300) } else { Point::new(1300, 300) };
+                let moved = Rect::new(target.x - 100, target.y - 50, r.width * 5 / 4, r.height * 5 / 4);
+                h.os.get_mut(&id).unwrap().info.flags.maximized = false;
+                h.os.get_mut(&id).unwrap().info.rect = moved;
+                h.event(Event::MoveResizeStarted(id));
+                h.event(Event::MoveResizeEnded { window: id, rect: moved, cursor: target });
+            }
+        }
+        Op::Monitors(k) => {
+            let list = match k {
+                0 => vec![monitor("A", 0, 1000, 800)],
+                1 => vec![monitor("B", 1000, 1000, 800)],
+                2 => vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)],
+                _ => vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800), monitor("C", -1280, 1280, 1024)],
+            };
+            h.event(Event::MonitorsChanged(list));
+        }
+        Op::Fullscreen(n) => {
+            let id = w(u64::from(*n) + 1);
+            if h.os_visible(id) {
+                let o = h.os.get_mut(&id).unwrap();
+                o.info.flags.fullscreen = !o.info.flags.fullscreen;
+                if o.info.flags.fullscreen {
+                    o.info.rect = if o.info.rect.center().x >= 1000 {
+                        Rect::new(1000, 0, 1000, 800)
+                    } else {
+                        Rect::new(0, 0, 1000, 800)
+                    };
+                }
+                let info = h.info(id);
+                h.event(Event::WindowStateChanged(info));
+            }
+        }
+        Op::Delay(_) | Op::TimeJump | Op::SpawnBatched(_) => {}
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(300),
+        .. ProptestConfig::default()
+    })]
+
+    #[test]
+    fn rv3_random_sessions_ext_hide(ops in proptest::collection::vec(op3(), 1..60)) {
+        run_ops3(HidingBehaviour::Hide, &ops);
+    }
+
+    #[test]
+    fn rv3_random_sessions_ext_minimize(ops in proptest::collection::vec(op3(), 1..60)) {
+        run_ops3(HidingBehaviour::Minimize, &ops);
+    }
+}
+
+/// NEU-8 (Niedrig): a window that joins a workspace with tiling disabled on another monitor is
+/// not moved there; it stays on the old monitor but is hidden and shown with the other monitor's
+/// workspace.
+#[test]
+fn rv3_window_on_non_tiling_workspace_of_other_monitor() {
+    let mut h = Harness::dual();
+    h.cmd("focus-monitor 1").unwrap();
+    h.cmd("toggle-tiling").unwrap();
+    h.cmd("focus-monitor 0").unwrap();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("move-to-monitor 1").unwrap();
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1));
+    assert_eq!(h.wm.monitor_for_rect(&h.rect(a)), Some(1), "a stays on monitor A: {:?}", h.rect(a));
+}
+
+/// NEU-9 (Niedrig): a minimized window whose workspace was closed (or renamed) is restored to a
+/// workspace with the same name on ANOTHER monitor (default names exist on every monitor)
+/// instead of its own monitor.
+#[test]
+fn rv3_minimized_window_restores_on_its_own_monitor() {
+    let mut h = Harness::dual();
+    h.cmd("focus-workspace 2").unwrap(); // "3" on monitor A
+    let a = h.spawn(1, "a.exe");
+    h.user_minimize(a);
+    h.cmd("close-workspace").unwrap();
+    h.user_restore(a);
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(0), "a jumped to monitor B: {:?}", h.workspace_of(a));
+}
+
+/// Reviewer micro benchmark (release, --ignored --nocapture): 300 windows, 3 monitors, 200 regex
+/// title rules.
+#[test]
+#[ignore]
+fn rv3_perf() {
+    use std::time::Instant;
+    let mut s = settings();
+    s.rules = (0..200)
+        .map(|i| Rule {
+            title: Some(Matcher::Pattern(crate::rules::Pattern {
+                regex: Some(format!("^Report {i} .* draft$")),
+                ..crate::rules::Pattern::default()
+            })),
+            action: Some(RuleAction::Float),
+            ..Rule::default()
+        })
+        .collect();
+    let mut h = Harness::new(
+        s,
+        vec![monitor("A", 0, 1920, 1080), monitor("B", 1920, 1920, 1080), monitor("C", 3840, 1920, 1080)],
+    );
+    for i in 0..300u64 {
+        let mi = (i % 3) as usize;
+        let ws = ((i / 3) % 5) as usize;
+        h.tick();
+        h.wm.execute(&Command::FocusMonitorWorkspace(mi, ws), h.now).unwrap();
+        h.settle();
+        h.spawn(i + 1, &format!("app{i}.exe"));
+    }
+    assert_eq!(h.wm.managed_windows().count(), 300);
+    let n = 2000u32;
+    let bench = |h: &mut Harness, name: &str, f: &mut dyn FnMut(&mut Harness, u32)| {
+        let t = Instant::now();
+        for i in 0..n {
+            f(h, i);
+            let _ = h.wm.take_effects();
+        }
+        eprintln!("{name:<45} {:>8.2} µs", t.elapsed().as_secs_f64() * 1e6 / f64::from(n));
+    };
+    let managed = w(150);
+    bench(&mut h, "title change, managed window", &mut |h, i| {
+        let mut info = h.info(managed);
+        info.title = format!("t{i}");
+        h.now += 1;
+        h.wm.handle_event(Event::WindowTitleChanged(info), h.now);
+    });
+    let unmanaged = WindowInfo {
+        id: w(9999),
+        title: "x".into(),
+        exe: "tool.exe".into(),
+        flags: WindowFlags { visible: true, tool_window: true, caption: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    };
+    bench(&mut h, "title change, unmanaged window", &mut |h, i| {
+        let mut info = unmanaged.clone();
+        info.title = format!("u{i}");
+        h.now += 1;
+        h.wm.handle_event(Event::WindowTitleChanged(info), h.now);
+    });
+    bench(&mut h, "mouse entered (no-op)", &mut |h, _| {
+        h.now += 1;
+        h.wm.handle_event(Event::MouseEnteredWindow(managed), h.now);
+    });
+    bench(&mut h, "workspace switch (focus-workspace 0/1)", &mut |h, i| {
+        h.now += 1;
+        let _ = h.wm.execute(&Command::FocusWorkspace((i % 2) as usize), h.now);
+    });
+    bench(&mut h, "focus event", &mut |h, i| {
+        let id = w(u64::from(i % 300) + 1);
+        let info = h.info(id);
+        h.now += 1;
+        h.wm.handle_event(Event::WindowFocused(Some(info)), h.now);
+    });
+    let n2 = 50u32;
+    let t = Instant::now();
+    for i in 0..n2 {
+        h.now += 1;
+        let _ = h.wm.execute(&Command::parse(&format!("float-rule exe rt{i}.exe")).unwrap(), h.now);
+        let _ = h.wm.take_effects();
+    }
+    eprintln!(
+        "{:<45} {:>8.2} µs",
+        "add runtime rule (re-evaluates 300 windows)",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(n2)
+    );
+    let t = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(h.wm.snapshot());
+    }
+    eprintln!("{:<45} {:>8.2} µs", "snapshot()", t.elapsed().as_secs_f64() * 1e6 / 200.0);
+    let t = Instant::now();
+    for _ in 0..200 {
+        std::hint::black_box(h.wm.session());
+    }
+    eprintln!("{:<45} {:>8.2} µs", "session()", t.elapsed().as_secs_f64() * 1e6 / 200.0);
+}
+
+/// Verification of H-A with minimize-hiding (expected to pass).
+#[test]
+fn rv3_verify_h_a_minimize_hiding() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    rv3_maximize_natively_at(&mut h, a, Rect::new(0, 0, 1000, 800));
+    h.user_minimize(a);
+    assert!(h.os[&a].minimized);
+    assert!(h.wm.windows[&a].minimized.is_some());
+    h.assert_user_intent();
+    h.user_restore(a);
+    assert!(h.os_visible(a));
+    assert!(h.wm.locate(a).is_some());
+    h.assert_consistent();
+}
+
+/// Verification of M-D (b) for a disconnected monitor and for workspaces removed by a reload
+/// (expected to pass).
+#[test]
+fn rv3_verify_m_d_monitor_removal_and_reload() {
+    let mut h = Harness::dual();
+    h.cmd("focus-monitor 1").unwrap();
+    let a = h.spawn(1, "a.exe");
+    rv3_maximize_natively_at(&mut h, a, Rect::new(1000, 0, 1000, 800));
+    h.tick();
+    h.wm.handle_event(Event::MonitorsChanged(vec![monitor("A", 0, 1000, 800)]), h.now);
+    let effects = h.wm.take_effects();
+    assert!(effects.contains(&Effect::Unmaximize(a)), "{effects:?}");
+
+    let mut h = Harness::single();
+    h.cmd("focus-workspace 4").unwrap();
+    let b = h.spawn(2, "b.exe");
+    rv3_maximize_natively_at(&mut h, b, Rect::new(0, 0, 1000, 800));
+    let mut s = settings();
+    s.general.default_workspaces = vec!["1".into(), "2".into()];
+    h.tick();
+    h.wm.update_settings(s).unwrap();
+    let effects = h.wm.take_effects();
+    // The workspace of b is no longer configured but keeps its windows (and b its maximization).
+    assert!(!effects.contains(&Effect::Unmaximize(b)), "{effects:?}");
+    assert_eq!(h.workspace_of(b), Some((0, 2)));
+    assert_eq!(h.wm.monitors()[0].workspaces[2].name, "5");
+    assert_eq!(h.wm.monitors()[0].workspaces[2].maximized, Some(b));
+}
+
+/// N-6 of review 2: with minimize-hiding, an application that hides and shows a window Tessera
+/// minimized (inactive workspace) must not leave it minimized and unmanaged.
+#[test]
+fn rv3_n6_app_hide_show_of_tessera_minimized_window() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("send-to-workspace 1").unwrap();
+    h.app_hide(b);
+    h.os.get_mut(&b).unwrap().visible = true;
+    h.app_hidden.remove(&b);
+    h.notify(Echo::Shown(b));
+    assert!(h.wm.is_managed(b), "b is minimized and no longer managed (never returns to workspace 2)");
+}
+
+/// A window dragged from a workspace without tiling onto another monitor joins that monitor's
+/// workspace and stays where it was dropped (it is not put back on its old monitor).
+#[test]
+fn drag_from_non_tiling_workspace_to_another_monitor() {
+    let mut h = Harness::dual();
+    h.cmd("toggle-tiling").unwrap();
+    let a = h.spawn(1, "a.exe");
+    let dropped = Rect::new(1200, 100, 400, 300);
+    h.event(Event::MoveResizeStarted(a));
+    h.os.get_mut(&a).unwrap().info.rect = dropped;
+    h.event(Event::MoveResizeEnded { window: a, rect: dropped, cursor: dropped.center() });
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1));
+    assert_eq!(h.wm.monitor_for_rect(&h.rect(a)), Some(1), "monitor B tiles it: {:?}", h.rect(a));
+    // Between two workspaces without tiling the window stays where it was dropped.
+    let mut h = Harness::dual();
+    h.cmd("toggle-tiling").unwrap();
+    h.cmd("focus-monitor 1").unwrap();
+    h.cmd("toggle-tiling").unwrap();
+    h.cmd("focus-monitor 0").unwrap();
+    let a = h.spawn(1, "a.exe");
+    h.event(Event::MoveResizeStarted(a));
+    h.os.get_mut(&a).unwrap().info.rect = dropped;
+    h.event(Event::MoveResizeEnded { window: a, rect: dropped, cursor: dropped.center() });
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1));
+    assert_eq!(h.rect(a), dropped, "left where it was dropped");
+}
+
+/// Containers, floating windows, sticky and scratchpad windows of every workspace.
+fn arrangement(h: &Harness) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in h.wm.monitors() {
+        for ws in &m.workspaces {
+            let containers: Vec<(Vec<WindowId>, WindowId)> =
+                ws.containers().iter().map(|c| (c.windows().to_vec(), c.focused_window())).collect();
+            let mut floating: Vec<WindowId> = ws.floating.iter().map(|f| f.id).collect();
+            floating.sort();
+            out.push(format!("{}:{containers:?}/{floating:?}", ws.name));
+        }
+    }
+    let mut sticky = h.wm.sticky.clone();
+    sticky.sort();
+    let mut scratchpad = h.wm.scratchpad.clone();
+    scratchpad.sort();
+    out.push(format!("sticky {sticky:?} scratchpad {scratchpad:?}"));
+    out
+}
+
+/// Review 3 P-1: rules added at runtime are compiled one by one and evaluated incrementally;
+/// the outcome is the same as a full evaluation.
+#[test]
+fn runtime_rules_are_appended_incrementally() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("float-rule exe a.exe").unwrap();
+    h.cmd("workspace-rule exe a.exe 0 2").unwrap();
+    h.cmd("float-rule title \"Picture\"").unwrap();
+    let full = h.wm.rules.evaluate(&h.wm.windows[&a].info);
+    assert_eq!(h.wm.windows[&a].rule, full);
+    assert_eq!(full.action, Some(RuleAction::Float));
+    assert_eq!(h.workspace_of(a), Some((0, 2)), "the enforced workspace rule moved it");
+}
+
+/// Review 3 R-1: clear-workspace-rules also removes rules that target the workspace by name.
+#[test]
+fn clear_workspace_rules_removes_named_rules_too() {
+    let mut h = Harness::single();
+    h.cmd("named-workspace-rule exe a.exe 3").unwrap();
+    h.cmd("workspace-rule exe b.exe 0 2").unwrap();
+    h.cmd("workspace-rule exe c.exe 0 1").unwrap();
+    assert_eq!(h.wm.runtime_rules.len(), 3);
+    h.cmd("clear-workspace-rules 0 2").unwrap();
+    assert_eq!(h.wm.runtime_rules.len(), 1, "{:?}", h.wm.runtime_rules);
+}
+
+/// A locked container that moved down while its neighbour was on another virtual desktop
+/// returns to its index when the neighbour comes back.
+#[test]
+fn desktop_round_trip_keeps_locked_container_index() {
+    let s = property_settings(HidingBehaviour::Hide);
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(4, "a.exe");
+    let b = h.spawn(1, "b.exe");
+    h.cmd("toggle-window-container-behaviour").unwrap();
+    h.cmd("toggle-lock").unwrap();
+    h.spawn(2, "c.exe");
+    let before = arrangement(&h);
+    assert!(h.wm.monitors()[0].workspaces[0].containers().iter().any(|c| c.locked && c.contains(b)));
+    assert!(h.wm.is_managed(a));
+    rv3_virtual_desktop_round_trip(&mut h);
+    assert_eq!(arrangement(&h), before);
+}
+
+/// A natively maximized window whose rectangle lies on no connected monitor (it was left on a
+/// monitor that is gone) is restored and tiled on the monitor of its workspace.
+#[test]
+fn maximized_window_on_no_monitor_is_released() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    rv3_maximize_natively_at(&mut h, a, Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    // The application (not Tessera) puts it where no monitor is, still maximized.
+    rv3_maximize_natively_at(&mut h, a, Rect::new(5000, 0, 1000, 800));
+    h.cmd("retile").unwrap();
+    h.flush();
+    assert_eq!(h.wm.monitor_for_rect(&h.rect(a)), Some(0), "a is still off-screen: {:?}", h.rect(a));
+}
+
+/// N-6 (variant): the application hid a window minimize-hiding kept minimized and its workspace
+/// became visible (the window is released instead of shown); when the application shows it
+/// again, Tessera undoes its own minimize and manages the window.
+#[test]
+fn released_app_hidden_window_is_restored_when_shown_again() {
+    let mut s = settings();
+    s.general.window_hiding = HidingBehaviour::Minimize;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.cmd("send-to-workspace 1").unwrap();
+    assert!(h.os[&b].minimized, "minimize-hiding minimized b");
+    h.app_hide(b);
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(!h.wm.is_managed(b), "released instead of shown");
+    assert!(!h.os[&b].visible, "the application's hide is kept");
+    h.os.get_mut(&b).unwrap().visible = true;
+    h.app_hidden.remove(&b);
+    h.notify(Echo::Shown(b));
+    assert!(!h.os[&b].minimized, "Tessera's minimize was undone");
+    assert!(h.wm.is_managed(b));
 }

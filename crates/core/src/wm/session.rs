@@ -113,8 +113,9 @@ impl WindowManager {
     /// exist. A window is only taken over if its handle still belongs to the same process
     /// ([`SessionWindow::matches`]: handles are reused, after a reboot almost certainly), if it
     /// passes the normal management heuristics, and if it is visible or was hidden by the previous
-    /// session. Returns the windows that were hidden by the previous session, verifiably still
-    /// exist and could not be restored; the caller must show them again (crash recovery).
+    /// session. Returns the windows the previous session hid (not the ones the user minimized),
+    /// that verifiably still exist and could not be restored; the caller must show them again
+    /// (crash recovery).
     pub fn restore_session(&mut self, state: &SessionState, alive: &BTreeMap<WindowId, WindowInfo>) -> Vec<WindowId> {
         let same_window = |w: &WindowId| -> Option<WindowInfo> {
             let info = alive.get(w)?;
@@ -213,6 +214,17 @@ impl WindowManager {
                 self.scratchpad.push(*w);
             }
         }
+        // Windows the user maximized natively stay maximized (their workspace stops positioning
+        // them), as they were before the restart.
+        let maximized: Vec<WindowInfo> = self
+            .windows
+            .values()
+            .filter(|m| m.info.flags.maximized && m.info.flags.visible && !m.info.flags.minimized)
+            .map(|m| m.info.clone())
+            .collect();
+        for info in maximized {
+            self.update_info(&info);
+        }
         self.applied.clear();
         self.force_decorations = true;
         self.changed("session-restored");
@@ -231,9 +243,13 @@ impl WindowManager {
             return false;
         }
         let rule = self.rules.evaluate(&info);
-        // Judge it as it looks when shown (hidden windows fail the visibility check).
+        // Judge it as it looks when shown: hidden windows fail the visibility check, and with
+        // minimize-hiding the previous instance hid them by minimizing.
         let mut probe = info.clone();
         probe.flags.visible = true;
+        if hidden_before {
+            probe.flags.minimized = false;
+        }
         let opts = crate::rules::ClassifyOptions {
             float_override: self.float_override,
             float_non_resizable: self.settings.general.float_non_resizable,
@@ -245,11 +261,16 @@ impl WindowManager {
             return false;
         }
         let visible = info.flags.visible && !info.flags.minimized;
-        self.windows.insert(w, ManagedWindow { info: info.clone(), rule, origin: None, minimized: None });
+        self.windows.insert(w, ManagedWindow { info: info.clone(), rule, origin: None, minimized: None, parked: None });
         self.known_visible.insert(w, visible);
-        if !info.flags.visible {
-            // Hidden by the previous instance.
+        if hidden_before && !visible {
+            // Hidden by the previous instance (hidden or minimized, depending on the mode).
             self.self_hidden.insert(w);
+            if !info.flags.visible && self.settings.general.window_hiding == crate::settings::HidingBehaviour::Minimize
+            {
+                // Minimize-hiding never hides windows: the application hid it on top.
+                self.app_hidden.insert(w);
+            }
         }
         true
     }

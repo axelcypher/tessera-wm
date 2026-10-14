@@ -98,8 +98,6 @@ impl WindowManager {
         let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
         let focused_id = infos.get(self.focused_monitor).map(|i| i.id.clone());
         let default_layout = self.settings.layout.default.clone();
-        let mut displaced: Vec<WindowId> = Vec::new();
-        let mut restore: Vec<WindowId> = Vec::new();
         for (ii, ci) in order {
             let Some(mut m) = old.get_mut(ii).and_then(Option::take) else { continue };
             let cfg = ci.and_then(|i| self.settings.monitors.get(i)).cloned();
@@ -117,30 +115,7 @@ impl WindowManager {
                     .collect(),
             };
             if !wanted.is_empty() {
-                for (i, ws_cfg) in wanted.iter().enumerate() {
-                    if let Some(ws) = m.workspaces.get_mut(i) {
-                        ws.apply_settings(ws_cfg, &default_layout);
-                    } else {
-                        m.workspaces.push(Workspace::from_settings(ws_cfg, &default_layout));
-                    }
-                }
-                // Workspaces that are no longer configured: move their windows to the last one.
-                while m.workspaces.len() > wanted.len() {
-                    if let Some(mut extra) = m.workspaces.pop() {
-                        restore.extend(extra.maximized.take());
-                        let (containers, floating) = extra.drain();
-                        let last = m.workspaces.len() - 1;
-                        if let Some(target) = m.workspaces.get_mut(last) {
-                            for c in containers {
-                                let len = target.containers().len();
-                                target.insert_container(len, c);
-                            }
-                            target.floating.extend(floating);
-                        } else {
-                            displaced.extend(containers.iter().flat_map(|c| c.windows().to_vec()));
-                        }
-                    }
-                }
+                reconcile_workspaces(&mut m, &wanted, &default_layout);
             }
             m.focused_workspace = m.focused_workspace.min(m.workspaces.len() - 1);
             if m.last_focused_workspace.is_some_and(|l| l >= m.workspaces.len()) {
@@ -150,14 +125,6 @@ impl WindowManager {
         }
         self.focused_monitor =
             focused_id.and_then(|id| self.monitors.iter().position(|m| m.info.id == id)).unwrap_or(0);
-        for w in displaced {
-            self.forget(w);
-        }
-        for w in restore {
-            if self.windows.contains_key(&w) {
-                self.restore_native(w);
-            }
-        }
     }
 
     pub(super) fn on_monitors_changed(&mut self, infos: Vec<MonitorInfo>) {
@@ -431,6 +398,55 @@ impl WindowManager {
         self.applied.remove(&w);
         true
     }
+}
+
+/// Applies the configured workspaces of a monitor. Existing workspaces are matched by name (a
+/// workspace moved to another monitor keeps its windows wherever it is), a workspace renamed in
+/// the configuration by its position. Workspaces that are not configured (created with
+/// `new-workspace`, moved here from another monitor, or removed from the configuration) stay
+/// after the configured ones as long as they contain windows.
+fn reconcile_workspaces(
+    m: &mut Monitor,
+    wanted: &[crate::settings::WorkspaceSettings],
+    default_layout: &crate::layout::Layout,
+) {
+    let mut existing: Vec<Option<Workspace>> = std::mem::take(&mut m.workspaces).into_iter().map(Some).collect();
+    let uid_at = |list: &[Option<Workspace>], i: Option<usize>| {
+        i.and_then(|i| list.get(i)).and_then(Option::as_ref).map(|w| w.uid.get())
+    };
+    let focused_uid = uid_at(&existing, Some(m.focused_workspace));
+    let last_uid = uid_at(&existing, m.last_focused_workspace);
+    let wanted_names: Vec<&str> = wanted.iter().map(|w| w.name.as_str()).collect();
+    let mut result = Vec::with_capacity(wanted.len());
+    for (i, ws_cfg) in wanted.iter().enumerate() {
+        let by_name = existing.iter().position(|e| e.as_ref().is_some_and(|e| e.name == ws_cfg.name));
+        let by_position = || {
+            existing
+                .get(i)
+                .and_then(Option::as_ref)
+                .filter(|e| !wanted_names.iter().any(|n| e.name.eq_ignore_ascii_case(n)))
+                .map(|_| i)
+        };
+        let ws = match by_name.or_else(by_position).and_then(|k| existing.get_mut(k)).and_then(Option::take) {
+            Some(mut ws) => {
+                ws.apply_settings(ws_cfg, default_layout);
+                ws
+            }
+            None => Workspace::from_settings(ws_cfg, default_layout),
+        };
+        result.push(ws);
+    }
+    m.workspaces = result;
+    for mut ws in existing.into_iter().flatten() {
+        if ws.is_empty() {
+            continue;
+        }
+        ws.name = m.unique_workspace_name(&ws.name, None);
+        m.workspaces.push(ws);
+    }
+    let index_of = |uid: Option<u64>| uid.and_then(|u| m.workspaces.iter().position(|w| w.uid.get() == u));
+    m.focused_workspace = index_of(focused_uid).unwrap_or(0);
+    m.last_focused_workspace = index_of(last_uid);
 }
 
 #[cfg(test)]

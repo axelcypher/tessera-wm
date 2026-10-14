@@ -173,11 +173,48 @@ pub struct FloatingWindow {
     pub pending_rect: Option<Rect>,
 }
 
+/// Identity of a workspace for the lifetime of the process (stable when the workspace is renamed
+/// or moved to another monitor). It is not part of the workspace's value: comparisons ignore it,
+/// and a deserialized workspace gets a fresh identity.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceUid(u64);
+
+impl WorkspaceUid {
+    /// A new, process-wide unique identity.
+    #[must_use]
+    pub fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The numeric value (for comparisons by identity).
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for WorkspaceUid {
+    fn default() -> Self {
+        Self::fresh()
+    }
+}
+
+impl PartialEq for WorkspaceUid {
+    /// Identities never make two workspace values different (see the type documentation).
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     /// Workspace name (unique per monitor).
     pub name: String,
+    /// Identity for references that must survive renames and moves (minimized windows).
+    #[serde(skip)]
+    pub uid: WorkspaceUid,
     containers: Vec<Container>,
     focused: usize,
     /// Floating windows of the workspace.
@@ -215,6 +252,7 @@ impl Workspace {
     pub fn new(name: impl Into<String>, layout: Layout) -> Self {
         Self {
             name: name.into(),
+            uid: WorkspaceUid::fresh(),
             containers: Vec::new(),
             focused: 0,
             floating: Vec::new(),
@@ -343,6 +381,18 @@ impl Workspace {
         self.clamp_focus();
         self.restore_locked(&locked);
         self.containers.iter().position(|x| x.contains(key)).unwrap_or(index)
+    }
+
+    /// Inserts a container exactly at `index` (clamped); locked containers after it move up by
+    /// one. For putting a container back where it was before the arrangement shrank: a locked
+    /// container that moved down when its neighbours left returns to its index.
+    pub fn insert_container_exact(&mut self, index: usize, c: Container) {
+        let index = index.min(self.containers.len());
+        self.containers.insert(index, c);
+        if index <= self.focused && self.containers.len() > 1 {
+            self.focused += 1;
+        }
+        self.clamp_focus();
     }
 
     /// Removes and returns the container at `index`. Locked containers keep their indices.

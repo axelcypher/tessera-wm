@@ -75,6 +75,10 @@ pub use monitors::assign_monitors;
 
 /// How long an expected (self-caused) show/hide event is remembered.
 const PENDING_TTL_MS: u64 = 2_500;
+/// How long "maximized" reports after Tessera ended a native maximization count as stale. The
+/// request is applied asynchronously, but within milliseconds unless the application hangs; a
+/// user who maximizes the window again right afterwards must not be ignored for long.
+const UNMAXIMIZE_GUARD_MS: u64 = 400;
 /// Size of the most-recently-used focus history.
 const FOCUS_HISTORY: usize = 64;
 /// Extra time after which a slow-start window is managed even if its recheck was lost.
@@ -142,15 +146,24 @@ struct Origin {
     monitor_id: String,
 }
 
-/// Where a window was when the user minimized it.
+/// Where a window was when the user minimized it (it returns there when restored).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MinimizedFrom {
-    monitor_id: String,
-    /// Workspace name (stable across workspace moves); the index is the fallback.
-    workspace_name: String,
-    workspace: usize,
-    container: usize,
-    floating: bool,
+enum MinimizedFrom {
+    /// A workspace.
+    Workspace {
+        /// Identity of the workspace (it may have been renamed or moved to another monitor).
+        workspace_uid: u64,
+        /// Monitor and index of the workspace at that time: the fallback if the workspace was
+        /// closed in the meantime.
+        monitor_id: String,
+        workspace: usize,
+        container: usize,
+        floating: bool,
+    },
+    /// The sticky windows (visible on every workspace).
+    Sticky,
+    /// The scratchpad.
+    Scratchpad,
 }
 
 /// Progress of the `slow-start` delay of a window.
@@ -198,6 +211,9 @@ fn compile_rules(configured: &[crate::rules::Rule], runtime: &[crate::rules::Rul
     Ok(RuleSet::compile(&all)?)
 }
 
+/// The tiled containers of a workspace: their windows in stack order and the window in front.
+type ParkSnapshot = Vec<(Vec<WindowId>, WindowId)>;
+
 /// Registry entry of a managed window.
 #[derive(Debug, Clone)]
 struct ManagedWindow {
@@ -205,6 +221,9 @@ struct ManagedWindow {
     rule: RuleOutcome,
     origin: Option<Origin>,
     minimized: Option<MinimizedFrom>,
+    /// Out of the layout while the shell cloaks it (it is on another virtual desktop): where it
+    /// returns when it is uncloaked.
+    parked: Option<MinimizedFrom>,
 }
 
 /// Self-caused events that are still expected for a window.
@@ -264,6 +283,17 @@ pub struct WindowManager {
     float_override: bool,
     /// Title bars of windows with `titlebar = false` rules are removed (`toggle-title-bars`).
     remove_titlebars: bool,
+    /// The tiled containers of workspaces (by identity) at the moment their first window was
+    /// parked, so that windows coming back from another virtual desktop get their stacks and
+    /// order back.
+    park_snapshots: BTreeMap<u64, ParkSnapshot>,
+    /// Windows that minimize-hiding keeps minimized and that their application hid on top (e.g.
+    /// closed to the tray). They stay in place; when their workspace becomes visible they are
+    /// released instead of being shown.
+    app_hidden: BTreeSet<WindowId>,
+    /// Windows released from `app_hidden` while still minimized by minimize-hiding, with their
+    /// identity. When their application shows one again, Tessera undoes its minimize.
+    released_minimized: BTreeMap<WindowId, crate::snapshot::SessionWindow>,
     /// Windows whose title bar Tessera changed, and whether it is currently removed (a window
     /// in this map is known to have a title bar even while the platform reports none).
     titlebar_state: BTreeMap<WindowId, bool>,
@@ -274,7 +304,8 @@ pub struct WindowManager {
     /// ago): a hide notification of such a window is never the application's doing.
     self_hidden: BTreeSet<WindowId>,
     /// Windows Tessera asked to leave the native maximized state, with the expiry of the request:
-    /// until then, reports that still say "maximized" are stale.
+    /// until then (or until a report says "not maximized"), reports that still say "maximized"
+    /// are stale.
     unmaximizing: BTreeMap<WindowId, u64>,
     paused: bool,
     focus_follows_mouse: bool,
@@ -317,6 +348,9 @@ impl WindowManager {
             float_override: settings.general.float_override,
             remove_titlebars: true,
             titlebar_state: BTreeMap::new(),
+            park_snapshots: BTreeMap::new(),
+            app_hidden: BTreeSet::new(),
+            released_minimized: BTreeMap::new(),
             settings,
             rules,
             monitors: Vec::new(),
@@ -392,9 +426,14 @@ impl WindowManager {
         self.windows.keys().copied()
     }
 
-    /// Windows that Tessera currently keeps hidden.
+    /// Windows that Tessera currently keeps hidden (not the ones the user minimized: they stay
+    /// minimized when Tessera stops).
     pub fn hidden_windows(&self) -> impl Iterator<Item = WindowId> + '_ {
-        self.known_visible.iter().filter(|(_, v)| !**v).map(|(w, _)| *w)
+        self.known_visible.iter().filter(|(w, v)| !**v && !self.user_minimized(**w)).map(|(w, _)| *w)
+    }
+
+    fn user_minimized(&self, w: WindowId) -> bool {
+        self.windows.get(&w).is_some_and(|m| m.minimized.is_some())
     }
 
     /// Metadata of a managed window.
@@ -504,7 +543,7 @@ impl WindowManager {
     pub fn shutdown_effects(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         for (w, visible) in &self.known_visible {
-            if !*visible {
+            if !*visible && !self.user_minimized(*w) {
                 out.push(Effect::Show(*w));
             }
         }
@@ -766,14 +805,87 @@ impl WindowManager {
     /// treated as stale.
     fn restore_native(&mut self, w: WindowId) {
         self.effects.push(Effect::Unmaximize(w));
-        self.unmaximizing.insert(w, self.now_ms + PENDING_TTL_MS);
+        self.unmaximizing.insert(w, self.now_ms + UNMAXIMIZE_GUARD_MS);
         self.applied.remove(&w);
+    }
+
+    /// A natively maximized (or fullscreen) window belongs to the monitor of its workspace. When
+    /// its workspace moved to another monitor (`move-workspace-to-monitor`, swaps, hot-plug) or
+    /// the window was dragged away while Tessera was paused, the maximization is ended and the
+    /// window is tiled where its workspace is.
+    fn release_misplaced_maximized(&mut self) {
+        let mut misplaced = Vec::new();
+        for (mi, m) in self.monitors.iter().enumerate() {
+            for (wi, ws) in m.workspaces.iter().enumerate() {
+                let Some(w) = ws.maximized else { continue };
+                let Some(info) = self.windows.get(&w).map(|mw| &mw.info) else { continue };
+                if info.rect.is_empty() {
+                    continue;
+                }
+                // On another monitor, or on none at all (left on a monitor that was removed).
+                if self.monitor_for_rect(&info.rect) != Some(mi) {
+                    misplaced.push((mi, wi, w, info.flags.maximized));
+                }
+            }
+        }
+        for (mi, wi, w, natively_maximized) in misplaced {
+            if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
+                ws.maximized = None;
+            }
+            if natively_maximized {
+                self.restore_native(w);
+            } else {
+                // Fullscreen: positioned like any tiled window.
+                self.applied.remove(&w);
+            }
+        }
+    }
+
+    /// Windows that minimize-hiding kept minimized and whose application hid them meanwhile are
+    /// released when their workspace becomes visible: showing them would undo the application's
+    /// hide.
+    fn release_app_hidden(&mut self) {
+        // Releasing a stacked window can bring the next window of its stack into view.
+        loop {
+            let due: Vec<WindowId> = self.app_hidden.iter().copied().filter(|w| self.is_desired_visible(*w)).collect();
+            if due.is_empty() {
+                return;
+            }
+            for w in due {
+                tracing::debug!(window = %w, "window hidden by its application while out of view; no longer managed");
+                if let Some(m) = self.windows.get(&w) {
+                    self.released_minimized.insert(w, crate::snapshot::SessionWindow::of(&m.info));
+                }
+                self.forget(w);
+                self.changed("window-unmanaged");
+            }
+        }
+    }
+
+    /// Drops the park snapshots no parked window refers to any more.
+    pub(super) fn prune_park_snapshots(&mut self) {
+        if self.park_snapshots.is_empty() {
+            return;
+        }
+        let referenced: BTreeSet<u64> = self
+            .windows
+            .values()
+            .filter_map(|m| match &m.parked {
+                Some(MinimizedFrom::Workspace { workspace_uid, .. }) => Some(*workspace_uid),
+                _ => None,
+            })
+            .collect();
+        self.park_snapshots.retain(|uid, _| referenced.contains(uid));
     }
 
     /// Forgets a window that no longer exists or is no longer managed.
     fn forget(&mut self, w: WindowId) {
         self.detach(w);
-        self.windows.remove(&w);
+        self.app_hidden.remove(&w);
+        let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
+        if parked {
+            self.prune_park_snapshots();
+        }
         self.known_visible.remove(&w);
         self.applied.remove(&w);
         self.alpha_state.remove(&w);
@@ -821,16 +933,15 @@ impl WindowManager {
     }
 
     fn expect_show(&mut self, w: WindowId) {
-        // Showing a minimized window restores it (the platform uses SW_SHOWNOACTIVATE), which
-        // is reported as a restore; a hidden window reports a show. Expecting the wrong event
-        // would leave an expectation behind that swallows a later genuine notification.
-        let flags = self.windows.get(&w).map(|m| m.info.flags).unwrap_or_default();
+        // With hide-hiding the platform shows a window with SW_SHOWNA: a hidden window reports
+        // a show (a minimized one stays minimized), a visible one reports nothing. With
+        // minimize-hiding it restores the window, which is reported as a restore. Expecting an
+        // event that never comes would leave an expectation behind that swallows a later
+        // genuine notification.
         match self.settings.general.window_hiding {
             HidingBehaviour::Hide => {
-                if flags.minimized {
-                    self.expect(w, PendingKind::Restore);
-                }
-                if !flags.visible || !flags.minimized {
+                let visible = self.windows.get(&w).is_some_and(|m| m.info.flags.visible);
+                if !visible {
                     self.expect(w, PendingKind::Show);
                 }
             }
@@ -927,8 +1038,10 @@ impl WindowManager {
         let floating = eligibility == crate::rules::Eligibility::Float;
         tracing::debug!(window = %info.describe(), floating, rules = ?outcome.matched, "managing window");
         let visible = info.flags.visible && !info.flags.minimized;
-        self.windows
-            .insert(w, ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None });
+        self.windows.insert(
+            w,
+            ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None, parked: None },
+        );
         self.known_visible.insert(w, visible);
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
@@ -1111,6 +1224,8 @@ impl WindowManager {
         }
 
         if !self.paused {
+            self.release_misplaced_maximized();
+            self.release_app_hidden();
             let DesiredLayout { visible, positions, bars } = self.desired_layout();
             self.apply_positions(positions);
             self.apply_stackbars(bars);
@@ -1143,6 +1258,21 @@ impl WindowManager {
             let (area, cp) = self.workspace_geometry(mi, wi);
             let bar_height = scale_i32(self.settings.stackbar.height.max(0), self.scale_for(mi));
             let monitor_focused = mi == self.focused_monitor;
+            // Windows of a workspace without tiling keep their place, but they belong on the
+            // monitor of their workspace (moved there with `move-to-monitor`, or opened on
+            // another monitor's workspace).
+            let elsewhere: Vec<(WindowId, Rect)> = match self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)) {
+                Some(ws) if !ws.tiling => ws
+                    .containers()
+                    .iter()
+                    .map(crate::model::Container::focused_window)
+                    .filter_map(|w| self.windows.get(&w).map(|m| (w, m.info.rect)))
+                    .filter(|(_, r)| !r.is_empty() && self.monitor_for_rect(r).is_some_and(|on| on != mi))
+                    .map(|(w, r)| (w, self.monitor_area(mi).centered(r.width, r.height)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            positions.extend(elsewhere.into_iter().map(|(w, r)| (w, r, false)));
             let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { continue };
             for f in &mut ws.floating {
                 visible.insert(f.id);
@@ -1232,7 +1362,8 @@ impl WindowManager {
     }
 
     fn apply_visibility(&mut self, visible: &BTreeSet<WindowId>) {
-        let ids: Vec<WindowId> = self.windows.iter().filter(|(_, m)| m.minimized.is_none()).map(|(w, _)| *w).collect();
+        let ids: Vec<WindowId> =
+            self.windows.iter().filter(|(_, m)| m.minimized.is_none() && m.parked.is_none()).map(|(w, _)| *w).collect();
         let mut hides = Vec::new();
         for w in ids {
             let desired = visible.contains(&w);
@@ -1411,10 +1542,13 @@ impl WindowManager {
         }
         for (w, m) in &self.windows {
             let located = seen.contains(w);
-            match (&m.minimized, located) {
-                (Some(_), true) => return Err(format!("minimized window {w} is still located")),
-                (None, false) => return Err(format!("managed window {w} has no location")),
+            match (m.minimized.is_some() || m.parked.is_some(), located) {
+                (true, true) => return Err(format!("minimized or parked window {w} is still located")),
+                (false, false) => return Err(format!("managed window {w} has no location")),
                 _ => {}
+            }
+            if m.minimized.is_some() && m.parked.is_some() {
+                return Err(format!("window {w} is minimized and parked"));
             }
             if self.unmanaged.contains(w) {
                 return Err(format!("window {w} is managed and unmanaged"));

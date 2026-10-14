@@ -62,12 +62,14 @@ impl WindowManager {
         if !info.flags.maximized {
             self.unmaximizing.remove(&w);
         }
-        // A restore Tessera requested has not been applied yet: the report is stale.
-        let maximized = info.flags.maximized && !self.unmaximizing.contains_key(&w);
+        // A restore Tessera requested has not been applied yet: the report is stale. The stored
+        // information keeps the reported state, so that the platform notices (and reports) the
+        // moment the window really leaves the maximized state.
+        let now = self.now_ms;
+        let maximized = info.flags.maximized && !self.unmaximizing.get(&w).is_some_and(|until| *until >= now);
         let Some(m) = self.windows.get_mut(&w) else { return };
         let rect = m.info.rect;
         m.info = info.clone();
-        m.info.flags.maximized = maximized;
         // Keep the last applied rectangle as the reference; reported rectangles of hidden
         // windows can be stale.
         if info.rect.is_empty() {
@@ -107,6 +109,29 @@ impl WindowManager {
     fn on_shown(&mut self, info: WindowInfo) -> bool {
         let w = info.id;
         let managed = self.windows.contains_key(&w);
+        if managed && self.windows.get(&w).is_some_and(|m| m.parked.is_some()) {
+            if info.flags.cloaked {
+                return false;
+            }
+            self.unpark(w, &info);
+            return true;
+        }
+        if managed && info.flags.visible {
+            // The application showed the window again (see `on_hidden`).
+            self.app_hidden.remove(&w);
+        }
+        // Released while minimize-hiding kept it minimized (`release_app_hidden`): the minimize
+        // was Tessera's, so it is undone; the restore manages the window again.
+        if !managed
+            && let Some(identity) = self.released_minimized.remove(&w)
+            && info.flags.visible
+            && info.flags.minimized
+            && identity.matches(&info)
+        {
+            tracing::debug!(window = %w, "application showed a window Tessera had minimized; restoring it");
+            self.effects.push(Effect::Restore(w));
+            return false;
+        }
         // Expectations are consumed first so that a stale notification still settles the
         // bookkeeping of the show that caused it.
         if managed && self.consume(w, PendingKind::Show) {
@@ -160,6 +185,11 @@ impl WindowManager {
             }
             return false;
         }
+        if info.flags.cloaked && info.flags.visible {
+            // Tessera never cloaks windows: the shell moved it to (or left it on) another
+            // virtual desktop.
+            return self.park(w);
+        }
         if self.consume(w, PendingKind::Hide) {
             return false;
         }
@@ -179,6 +209,14 @@ impl WindowManager {
             // echo of our own hide, even if its expectation expired or the tree changed in the
             // meantime (the next reconciliation shows the window again if it is wanted).
             self.known_visible.insert(w, false);
+            return false;
+        }
+        if !hide_mode && !user_minimized && !info.flags.visible && self.known_visible.get(&w) == Some(&false) {
+            // Minimize-hiding keeps this window minimized on an inactive workspace and the
+            // application hid it on top (closed to the tray). It keeps its place: if the
+            // application shows it again it is still on its workspace; if the workspace becomes
+            // visible first, it is released (see `release_app_hidden`).
+            self.app_hidden.insert(w);
             return false;
         }
         if user_minimized {
@@ -209,6 +247,7 @@ impl WindowManager {
     fn on_destroyed(&mut self, w: WindowId) -> bool {
         self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
+        self.released_minimized.remove(&w);
         if !self.windows.contains_key(&w) {
             if self.foreground.as_ref().is_some_and(|f| f.id == w) {
                 self.foreground = None;
@@ -261,22 +300,14 @@ impl WindowManager {
     }
 
     /// The user minimized a window (natively or with the `minimize` command): it leaves its
-    /// workspace and returns to it when it is restored.
+    /// workspace (or the sticky windows, or the scratchpad) and returns there when it is
+    /// restored.
     pub(super) fn record_user_minimize(&mut self, w: WindowId) {
         let was_focused = self.focused_window() == Some(w);
-        let from = self.minimized_from(w);
-        let Some(from) = from else {
-            // Sticky/scratchpad windows that get minimized are released. If Tessera hid the
-            // window in the meantime (e.g. sent it to the scratchpad), releasing shows it again so
-            // that it stays reachable (with hide-hiding it stays minimized).
-            if self.settings.general.window_hiding == HidingBehaviour::Hide {
-                self.release(w);
-            } else {
-                self.forget(w);
-            }
-            self.changed("window-unmanaged");
-            return;
-        };
+        let Some(from) = self.minimized_from(w) else { return };
+        if self.scratchpad_visible == Some(w) {
+            self.scratchpad_visible = None;
+        }
         self.detach(w);
         self.known_visible.insert(w, false);
         self.applied.remove(&w);
@@ -301,12 +332,13 @@ impl WindowManager {
         let (monitor, workspace, container, floating) = match self.locate(w)? {
             Location::Tiled { monitor, workspace, container, .. } => (monitor, workspace, container, false),
             Location::Floating { monitor, workspace, .. } => (monitor, workspace, 0, true),
-            Location::Sticky(_) | Location::Scratchpad(_) => return None,
+            Location::Sticky(_) => return Some(MinimizedFrom::Sticky),
+            Location::Scratchpad(_) => return Some(MinimizedFrom::Scratchpad),
         };
         let m = self.monitors.get(monitor)?;
-        Some(MinimizedFrom {
+        Some(MinimizedFrom::Workspace {
+            workspace_uid: m.workspaces.get(workspace).map_or(0, |ws| ws.uid.get()),
             monitor_id: m.info.id.clone(),
-            workspace_name: m.workspaces.get(workspace).map(|ws| ws.name.clone()).unwrap_or_default(),
             workspace,
             container,
             floating,
@@ -325,6 +357,7 @@ impl WindowManager {
             return false;
         }
         if !managed {
+            self.released_minimized.remove(&w);
             return self.try_manage(info, false);
         }
         self.update_info(&info);
@@ -345,25 +378,7 @@ impl WindowManager {
     /// Puts a user-minimized window back where it was (by workspace name, then index).
     fn restore_minimized(&mut self, w: WindowId) {
         let Some(from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
-        // The workspace is found by name: on its monitor, then on any monitor (workspaces can be
-        // moved between monitors), finally by index on the original monitor.
-        let original = self.monitors.iter().position(|m| m.info.id == from.monitor_id);
-        let by_name_on = |mi: usize| self.monitors.get(mi).and_then(|m| m.workspace_by_name(&from.workspace_name));
-        let (mi, wi) = original
-            .and_then(|mi| by_name_on(mi).map(|wi| (mi, wi)))
-            .or_else(|| (0..self.monitors.len()).find_map(|mi| by_name_on(mi).map(|wi| (mi, wi))))
-            .unwrap_or_else(|| {
-                let mi = original.unwrap_or(self.focused_monitor);
-                let wi = self.monitors.get(mi).map_or(0, |m| from.workspace.min(m.workspaces.len().saturating_sub(1)));
-                (mi, wi)
-            });
-        if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
-            if from.floating {
-                ws.floating.push(FloatingWindow { id: w, pending_rect: None });
-            } else {
-                ws.insert_container(from.container, Container::new(w));
-            }
-        } else {
+        if !self.place_back(w, from) {
             // No monitors: drop the registry entry rather than keeping an unlocated window.
             self.windows.remove(&w);
             return;
@@ -373,6 +388,86 @@ impl WindowManager {
         self.focus_location_of(w);
         self.request_focus(Some(w), false);
         self.changed("window-restored");
+    }
+
+    /// Puts a window back where it was minimized or parked. Returns `false` if there is no
+    /// workspace to put it on (no monitors).
+    fn place_back(&mut self, w: WindowId, from: MinimizedFrom) -> bool {
+        match from {
+            MinimizedFrom::Sticky => self.sticky.push(w),
+            MinimizedFrom::Scratchpad => {
+                // Back from the taskbar or another desktop: it becomes the visible scratchpad window.
+                self.scratchpad.push(w);
+                self.scratchpad_visible = Some(w);
+            }
+            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating } => {
+                // The same workspace wherever it is now; if it was closed, the workspace at its
+                // former index on its former monitor (or the focused monitor).
+                let by_identity = self.monitors.iter().enumerate().find_map(|(mi, m)| {
+                    m.workspaces.iter().position(|ws| ws.uid.get() == workspace_uid).map(|wi| (mi, wi))
+                });
+                let (mi, wi) = by_identity.unwrap_or_else(|| {
+                    let mi = self.monitors.iter().position(|m| m.info.id == monitor_id).unwrap_or(self.focused_monitor);
+                    let wi = self.monitors.get(mi).map_or(0, |m| workspace.min(m.workspaces.len().saturating_sub(1)));
+                    (mi, wi)
+                });
+                let snapshot =
+                    if by_identity.is_some() { self.park_snapshots.get(&workspace_uid).cloned() } else { None };
+                let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else {
+                    return false;
+                };
+                if floating {
+                    ws.floating.push(FloatingWindow { id: w, pending_rect: None });
+                } else if let Some(snapshot) = snapshot.filter(|s| s.iter().any(|(c, _)| c.contains(&w))) {
+                    insert_by_snapshot(ws, w, &snapshot);
+                } else {
+                    ws.insert_container(container, Container::new(w));
+                }
+            }
+        }
+        true
+    }
+
+    /// The shell cloaked a managed window (it moved to, or stays on, another virtual desktop; a
+    /// suspended app): it leaves the layout but keeps its place for when it comes back.
+    fn park(&mut self, w: WindowId) -> bool {
+        if self.windows.get(&w).is_none_or(|m| m.minimized.is_some() || m.parked.is_some()) {
+            return false;
+        }
+        let Some(spot) = self.minimized_from(w) else { return false };
+        if let MinimizedFrom::Workspace { workspace_uid, floating: false, .. } = &spot {
+            let containers = self.monitors.iter().flat_map(|m| &m.workspaces).find(|ws| ws.uid.get() == *workspace_uid);
+            if let Some(ws) = containers {
+                let snapshot: super::ParkSnapshot =
+                    ws.containers().iter().map(|c| (c.windows().to_vec(), c.focused_window())).collect();
+                self.park_snapshots.entry(*workspace_uid).or_insert(snapshot);
+            }
+        }
+        if self.scratchpad_visible == Some(w) {
+            self.scratchpad_visible = None;
+        }
+        self.detach(w);
+        self.applied.remove(&w);
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.parked = Some(spot);
+        }
+        // No focus request: the shell activates a window of the desktop it switches to.
+        tracing::debug!(window = %w, "window cloaked; parked until it is uncloaked");
+        self.changed("window-parked");
+        true
+    }
+
+    /// A parked window was uncloaked: it returns to its place.
+    fn unpark(&mut self, w: WindowId, info: &WindowInfo) {
+        let Some(from) = self.windows.get_mut(&w).and_then(|m| m.parked.take()) else { return };
+        if !self.place_back(w, from) {
+            self.windows.remove(&w);
+            return;
+        }
+        self.prune_park_snapshots();
+        self.update_info(info);
+        tracing::debug!(window = %w, "window uncloaked; back in its place");
+        self.changed("window-unparked");
     }
 
     fn on_focused(&mut self, info: Option<WindowInfo>) -> bool {
@@ -541,7 +636,29 @@ impl WindowManager {
             ws.maximized = None;
         }
         let tiling = ws.tiling && !ws.monocle;
+        let no_tiling = !ws.tiling;
         let before = self.applied.remove(&w);
+        if no_tiling {
+            // Without tiling the window stays where it was dropped. Dropped on another monitor,
+            // it joins that monitor's workspace (its own workspace would put it back).
+            if let Some(m) = self.windows.get_mut(&w) {
+                m.info.rect = rect;
+            }
+            let target = self.monitor_for_rect(&rect).unwrap_or(mi);
+            if target != mi
+                && let Some(container) = self.take_container(mi, wi, ci)
+            {
+                let twi = self.monitors.get(target).map_or(0, |m| m.focused_workspace);
+                if let Some(ws) = self.monitors.get_mut(target).and_then(|m| m.workspaces.get_mut(twi)) {
+                    let at = ws.insert_container(ws.containers().len(), container);
+                    ws.set_focused(at);
+                }
+                self.applied.insert(w, rect);
+                self.focused_monitor = target;
+                self.changed("window-moved");
+            }
+            return;
+        }
         if !tiling {
             return;
         }
@@ -665,6 +782,40 @@ fn resize_edges(before: Rect, after: Rect) -> Option<Vec<(Direction, i32)>> {
         return None;
     }
     Some(deltas.into_iter().filter(|(_, d)| moved(*d)).collect())
+}
+
+/// Inserts `w` into `ws` where it was in `snapshot` (the containers of the workspace when its
+/// first window was parked): into the container of a former stack mate (in front again if it was
+/// in front), else as a new container before the first container that came after it.
+fn insert_by_snapshot(ws: &mut crate::model::Workspace, w: WindowId, snapshot: &super::ParkSnapshot) {
+    let Some((ci, si)) =
+        snapshot.iter().enumerate().find_map(|(ci, (c, _))| c.iter().position(|x| *x == w).map(|si| (ci, si)))
+    else {
+        return;
+    };
+    let (mates, front) = &snapshot[ci];
+    let stack = ws.containers().iter().position(|c| c.windows().iter().any(|x| mates.contains(x)));
+    if let Some(k) = stack {
+        let before = ws.containers().get(k).map_or(0, |c| {
+            c.windows().iter().filter(|x| mates.iter().position(|m| m == *x).is_some_and(|p| p < si)).count()
+        });
+        if let Some(c) = ws.container_mut(k) {
+            c.insert(before, w);
+            if *front == w {
+                c.focus_window(w);
+            }
+        }
+        return;
+    }
+    let index_in_snapshot =
+        |c: &Container| c.windows().iter().filter_map(|x| snapshot.iter().position(|(sc, _)| sc.contains(x))).min();
+    let pos = ws
+        .containers()
+        .iter()
+        .position(|c| index_in_snapshot(c).is_some_and(|i| i > ci))
+        .unwrap_or(ws.containers().len());
+    // The snapshot order already respects locked containers.
+    ws.insert_container_exact(pos, Container::new(w));
 }
 
 #[cfg(test)]

@@ -154,8 +154,12 @@ impl WindowManager {
             C::AddRule { rule, field, id } => return self.cmd_add_rule(rule, *field, id),
             C::ClearWorkspaceRules(m, w) => {
                 let (m, w) = (*m, *w);
+                // Rules that target the workspace by its index or by its name.
+                let name = self.monitors.get(m).and_then(|mon| mon.workspaces.get(w)).map(|ws| ws.name.clone());
                 return self.retain_runtime_rules(|r| {
-                    !(r.monitor == Some(MonitorRef::Index(m)) && r.workspace == Some(WorkspaceRef::Index(w)))
+                    let by_index = r.monitor == Some(MonitorRef::Index(m)) && r.workspace == Some(WorkspaceRef::Index(w));
+                    let by_name = matches!((&r.workspace, &name), (Some(WorkspaceRef::Name(n)), Some(ws)) if n.eq_ignore_ascii_case(ws));
+                    !(by_index || by_name)
                 });
             }
             C::ClearAllWorkspaceRules => return self.retain_runtime_rules(|r| r.workspace.is_none()),
@@ -587,13 +591,29 @@ impl WindowManager {
                 new.enforce = if *initial { Enforce::Initial } else { Enforce::Always };
             }
         }
-        let mut runtime = self.runtime_rules.clone();
-        runtime.push(new);
         let enforce = matches!(
             rule,
             RuntimeRule::Workspace { initial: false, .. } | RuntimeRule::NamedWorkspace { initial: false, .. }
         );
-        self.set_runtime_rules(runtime, enforce)
+        // Startup scripts add hundreds of rules one by one: only the new rule is compiled, and
+        // only it is evaluated on top of each window's current outcome.
+        let start = self.rules.len();
+        self.rules.push(&new).map_err(|e| CommandError::Invalid(e.to_string()))?;
+        self.runtime_rules.push(new);
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for w in &ids {
+            if let Some(m) = self.windows.get_mut(w) {
+                let current = std::mem::take(&mut m.rule);
+                m.rule = self.rules.evaluate_from(&m.info, start, current);
+            }
+        }
+        if enforce {
+            for w in ids {
+                self.enforce_rules(w);
+            }
+        }
+        self.changed("settings");
+        Ok(())
     }
 
     fn retain_runtime_rules(&mut self, keep: impl Fn(&crate::rules::Rule) -> bool) -> Result<(), CommandError> {
