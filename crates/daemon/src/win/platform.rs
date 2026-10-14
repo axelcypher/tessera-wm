@@ -584,6 +584,11 @@ impl Platform for WinPlatform {
     }
 
     fn exec(&mut self, command_line: &str) -> io::Result<()> {
+        // An elevated daemon starts programs with the user's normal rights: the command comes
+        // from a file any unelevated process of the user can change.
+        if self.info.self_elevated() {
+            return tessera_common::process::unelevated::exec(command_line);
+        }
         tessera_common::process::exec(command_line)
     }
 
@@ -596,9 +601,16 @@ impl Platform for WinPlatform {
     fn spawn_companion(&mut self, name: &str, args: &[String]) -> io::Result<Box<dyn Companion>> {
         let path = tessera_common::process::companion_path(name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let child = tessera_common::process::spawn_companion(&path, &args)?;
-        watch_exit(child.id(), self.msg_tx.clone());
-        Ok(Box::new(CompanionProcess { child, fx: name == "tessera-fx" }))
+        // The bar runs commands from the user's configuration: like `exec`, an elevated daemon
+        // starts its companions with the user's normal rights.
+        let child = if self.info.self_elevated() {
+            Spawned::Unelevated(tessera_common::process::unelevated::spawn_companion(&path, &args)?)
+        } else {
+            Spawned::Direct(tessera_common::process::spawn_companion(&path, &args)?)
+        };
+        let process = CompanionProcess { child, fx: name == "tessera-fx" };
+        watch_exit(process.id(), self.msg_tx.clone());
+        Ok(Box::new(process))
     }
 
     fn reset_alpha(&mut self, window: WindowId) {
@@ -628,31 +640,48 @@ impl Platform for WinPlatform {
     }
 }
 
+/// How a companion was started.
+enum Spawned {
+    /// With the daemon's rights.
+    Direct(std::process::Child),
+    /// As a child of the user's shell, with the user's normal rights (the daemon runs elevated).
+    Unelevated(tessera_common::process::unelevated::ShellChild),
+}
+
 /// A companion process. `tessera-fx` can be asked to exit through its control window, so a
 /// restart lets it switch the LEDs off, end its sessions and repaint the desktop.
 struct CompanionProcess {
-    child: std::process::Child,
+    child: Spawned,
     fx: bool,
 }
 
 impl Companion for CompanionProcess {
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        Companion::try_wait(&mut self.child)
+        match &mut self.child {
+            Spawned::Direct(child) => Companion::try_wait(child),
+            Spawned::Unelevated(child) => child.try_wait(),
+        }
     }
 
     fn kill(&mut self) {
-        Companion::kill(&mut self.child);
+        match &mut self.child {
+            Spawned::Direct(child) => Companion::kill(child),
+            Spawned::Unelevated(child) => child.kill(),
+        }
     }
 
     fn id(&self) -> u32 {
-        self.child.id()
+        match &self.child {
+            Spawned::Direct(child) => child.id(),
+            Spawned::Unelevated(child) => child.id(),
+        }
     }
 
     fn request_close(&mut self) -> bool {
         if !self.fx {
             return false;
         }
-        let pid = self.child.id();
+        let pid = self.id();
         let mut asked = false;
         let mut after = None;
         // SAFETY: plain lookups of top-level windows of the class; each found handle is only
