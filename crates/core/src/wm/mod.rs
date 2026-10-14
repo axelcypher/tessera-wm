@@ -37,15 +37,18 @@
 //! Effects are emitted in the order they must be applied:
 //!
 //! 1. effects of the handled input itself: native state changes requested by commands and
-//!    rules ([`Effect::Restore`], [`Effect::Maximize`], [`Effect::Minimize`], [`Effect::Close`]),
+//!    rules ([`Effect::Restore`], [`Effect::Unmaximize`], [`Effect::Maximize`],
+//!    [`Effect::Minimize`], [`Effect::Close`]),
 //!    [`Effect::Recheck`] requests and positions of floating windows;
 //! 2. the reconciliation diff: positions of tiled windows, then shows, then hides, then focus,
 //!    then decorations (borders, transparency, stackbars);
 //! 3. [`Effect::StateChanged`] last.
 //!
-//! [`Effect::Restore`] ends the native maximized or minimized state of a window. It must not
-//! make a hidden window visible: platforms defer it until the window is shown (the Windows
-//! daemon restores hidden windows as part of the next [`Effect::Show`]).
+//! [`Effect::Restore`] ends the native maximized or minimized state of a window; it is only
+//! emitted for explicit user requests. [`Effect::Unmaximize`] only ends a native maximization
+//! and never restores a minimized window. Neither must make a hidden window visible: platforms
+//! defer them until the window is shown (the Windows daemon applies them as part of the next
+//! [`Effect::Show`]).
 
 mod commands;
 mod events;
@@ -248,6 +251,9 @@ pub struct WindowManager {
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
+    /// Windows whose last visibility request from Tessera was a hide (independent of how long
+    /// ago): a hide notification of such a window is never the application's doing.
+    self_hidden: BTreeSet<WindowId>,
     /// Windows Tessera asked to leave the native maximized state, with the expiry of the request:
     /// until then, reports that still say "maximized" are stale.
     unmaximizing: BTreeMap<WindowId, u64>,
@@ -302,6 +308,7 @@ impl WindowManager {
             slow_start: BTreeMap::new(),
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
+            self_hidden: BTreeSet::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -487,6 +494,7 @@ impl WindowManager {
             out.push(Effect::Stackbars(Vec::new()));
         }
         self.known_visible.values_mut().for_each(|v| *v = true);
+        self.self_hidden.clear();
         self.alpha_state.clear();
         self.border_state.clear();
         out
@@ -726,7 +734,7 @@ impl WindowManager {
     /// the restored state (or the expectation expires), reports that still say "maximized" are
     /// treated as stale.
     fn restore_native(&mut self, w: WindowId) {
-        self.effects.push(Effect::Restore(w));
+        self.effects.push(Effect::Unmaximize(w));
         self.unmaximizing.insert(w, self.now_ms + PENDING_TTL_MS);
         self.applied.remove(&w);
     }
@@ -743,6 +751,7 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.placed_hidden.remove(&w);
         self.unmaximizing.remove(&w);
+        self.self_hidden.remove(&w);
         self.focus_history.retain(|x| *x != w);
         for d in &mut self.detached {
             for ws in &mut d.blueprint.workspaces {
@@ -1198,6 +1207,7 @@ impl WindowManager {
             self.known_visible.insert(w, desired);
             if desired {
                 self.effects.push(Effect::Show(w));
+                self.self_hidden.remove(&w);
                 self.expect_show(w);
             } else {
                 hides.push(w);
@@ -1205,6 +1215,7 @@ impl WindowManager {
         }
         for w in hides {
             self.effects.push(Effect::Hide(w));
+            self.self_hidden.insert(w);
             self.expect_hide(w);
         }
     }

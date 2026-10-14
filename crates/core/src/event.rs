@@ -128,9 +128,13 @@ pub enum Effect {
     Minimize(WindowId),
     /// Maximize a window natively.
     Maximize(WindowId),
-    /// Restore a minimized or maximized window. A hidden window must stay hidden: the restore is
-    /// applied when the window is shown again.
+    /// Restore a minimized or maximized window (an explicit user request such as `focus-app`).
+    /// A hidden window must stay hidden: the restore is applied when the window is shown again.
     Restore(WindowId),
+    /// End the native maximization of a window (Tessera tiles it again). Unlike
+    /// [`Effect::Restore`], a minimized window must stay minimized (it restores to its normal
+    /// size later) and a hidden window must stay hidden (applied when it is shown again).
+    Unmaximize(WindowId),
     /// Ask a window to close.
     Close(WindowId),
     /// Set (or clear with `None`) the opacity of a window.

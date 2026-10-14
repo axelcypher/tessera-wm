@@ -21,11 +21,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, LWA_ALPHA, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    ShowWindowAsync, WM_CLOSE, WS_EX_LAYERED,
+    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, GetWindowPlacement,
+    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LWA_ALPHA, PostMessageW, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED,
+    WS_EX_LAYERED,
 };
 
 use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
@@ -119,8 +120,10 @@ pub struct WinPlatform {
     offsets: HashMap<WindowId, Offsets>,
     /// Positions of minimized windows, applied when they are shown.
     deferred: HashMap<WindowId, Rect>,
-    /// Hidden windows that must be restored (un-maximized) when shown.
+    /// Hidden windows that must be restored (from minimized or maximized) when shown.
     deferred_restore: HashSet<WindowId>,
+    /// Hidden windows whose native maximization must end when they are shown.
+    deferred_unmaximize: HashSet<WindowId>,
     dwm_border_unsupported: bool,
 }
 
@@ -146,6 +149,7 @@ impl WinPlatform {
             offsets: HashMap::new(),
             deferred: HashMap::new(),
             deferred_restore: HashSet::new(),
+            deferred_unmaximize: HashSet::new(),
             dwm_border_unsupported: false,
         })
     }
@@ -208,10 +212,20 @@ impl WinPlatform {
 
     fn show(&mut self, w: WindowId) {
         let h = hwnd(w);
+        let unmaximize = self.deferred_unmaximize.remove(&w);
         if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
         } else {
-            show_window(h);
+            match self.hiding {
+                // SW_SHOWNA keeps a window the user minimized minimized: only the user restores
+                // what the user minimized.
+                HidingBehaviour::Hide => show_async(h, SW_SHOWNA),
+                // Tessera minimized the window to hide it: restore it.
+                HidingBehaviour::Minimize => show_window(h),
+            }
+            if unmaximize {
+                self.unmaximize(w);
+            }
         }
         if let Some(rect) = self.deferred.remove(&w) {
             // Queued behind the show request, so the window is restored when it moves.
@@ -228,6 +242,38 @@ impl WinPlatform {
         match self.hiding {
             HidingBehaviour::Hide => show_async(h, SW_HIDE),
             HidingBehaviour::Minimize => show_async(h, SW_SHOWMINNOACTIVE),
+        }
+    }
+
+    fn unmaximize(&mut self, w: WindowId) {
+        let h = hwnd(w);
+        // SAFETY: read-only state queries; the placement structure is initialised with its size
+        // and only modified fields are written back; IsHungAppWindow avoids blocking on
+        // SetWindowPlacement (which sends messages) to a hung application.
+        unsafe {
+            if !IsWindowVisible(h).as_bool() {
+                // Restoring would show the window; do it when it becomes visible.
+                self.deferred_unmaximize.insert(w);
+                return;
+            }
+            if IsIconic(h).as_bool() {
+                // Minimized (by the user): stay minimized, but restore to the normal size later.
+                if IsHungAppWindow(h).as_bool() {
+                    return;
+                }
+                let mut placement =
+                    WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(h, &raw mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED)
+                {
+                    placement.flags &= !WPF_RESTORETOMAXIMIZED;
+                    placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+                    let _ = SetWindowPlacement(h, &raw const placement);
+                }
+                return;
+            }
+            if IsZoomed(h).as_bool() {
+                show_async(h, SW_SHOWNOACTIVATE);
+            }
         }
     }
 
@@ -455,6 +501,7 @@ impl Platform for WinPlatform {
             Effect::Minimize(w) => show_async(hwnd(w), SW_MINIMIZE),
             Effect::Maximize(w) => show_async(hwnd(w), SW_MAXIMIZE),
             Effect::Restore(w) => self.restore(w),
+            Effect::Unmaximize(w) => self.unmaximize(w),
             Effect::Close(w) => {
                 // SAFETY: PostMessageW does not wait for the target window.
                 unsafe {

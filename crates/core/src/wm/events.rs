@@ -4,7 +4,7 @@
 //! reconciliation for the frequent no-op events: our own show/hide echoes, title changes of
 //! unmanaged windows, mouse movement).
 
-use crate::event::Event;
+use crate::event::{Effect, Event};
 use crate::geometry::{Direction, Point, Rect};
 use crate::layout::{LayoutContext, resize};
 use crate::model::{Container, FloatingWindow};
@@ -125,6 +125,7 @@ impl WindowManager {
             return true;
         }
         self.known_visible.insert(w, true);
+        self.self_hidden.remove(&w);
         self.enforce_rules(w);
         if !self.is_desired_visible(w) {
             self.on_self_activation(w);
@@ -164,10 +165,11 @@ impl WindowManager {
         }
         let user_minimized = self.windows.get(&w).is_some_and(|m| m.minimized.is_some());
         let hide_mode = self.settings.general.window_hiding == HidingBehaviour::Hide;
-        if hide_mode && !user_minimized && self.known_visible.get(&w) == Some(&false) {
-            // The last state Tessera applied hides this window: this is the echo of our own
-            // hide, even if its expectation expired or the tree changed in the meantime (the
-            // next reconciliation shows the window again if it is wanted).
+        if hide_mode && self.self_hidden.contains(&w) {
+            // The last visibility request Tessera made for this window was a hide: this is the
+            // echo of our own hide, even if its expectation expired or the tree changed in the
+            // meantime (the next reconciliation shows the window again if it is wanted).
+            self.known_visible.insert(w, false);
             return false;
         }
         if user_minimized {
@@ -245,25 +247,45 @@ impl WindowManager {
             // visible, e.g. while paused).
             return false;
         }
+        self.record_user_minimize(w);
+        true
+    }
+
+    /// The user minimized a window (natively or with the `minimize` command): it leaves its
+    /// workspace and returns to it when it is restored.
+    pub(super) fn record_user_minimize(&mut self, w: WindowId) {
         let was_focused = self.focused_window() == Some(w);
         let from = self.minimized_from(w);
         let Some(from) = from else {
-            // Sticky/scratchpad windows that get minimized are released.
-            self.forget(w);
+            // Sticky/scratchpad windows that get minimized are released. If Tessera hid the
+            // window in the meantime (e.g. sent it to the scratchpad), releasing shows it again so
+            // that it stays reachable (with hide-hiding it stays minimized).
+            if self.settings.general.window_hiding == HidingBehaviour::Hide {
+                self.release(w);
+            } else {
+                self.forget(w);
+            }
             self.changed("window-unmanaged");
-            return true;
+            return;
         };
         self.detach(w);
         self.known_visible.insert(w, false);
         self.applied.remove(&w);
         if let Some(m) = self.windows.get_mut(&w) {
             m.minimized = Some(from);
+            m.info.flags.minimized = true;
+        }
+        if self.self_hidden.remove(&w) && self.settings.general.window_hiding == HidingBehaviour::Hide {
+            // Tessera had hidden the window (the user minimized it just before): make it
+            // visible again so that it is reachable from the taskbar. With hide-hiding, showing
+            // keeps a minimized window minimized.
+            self.effects.push(Effect::Show(w));
+            self.expect(w, PendingKind::Show);
         }
         if was_focused {
             self.request_focus(None, false);
         }
         self.changed("window-minimized");
-        true
     }
 
     fn minimized_from(&self, w: WindowId) -> Option<MinimizedFrom> {
@@ -303,6 +325,7 @@ impl WindowManager {
         } else {
             // Restored from our own minimize-hiding while on an inactive workspace.
             self.known_visible.insert(w, true);
+            self.self_hidden.remove(&w);
             if !self.is_desired_visible(w) {
                 self.on_self_activation(w);
             }
@@ -337,6 +360,7 @@ impl WindowManager {
             return;
         }
         self.known_visible.insert(w, true);
+        self.self_hidden.remove(&w);
         self.focus_location_of(w);
         self.request_focus(Some(w), false);
         self.changed("window-restored");

@@ -9,7 +9,7 @@ use crate::navigation::find_neighbor;
 use crate::settings::{CrossMonitorMove, NewWindowBehaviour, UnmanagedWindowOperation};
 use crate::window::WindowId;
 
-use super::{Location, WindowManager};
+use super::{Location, PendingKind, WindowManager};
 
 /// Errors returned by [`WindowManager::execute`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -244,6 +244,10 @@ impl WindowManager {
             C::Minimize => {
                 let w = self.focused()?.window();
                 self.effects.push(Effect::Minimize(w));
+                // The tree reflects the user's intent right away; the notification that follows
+                // is our own.
+                self.expect(w, PendingKind::Minimize);
+                self.record_user_minimize(w);
                 Ok(())
             }
             C::FocusWorkspace(i) => {

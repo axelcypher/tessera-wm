@@ -229,6 +229,10 @@ impl WindowManager {
         let visible = info.flags.visible && !info.flags.minimized;
         self.windows.insert(w, ManagedWindow { info: info.clone(), rule, origin: None, minimized: None });
         self.known_visible.insert(w, visible);
+        if !info.flags.visible {
+            // Hidden by the previous instance.
+            self.self_hidden.insert(w);
+        }
         true
     }
 }

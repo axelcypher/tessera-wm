@@ -41,6 +41,21 @@ enum Echo {
     Recheck(WindowId),
 }
 
+impl Echo {
+    const fn window(self) -> Option<WindowId> {
+        match self {
+            Self::Shown(w)
+            | Self::Hidden(w)
+            | Self::Minimized(w)
+            | Self::Restored(w)
+            | Self::Destroyed(w)
+            | Self::Recheck(w)
+            | Self::Focused(Some(w)) => Some(w),
+            Self::Focused(None) => None,
+        }
+    }
+}
+
 struct Harness {
     wm: WindowManager,
     now: u64,
@@ -51,6 +66,10 @@ struct Harness {
     queue: VecDeque<Echo>,
     /// Deliver echo events immediately.
     immediate: bool,
+    /// Windows the application hid itself (oracle: every other hidden window must be managed).
+    app_hidden: BTreeSet<WindowId>,
+    /// Windows the user minimized and has not restored (oracle: they must stay minimized).
+    user_minimized: BTreeSet<WindowId>,
 }
 
 fn monitor(id: &str, x: i32, w: i32, h: i32) -> MonitorInfo {
@@ -94,6 +113,8 @@ impl Harness {
             hiding,
             queue: VecDeque::new(),
             immediate: true,
+            app_hidden: BTreeSet::new(),
+            user_minimized: BTreeSet::new(),
         };
         h.event(Event::MonitorsChanged(monitors));
         h
@@ -197,11 +218,8 @@ impl Harness {
                 let Some(o) = self.os.get_mut(id) else { return };
                 match self.hiding {
                     HidingBehaviour::Hide => {
-                        // Like the daemon: SW_SHOWNA, or SW_SHOWNOACTIVATE for minimized windows.
-                        if o.minimized {
-                            o.minimized = false;
-                            self.queue.push_back(Echo::Restored(*id));
-                        }
+                        // Like the daemon: SW_SHOWNA, which keeps a minimized window minimized
+                        // (only the user restores what the user minimized).
                         if !o.visible {
                             o.visible = true;
                             self.queue.push_back(Echo::Shown(*id));
@@ -209,6 +227,12 @@ impl Harness {
                     }
                     HidingBehaviour::Minimize => {
                         if o.minimized {
+                            // With minimize-hiding a user minimize is indistinguishable from our
+                            // own until its notification arrives; a show requested before that
+                            // restores the window (accepted race, documented in the user docs).
+                            if self.queue.iter().any(|e| matches!(e, Echo::Minimized(x) if x == id)) {
+                                self.user_minimized.remove(id);
+                            }
                             o.minimized = false;
                             self.queue.push_back(Echo::Restored(*id));
                         }
@@ -228,6 +252,10 @@ impl Harness {
                         if !o.minimized {
                             o.minimized = true;
                             self.queue.push_back(Echo::Minimized(*id));
+                        } else if self.queue.iter().any(|e| matches!(e, Echo::Minimized(x) if x == id)) {
+                            // The user minimized the window just before; with minimize-hiding the
+                            // pending notification is indistinguishable from ours (accepted race).
+                            self.user_minimized.remove(id);
                         }
                     }
                 }
@@ -246,6 +274,10 @@ impl Harness {
                 self.queue.push_back(Echo::Focused(None));
             }
             Effect::Minimize(id) => {
+                // Requested by the user through the `minimize` command.
+                if self.os.contains_key(id) {
+                    self.user_minimized.insert(*id);
+                }
                 if let Some(o) = self.os.get_mut(id)
                     && !o.minimized
                 {
@@ -260,6 +292,11 @@ impl Harness {
                         o.minimized = false;
                         self.queue.push_back(Echo::Restored(*id));
                     }
+                }
+            }
+            Effect::Unmaximize(id) => {
+                if let Some(o) = self.os.get_mut(id) {
+                    o.info.flags.maximized = false;
                 }
             }
             Effect::Maximize(id) => {
@@ -302,6 +339,11 @@ impl Harness {
             flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
         };
         f(&mut info);
+        // A reused handle: the notifications about the previous window (its destruction) were
+        // generated before the new window existed.
+        self.deliver_pending_for(wid);
+        self.app_hidden.remove(&wid);
+        self.user_minimized.remove(&wid);
         self.os.insert(wid, OsWindow { info: info.clone(), visible: true, minimized: false });
         self.event(Event::WindowShown(self.info(wid)));
         self.foreground = Some(wid);
@@ -309,9 +351,37 @@ impl Harness {
         wid
     }
 
+    /// Delivers the pending notifications about one window (in order).
+    fn deliver_pending_for(&mut self, id: WindowId) {
+        let (mine, rest): (VecDeque<Echo>, VecDeque<Echo>) =
+            std::mem::take(&mut self.queue).into_iter().partition(|e| e.window() == Some(id));
+        self.queue = rest;
+        for echo in mine {
+            self.deliver(echo);
+        }
+        let was = self.immediate;
+        self.immediate = false;
+        self.settle();
+        self.immediate = was;
+    }
+
+    /// Delivers a notification caused by the user or the application. Notifications about one
+    /// window arrive in the order they happened (its thread generates them), so while echoes of
+    /// our own requests for the same window are still pending, this one queues behind them.
+    fn notify(&mut self, echo: Echo) {
+        if !self.immediate && echo.window().is_some() && self.queue.iter().any(|e| e.window() == echo.window()) {
+            self.queue.push_back(echo);
+            return;
+        }
+        self.deliver(echo);
+        self.settle();
+    }
+
     /// The user closes a window.
     fn destroy(&mut self, id: WindowId) {
         self.os.remove(&id);
+        self.app_hidden.remove(&id);
+        self.user_minimized.remove(&id);
         self.event(Event::WindowDestroyed(id));
     }
 
@@ -320,16 +390,15 @@ impl Harness {
         if let Some(o) = self.os.get_mut(&id) {
             o.visible = false;
         }
-        let info = self.info(id);
-        self.event(Event::WindowHidden(info));
+        self.app_hidden.insert(id);
+        self.notify(Echo::Hidden(id));
     }
 
     /// The user clicks a window.
     fn click(&mut self, id: WindowId) {
         if self.os.get(&id).is_some_and(|o| o.visible && !o.minimized) {
             self.foreground = Some(id);
-            let info = self.info(id);
-            self.event(Event::WindowFocused(Some(info)));
+            self.notify(Echo::Focused(Some(id)));
         }
     }
 
@@ -337,16 +406,22 @@ impl Harness {
         if let Some(o) = self.os.get_mut(&id) {
             o.minimized = true;
         }
-        let info = self.info(id);
-        self.event(Event::WindowMinimized(info));
+        // With minimize-hiding, a user minimize while notifications about the window are still
+        // pending (e.g. right after restoring it from Tessera's minimize) cannot be told apart
+        // from Tessera's own minimize (documented limitation; hide-hiding has no such race).
+        let ambiguous = self.hiding == HidingBehaviour::Minimize && self.queue.iter().any(|e| e.window() == Some(id));
+        if !ambiguous {
+            self.user_minimized.insert(id);
+        }
+        self.notify(Echo::Minimized(id));
     }
 
     fn user_restore(&mut self, id: WindowId) {
         if let Some(o) = self.os.get_mut(&id) {
             o.minimized = false;
         }
-        let info = self.info(id);
-        self.event(Event::WindowRestored(info));
+        self.user_minimized.remove(&id);
+        self.notify(Echo::Restored(id));
         self.click(id);
     }
 
@@ -376,6 +451,30 @@ impl Harness {
             let desired = self.wm.is_desired_visible(id);
             let actual = o.visible && !o.minimized;
             assert_eq!(desired, actual, "visibility of {id} (desired {desired}, os {actual})");
+        }
+    }
+
+    /// No window is lost: a hidden window that its application did not hide was hidden by
+    /// Tessera and must still be managed (otherwise nothing would ever show it again).
+    fn assert_no_lost_windows(&self) {
+        for (id, o) in &self.os {
+            if !o.visible && !self.app_hidden.contains(id) {
+                assert!(self.wm.is_managed(*id), "window {id} is hidden but no longer managed (lost)");
+                assert!(
+                    self.wm.windows.get(id).is_none_or(|m| m.minimized.is_none()),
+                    "window {id} is hidden but tracked as minimized by the user (unreachable)"
+                );
+            }
+        }
+    }
+
+    /// The user's intent is respected: a window the user minimized stays minimized until the
+    /// user restores it.
+    fn assert_user_intent(&self) {
+        for id in &self.user_minimized {
+            if let Some(o) = self.os.get(id) {
+                assert!(o.minimized, "the user minimized {id}, but it was restored");
+            }
         }
     }
 }
@@ -1467,8 +1566,8 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                 let id = w(u64::from(*n) + 1);
                 if h.os.get(&id).is_some_and(|o| !o.visible) {
                     h.os.get_mut(&id).unwrap().visible = true;
-                    let info = h.info(id);
-                    h.event(Event::WindowShown(info));
+                    h.app_hidden.remove(&id);
+                    h.notify(Echo::Shown(id));
                 }
             }
             Op::Click(n) => h.click(w(u64::from(*n) + 1)),
@@ -1494,6 +1593,10 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                 }
             }
             Op::Cmd(i) => {
+                if COMMANDS[*i].starts_with("focus-app") {
+                    // Explicitly brings an application back, even from the minimized state.
+                    h.user_minimized.clear();
+                }
                 let _ = h.cmd(COMMANDS[*i]);
             }
             Op::Monitors(k) => {
@@ -1541,6 +1644,12 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
             }
             Op::SpawnBatched(n) => {
                 let id = w(u64::from(*n) + 1);
+                if !h.os.contains_key(&id) {
+                    // A reused handle: the previous window's notifications come first.
+                    h.deliver_pending_for(id);
+                    h.app_hidden.remove(&id);
+                    h.user_minimized.remove(&id);
+                }
                 if let std::collections::btree_map::Entry::Vacant(e) = h.os.entry(id) {
                     let exe = format!("app{n}.exe");
                     let info = WindowInfo {
@@ -1564,8 +1673,12 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
             }
         }
         h.wm.check_invariants().unwrap_or_else(|e| panic!("invariant violated after {op:?}: {e}"));
-        if h.immediate && !h.wm.is_paused() {
-            h.assert_consistent();
+        if h.immediate {
+            h.assert_no_lost_windows();
+            h.assert_user_intent();
+            if !h.wm.is_paused() {
+                h.assert_consistent();
+            }
         }
     }
     h.flush();
@@ -1575,6 +1688,8 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
     }
     h.flush();
     h.assert_consistent();
+    h.assert_no_lost_windows();
+    h.assert_user_intent();
     // No window is lost: every visible, unminimized OS window that is managed has a location.
     for (id, o) in &h.os {
         if h.wm.is_managed(*id) && !o.minimized {
@@ -1893,7 +2008,7 @@ fn review_transfer_maximized_window() {
     h.tick();
     h.wm.execute(&Command::SendToWorkspace(1), h.now).unwrap();
     let effects = h.wm.take_effects();
-    assert!(effects.contains(&Effect::Restore(a)), "{effects:?}");
+    assert!(effects.contains(&Effect::Unmaximize(a)), "{effects:?}");
 }
 
 /// M4c: a window maximized or restored through its title bar is tracked.
@@ -2022,18 +2137,17 @@ fn layout_state_roundtrip_overrides_layout_rules() {
 
 #[test]
 fn container_lock_command() {
-    let mut h = Harness::single();
+    // New windows are inserted at the start: a locked container keeps its position anyway.
+    let mut s = settings();
+    s.general.new_window_position = crate::settings::InsertPosition::Start;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
     let a = h.spawn(1, "a.exe");
     h.click(a);
     h.cmd("toggle-lock").unwrap();
-    h.spawn(2, "b.exe");
-    let mut s = settings();
-    s.general.new_window_position = crate::settings::InsertPosition::Start;
-    let _ = s;
-    // A new window inserted at the start does not displace the locked container.
-    h.wm.settings.general.new_window_position = crate::settings::InsertPosition::Start;
+    let b = h.spawn(2, "b.exe");
     h.spawn(3, "c.exe");
     assert_eq!(h.wm.locate(a), Some(Location::Tiled { monitor: 0, workspace: 0, container: 0, index: 0 }));
+    assert!(matches!(h.wm.locate(b), Some(Location::Tiled { container: 1 | 2, .. })));
 }
 
 #[test]
@@ -2096,4 +2210,382 @@ fn idle_take_effects_is_cheap_and_empty() {
     };
     h.wm.handle_event(Event::WindowTitleChanged(info), h.now);
     assert!(!h.wm.dirty);
+}
+
+// --------------------------------------------------------------------------------------------
+// Regression tests for the findings of review 2 (phase 1)
+// --------------------------------------------------------------------------------------------
+
+fn maximize_natively(h: &mut Harness, w: WindowId) {
+    h.os.get_mut(&w).unwrap().info.flags.maximized = true;
+    let info = h.info(w);
+    h.event(Event::WindowStateChanged(info));
+}
+
+/// H-A: minimizing a natively maximized window must not restore it.
+#[test]
+fn review2_user_minimize_of_maximized_window_stays_minimized() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.spawn(2, "b.exe");
+    h.click(a);
+    maximize_natively(&mut h, a);
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
+    h.user_minimize(a);
+    assert!(h.os[&a].minimized, "the window stays minimized");
+    assert!(h.wm.windows[&a].minimized.is_some(), "tracked as minimized by the user");
+    h.assert_user_intent();
+    // Same with toggle-maximize.
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("toggle-maximize").unwrap();
+    h.tick();
+    h.wm.handle_event(
+        Event::WindowMinimized(WindowInfo { flags: WindowFlags { minimized: true, ..h.info(a).flags }, ..h.info(a) }),
+        h.now,
+    );
+    let effects = h.wm.take_effects();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Restore(_) | Effect::Unmaximize(_))), "{effects:?}");
+}
+
+/// H-A: an application hiding or destroying its maximized window gets no restore request.
+#[test]
+fn review2_hide_or_destroy_of_maximized_window_emits_no_restore() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.click(a);
+    maximize_natively(&mut h, a);
+    h.os.get_mut(&a).unwrap().visible = false;
+    h.tick();
+    h.wm.handle_event(Event::WindowHidden(h.info(a)), h.now);
+    let effects = h.wm.take_effects();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Restore(x) | Effect::Unmaximize(x) if *x == a)), "{effects:?}");
+    h.click(b);
+    maximize_natively(&mut h, b);
+    h.os.remove(&b);
+    h.tick();
+    h.wm.handle_event(Event::WindowDestroyed(b), h.now);
+    let effects = h.wm.take_effects();
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Restore(x) | Effect::Unmaximize(x) if *x == b)), "{effects:?}");
+}
+
+/// H-B: a hide echo that arrives after its expectation expired, batched with a command that
+/// makes the window visible again, must not unmanage (lose) the window.
+#[test]
+fn review2_batched_late_hide_echo_keeps_window() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.immediate = false;
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(!h.os_visible(a));
+    h.now += 3_000;
+    // Batch: the command and the late echo before effects are taken.
+    h.tick();
+    h.wm.execute(&Command::FocusWorkspace(0), h.now).unwrap();
+    h.queue.clear();
+    h.wm.handle_event(Event::WindowHidden(h.info(a)), h.now);
+    h.settle();
+    h.flush();
+    assert!(h.wm.is_managed(a), "the window is not lost");
+    assert!(h.os_visible(a));
+    h.assert_consistent();
+    h.assert_no_lost_windows();
+}
+
+/// H-B (events only): two late echoes in one batch.
+#[test]
+fn review2_batched_late_echoes_without_commands() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    h.immediate = false;
+    h.cmd("toggle-monocle").unwrap(); // hides a
+    h.now += 3_000;
+    h.os.get_mut(&b).unwrap().minimized = true;
+    h.user_minimized.insert(b);
+    h.queue.clear();
+    h.tick();
+    h.wm.handle_event(Event::WindowMinimized(h.info(b)), h.now);
+    h.wm.handle_event(Event::WindowHidden(h.info(a)), h.now);
+    h.settle();
+    h.flush();
+    assert!(h.wm.is_managed(a));
+    assert!(h.os_visible(a), "a is shown again because b left the monocle workspace");
+    h.assert_no_lost_windows();
+    h.assert_user_intent();
+}
+
+/// M-A: an edge resize whose cursor overshoots onto the neighbouring monitor is a resize.
+#[test]
+fn review2_resize_overshooting_monitor_edge_is_not_a_move() {
+    let mut h = Harness::dual();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "b.exe");
+    assert_eq!(h.rect(b), Rect::new(500, 0, 500, 800));
+    let resized = Rect::new(500, 0, 550, 800);
+    h.event(Event::MoveResizeStarted(b));
+    h.event(Event::MoveResizeEnded { window: b, rect: resized, cursor: Point::new(1050, 400) });
+    assert_eq!(h.workspace_of(b), Some((0, 0)), "b stays on its monitor");
+    assert_eq!(h.workspace_of(a), Some((0, 0)));
+    // The right edge is the monitor edge: nothing to resize, the layout stays exact.
+    assert_eq!(h.rect(b).right(), 1000);
+}
+
+/// M-C: with hide-hiding, a user minimize of a window that should not be visible (pause) is a
+/// user minimize, and the window stays minimized after resuming.
+#[test]
+fn review2_user_minimize_while_paused_is_respected() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("toggle-pause").unwrap();
+    h.cmd("focus-workspace 1").unwrap(); // a stays visible while paused
+    assert!(h.os_visible(a));
+    h.user_minimize(a);
+    h.cmd("toggle-pause").unwrap();
+    h.flush();
+    assert!(h.os[&a].minimized, "the user's minimize is kept");
+    h.assert_user_intent();
+    h.user_restore(a);
+    assert!(h.os_visible(a));
+    h.assert_consistent();
+}
+
+/// M-D (a): windows that open maximized are tiled; reports that still say "maximized" before
+/// the platform applied the restore do not mark them as natively maximized.
+#[test]
+fn review2_window_maximized_at_manage_time_is_tiled() {
+    let mut h = Harness::single();
+    let mut info = WindowInfo {
+        id: w(1),
+        pid: 1,
+        title: "a".into(),
+        class: "AppClass".into(),
+        exe: "a.exe".into(),
+        rect: Rect::new(0, 0, 1000, 800),
+        flags: WindowFlags { visible: true, maximized: true, caption: true, resizable: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    };
+    h.tick();
+    h.wm.handle_event(Event::WindowShown(info.clone()), h.now);
+    let effects = h.wm.take_effects();
+    let unmax = effects.iter().position(|e| *e == Effect::Unmaximize(w(1))).expect("restore requested");
+    let pos = effects.iter().position(|e| matches!(e, Effect::Position { window, .. } if *window == w(1)));
+    assert!(pos.is_none_or(|p| p > unmax), "the restore comes before the position: {effects:?}");
+    // The restore has not been applied yet: the activation still reports "maximized".
+    h.tick();
+    h.wm.handle_event(Event::WindowFocused(Some(info.clone())), h.now);
+    let _ = h.wm.take_effects();
+    assert!(h.wm.monitors()[0].workspaces[0].maximized.is_none(), "stale report ignored");
+    // Once the platform reports the normal state, later maximizations are the user's again.
+    info.flags.maximized = false;
+    h.tick();
+    h.wm.handle_event(Event::WindowStateChanged(info.clone()), h.now);
+    info.flags.maximized = true;
+    h.tick();
+    h.wm.handle_event(Event::WindowStateChanged(info), h.now);
+    assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(w(1)));
+}
+
+/// M-D (b): closing a workspace whose window is natively maximized ends the maximization.
+#[test]
+fn review2_close_workspace_with_maximized_window() {
+    let mut h = Harness::single();
+    h.cmd("focus-workspace 1").unwrap();
+    let a = h.spawn(1, "a.exe");
+    maximize_natively(&mut h, a);
+    h.tick();
+    h.wm.execute(&Command::CloseWorkspace, h.now).unwrap();
+    let effects = h.wm.take_effects();
+    assert!(effects.contains(&Effect::Unmaximize(a)), "{effects:?}");
+}
+
+/// N-1: a minimized window returns to its workspace (by name) even if the workspace moved to
+/// another monitor.
+#[test]
+fn review2_minimized_restore_after_workspace_moved() {
+    let mut h = Harness::dual();
+    h.cmd("focus-workspace 2").unwrap();
+    let a = h.spawn(1, "a.exe");
+    h.user_minimize(a);
+    h.cmd("move-workspace-to-monitor 1").unwrap();
+    h.user_restore(a);
+    let (mi, wi) = h.workspace_of(a).unwrap();
+    assert_eq!(mi, 1);
+    assert_eq!(h.wm.monitors()[mi].workspaces[wi].name, "3");
+}
+
+/// N-3: workspace names stay unique per monitor when workspaces move.
+#[test]
+fn review2_moved_workspaces_keep_unique_names() {
+    let mut h = Harness::dual();
+    h.cmd("focus-workspace 1").unwrap();
+    h.cmd("move-workspace-to-monitor 1").unwrap();
+    let names: Vec<String> = h.wm.monitors()[1].workspaces.iter().map(|w| w.name.clone()).collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(names.len(), unique.len(), "{names:?}");
+    h.cmd("focus-monitor 0").unwrap();
+    h.cmd("swap-workspaces-with-monitor 1").unwrap();
+    for m in h.wm.monitors() {
+        let mut names: Vec<&str> = m.workspaces.iter().map(|w| w.name.as_str()).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len());
+    }
+}
+
+/// N-4: an exact monitor alias wins over a substring of another monitor's name.
+#[test]
+fn review2_monitor_alias_beats_name_substring() {
+    use crate::settings::{MonitorMatch, MonitorSettings};
+    let mut s = settings();
+    s.monitors = vec![
+        MonitorSettings {
+            name: None,
+            matcher: MonitorMatch { index: Some(0), ..MonitorMatch::default() },
+            ..MonitorSettings::default()
+        },
+        MonitorSettings {
+            name: Some("side".into()),
+            matcher: MonitorMatch { index: Some(1), ..MonitorMatch::default() },
+            ..MonitorSettings::default()
+        },
+    ];
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("a.exe".into())),
+        monitor: Some(crate::rules::MonitorRef::Name("side".into())),
+        ..Rule::default()
+    }];
+    let mut a_mon = monitor("A", 0, 1000, 800);
+    a_mon.name = "Dell Inside 27".into();
+    let mut h = Harness::new(s, vec![a_mon, monitor("B", 1000, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    assert_eq!(h.workspace_of(a).map(|(m, _)| m), Some(1));
+}
+
+/// N-5: a slow-start window whose recheck got lost is managed at a later event.
+#[test]
+fn review2_slow_start_without_recheck() {
+    let mut s = settings();
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("slow.exe".into())),
+        options: vec![crate::rules::RuleOption::SlowStart],
+        ..Rule::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.immediate = false;
+    let a = h.spawn(1, "slow.exe");
+    h.queue.clear(); // the recheck is lost
+    assert!(!h.wm.is_managed(a));
+    h.now += 60_000;
+    h.click(a);
+    assert!(h.wm.is_managed(a));
+}
+
+/// N-2: extreme user values do not overflow (debug builds panic on overflow).
+#[test]
+fn review2_extreme_values_do_not_overflow() {
+    use crate::rules::Geometry;
+    let g = Geometry {
+        x: Some(Length::Px(i32::MAX)),
+        y: Some(Length::Px(i32::MIN)),
+        width: Length::Px(i32::MAX),
+        height: Length::Px(10),
+    };
+    let r = g.resolve(Rect::new(i32::MAX - 10, 0, 100, 100));
+    assert!(r.width >= 1);
+    let mut s = settings();
+    s.general.resize_delta = i32::MAX;
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.spawn(1, "a.exe");
+    h.cmd("toggle-float").unwrap();
+    for _ in 0..3 {
+        h.cmd("move right").unwrap();
+        h.cmd("resize-edge right increase").unwrap();
+    }
+}
+
+/// The 200 000-case failure of review 2 (paused ghost window).
+#[test]
+fn review2_paused_scratchpad_ghost() {
+    use Op::*;
+    run_ops(
+        HidingBehaviour::Hide,
+        &[Cmd(44), Spawn(9), Spawn(0), Monitors(3), Spawn(10), Minimize(9), Monitors(1), Cmd(44), Cmd(42), AppShow(9)],
+    );
+}
+
+/// The lost-window case the reviewer found with a stronger oracle.
+#[test]
+fn review2_lost_window_after_time_jump() {
+    use Op::*;
+    run_ops(
+        HidingBehaviour::Hide,
+        &[
+            Spawn(0),
+            Monitors(3),
+            Spawn(0),
+            SpawnBatched(1),
+            Spawn(0),
+            Delay(false),
+            Cmd(50),
+            Drag(1, 0, 0),
+            Monitors(0),
+            Cmd(20),
+            TimeJump,
+        ],
+    );
+}
+
+/// Cases found by the lost-window and user-intent oracles.
+#[test]
+fn review2_oracle_regressions() {
+    use Op::*;
+    let hide: &[&[Op]] = &[
+        &[
+            Spawn(0),
+            Monitors(3),
+            Spawn(1),
+            Delay(false),
+            Spawn(10),
+            AppShow(1),
+            Minimize(1),
+            Monitors(1),
+            Cmd(20),
+            TimeJump,
+        ],
+        &[SpawnBatched(2), Spawn(10), Monitors(1), AppShow(2), AppHide(2)],
+        &[Spawn(2), Delay(false), Spawn(3), Cmd(8), Cmd(12), Spawn(0), Minimize(2), Cmd(39), Spawn(0), Cmd(19)],
+        &[Spawn(1), Delay(false), Cmd(51), Cmd(50), SpawnBatched(1), Spawn(0)],
+        &[Cmd(39), Delay(false), SpawnBatched(4), Spawn(11), Spawn(0), Monitors(1), Minimize(4), Cmd(21), Monitors(2)],
+        &[Spawn(8), Cmd(1), Delay(false), Cmd(35), Minimize(8), Cmd(42)],
+        &[Spawn(4), AppHide(0), Cmd(60), Delay(false), Monitors(0), Cmd(51), Spawn(0), Cmd(19), Spawn(1), Spawn(4)],
+        &[Cmd(35), Delay(false), Cmd(25), Spawn(0), Cmd(50), Monitors(0), Monitors(1), Monitors(0)],
+    ];
+    for ops in hide {
+        run_ops(HidingBehaviour::Hide, ops);
+    }
+    let minimize: &[&[Op]] = &[
+        &[Spawn(0), Delay(false), Spawn(3), Destroy(0), Spawn(8), Cmd(20), Minimize(3), Spawn(0), Spawn(0), Cmd(19)],
+        &[Spawn(0), Monitors(0), Spawn(10), Cmd(44), Cmd(30), Cmd(50)],
+        &[Spawn(10), Delay(false), Spawn(7), Spawn(0), Monitors(0), Restore(10), Restore(7), Minimize(10)],
+        &[
+            Cmd(39),
+            Delay(false),
+            SpawnBatched(4),
+            Spawn(11),
+            Spawn(5),
+            Monitors(1),
+            Minimize(4),
+            Monitors(2),
+            Delay(true),
+            Drag(5, 250, 0),
+        ],
+    ];
+    for ops in minimize {
+        run_ops(HidingBehaviour::Minimize, ops);
+    }
 }

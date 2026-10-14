@@ -10,3 +10,4 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 1 | 7.4 | nicht bestanden | [phase-1-attempt-1.md](phase-1-attempt-1.md) |
 | 1 – tessera-core | 2 | 7.6 | nicht bestanden | [phase-1-attempt-2.md](phase-1-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
+| 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
