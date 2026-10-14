@@ -878,3 +878,482 @@ fn broken_user_configuration_falls_back_to_defaults() {
     assert_eq!(loaded.config, Config::default());
     assert!(loaded.files.contains(&env.dir.join("tessera.toml")), "the broken file is still watched");
 }
+
+// ------------------------------------------------------------------------------------------------
+// Regression tests contributed by review 3 (docs/reviews/phase-3-attempt-1.md)
+// ------------------------------------------------------------------------------------------------
+
+/// Runs a clean session in which `b` ends up hidden on workspace 2 and shuts down.
+fn review3_session_with_hidden(env: &Env) -> Desktop {
+    let mut d = Desktop::with_monitors(1);
+    let _a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    assert!(matches!(command(&mut m, "send-to-workspace 1"), Response::Ok { .. }));
+    assert!(!m.platform.visible(b));
+    m.stopping = Some(Exit::Stopped("logoff"));
+    m.shutdown();
+    let Manager { platform, .. } = m;
+    platform
+}
+
+/// After a reboot the handle of `b` belongs to a hidden helper window of another program.
+#[test]
+fn review3_reboot_reused_handle_of_other_program_is_not_shown() {
+    let env = Env::new("review3-reuse-other");
+    env.write_config(BASE_CONFIG);
+    let _ = review3_session_with_hidden(&env);
+    // "Reboot": a fresh desktop. Handle 1 is a.exe again, handle 2 is an invisible helper window.
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let helper = d.add(2, "trayapp.exe");
+    {
+        let info = &mut d.windows.get_mut(&helper).unwrap().info;
+        info.flags = WindowFlags { visible: false, tool_window: true, ..WindowFlags::default() };
+        info.class = "TrayAppMessageWindow".into();
+    }
+    d.foreground = Some(WindowId(1));
+    let mut m = env.manager(d);
+    m.start();
+    assert!(
+        !m.platform.applied.contains(&Effect::Show(helper)),
+        "a hidden window of another program was shown because its handle was in the old session"
+    );
+}
+
+/// Same, but the reused handle belongs to a hidden helper window of the *same* executable
+/// (explorer.exe, browsers and Electron apps own many hidden top level windows).
+#[test]
+fn review3_reboot_reused_handle_of_same_program_is_not_adopted() {
+    let env = Env::new("review3-reuse-same");
+    env.write_config(BASE_CONFIG);
+    // Session: a and b tiled on workspace 1, both visible.
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.shutdown();
+    // Reboot: handle 2 is now an invisible tool window of b.exe.
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let helper = d.add(2, "b.exe");
+    d.windows.get_mut(&helper).unwrap().info.flags =
+        WindowFlags { visible: false, tool_window: true, ..WindowFlags::default() };
+    d.foreground = Some(WindowId(1));
+    let mut m = env.manager(d);
+    m.start();
+    assert!(!m.platform.visible(helper), "a hidden helper window was made visible");
+    assert!(!m.wm().is_managed(helper), "a hidden helper window was adopted into the layout");
+}
+
+/// The crash recovery list of an instance that died long ago names a handle that now belongs to
+/// a window the application hid itself (closed to the notification area).
+#[test]
+fn review3_stale_crash_recovery_list_shows_unrelated_window() {
+    let env = Env::new("review3-stale-hidden");
+    env.write_config(BASE_CONFIG);
+    let old = |exe: &str, started: u64| SessionWindow {
+        id: WindowId(5),
+        exe: exe.into(),
+        pid: 1005,
+        process_started: started,
+    };
+    for stale in [old("editor.exe", 50), old("spotify.exe", 1)] {
+        let state = RecoveryState { version: RecoveryState::VERSION, hidden: vec![stale], transparent: Vec::new() };
+        store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
+        let mut d = Desktop::with_monitors(1);
+        d.add(1, "a.exe");
+        let tray_app = d.add(5, "spotify.exe");
+        // The application hid its own window into the notification area.
+        d.windows.get_mut(&tray_app).unwrap().info.flags.visible = false;
+        d.foreground = Some(WindowId(1));
+        let mut m = env.manager(d);
+        m.start();
+        assert!(
+            !m.platform.applied.contains(&Effect::Show(tray_app)),
+            "a window the application hid itself was shown by the crash recovery"
+        );
+        assert!(m.writer.flush(Duration::from_secs(10)));
+    }
+}
+
+/// Our own hide echo (early and after the TTL) keeps the window managed.
+#[test]
+fn review3_own_hide_echoes_keep_window_managed() {
+    let env = Env::new("review3-echo");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.handle(Msg::Hotkey("alt+2".parse().unwrap()));
+    m.flush();
+    raw(&mut m, RawKind::Hidden, a);
+    assert!(m.wm().is_managed(a));
+    advance(&mut m, 5_000);
+    raw(&mut m, RawKind::Hidden, a);
+    assert!(m.wm().is_managed(a), "late echo after the TTL");
+    m.handle(Msg::Hotkey("alt+1".parse().unwrap()));
+    m.flush();
+    assert!(m.platform.visible(a));
+}
+
+/// Quick switch away and back; both echoes arrive late (the stale hide first).
+#[test]
+fn review3_late_echoes_after_quick_switch_back() {
+    let env = Env::new("review3-echo2");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.handle(Msg::Hotkey("alt+2".parse().unwrap()));
+    m.flush();
+    m.handle(Msg::Hotkey("alt+1".parse().unwrap()));
+    m.flush();
+    advance(&mut m, 3_000);
+    raw(&mut m, RawKind::Hidden, a);
+    raw(&mut m, RawKind::Shown, a);
+    assert!(m.wm().is_managed(a));
+    assert!(m.platform.visible(a));
+}
+
+/// A panic while a focus change is processed: after the recovery the newly focused window keeps
+/// the transparency of an unfocused window (the fresh state machine believes it is opaque).
+#[test]
+fn review3_panic_recovery_leaves_focused_window_transparent() {
+    let env = Env::new("review3-alpha");
+    env.write_config(&format!("[transparency]\nenabled = true\nalpha = 200\n{BASE_CONFIG}"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let explode = Arc::clone(&d.explode);
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(a);
+    raw(&mut m, RawKind::Foreground, a);
+    let alpha_of = |m: &Manager<Desktop>, w: WindowId| {
+        m.platform.applied.iter().rev().find_map(|e| match e {
+            Effect::SetAlpha { window, alpha } if *window == w => Some(*alpha),
+            _ => None,
+        })
+    };
+    assert_eq!(alpha_of(&m, b), Some(Some(200)), "b is unfocused and transparent");
+    // The user clicks b; handling the notification panics.
+    m.platform.foreground = Some(b);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    explode.store(true, Ordering::SeqCst);
+    let result =
+        catch_unwind(AssertUnwindSafe(|| m.handle(Msg::Raw(RawEvent { kind: RawKind::Foreground, window: b }))));
+    std::panic::set_hook(previous);
+    assert!(result.is_err());
+    m.recover_from_panic();
+    m.flush();
+    assert_eq!(alpha_of(&m, b).flatten(), None, "the focused window b is still transparent");
+}
+
+/// A permanently taken base hotkey produces a new error balloon every time the base set is
+/// registered again (each time a mode is left).
+#[test]
+fn review3_hotkey_errors_are_reported_on_every_mode_exit() {
+    let env = Env::new("review3-hk");
+    env.write_config(&format!(
+        "{BASE_CONFIG}[hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.resize.bindings]\n\"h\" = \"resize-axis horizontal decrease\"\n"
+    ));
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let taken: Hotkey = "alt+1".parse().unwrap();
+    // What the platform thread reports after each registration of the base set.
+    m.handle(Msg::HotkeyErrors(vec![(taken, "already registered".into())]));
+    for _ in 0..3 {
+        m.handle(Msg::Hotkey("alt+r".parse().unwrap()));
+        m.handle(Msg::Hotkey("escape".parse().unwrap()));
+        m.handle(Msg::HotkeyErrors(vec![(taken, "already registered".into())]));
+    }
+    assert_eq!(m.platform.notified.len(), 1, "{} balloons for the same conflict", m.platform.notified.len());
+}
+
+/// Evidence for mouse-follows-focus: the focus effect that moves the cursor is emitted after the
+/// (asynchronous) position effect of the same window, so the executor must not read the window's
+/// current geometry from the OS (it still is the old one).
+#[test]
+fn review3_mouse_follows_focus_after_move_targets_the_new_rect() {
+    let env = Env::new("review3-mff");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(a);
+    raw(&mut m, RawKind::Foreground, a);
+    let before = m.platform.windows[&a].info.rect;
+    let other = m.platform.windows[&b].info.rect;
+    let mark = m.platform.applied.len();
+    let dir = if before.x < other.x { "right" } else { "left" };
+    eprintln!("a={before:?} b={other:?} dir={dir}");
+    assert!(matches!(command(&mut m, &format!("move {dir}")), Response::Ok { .. }));
+    let effects = &m.platform.applied[mark..];
+    let pos = effects.iter().position(|e| matches!(e, Effect::Position { window, .. } if *window == a));
+    let focus = effects.iter().position(|e| matches!(e, Effect::Focus { window, move_cursor: true } if *window == a));
+    eprintln!("effects after move: {effects:?}");
+    assert!(pos.is_some() && focus.is_some() && pos < focus, "{effects:?}");
+}
+
+/// Rough cost per message of the manager loop for typical high-volume notifications (run with
+/// `--release -- --ignored`).
+#[test]
+#[ignore]
+fn review3_bench_event_load() {
+    let env = Env::new("review3-bench");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    for i in 1..=40 {
+        d.add(i, &format!("app{i}.exe"));
+    }
+    let mut m = env.manager(d);
+    m.start();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let n = 200_000u64;
+    for i in 0..n {
+        let kind = match i % 4 {
+            0 => RawKind::Destroyed,
+            1 => RawKind::NameChanged,
+            2 => RawKind::LocationChanged,
+            _ => RawKind::Hidden,
+        };
+        let w = if i % 4 == 2 { WindowId(1 + i % 40) } else { WindowId(100_000 + i) };
+        tx.send(Msg::Raw(RawEvent { kind, window: w })).unwrap();
+    }
+    tx.send(Msg::Shutdown("bench")).unwrap();
+    let t = std::time::Instant::now();
+    let _ = m.run(&rx);
+    let el = t.elapsed();
+    eprintln!("{n} messages in {el:?} = {:.2} us/msg", el.as_secs_f64() * 1e6 / n as f64);
+
+    // Title changes of managed windows with a subscriber (the bar): snapshot per change.
+    let env = Env::new("review3-bench2");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    for i in 1..=40 {
+        d.add(i, &format!("app{i}.exe"));
+    }
+    let (ntx, mut nrx) = broadcast::channel(1024);
+    let mut m = Manager::new(d, env.loaded(), env.options(), ntx, None).unwrap();
+    m.start();
+    let n = 20_000u64;
+    let t = std::time::Instant::now();
+    for i in 0..n {
+        let w = WindowId(1 + i % 40);
+        m.platform.windows.get_mut(&w).unwrap().info.title = format!("title {i}");
+        m.handle(Msg::Raw(RawEvent { kind: RawKind::NameChanged, window: w }));
+        m.flush();
+        while nrx.try_recv().is_ok() {}
+    }
+    let el = t.elapsed();
+    eprintln!("{n} managed title changes in {el:?} = {:.2} us/msg", el.as_secs_f64() * 1e6 / n as f64);
+}
+
+/// A hand-edited or version-skewed (but parseable) session file must not crash the start.
+#[test]
+fn review3_odd_session_file_does_not_crash_start() {
+    let cases = [
+        r#"{"version":1,"monitors":[{"id":"MON0","focused_workspace":99,"workspaces":[{"name":"1","layout":"bsp","monocle":true,"tiling":false,"containers":[{"windows":[1,1,2],"focused":99}],"floating":[2],"focused":42}]},{"id":"MON0","focused_workspace":0,"workspaces":[]}],"sticky":[1],"scratchpad":[2],"hidden":[1,2],"windows":[{"id":1,"exe":"a.exe"},{"id":2,"exe":"b.exe"}]}"#,
+        r#"{"version":1,"monitors":[{"id":"MON0","focused_workspace":0,"workspaces":[{"name":"1","layout":"columns","container_padding":2147483647,"workspace_padding":-2147483648,"containers":[{"windows":[1]},{"windows":[2]}],"floating":[],"focused":0}]}],"windows":[{"id":1,"exe":"a.exe"},{"id":2,"exe":"b.exe"}]}"#,
+        r#"{"version":1,"monitors":[{"id":"GONE","focused_workspace":5,"workspaces":[{"name":"x","layout":"custom:missing","containers":[{"windows":[1,2]}],"floating":[1],"focused":3}]}],"sticky":[2],"windows":[{"id":1,"exe":"a.exe"},{"id":2,"exe":"b.exe"}]}"#,
+    ];
+    for (i, text) in cases.iter().enumerate() {
+        let env = Env::new(&format!("review3-odd-{i}"));
+        env.write_config(BASE_CONFIG);
+        let parsed: Result<tessera_core::snapshot::SessionState, _> = serde_json::from_str(text);
+        let Ok(_) = parsed else {
+            eprintln!("case {i} does not parse: {:?}", parsed.err());
+            continue;
+        };
+        std::fs::write(env.dir.join("session.json"), text).unwrap();
+        let mut d = Desktop::with_monitors(1);
+        d.add(1, "a.exe");
+        d.add(2, "b.exe");
+        let mut m = env.manager(d);
+        let r = catch_unwind(AssertUnwindSafe(|| m.start()));
+        assert!(r.is_ok(), "case {i}: start() panicked");
+        m.wm().check_invariants().unwrap_or_else(|e| panic!("case {i}: {e}"));
+    }
+}
+
+/// A managed window is cloaked by the shell (moved to another virtual desktop). It stays in the
+/// layout of the current desktop and keeps its tile (a hole).
+#[test]
+fn review3_cloaked_window_keeps_its_tile() {
+    let env = Env::new("review3-cloak");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.windows.get_mut(&b).unwrap().info.flags.cloaked = true;
+    raw(&mut m, RawKind::Cloaked, b);
+    advance(&mut m, 1_000);
+    let ra = m.platform.windows[&a].info.rect;
+    eprintln!("managed b: {}, a = {ra:?}", m.wm().is_managed(b));
+    assert!(!m.wm().is_managed(b) || ra.width > 1800, "the cloaked window still occupies a tile: a = {ra:?}");
+}
+
+/// Minimize-hiding with realistic echoes (the fake itself does not model this mode).
+#[test]
+fn review3_minimize_hiding_echoes() {
+    let env = Env::new("review3-minhide");
+    env.write_config(&format!("[general]\nwindow_hiding = \"minimize\"\n{BASE_CONFIG}"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    assert!(matches!(command(&mut m, "send-to-workspace 1"), Response::Ok { .. }));
+    assert!(m.platform.applied.contains(&Effect::Hide(b)));
+    // SW_SHOWMINNOACTIVE: visible but iconic; the echo arrives late.
+    {
+        let f = &mut m.platform.windows.get_mut(&b).unwrap().info.flags;
+        f.visible = true;
+        f.minimized = true;
+    }
+    advance(&mut m, 4_000);
+    raw(&mut m, RawKind::MinimizeStart, b);
+    assert!(m.wm().is_managed(b));
+    command(&mut m, "focus-workspace 1");
+    assert!(m.platform.visible(b));
+    raw(&mut m, RawKind::MinimizeEnd, b);
+    let snapshot = m.wm().snapshot();
+    let ws1: Vec<WindowId> =
+        snapshot.monitors[0].workspaces[1].containers.iter().flat_map(|c| &c.windows).map(|w| w.id).collect();
+    assert_eq!(ws1, vec![b], "b is still on workspace 2");
+    command(&mut m, "focus-workspace 0");
+    assert!(m.wm().is_managed(a));
+}
+
+/// Monitor hot-plug through the manager: unplug, a burst of notifications, replug.
+#[test]
+fn review3_hotplug_roundtrip_and_resume() {
+    let env = Env::new("review3-hotplug");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(2);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    command(&mut m, "move-to-monitor 1");
+    let second = m.platform.monitors[1].clone();
+    m.platform.monitors.truncate(1);
+    for _ in 0..5 {
+        m.handle(Msg::DisplayChanged);
+        advance(&mut m, 100);
+    }
+    advance(&mut m, 600);
+    assert_eq!(m.wm().monitors().len(), 1);
+    assert!(m.platform.visible(b) && m.platform.windows[&b].info.rect.x < 1920, "b rescued");
+    // Sleep: the monitor comes back while the machine is suspended; resume.
+    m.platform.monitors.push(second);
+    m.handle(Msg::Resumed);
+    advance(&mut m, 600);
+    assert_eq!(m.wm().monitors().len(), 2);
+    let rb = m.platform.windows[&b].info.rect;
+    assert!(rb.x >= 1920, "b returns to its monitor: {rb:?}");
+    assert!(m.wm().is_managed(a));
+}
+
+/// A reload adds an ignore rule for a window that is hidden on another workspace.
+#[test]
+fn review3_reload_with_ignore_rule_for_hidden_window() {
+    let env = Env::new("review3-ignore");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let _a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    command(&mut m, "send-to-workspace 1");
+    assert!(!m.platform.visible(b));
+    env.write_config(&format!("{BASE_CONFIG}\n[[rules]]\nexe = \"b.exe\"\naction = \"ignore\"\n"));
+    m.handle(Msg::ConfigChanged);
+    m.flush();
+    eprintln!("managed: {}, visible: {}", m.wm().is_managed(b), m.platform.visible(b));
+    assert!(m.wm().is_managed(b) || m.platform.visible(b), "b is hidden and no longer managed");
+}
+
+/// Minimize-hiding: does the core ask the platform to restore a window that Tessera currently
+/// hides by minimizing it? (WinPlatform::restore checks IsWindowVisible, which is true for
+/// minimized windows, and would un-minimize = show it.)
+#[test]
+fn review3_restore_of_window_hidden_by_minimizing() {
+    let env = Env::new("review3-minrestore");
+    env.write_config(&format!("[general]\nwindow_hiding = \"minimize\"\n{BASE_CONFIG}"));
+    let mut d = Desktop::with_monitors(2);
+    let _a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    command(&mut m, "move-to-monitor 1");
+    // The user maximizes b natively.
+    m.platform.windows.get_mut(&b).unwrap().info.flags.maximized = true;
+    raw(&mut m, RawKind::LocationChanged, b);
+    assert!(m.wm().window_info(b).unwrap().flags.maximized);
+    // Switch monitor 1 to its second workspace: b is hidden by minimizing.
+    m.platform.foreground = Some(b);
+    raw(&mut m, RawKind::Foreground, b);
+    command(&mut m, "focus-workspace 1");
+    assert!(m.hidden().contains(&b), "b is hidden");
+    {
+        let f = &mut m.platform.windows.get_mut(&b).unwrap().info.flags;
+        f.visible = true;
+        f.minimized = true;
+    }
+    raw(&mut m, RawKind::MinimizeStart, b);
+    // Monitor 1 disappears.
+    let mark = m.platform.applied.len();
+    m.platform.monitors.truncate(1);
+    m.handle(Msg::DisplayChanged);
+    advance(&mut m, 600);
+    let effects = m.platform.applied[mark..].to_vec();
+    eprintln!("{effects:?}");
+    let restore = effects.iter().position(|e| *e == Effect::Restore(b));
+    let show = effects.iter().position(|e| *e == Effect::Show(b));
+    assert!(
+        restore.is_none() || show.is_some_and(|s| Some(s) < restore) || !m.hidden().contains(&b),
+        "Restore(b) while b is hidden by minimizing: {effects:?}"
+    );
+}
+
+/// A window that opens maximized gets Unmaximize and Position in the same flush. The executor
+/// must not measure the invisible borders between the two (the window is still zoomed because
+/// ShowWindowAsync has not been processed yet); `WinPlatform::measure_offsets` skips zoomed
+/// windows and schedules a fix-up instead.
+#[test]
+fn review3_window_opening_maximized_gets_unmaximize_then_position() {
+    let env = Env::new("review3-maxopen");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let a = m.platform.add(1, "a.exe");
+    m.platform.windows.get_mut(&a).unwrap().info.flags.maximized = true;
+    let mark = m.platform.applied.len();
+    raw(&mut m, RawKind::Shown, a);
+    let effects = m.platform.applied[mark..].to_vec();
+    eprintln!("{effects:?}");
+    let r = effects.iter().position(|e| *e == Effect::Unmaximize(a));
+    let p = effects.iter().position(|e| matches!(e, Effect::Position { window, .. } if *window == a));
+    assert!(r.is_some() && p.is_some() && r < p, "{effects:?}");
+}

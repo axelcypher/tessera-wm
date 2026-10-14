@@ -165,9 +165,13 @@ fn run(rx: &Receiver<Job>) {
     }
 }
 
+/// A temporary file next to `path`, unique within the process (the writer thread and a
+/// synchronous save may write the same file at the same time).
 fn temp_path(path: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
-    name.push(".tmp");
+    name.push(format!(".{}-{n}.tmp", std::process::id()));
     path.with_file_name(name)
 }
 
@@ -192,7 +196,7 @@ mod tests {
         v.insert("a".to_owned(), 1u32);
         save_json(&path, &v).unwrap();
         assert_eq!(load_json::<BTreeMap<String, u32>>(&path).unwrap(), Some(v));
-        assert!(!temp_path(&path).exists());
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary files are left");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -217,7 +221,7 @@ mod tests {
         }
         assert!(w.flush(Duration::from_secs(10)));
         assert_eq!(load_json::<u32>(&path).unwrap(), Some(99));
-        assert!(!temp_path(&path).exists());
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary files are left");
 
         let inline = Writer { tx: None };
         inline.save(&path, &7u32, Durability::Durable);
