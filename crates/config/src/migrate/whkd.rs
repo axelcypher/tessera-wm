@@ -66,7 +66,21 @@ fn direct_program(raw: &str) -> Option<String> {
     is_program.then(|| raw.trim().to_owned())
 }
 
+/// The variable whkd defines in its PowerShell session (`$wshell = New-Object -ComObject
+/// wscript.shell`), used by komorebi's sample whkdrc for application shortcuts.
+const WSHELL: &str = "$wshell";
+/// The definition of [`WSHELL`] that whkd runs when it starts its shell.
+const WSHELL_DEFINITION: &str = "$wshell = New-Object -ComObject wscript.shell";
+
+/// Whether a whkd command relies on whkd's persistent PowerShell session (`$wshell`).
+fn uses_wshell(raw: &str, shell: Shell) -> bool {
+    shell != Shell::Cmd && raw.to_ascii_lowercase().contains(WSHELL)
+}
+
 /// Converts the command part of a binding into Tessera commands.
+///
+/// whkd runs every command in one long-running shell, in which it defined `$wshell`; Tessera
+/// starts a new shell per key press, so a command that uses `$wshell` defines it first.
 pub(super) fn convert_command(raw: &str, shell: Shell) -> Result<Option<Vec<Command>>, String> {
     let raw = strip_comment(raw.trim()).trim();
     if raw.contains("whkd") {
@@ -83,9 +97,27 @@ pub(super) fn convert_command(raw: &str, shell: Shell) -> Result<Option<Vec<Comm
         }
         return Ok(Some(out));
     }
-    let line = direct_program(raw).unwrap_or_else(|| shell.exec(raw));
+    let line = if uses_wshell(raw, shell) {
+        shell.exec(&format!("{WSHELL_DEFINITION}; {raw}"))
+    } else {
+        direct_program(raw).unwrap_or_else(|| shell.exec(raw))
+    };
     let cmd = Command::parse(&format!("exec {line}")).map_err(|e| e.to_string())?;
     Ok(Some(vec![cmd]))
+}
+
+/// Reports a command that relied on whkd's persistent shell.
+fn report_wshell(report: &mut MigrationReport, lineno: usize, raw: &str, shell: Shell) {
+    if uses_wshell(raw, shell) {
+        report.approximated(
+            SRC,
+            format!(
+                "line {lineno}: the command uses whkd's $wshell object; every key press starts a new PowerShell in \
+                 Tessera, so the command creates it first ({WSHELL_DEFINITION}). To focus an application, \
+                 `focus-app <exe>` is faster"
+            ),
+        );
+    }
 }
 
 /// Adds a binding (reporting duplicates and invalid key combinations).
@@ -132,8 +164,15 @@ fn insert(
     }
 }
 
-/// Converts whkd's application specific block `keys [ Process : command ... ]` (`ignore` passes the
-/// key to the application, `Default` applies to all other applications).
+/// Converts whkd's application specific block `keys [ Process : command ... ]` (`Default` applies
+/// to all other applications).
+///
+/// whkd compares the process name with the *file description* of the focused window's executable
+/// (`Google Chrome`; the file name without `.exe` when there is none). Tessera's `apps` entries
+/// match the executable name or the file description, so the names are kept as they are.
+/// `Ignore` becomes `"pass"`: whkd swallowed the key combination in that application (nothing
+/// ran, the application did not receive it either); Tessera hands it to the application, which is
+/// reported.
 fn app_block(
     cfg: &mut Config,
     report: &mut MigrationReport,
@@ -152,10 +191,23 @@ fn app_block(
     let mut parts = Vec::new();
     for (lineno, process, command) in entries {
         let action = if command.trim().eq_ignore_ascii_case("ignore") {
+            if !process.eq_ignore_ascii_case("default") {
+                report.approximated(
+                    SRC,
+                    format!(
+                        "line {lineno}: '{process} : Ignore' swallowed {keys} in {process} (whkd ran nothing and the \
+                         application did not receive the keys); Tessera passes them to the application (\"pass\"). \
+                         Write \"{process}\" = [] to swallow them"
+                    ),
+                );
+            }
             AppAction::Pass
         } else {
             match convert_command(command, shell) {
-                Ok(Some(c)) => AppAction::Run(to_actions(c)),
+                Ok(Some(c)) => {
+                    report_wshell(report, *lineno, command, shell);
+                    AppAction::Run(to_actions(c))
+                }
                 Ok(None) => continue,
                 Err(e) => {
                     report.skipped(SRC, format!("line {lineno}: {e}"));
@@ -183,11 +235,63 @@ fn app_block(
         report.skipped(SRC, format!("{keys}: the application specific block has no usable entry"));
         return;
     }
-    insert(cfg, report, SRC, &hotkey, Binding::PerApp(app), &parts.join(", "));
+    let summary = format!(
+        "{} (applications are matched like whkd does: by the file description of their executable, or by the \
+         executable name)",
+        parts.join(", ")
+    );
+    insert(cfg, report, SRC, &hotkey, Binding::PerApp(app), &summary);
+}
+
+/// The `.pause` key and the pause hook command of a whkdrc.
+#[derive(Default)]
+struct Pause {
+    keys: Option<(usize, String)>,
+    hook: Option<(usize, String)>,
+}
+
+impl Pause {
+    /// Binds the pause key to `toggle-pause`, followed by the hook command (whkd runs the hook
+    /// with every press of the pause key).
+    fn bind(self, cfg: &mut Config, report: &mut MigrationReport, shell: Shell) {
+        let Some((lineno, keys)) = self.keys else {
+            if let Some((hook_line, _)) = self.hook {
+                report.skipped(SRC, format!("line {hook_line}: the pause hook has no effect without a .pause key"));
+            }
+            return;
+        };
+        report.approximated(
+            SRC,
+            format!(
+                "line {lineno}: '.pause {keys}' suspended whkd's hotkeys; it is bound to toggle-pause, which pauses \
+                 window management (Tessera's hotkeys stay active)"
+            ),
+        );
+        let mut commands = vec![Command::TogglePause];
+        if let Some((hook_line, hook)) = self.hook {
+            match convert_command(&hook, shell) {
+                Ok(Some(c)) => {
+                    report.approximated(
+                        SRC,
+                        format!(
+                            "line {hook_line}: the pause hook `{hook}` runs after toggle-pause with every press of \
+                             {keys}, as in whkd"
+                        ),
+                    );
+                    report_wshell(report, hook_line, &hook, shell);
+                    commands.extend(c);
+                }
+                Ok(None) => {}
+                Err(e) => report.skipped(SRC, format!("line {hook_line}: the pause hook: {e}")),
+            }
+        }
+        insert_binding(cfg, report, SRC, &keys, commands);
+    }
 }
 
 pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport) {
     let mut shell = Shell::Pwsh;
+    let mut pause = Pause::default();
     let mut lines = text.lines().enumerate().peekable();
     // whkdrc files fully replace the default bindings.
     cfg.hotkeys.bindings.clear();
@@ -199,31 +303,34 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
             continue;
         }
         let lineno = n + 1;
-        if let Some(rest) = line.strip_prefix(".shell") {
-            shell = match rest.trim() {
-                "cmd" => Shell::Cmd,
-                "powershell" => Shell::WindowsPowershell,
-                _ => Shell::Pwsh,
-            };
-            continue;
-        }
-        if let Some(keys) = line.strip_prefix(".pause") {
-            let keys = keys.trim();
-            if !keys.is_empty() {
-                report.approximated(
-                    SRC,
-                    format!(
-                        "line {lineno}: '.pause {keys}' suspended whkd's hotkeys; it is bound to toggle-pause, which \
-                         pauses window management (Tessera's hotkeys stay active)"
-                    ),
-                );
-                insert_binding(cfg, report, SRC, keys, vec![Command::TogglePause]);
+        // A directive is a word: `.pause_hook` is not `.pause` followed by `_hook`.
+        let (directive, argument) = match line.split_once(char::is_whitespace) {
+            Some((d, rest)) if line.starts_with('.') => (d, rest.trim()),
+            _ if line.starts_with('.') => (line, ""),
+            _ => ("", ""),
+        };
+        match directive {
+            "" => {}
+            ".shell" => {
+                shell = match argument {
+                    "cmd" => Shell::Cmd,
+                    "powershell" => Shell::WindowsPowershell,
+                    _ => Shell::Pwsh,
+                };
+                continue;
             }
-            continue;
-        }
-        if line.starts_with('.') {
-            report.skipped(SRC, format!("line {lineno}: directive '{line}' is not supported"));
-            continue;
+            ".pause" if !argument.is_empty() => {
+                pause.keys = Some((lineno, argument.to_owned()));
+                continue;
+            }
+            ".pause_hook" if !argument.is_empty() => {
+                pause.hook = Some((lineno, argument.to_owned()));
+                continue;
+            }
+            other => {
+                report.skipped(SRC, format!("line {lineno}: directive '{other}' is not supported"));
+                continue;
+            }
         }
         if line.ends_with('[') {
             // App specific bindings: `keys [ Process : command ... ]`.
@@ -250,12 +357,17 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
             continue;
         };
         match convert_command(command, shell) {
-            Ok(Some(c)) => insert_binding(cfg, report, SRC, keys.trim(), c),
+            Ok(Some(c)) => {
+                report_wshell(report, lineno, command, shell);
+                insert_binding(cfg, report, SRC, keys.trim(), c);
+            }
             Ok(None) => report
                 .approximated(SRC, format!("line {lineno}: '{}' manages whkd itself and is not needed", keys.trim())),
             Err(e) => report.skipped(SRC, format!("line {lineno}: {e}")),
         }
     }
+    // whkd registers the pause key before every other binding, so it wins a conflict.
+    pause.bind(cfg, report, shell);
 }
 
 #[cfg(test)]
@@ -304,7 +416,56 @@ mod tests {
     #[test]
     fn pause_directive_is_bound_to_toggle_pause() {
         let (cfg, report) = run(".pause alt + shift + p\n");
-        assert_eq!(cfg.hotkeys.bindings["alt+shift+p"].commands()[0], Command::TogglePause);
+        assert_eq!(cfg.hotkeys.bindings["alt+shift+p"].commands(), [Command::TogglePause]);
         assert!(report.to_markdown().contains("suspended whkd's hotkeys"));
+    }
+
+    #[test]
+    fn pause_hook_runs_with_the_pause_key() {
+        // N4 (phase 2, attempt 2): `.pause_hook` is a directive of its own, not `.pause _hook`.
+        let (cfg, report) =
+            run(".shell pwsh\n.pause alt + shift + p\n.pause_hook echo \"paused\"\nalt + h : komorebic focus left\n");
+        let pause = cfg.hotkeys.bindings["alt+shift+p"].commands();
+        assert_eq!(pause.len(), 2, "{pause:?}");
+        assert_eq!(pause[0], Command::TogglePause);
+        assert!(pause[1].to_string().starts_with("exec pwsh") && pause[1].to_string().contains("echo"), "{pause:?}");
+        let md = report.to_markdown();
+        assert!(md.contains("the pause hook") && !md.contains("_hook") && !md.contains("invalid hotkey"), "{md}");
+        assert_eq!(report.count(crate::migrate::ReportLevel::Skipped), 0, "{md}");
+        // A hook without a pause key does nothing in whkd either.
+        let (cfg, report) = run(".pause_hook echo x\nalt + h : komorebic focus left\n");
+        assert_eq!(cfg.hotkeys.bindings.len(), 1);
+        assert!(report.to_markdown().contains("no effect without a .pause key"));
+        // Unknown directives are reported by name.
+        let (_, report) = run(".unknown_thing x\n");
+        assert!(report.to_markdown().contains("directive '.unknown_thing' is not supported"));
+    }
+
+    #[test]
+    fn wshell_shortcuts_define_the_object() {
+        // N5 (phase 2, attempt 2): `$wshell` exists only in whkd's persistent PowerShell session.
+        let (cfg, report) =
+            run(".shell pwsh\nalt + f : if ($wshell.AppActivate('Firefox') -eq $False) { start firefox }\n");
+        let exec = cfg.hotkeys.bindings["alt+f"].commands()[0].to_string();
+        assert!(
+            exec.starts_with("exec pwsh") && exec.contains("$wshell = New-Object -ComObject wscript.shell;"),
+            "{exec}"
+        );
+        let md = report.to_markdown();
+        assert!(md.contains("line 2: the command uses whkd's $wshell object"), "{md}");
+        // cmd has no $wshell in whkd either: nothing to add.
+        let (cfg, _) = run(".shell cmd\nalt + f : echo $wshell\n");
+        assert!(!cfg.hotkeys.bindings["alt+f"].commands()[0].to_string().contains("wscript"));
+    }
+
+    #[test]
+    fn ignore_in_application_blocks_is_reported() {
+        let (cfg, report) = run("alt + q [\n  Default : komorebic close\n  Google Chrome : Ignore\n]\n");
+        let q = &cfg.hotkeys.bindings["alt+q"];
+        let chrome = crate::hotkey::FocusedApp::exe("chrome.exe").with_description(Some("Google Chrome"));
+        assert_eq!(q.for_focused(Some(chrome)), crate::hotkey::BindingAction::Pass);
+        let md = report.to_markdown();
+        assert!(md.contains("'Google Chrome : Ignore' swallowed alt + q"), "{md}");
+        assert!(md.contains("matched like whkd does"), "{md}");
     }
 }

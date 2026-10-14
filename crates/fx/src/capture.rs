@@ -7,10 +7,10 @@
 //! result back. It runs at the RGB frame rate, only when the desktop changed, and not at all
 //! while nothing can be seen (session locked, displays off). Duplication is interrupted by
 //! desktop switches (UAC prompts, the lock screen), mode changes and exclusive fullscreen
-//! applications; those are retried after [`retry_delay`]. Protected content (DRM video) is
-//! blacked out by Windows and reported, not treated as an error.
+//! applications; those are retried after [`retry_delay`], counted by [`Attempts`]. Protected
+//! content (DRM video) is blacked out by Windows and reported, not treated as an error.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Why capturing failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +58,42 @@ pub fn retry_delay(failure: CaptureFailure, attempt: u32) -> Duration {
         CaptureFailure::Unsupported => (Duration::from_secs(5), Duration::from_secs(30)),
     };
     first.saturating_mul(1 << attempt.min(16)).min(max)
+}
+
+/// How long a duplication must stay open before its failures count from the start again.
+pub const STABLE_AFTER: Duration = Duration::from_secs(10);
+
+/// Consecutive failed attempts of the capture, for [`retry_delay`]. Opening the duplication
+/// is not enough to start counting afresh: it must also stay open for [`STABLE_AFTER`].
+/// Otherwise a duplication that opens fine but is lost again right away (a mode change in
+/// progress, an exclusive fullscreen game with some drivers) would be recreated, with its
+/// device and shaders, every 100 ms for as long as that lasts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Attempts {
+    failures: u32,
+    opened: Option<Instant>,
+}
+
+impl Attempts {
+    /// The duplication was opened at `now`.
+    pub fn opened(&mut self, now: Instant) {
+        self.opened = Some(now);
+    }
+
+    /// Capturing failed at `now`: returns the delay before the next attempt.
+    pub fn failed(&mut self, failure: CaptureFailure, now: Instant) -> Duration {
+        if self.opened.take().is_some_and(|t| now.saturating_duration_since(t) >= STABLE_AFTER) {
+            self.failures = 0;
+        }
+        let delay = retry_delay(failure, self.failures);
+        self.failures = self.failures.saturating_add(1);
+        delay
+    }
+
+    /// Starts counting afresh (the capture was paused and resumed).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// The rotation of a monitor (`DXGI_MODE_ROTATION`).
@@ -141,5 +177,33 @@ mod tests {
         assert_eq!(retry_delay(CaptureFailure::Unsupported, 99), Duration::from_secs(30));
         assert!(CaptureFailure::AccessDenied.temporary() && !CaptureFailure::Unsupported.temporary());
         assert!(!CaptureFailure::NoOutput.temporary());
+    }
+
+    /// A duplication that opens but is lost again right away keeps backing off; only one that
+    /// stayed open for a while starts the count afresh.
+    #[test]
+    fn the_backoff_restarts_only_after_a_stable_capture() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut a = Attempts::default();
+        let mut now = t0;
+        let mut delays = Vec::new();
+        for _ in 0..6 {
+            a.opened(now);
+            now += ms(5);
+            let delay = a.failed(CaptureFailure::AccessLost, now);
+            delays.push(delay);
+            now += delay;
+        }
+        assert_eq!(delays, [ms(100), ms(200), ms(400), ms(800), ms(1600), ms(2000)]);
+        // Failures without opening in between back off as well.
+        assert_eq!(a.failed(CaptureFailure::AccessLost, now), ms(2000));
+        // Ten seconds of capturing: the next interruption is retried quickly again.
+        a.opened(now);
+        now += STABLE_AFTER;
+        assert_eq!(a.failed(CaptureFailure::AccessLost, now), ms(100));
+        assert_eq!(a.failed(CaptureFailure::AccessLost, now), ms(200));
+        a.reset();
+        assert_eq!(a.failed(CaptureFailure::AccessDenied, now), ms(500));
     }
 }

@@ -45,8 +45,35 @@ const BUILTINS: &[&str] = &[
     "Komorebic",
 ];
 
-/// Converts an AutoHotkey key specification (`!+h`, `#^Enter`, `<!1`) to Tessera syntax.
-fn convert_keys(spec: &str) -> Option<String> {
+/// Characters that need Shift on a US keyboard layout, with the key that produces them.
+/// AutoHotkey hotkeys may name the character (`!+_`), Tessera names the key (`alt+shift+minus`).
+const SHIFTED: &[(char, &str)] = &[
+    ('_', "minus"),
+    ('+', "equal"),
+    ('{', "bracketleft"),
+    ('}', "bracketright"),
+    (':', "semicolon"),
+    ('"', "quote"),
+    ('<', "comma"),
+    ('>', "period"),
+    ('?', "slash"),
+    ('~', "grave"),
+    ('|', "backslash"),
+    ('!', "1"),
+    ('@', "2"),
+    ('#', "3"),
+    ('$', "4"),
+    ('%', "5"),
+    ('^', "6"),
+    ('*', "8"),
+    ('(', "9"),
+    (')', "0"),
+];
+
+/// Converts an AutoHotkey key specification (`!+h`, `#^Enter`, `<!1`) to Tessera syntax. The
+/// flag says that the key was a shifted character translated for a US layout (`!+_` →
+/// `alt+shift+minus`).
+fn convert_keys(spec: &str) -> Option<(String, bool)> {
     let mut mods = Vec::new();
     let mut rest = spec;
     loop {
@@ -68,8 +95,19 @@ fn convert_keys(spec: &str) -> Option<String> {
     if key.eq_ignore_ascii_case("Enter") {
         key = "enter".into();
     }
+    let mut chars = rest.chars();
+    let shifted = match (chars.next(), chars.next()) {
+        (Some(c), None) => SHIFTED.iter().find(|(s, _)| *s == c).map(|(_, base)| *base),
+        _ => None,
+    };
+    if let Some(base) = shifted {
+        if !mods.contains(&"shift") {
+            mods.push("shift");
+        }
+        key = base.to_owned();
+    }
     mods.push(&key);
-    Some(mods.join("+"))
+    Some((mods.join("+"), shifted.is_some()))
 }
 
 /// `FocusWorkspace` → `focus-workspace`.
@@ -214,10 +252,19 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         let (body, end) =
             if rest.is_empty() || rest == "{" { multi_line_body(&lines, i, rest == "{", &patterns) } else { (rest, i) };
         i = end + 1;
-        let Some(keys) = convert_keys(&spec) else {
+        let Some((keys, shifted)) = convert_keys(&spec) else {
             report.skipped(SRC, format!("line {lineno}: unsupported hotkey '{spec}'"));
             continue;
         };
+        if shifted {
+            report.approximated(
+                SRC,
+                format!(
+                    "line {lineno}: '{spec}' names a character that needs Shift; it is bound to the key that \
+                     produces it on a US keyboard layout ({keys}). Check it if you use another layout"
+                ),
+            );
+        }
         let commands = patterns.commands(&body);
         if commands.is_empty() {
             let summary: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -318,6 +365,24 @@ return
         let (cfg, report) = run(text);
         assert!(cfg.hotkeys.bindings.is_empty());
         assert_eq!(report.entries.len(), 0, "{}", report.to_markdown());
+    }
+
+    #[test]
+    fn shifted_characters_become_shift_and_their_key() {
+        // komorebi's AutoHotkey sample binds `!+_` (alt+shift+minus on a US layout).
+        let (cfg, report) = run(
+            "!-::Komorebic(\"resize-axis horizontal decrease\")\n!+_::Komorebic(\"resize-axis vertical decrease\")\n!?::Komorebic(\"toggle-monocle\")\n",
+        );
+        assert_eq!(bound(&cfg, "alt+minus"), vec!["resize-axis horizontal decrease"]);
+        assert_eq!(bound(&cfg, "alt+shift+minus"), vec!["resize-axis vertical decrease"]);
+        assert_eq!(bound(&cfg, "alt+shift+slash"), vec!["toggle-monocle"], "shift is added when missing");
+        let md = report.to_markdown();
+        assert!(
+            md.contains("line 2: '!+_' names a character that needs Shift") && md.contains("US keyboard layout"),
+            "{md}"
+        );
+        assert_eq!(report.count(crate::migrate::ReportLevel::Skipped), 0, "{md}");
+        assert_eq!(convert_keys("#^Enter"), Some(("win+ctrl+enter".to_owned(), false)));
     }
 
     #[test]

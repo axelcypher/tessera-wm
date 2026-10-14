@@ -16,10 +16,16 @@ Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica
 
 ### From a release
 
-1. Download the release archive and extract it to a directory, e.g.
-   `%LOCALAPPDATA%\Programs\Tessera`.
-2. Add that directory to your `PATH` (Settings → System → About → Advanced system settings →
-   Environment Variables), so that `tesserac` works in every terminal.
+* **Installer (`Tessera-<version>-x64.msi`):** installs per machine into `Program Files\Tessera`,
+  adds it to the `PATH` and creates Start menu entries. It also creates
+  `C:\ProgramData\Tessera` for [machine wide files](#machine-wide-configuration-administrators)
+  with the permissions Tessera requires (owner `Administrators`; full control for
+  `Administrators` and `SYSTEM`, read for `Users`; no inherited entries), and resets them if
+  the directory already exists.
+* **Portable archive:**
+  1. Extract it to a directory, e.g. `%LOCALAPPDATA%\Programs\Tessera`.
+  2. Add that directory to your `PATH` (Settings → System → About → Advanced system settings →
+     Environment Variables), so that `tesserac` works in every terminal.
 
 ### From source
 
@@ -69,17 +75,21 @@ $exe = (Get-Command tessera.exe).Source
 schtasks /Create /TN "Tessera" /TR "`"$exe`"" /SC ONLOGON /RL HIGHEST /F
 ```
 
-While Tessera runs elevated, unelevated programs can still use `tesserac` and the bar, but
-`exec`, `reload-configuration`, `load` and `save` requests from unelevated processes are refused
-(they would run with Tessera's elevation). Configuration changes are still applied automatically
-when the file is saved. See [configuration.md](configuration.md#running-elevated).
+While Tessera runs elevated, it starts every program — `exec` commands, the bar, the
+wallpaper/RGB service and the settings application — with your normal (unelevated) rights, as a
+child of the Windows shell: the configuration file that asks for them can be changed by any
+unelevated process. Unelevated programs can still use `tesserac` and the bar, but `exec`,
+`reload-configuration`, `load` and `save` requests from unelevated processes are refused.
+Configuration changes are still applied automatically when the file is saved. See
+[configuration.md](configuration.md#running-elevated).
 
 ## Machine wide configuration (administrators)
 
 Defaults and a policy for all users go into `C:\ProgramData\Tessera\defaults.toml` and
 `policy.toml`. The directory must be protected (owned by Administrators, not writable by users),
 otherwise the files are ignored — see
-[configuration.md](configuration.md#machine-defaults-and-policy).
+[configuration.md](configuration.md#machine-defaults-and-policy). The MSI installer creates it
+that way; with the portable archive, create it with the PowerShell commands shown there.
 
 ## Uninstall
 

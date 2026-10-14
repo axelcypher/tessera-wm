@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
+use tessera_config::hotkey::FocusedApp;
+use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
@@ -102,30 +103,17 @@ impl Options {
     }
 }
 
-/// Loads the configuration. If the user file is broken, the machine defaults and policy are used
-/// and the error is returned alongside.
+/// Loads the configuration. Whatever cannot be applied is left out and described in the returned
+/// error, and the machine policy stays enforceable: a policy that cannot be applied locks the
+/// settings it names, or all settings (see [`tessera_config::load_with_fallback`]).
 #[must_use]
 pub fn load_config(path: Option<&Path>) -> (LoadedConfig, Option<String>) {
-    match tessera_config::load(path) {
-        Ok(loaded) => (loaded, None),
-        Err(e) => {
-            let mut sources = Sources::standard(path);
-            let user = sources.user.clone();
-            sources.user = user.with_extension("tessera-unavailable");
-            let fallback = tessera_config::load_from(&sources).unwrap_or_else(|_| LoadedConfig {
-                config: Config::default(),
-                path: user.clone(),
-                user_file_exists: false,
-                files: Vec::new(),
-                locked_keys: Vec::new(),
-                warnings: Vec::new(),
-            });
-            let mut fallback = fallback;
-            fallback.path = user.clone();
-            fallback.files.push(user);
-            (fallback, Some(e.to_string()))
-        }
+    let (mut loaded, error) = tessera_config::load_with_fallback(path);
+    if error.is_some() && !loaded.files.contains(&loaded.path) {
+        // Listed although it was not applied: it is the file the user is about to fix.
+        loaded.files.push(loaded.path.clone());
     }
+    (loaded, error)
 }
 
 /// Why the manager stopped.
@@ -194,10 +182,8 @@ impl<P: Platform> Manager<P> {
         msg_tx: Option<Sender<Msg>>,
     ) -> Result<Self, String> {
         let wm = WindowManager::new(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
-        let mut files = loaded.files.clone();
-        if !files.contains(&loaded.path) {
-            files.push(loaded.path.clone());
-        }
+        let files = loaded.watch_paths();
+        let locked_keys = loaded.runtime_locked_keys();
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
         for e in errors {
             tracing::warn!("{e}");
@@ -207,7 +193,7 @@ impl<P: Platform> Manager<P> {
             wm,
             config: loaded.config,
             config_files: files,
-            locked_keys: loaded.locked_keys,
+            locked_keys,
             options,
             hotkeys,
             timers: TimerQueue::default(),
@@ -358,6 +344,15 @@ impl<P: Platform> Manager<P> {
                     .collect();
                 let orphans = self.wm.restore_session(&session, &alive);
                 self.flush();
+                if self.workspace_values_locked() {
+                    // The session (a file the user can edit) restores the layout, paddings,
+                    // tiling and flip of every workspace; while the policy locks these, the
+                    // workspaces take them from the configuration again.
+                    if let Err(e) = self.wm.update_settings(self.config.wm_settings()) {
+                        tracing::warn!(error = %e, "cannot reapply the workspace settings after restoring the session");
+                    }
+                    self.flush();
+                }
                 tracing::info!(
                     restored = self.wm.managed_windows().count(),
                     orphans = orphans.len(),
@@ -794,13 +789,19 @@ impl<P: Platform> Manager<P> {
     }
 
     fn on_hotkey(&mut self, key: Hotkey) {
-        // The focused application only matters for application specific bindings.
+        // The focused application only matters for application specific bindings, which match
+        // its executable name or the file description of the executable (whkd's names).
         let app = if self.hotkeys.has_app_bindings() {
-            self.platform.foreground_window().and_then(|w| self.platform.window_info(w)).map(|i| i.exe)
+            self.platform.foreground_window().and_then(|w| self.platform.window_info(w)).map(|info| {
+                let description = self.platform.file_description(&info.path);
+                (info.exe, description)
+            })
         } else {
             None
         };
-        let press = self.hotkeys.press(key, app.as_deref());
+        let focused =
+            app.as_ref().map(|(exe, description)| FocusedApp::exe(exe).with_description(description.as_deref()));
+        let press = self.hotkeys.press(key, focused);
         if press.mode_changed {
             self.platform.set_hotkeys(self.hotkeys.registrations());
             self.sync_tray();
@@ -975,6 +976,15 @@ impl<P: Platform> Manager<P> {
         ))
     }
 
+    /// Whether the machine policy locks values a restored session would override: the layout,
+    /// paddings, tiling and flip of the workspaces (the settings `quick-load` and the padding
+    /// commands change, see [`tessera_config::policy::settings_changed_by`]).
+    fn workspace_values_locked(&self) -> bool {
+        [Command::QuickLoad, Command::ContainerPadding(0, 0, 0), Command::WorkspacePadding(0, 0, 0)]
+            .iter()
+            .any(|c| tessera_config::locked_setting_for(c, &self.locked_keys).is_some())
+    }
+
     /// Executes a command (window manager or daemon level). Returns an optional message.
     ///
     /// Commands that would change a setting locked by the machine policy are refused (see
@@ -1056,14 +1066,13 @@ impl<P: Platform> Manager<P> {
             self.reported_hotkey_errors.clear();
             self.platform.set_hotkeys(self.hotkeys.registrations());
         }
-        let mut files = loaded.files.clone();
-        if !files.contains(&loaded.path) {
-            files.push(loaded.path.clone());
-        }
+        // Every source is watched, also machine files that do not exist yet: a policy deployed
+        // later applies without a restart.
+        let files = loaded.watch_paths();
         let rewatch =
             files != self.config_files || loaded.config.daemon.watch_config != self.config.daemon.watch_config;
         self.config_files = files;
-        self.locked_keys = loaded.locked_keys;
+        self.locked_keys = loaded.runtime_locked_keys();
         self.config = loaded.config;
         if rewatch {
             self.watch_config();
@@ -1307,6 +1316,8 @@ impl<P: Platform> Manager<P> {
     }
 }
 
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]

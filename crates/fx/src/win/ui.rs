@@ -764,6 +764,9 @@ impl Ui {
         match id {
             TIMER_DISPLAY => {
                 self.kill_timer(TIMER_DISPLAY);
+                // Driver installations change the display mode too: the render thread checks
+                // whether the GPUs changed.
+                self.render.send(RenderCommand::DisplayChanged);
                 self.refresh_monitors(false);
                 self.rebuild_windows();
                 self.evaluate_fullscreen();

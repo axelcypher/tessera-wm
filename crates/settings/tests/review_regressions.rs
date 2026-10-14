@@ -206,8 +206,8 @@ fn partly_locked_binding_cannot_be_replaced() {
 fn policy_lock_of_an_exe_entry_is_recognised() {
     let (layers, _) = machine("per-app-exe", None, Some(PER_APP_POLICY));
     let doc = doc_with("", layers);
-    // The loader reports the locked key as `hotkeys.bindings.alt+h.apps.WindowsTerminal.exe`
-    // (dots are not quoted).
+    // The loader locks the policy's binding as a whole (`hotkeys.bindings.alt+h`); its
+    // application entries are locked with it.
     let entry = p("hotkeys.bindings.\"alt+h\".apps.\"WindowsTerminal.exe\"");
     assert!(doc.locked_by(&entry).is_some(), "locked keys: {:?}", doc.layers().locked);
     assert_eq!(doc.source(&entry), Source::Policy);
@@ -226,24 +226,26 @@ fn per_app_binding_of_the_policy_has_the_daemons_effective_value() {
     );
 }
 
-/// The parts of a partly locked binding that the policy does not set stay editable, and the
-/// result loads in the daemon with the policy's entries.
+/// A binding the policy sets is locked as a whole, like the loader merges it: the user can
+/// neither add application entries nor change its own, and the editor shows the daemon's value.
 #[test]
-fn unlocked_parts_of_a_partly_locked_binding_are_editable() {
+fn a_binding_of_the_policy_is_locked_as_a_whole() {
     let (layers, sources) = machine("per-app-edit", None, Some(PER_APP_POLICY));
     let mut doc = doc_with("", layers);
-    let apps = p("hotkeys.bindings.\"alt+h\".apps");
-    doc.set(&apps.key("code.exe"), Value::String("pass".into())).unwrap();
-    assert!(matches!(
-        doc.set(&apps.key("WindowsTerminal.exe"), Value::String("retile".into())),
-        Err(EditError::Locked(_))
-    ));
+    let binding = p("hotkeys.bindings.\"alt+h\"");
+    let apps = binding.key("apps");
+    assert!(doc.locked_by(&binding).is_some(), "locked keys: {:?}", doc.layers().locked);
+    for (entry, value) in [("code.exe", "pass"), ("WindowsTerminal.exe", "retile")] {
+        assert!(matches!(doc.set(&apps.key(entry), Value::String(value.into())), Err(EditError::Locked(_))), "{entry}");
+    }
+    // Other bindings stay editable.
+    doc.set(&p("hotkeys.bindings.\"alt+j\""), Value::String("focus down".into())).unwrap();
     assert!(errors(&mut doc).is_empty());
     let daemon = loader_effective(&sources, &doc.render().unwrap());
     let theirs = &daemon["hotkeys"]["bindings"]["alt+h"]["apps"];
-    assert_eq!(theirs.get("code.exe").and_then(Value::as_str), Some("pass"));
     assert_eq!(theirs.get("WindowsTerminal.exe").and_then(Value::as_str), Some("pass"));
-    assert_eq!(doc.effective_value(&p("hotkeys.bindings.\"alt+h\"")), daemon["hotkeys"]["bindings"].get("alt+h"));
+    assert!(theirs.get("code.exe").is_none());
+    assert_eq!(doc.effective_value(&binding), daemon["hotkeys"]["bindings"].get("alt+h"));
 }
 
 /// The effective configuration of the editor is the daemon's: every combination of a few

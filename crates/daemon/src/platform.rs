@@ -71,6 +71,12 @@ pub trait Platform {
     }
     /// All top level windows in z-order (topmost first).
     fn top_level_windows(&mut self) -> Vec<WindowId>;
+    /// The file description in the version resource of an executable (`Google Chrome` for
+    /// `chrome.exe`), which application specific hotkeys can match (whkd's application names).
+    /// `None` if the executable has none or cannot be read.
+    fn file_description(&mut self, _exe_path: &str) -> Option<String> {
+        None
+    }
     /// The foreground window.
     fn foreground_window(&mut self) -> Option<WindowId>;
     /// The connected monitors.

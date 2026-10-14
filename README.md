@@ -26,8 +26,10 @@ commands, and able to migrate a komorebi setup in one step.
 * **komorebi compatible:** `tesserac` accepts komorebic's commands, and `tesserac migrate`
   converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk` and
   `komorebi.bar.json` with a detailed report.
-* **Enterprise ready:** machine wide defaults and a policy whose settings users cannot change —
-  neither in their file nor at runtime.
+* **Enterprise ready:** machine wide defaults and a policy whose settings users cannot change in
+  their file; runtime commands that would change a locked setting are refused (every command is
+  classified). Machine files are only read when only administrators can change them, and a
+  policy that cannot be applied fails closed.
 * **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
 
 ## Quick start
@@ -60,6 +62,7 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | [docs/daemon.md](docs/daemon.md) | Running Tessera: what it does to windows, crash recovery, monitors, files, limits |
 | [docs/configuration.md](docs/configuration.md) | Every section and key, layering, machine defaults and policy |
 | [docs/commands.md](docs/commands.md) | Every command for `tesserac`, hotkeys, bar actions and scripts |
+| [docs/cli.md](docs/cli.md) | Every `tesserac` subcommand and option, exit codes |
 | [docs/settings.md](docs/settings.md) | The settings application: pages, saving (comments are kept), policy locks |
 | [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
 | [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
@@ -79,11 +82,11 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | `tesserac check`, `init`, `quickstart`, `schema`, `paths` | Configuration |
 | `tesserac migrate` | Convert a komorebi configuration |
 | `tesserac monitor-information` | Monitor ids and serial numbers for `[monitors.match]` |
-| `tesserac log [-n N] [--follow]` | Logs |
+| `tesserac log [-n N] [--follow] [--app bar]` | Logs (of the daemon, or of the bar, FX service or settings) |
 | `tesserac enable-autostart` / `disable-autostart` | Start at login |
 | `tesserac fx ...` | Wallpapers and RGB |
 
-Exit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running.
+Exit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running. [docs/cli.md](docs/cli.md) describes every subcommand and option.
 
 ## Building
 

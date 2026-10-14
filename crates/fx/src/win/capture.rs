@@ -26,7 +26,7 @@ use super::compile::ShaderCache;
 use super::gpu::{Gpu, GpuError, Readback, RenderTexture, is_device_lost};
 use super::util::from_wide;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage};
-use crate::capture::{CaptureFailure, INTERMEDIATE, Rotation, retry_delay, rotation_transform};
+use crate::capture::{Attempts, CaptureFailure, INTERMEDIATE, Rotation, rotation_transform};
 use crate::plan::{CaptureTelemetry, FULL_REGION};
 use crate::schedule::{FrameStats, Pacer};
 use crate::shader::{CAPTURE_PS, CaptureConstants};
@@ -200,7 +200,7 @@ pub(crate) struct ScreenCapture {
     active: bool,
     session: Option<Session>,
     failure: Option<Failure>,
-    attempts: u32,
+    attempts: Attempts,
     retry: Option<Instant>,
     pacer: Pacer,
     stats: FrameStats,
@@ -229,7 +229,7 @@ impl ScreenCapture {
             active,
             session: None,
             failure: None,
-            attempts: 0,
+            attempts: Attempts::default(),
             retry: None,
             pacer: Pacer::new(fps),
             stats: FrameStats::default(),
@@ -250,7 +250,7 @@ impl ScreenCapture {
             self.active = active;
             if active {
                 self.retry = None;
-                self.attempts = 0;
+                self.attempts.reset();
             } else {
                 tracing::debug!("screen capture paused");
                 self.session = None;
@@ -281,10 +281,16 @@ impl ScreenCapture {
             }
             match Session::open(&self.cache, &self.rect) {
                 Ok(session) => {
-                    tracing::info!(output = %session.output, "screen capture started");
+                    // After a temporary interruption (logged at debug level) the restart is not
+                    // news either: a duplication that keeps getting lost right away must not
+                    // fill the log.
+                    if self.failure.take().is_some_and(|(kind, _)| kind.temporary()) {
+                        tracing::debug!(output = %session.output, "screen capture started again");
+                    } else {
+                        tracing::info!(output = %session.output, "screen capture started");
+                    }
                     self.session = Some(session);
-                    self.failure = None;
-                    self.attempts = 0;
+                    self.attempts.opened(now);
                     self.retry = None;
                     self.pacer.reset();
                 }
@@ -320,8 +326,7 @@ impl ScreenCapture {
     }
 
     fn fail(&mut self, now: Instant, (kind, message): Failure) {
-        let delay = retry_delay(kind, self.attempts);
-        self.attempts = self.attempts.saturating_add(1);
+        let delay = self.attempts.failed(kind, now);
         if self.failure.as_ref().is_none_or(|(k, m)| *k != kind || *m != message) {
             if kind.temporary() {
                 tracing::debug!("screen capture interrupted ({message}); retrying in {delay:?}");

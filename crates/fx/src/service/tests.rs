@@ -505,6 +505,35 @@ fn lists_status_and_devices() {
     let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
     assert_eq!(value, serde_json::json!([]));
     assert!(matches!(f.request(FxRequest::Ping).0, Response::Pong { .. }));
+
+    // Devices with known LEDs list their canvas positions (for the layout preview).
+    let status = |name: &str, backend| tessera_rgb::DeviceStatus {
+        name: name.into(),
+        backend,
+        state: tessera_rgb::ConnectionState::Connected,
+        led_count: Some(2),
+        error: None,
+    };
+    let info = RuntimeInfo {
+        telemetry: Telemetry {
+            devices: vec![
+                status("Strip", tessera_config::fx::RgbBackend::Wled),
+                status("Ram", tessera_config::fx::RgbBackend::Openrgb),
+            ],
+            leds: vec![tessera_rgb::DeviceLeds {
+                name: "Strip".into(),
+                backend: tessera_config::fx::RgbBackend::Wled,
+                positions: vec![[0.25, 0.05], [0.333_333_34, 0.05]],
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
+    assert_eq!(value[0]["name"], "Strip");
+    assert_eq!(value[0]["leds"], serde_json::json!([[0.25, 0.05], [0.3333, 0.05]]));
+    assert_eq!(value[0]["led_count"], 2);
+    assert!(value[1].get("leds").is_none(), "not known yet: {value}");
 }
 
 #[test]
@@ -688,7 +717,8 @@ fn the_screen_source_captures_the_sample_monitor() {
 fn repeated_gpu_losses_disable_rendering_until_resume() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
     let epoch = f.plan().gpu_epoch;
-    let out = f.input(Input::Gpu(GpuNotice::Disabled("lost 3 times".into())));
+    let disabled = |epoch| Input::Gpu(GpuNotice::Disabled { reason: "lost 3 times".into(), epoch });
+    let out = f.input(disabled(epoch));
     assert_eq!(events(&out)[0], "gpu-disabled", "followed by the changes it causes");
     assert!(f.plan().surfaces.is_empty() && f.plan().canvas().is_none(), "no GPU work");
     assert!(!f.service.emitted.windows.unwrap().enabled, "the static wallpaper is shown again");
@@ -701,6 +731,31 @@ fn repeated_gpu_losses_disable_rendering_until_resume() {
     assert!(f.service.emitted.windows.unwrap().enabled);
     assert_eq!(f.plan().gpu_epoch, epoch + 1, "the render thread lifts its lockout and quarantine");
     assert_eq!(f.status()["gpu"]["disabled"], Value::Null);
+    // A notice the render thread sent before it applied the resume is outdated.
+    let out = f.input(disabled(epoch));
+    assert!(events(&out).is_empty() && f.plan().surfaces.len() == 2, "{:?}", events(&out));
+}
+
+/// The lockout ends by itself (or when the GPUs change): the render thread says so and
+/// everything comes back without a `resume` (and without lifting the quarantine).
+#[test]
+fn gpu_work_resumes_when_the_lockout_ends() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
+    let epoch = f.plan().gpu_epoch;
+    let _ = f.input(Input::Gpu(GpuNotice::Disabled { reason: "paused for 10 minutes".into(), epoch }));
+    assert!(f.plan().surfaces.is_empty());
+    let out = f.input(Input::Gpu(GpuNotice::Enabled { epoch }));
+    assert_eq!(events(&out)[0], "gpu-enabled", "followed by the changes it causes");
+    assert_eq!(f.plan().surfaces.len(), 2);
+    assert!(f.plan().canvas().is_some());
+    assert!(f.service.emitted.windows.unwrap().enabled);
+    assert_eq!(f.plan().gpu_epoch, epoch, "the quarantine stays");
+    assert_eq!(f.status()["gpu"]["disabled"], Value::Null);
+    // Reported once; an outdated one is ignored.
+    assert!(events(&f.input(Input::Gpu(GpuNotice::Enabled { epoch }))).is_empty());
+    let _ = f.input(Input::Gpu(GpuNotice::Disabled { reason: "x".into(), epoch }));
+    assert!(events(&f.input(Input::Gpu(GpuNotice::Enabled { epoch: epoch + 7 }))).is_empty());
+    assert!(f.plan().surfaces.is_empty());
 }
 
 #[test]

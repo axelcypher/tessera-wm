@@ -144,7 +144,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
     });
     tracing::info!(version = %tessera_common::version(), build = os_build(), "Tessera starting");
     if let Some(e) = &config_error {
-        tracing::error!("the configuration could not be loaded, using defaults: {e}");
+        tracing::error!("the configuration could not be applied completely: {e}");
     }
     for w in &loaded.warnings {
         tracing::warn!("{w}");
@@ -232,7 +232,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             manager.start();
             if let Some(e) = config_error {
-                manager.report("Tessera: configuration error, using defaults", &e);
+                manager.report("Tessera: configuration not fully applied", &e);
             }
             manager.run(&msg_rx)
         }));

@@ -324,7 +324,7 @@ impl<'de> Deserialize<'de> for AppAction {
 /// ```toml
 /// [hotkeys.bindings."alt+h"]
 /// default = "focus left"
-/// apps = { "WindowsTerminal.exe" = "pass", "code.exe" = ["focus left", "retile"] }
+/// apps = { "WindowsTerminal.exe" = "pass", "code.exe" = ["focus left", "retile"], "Google Chrome" = "pass" }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -333,10 +333,49 @@ pub struct AppBindings {
     /// passed to those applications.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Actions>,
-    /// Executable name of the focused window (case-insensitive; `.exe` may be omitted) → commands,
-    /// or `"pass"` to let the application receive the key combination.
+    /// Application → commands, or `"pass"` to let the application receive the key combination.
+    /// An application is named by the executable of the focused window (`code.exe`; `.exe` may be
+    /// omitted) or by the file description of that executable (`Google Chrome`, as Task Manager
+    /// shows it and whkd matches it); case does not matter. An entry naming the executable wins
+    /// over one matching the description.
     #[serde(default)]
     pub apps: BTreeMap<String, AppAction>,
+}
+
+/// The application that has the focus, as matched by application specific bindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FocusedApp<'a> {
+    /// The executable file name, e.g. `chrome.exe`.
+    pub exe: &'a str,
+    /// The file description in the executable's version resource, e.g. `Google Chrome` (`None`
+    /// if the executable has none or it is not known).
+    pub description: Option<&'a str>,
+}
+
+impl<'a> FocusedApp<'a> {
+    /// An application known only by its executable name.
+    #[must_use]
+    pub const fn exe(exe: &'a str) -> Self {
+        Self { exe, description: None }
+    }
+
+    /// The same application with the file description of its executable.
+    #[must_use]
+    pub const fn with_description(self, description: Option<&'a str>) -> Self {
+        Self { description, ..self }
+    }
+}
+
+/// The normalized form of an application name in `apps` (and of an executable name or file
+/// description to compare it with): trimmed, lower case, without a trailing `.exe`. Two entries
+/// with the same normalized name name the same application.
+#[must_use]
+pub fn app_key(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    match lower.strip_suffix(".exe") {
+        Some(stem) => stem.to_owned(),
+        None => lower,
+    }
 }
 
 /// What a hotkey binding does.
@@ -378,14 +417,23 @@ pub enum BindingAction<'a> {
     Pass,
 }
 
-/// Whether an executable name from a binding refers to `exe` (case-insensitive, `.exe` optional).
-fn same_exe(pattern: &str, exe: &str) -> bool {
-    let strip = |s: &str| {
-        let s = s.trim();
-        let lower = s.to_ascii_lowercase();
-        if lower.ends_with(".exe") { lower[..lower.len() - 4].to_owned() } else { lower }
-    };
-    strip(pattern) == strip(exe)
+impl AppBindings {
+    /// The entry for the focused application: one naming its executable, else one matching the
+    /// file description of the executable.
+    #[must_use]
+    pub fn entry_for(&self, app: FocusedApp<'_>) -> Option<&AppAction> {
+        let exe = app_key(app.exe);
+        let by_exe = self.apps.iter().find(|(name, _)| app_key(name) == exe);
+        by_exe
+            .or_else(|| {
+                let description = app_key(app.description?);
+                if description.is_empty() {
+                    return None;
+                }
+                self.apps.iter().find(|(name, _)| app_key(name) == description)
+            })
+            .map(|(_, action)| action)
+    }
 }
 
 impl Binding {
@@ -399,19 +447,22 @@ impl Binding {
     }
 
     /// What a press does while a window of `exe` (the executable name, `None` if unknown) has the
-    /// focus.
+    /// focus. Entries that name a file description do not match; see [`Binding::for_focused`].
     #[must_use]
     pub fn for_app(&self, exe: Option<&str>) -> BindingAction<'_> {
+        self.for_focused(exe.map(FocusedApp::exe))
+    }
+
+    /// What a press does while `app` (`None` if unknown) has the focus.
+    #[must_use]
+    pub fn for_focused(&self, app: Option<FocusedApp<'_>>) -> BindingAction<'_> {
         match self {
             Self::Always(a) => BindingAction::Run(a.commands()),
-            Self::PerApp(p) => {
-                let specific = exe.and_then(|exe| p.apps.iter().find(|(name, _)| same_exe(name, exe)));
-                match specific {
-                    Some((_, AppAction::Pass)) => BindingAction::Pass,
-                    Some((_, AppAction::Run(a))) => BindingAction::Run(a.commands()),
-                    None => p.default.as_ref().map_or(BindingAction::Pass, |a| BindingAction::Run(a.commands())),
-                }
-            }
+            Self::PerApp(p) => match app.and_then(|app| p.entry_for(app)) {
+                Some(AppAction::Pass) => BindingAction::Pass,
+                Some(AppAction::Run(a)) => BindingAction::Run(a.commands()),
+                None => p.default.as_ref().map_or(BindingAction::Pass, |a| BindingAction::Run(a.commands())),
+            },
         }
     }
 
@@ -570,6 +621,39 @@ apps = { "firefox.exe" = "focus right" }
         // Round trip through the minimal TOML.
         let back: crate::Config = toml::from_str(&cfg.to_minimal_toml().unwrap()).unwrap();
         assert_eq!(back.hotkeys, cfg.hotkeys);
+    }
+
+    #[test]
+    fn applications_match_by_executable_or_file_description() {
+        // M3: whkd's application names are file descriptions ("Google Chrome").
+        let cfg: crate::Config = toml::from_str(
+            "[hotkeys.bindings.\"alt+q\"]\ndefault = \"close\"\napps = { \"Google Chrome\" = \"pass\", \"Zürich Viewer\" = \"retile\", \"chrome\" = \"minimize\" }\n",
+        )
+        .unwrap();
+        let q = &cfg.hotkeys.bindings["alt+q"];
+        let chrome = FocusedApp::exe("chrome.exe").with_description(Some("Google Chrome"));
+        assert_eq!(
+            q.for_focused(Some(FocusedApp::exe("other.exe").with_description(Some("google chrome ")))),
+            BindingAction::Pass
+        );
+        assert_eq!(
+            q.for_focused(Some(chrome)),
+            BindingAction::Run(&[Command::Minimize]),
+            "an entry naming the executable wins over one matching the description"
+        );
+        assert_eq!(
+            q.for_focused(Some(FocusedApp::exe("viewer.exe").with_description(Some("ZÜRICH VIEWER")))),
+            BindingAction::Run(&[Command::Retile]),
+            "case-insensitive beyond ASCII"
+        );
+        assert_eq!(q.for_focused(Some(FocusedApp::exe("x.exe"))), BindingAction::Run(&[Command::Close]));
+        assert_eq!(
+            q.for_focused(Some(FocusedApp::exe("x.exe").with_description(Some("")))),
+            BindingAction::Run(&[Command::Close]),
+            "an empty description matches nothing"
+        );
+        assert_eq!(app_key(" Code.EXE "), "code");
+        assert_eq!(app_key("Google Chrome"), "google chrome");
     }
 
     #[test]

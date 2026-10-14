@@ -8,5 +8,6 @@ mod manager;
 mod nanoleaf;
 mod openrgb;
 mod razer;
+mod review_p5v2;
 mod support;
 mod wled;

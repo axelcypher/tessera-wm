@@ -211,8 +211,8 @@ fn policy_table(path: &Path) -> Option<Table> {
 
 /// The paths of the keys the loader reports as locked.
 ///
-/// The loader joins the segments of a locked key with dots without quoting them
-/// (`hotkeys.bindings.alt+h.apps.WindowsTerminal.exe`), so a key containing a dot cannot be
+/// The loader joins the segments of a locked key with dots without quoting them (a custom layout
+/// or a bar widget named `a.b` gives `layouts.a.b.columns`), so a key containing a dot cannot be
 /// split again by its text alone. The keys are therefore looked up in the trees of policy values
 /// (the first tree that contains a key wins); keys found nowhere are split at every dot.
 fn locked_paths(keys: &[String], trees: &[&Table]) -> Vec<KeyPath> {
@@ -796,7 +796,13 @@ mod tests {
         assert_eq!(appended[0]["exe"].as_str(), Some("b.exe"));
         assert_eq!(l.defaults_file.as_deref(), Some(defaults.as_path()));
         assert_eq!(l.policy_file.as_deref(), Some(policy.as_path()));
+        // A key this version does not know is a note (a policy may be written for a newer
+        // version); an invalid value is an error.
         std::fs::write(&policy, "[layout]\nbogus = 0\n").unwrap();
+        let l = layers_from(None, Some(policy.clone()), &cfg::LoadOptions::unverified());
+        assert_eq!(l.error, None);
+        assert!(l.notes.iter().any(|n| n.contains("layout.bogus")), "{:?}", l.notes);
+        std::fs::write(&policy, "[layout]\ncontainer_padding = \"x\"\n").unwrap();
         let l = layers_from(None, Some(policy), &cfg::LoadOptions::unverified());
         assert!(l.error.is_some());
         let _ = std::fs::remove_dir_all(&dir);

@@ -183,7 +183,8 @@ shader. Shaders are compiled with `D3DCompile` for `ps_5_0` with
 (everything except the built-ins) are compiled in a separate process
 (`tessera-fx --compile-shader`) limited to 30 seconds and 1 GiB of memory, so a pathological
 shader (an `[unroll]` over tens of thousands of iterations) fails with an error instead of
-stalling the service; the result is cached, so this happens once per version of the file.
+stalling the service. The result is cached (compiled shaders on disk, errors in memory until
+the service restarts), so this happens once per version of the file.
 
 ### The generated preamble
 
@@ -406,24 +407,44 @@ that, so the service guards against it:
   the service waits for the GPU to finish it (without blocking anything else) before the shader
   is shown at full size. A probe that does not finish within 3 seconds or needs more than 100 ms
   of GPU time fails the shader.
-* **Quarantine.** When the GPU device is lost, the shaders that were on probation are blamed, and
-  so is a shader that started within 15 seconds before a hang Windows attributes to Tessera
-  (`DXGI_ERROR_DEVICE_HUNG`), or one that was running at two device losses within 10 minutes. A
-  blamed shader shows the fallback colour with the error `GPU timeout: …` in
-  `tesserac fx status` (and a `shader-error` notification). It is not run again until its files
-  change or you run `tesserac fx resume`.
-* **Stop after repeated losses.** Three device losses within 10 minutes stop all GPU work: the
-  wallpaper windows are removed (Windows shows its normal wallpaper), the LEDs are switched off
-  (except with `[rgb] source = "screen"`, which runs no package shaders), `gpu.disabled` in
-  `tesserac fx status` says why, and a `gpu-disabled` notification is sent. `tesserac fx resume`
-  (or a restart of the service) enables the GPU again.
+* **Quarantine.** When the GPU device is lost, a shader is suspected if it was on probation, if
+  it started within 15 seconds before a hang Windows attributes to Tessera
+  (`DXGI_ERROR_DEVICE_HUNG`), or if it was running at two device losses within 10 minutes. The
+  built-in wallpapers and effects are never suspected, and neither is anything when Windows
+  reports a driver update or a removed adapter (`DXGI_ERROR_DEVICE_REMOVED`, or the adapter the
+  device was created on is gone). A single suspect is blamed: it shows the fallback colour with
+  the error `GPU timeout: …` in `tesserac fx status` (and a `shader-error` notification) and is
+  not run again until its files change or you run `tesserac fx resume`.
+* **One at a time.** When several shaders are suspected at once (typically the wallpaper and
+  the effect, which start together), none is blamed yet: they start again one after the other,
+  the others showing the fallback colour meanwhile. A shader that then runs for 15 seconds
+  without a device loss is cleared; one that is suspected again is blamed. So the effect next to
+  a hanging wallpaper keeps running. Waiting shaders are listed under `gpu.suspects`.
+* **Pause after repeated losses.** Three device losses within 10 minutes that may have been
+  caused by Tessera (hangs, resets and unknown causes; not driver updates or removed adapters)
+  stop all GPU work for 10 minutes: the wallpaper windows are removed (Windows shows its normal
+  wallpaper), the LEDs are switched off (except with `[rgb] source = "screen"`, which runs no
+  package shaders), `gpu.disabled` in `tesserac fx status` says why and for how long, and a
+  `gpu-disabled` notification is sent. GPU work resumes by itself afterwards (a `gpu-enabled`
+  notification), earlier when the GPUs of the PC change (a driver update or a new adapter,
+  noticed at the next display change), or right away with `tesserac fx resume` (or a restart
+  of the service). If the device is lost again within 10 minutes after GPU work resumed, it
+  stops again for twice as long (20 minutes, 40 minutes, … up to 4 hours), so a real hang loop
+  costs one more reset per pause, at growing intervals; quarantined shaders stay quarantined.
 * **No package shaders without a GPU.** Direct3D's software rasterizer (WARP, used in virtual
   machines or without a working GPU driver) has no timeout, so an endless loop would block the
   service forever. On WARP only the built-in wallpapers and effects run; installed packages show
   the fallback colour with an explanation.
+* **Software rendering is throttled.** WARP renders on the CPU, so there wallpapers render at
+  most 5 frames per second and at most 540 pixels high (scaled up to the monitor), and the RGB
+  canvas at most 15 frames per second. When the hardware device could not be created (during a
+  driver installation, for example), the service looks for a GPU again after a minute and at
+  every display change, and switches back to it as soon as one is listed (if that ends on WARP
+  again, the next look waits twice as long, up to 30 minutes).
 
-`tesserac fx status` lists device losses (`gpu.device_losses`) and quarantined shaders
-(`gpu.quarantined`).
+`tesserac fx status` lists device losses (`gpu.device_losses`), quarantined shaders
+(`gpu.quarantined`), suspects waiting for their turn (`gpu.suspects`) and whether WARP is used
+(`gpu.software`).
 
 ## Built-in wallpapers
 
@@ -446,9 +467,12 @@ A paused wallpaper keeps showing its last frame and is not rendered (its `time` 
 uniform reference). The exception is a wallpaper that RGB devices follow
 (`[rgb] source = "wallpaper"`): it keeps rendering into the small RGB canvas only, so the LEDs
 keep animating while the desktop is covered (see [effects.md](effects.md)). While every
-wallpaper is paused and the LEDs are off (session locked, displays off), the service has no
-periodic work: it only wakes up for the next scheduled wallpaper change, and a Razer Chroma
-session needs its heartbeat every 5 seconds. A service started while the session is locked
+wallpaper is paused and the LEDs are off (session locked, displays off), the service renders
+nothing and sends nothing; it only wakes up for the next scheduled wallpaper change, the end of
+a GPU pause (see [Protection against hanging shaders](#protection-against-hanging-shaders)), a
+Razer Chroma session's heartbeat every 5 seconds and, while the window manager is not running,
+an attempt to connect to it every 5 seconds (a failed pipe open). A service started while the
+session is locked
 starts paused. Each rule can be switched off in `[wallpaper]`:
 
 | Setting (default `true`) | Pauses |
@@ -516,7 +540,7 @@ shuffle = true
 | `wallpaper` | string | The wallpaper to show. |
 | `playlist` | list of strings | Wallpapers shown in turn (instead of `wallpaper`). |
 | `interval_minutes` | integer 1–10080 | How long each playlist entry is shown; required for a playlist with two or more wallpapers. |
-| `shuffle` | bool | A new random order in every round (never the same wallpaper twice in a row at the boundary between rounds). |
+| `shuffle` | bool | A new random order in every round (never the same wallpaper twice in a row at the boundary between rounds). Two wallpapers simply alternate, the only order without a repeat. |
 
 How the wallpaper of a monitor is chosen, highest priority first:
 
@@ -529,7 +553,11 @@ How the wallpaper of a monitor is chosen, highest priority first:
 Playlists follow the wall clock, not the start of the service: with `interval_minutes = 60`
 the wallpaper changes on the full hour, with 30 on the full and half hour, and every monitor
 and every restart agrees on the current entry (the shuffled order is the same everywhere too).
-Times are local and follow daylight saving changes and manual clock changes. The service
+Times are local and follow daylight saving changes and manual clock changes. A time the
+clock skips when daylight saving time starts (02:30 when the clock jumps from 02:00 to 03:00)
+takes effect at the jump. In the hour that repeats when daylight saving time ends, a change
+is due the next time the clock shows its time, so changes happen in the first pass, and the
+one after the last of them comes after the repeated hour. The service
 sleeps until the next change instead of polling; `tesserac fx status` shows the entry that
 chose each monitor's wallpaper (`schedule`, its index) and the seconds until the next change
 (`next_schedule_change_s`). Parameters work as usual: `[wallpaper.params.<name>]` applies to
@@ -546,7 +574,7 @@ tesserac fx wallpaper <name> [--monitor N]
 tesserac fx pause | resume               resume also retries shaders stopped for a GPU timeout
                                          and re-enables the GPU after repeated device losses
 tesserac subscribe --fx                  notifications: wallpaper-changed, effect-changed,
-                                         paused, shader-error, gpu-disabled
+                                         paused, shader-error, gpu-disabled, gpu-enabled
 ```
 
 `tesserac fx wallpaper`, `tesserac fx effect` and `tesserac fx pause` are **runtime only**: they

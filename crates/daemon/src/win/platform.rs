@@ -166,7 +166,12 @@ pub struct WinPlatform {
     /// [`Self::shown`]).
     unhiding: HashSet<WindowId>,
     dwm_border_unsupported: bool,
+    /// File descriptions of executables by path (application specific hotkeys).
+    descriptions: HashMap<String, Option<String>>,
 }
+
+/// Upper bound of cached file descriptions (the cache starts over when it is full).
+const MAX_CACHED_DESCRIPTIONS: usize = 256;
 
 impl std::fmt::Debug for WinPlatform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -196,6 +201,7 @@ impl WinPlatform {
             deferred_unmaximize: HashSet::new(),
             unhiding: HashSet::new(),
             dwm_border_unsupported: false,
+            descriptions: HashMap::new(),
         })
     }
 
@@ -533,6 +539,18 @@ impl Platform for WinPlatform {
         info::top_level_windows()
     }
 
+    fn file_description(&mut self, exe_path: &str) -> Option<String> {
+        if let Some(cached) = self.descriptions.get(exe_path) {
+            return cached.clone();
+        }
+        if self.descriptions.len() >= MAX_CACHED_DESCRIPTIONS {
+            self.descriptions.clear();
+        }
+        let description = info::file_description(exe_path);
+        self.descriptions.insert(exe_path.to_owned(), description.clone());
+        description
+    }
+
     fn foreground_window(&mut self) -> Option<WindowId> {
         // SAFETY: no arguments.
         let h = unsafe { GetForegroundWindow() };
@@ -636,6 +654,11 @@ impl Platform for WinPlatform {
     }
 
     fn exec(&mut self, command_line: &str) -> io::Result<()> {
+        // An elevated daemon starts programs with the user's normal rights: the command comes
+        // from a file any unelevated process of the user can change.
+        if self.info.self_elevated() {
+            return tessera_common::process::unelevated::exec(command_line);
+        }
         tessera_common::process::exec(command_line)
     }
 
@@ -648,9 +671,16 @@ impl Platform for WinPlatform {
     fn spawn_companion(&mut self, name: &str, args: &[String]) -> io::Result<Box<dyn Companion>> {
         let path = tessera_common::process::companion_path(name);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let child = tessera_common::process::spawn_companion(&path, &args)?;
-        watch_exit(child.id(), self.msg_tx.clone());
-        Ok(Box::new(CompanionProcess { child, fx: name == "tessera-fx" }))
+        // The bar runs commands from the user's configuration: like `exec`, an elevated daemon
+        // starts its companions with the user's normal rights.
+        let child = if self.info.self_elevated() {
+            Spawned::Unelevated(tessera_common::process::unelevated::spawn_companion(&path, &args)?)
+        } else {
+            Spawned::Direct(tessera_common::process::spawn_companion(&path, &args)?)
+        };
+        let process = CompanionProcess { child, fx: name == "tessera-fx" };
+        watch_exit(process.id(), self.msg_tx.clone());
+        Ok(Box::new(process))
     }
 
     fn reset_alpha(&mut self, window: WindowId) {
@@ -685,31 +715,48 @@ impl Platform for WinPlatform {
     }
 }
 
+/// How a companion was started.
+enum Spawned {
+    /// With the daemon's rights.
+    Direct(std::process::Child),
+    /// As a child of the user's shell, with the user's normal rights (the daemon runs elevated).
+    Unelevated(tessera_common::process::unelevated::ShellChild),
+}
+
 /// A companion process. `tessera-fx` can be asked to exit through its control window, so a
 /// restart lets it switch the LEDs off, end its sessions and repaint the desktop.
 struct CompanionProcess {
-    child: std::process::Child,
+    child: Spawned,
     fx: bool,
 }
 
 impl Companion for CompanionProcess {
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        Companion::try_wait(&mut self.child)
+        match &mut self.child {
+            Spawned::Direct(child) => Companion::try_wait(child),
+            Spawned::Unelevated(child) => child.try_wait(),
+        }
     }
 
     fn kill(&mut self) {
-        Companion::kill(&mut self.child);
+        match &mut self.child {
+            Spawned::Direct(child) => Companion::kill(child),
+            Spawned::Unelevated(child) => child.kill(),
+        }
     }
 
     fn id(&self) -> u32 {
-        self.child.id()
+        match &self.child {
+            Spawned::Direct(child) => child.id(),
+            Spawned::Unelevated(child) => child.id(),
+        }
     }
 
     fn request_close(&mut self) -> bool {
         if !self.fx {
             return false;
         }
-        let pid = self.child.id();
+        let pid = self.id();
         let mut asked = false;
         let mut after = None;
         // SAFETY: plain lookups of top-level windows of the class; each found handle is only
