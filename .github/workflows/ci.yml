@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  windows:
+    name: Windows (build, clippy, test)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked
+      - name: Smoke test binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx') {
+            $path = "target/release/$exe.exe"
+            if (-not (Test-Path $path)) { throw "$path was not built" }
+            $p = Start-Process -FilePath $path -ArgumentList '--version' -NoNewWindow -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$exe --version exited with $($p.ExitCode)" }
+          }
+          ./target/release/tesserac.exe check --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tessera-windows-x64-${{ github.sha }}
+          path: |
+            target/release/tessera.exe
+            target/release/tesserac.exe
+            target/release/tessera-bar.exe
+            target/release/tessera-fx.exe
+          retention-days: 14
+
+  linux:
+    name: Linux (portable crates, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Property tests (release, 20 000 cases per hiding mode)
+        env:
+          PROPTEST_CASES: "20000"
+        run: cargo test --release --locked -p tessera-core random_sessions
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read rust-version
+        id: msrv
+        shell: bash
+        run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --locked

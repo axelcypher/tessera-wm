@@ -1,0 +1,35 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Property test cases per hiding mode
+        default: "200000"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  property-tests:
+    name: Long property test runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Window manager state machine
+        env:
+          PROPTEST_CASES: ${{ github.event.inputs.cases || '200000' }}
+        run: cargo test --release --locked -p tessera-core random_sessions
+      - name: Daemon manager
+        env:
+          PROPTEST_CASES: "20000"
+        run: cargo test --release --locked -p tessera-daemon -- --include-ignored prop
