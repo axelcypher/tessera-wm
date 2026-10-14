@@ -853,6 +853,22 @@ version = "0.1.0"
 [[package]]
 name = "tessera-fx"
 version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "notify",
+ "serde",
+ "serde_json",
+ "tessera-common",
+ "tessera-config",
+ "tessera-core",
+ "tessera-ipc",
+ "tessera-rgb",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "windows",
+]
 
 [[package]]
 name = "tessera-ipc"

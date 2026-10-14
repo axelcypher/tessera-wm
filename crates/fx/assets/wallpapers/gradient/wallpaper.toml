@@ -1,0 +1,33 @@
+name = "gradient"
+description = "A slowly rotating four colour gradient; the cheapest wallpaper"
+author = "Tessera"
+version = "1.0.0"
+fps = 15
+
+[params.speed]
+type = "float"
+default = 0.3
+min = 0.0
+max = 5.0
+step = 0.05
+label = "Rotation speed"
+
+[params.color_a]
+type = "color"
+default = "#1e1e2e"
+label = "Colour 1"
+
+[params.color_b]
+type = "color"
+default = "#45275e"
+label = "Colour 2"
+
+[params.color_c]
+type = "color"
+default = "#1f4e79"
+label = "Colour 3"
+
+[params.color_d]
+type = "color"
+default = "#0f2b2f"
+label = "Colour 4"

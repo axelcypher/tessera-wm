@@ -1,0 +1,10 @@
+name = "static"
+description = "A single solid colour"
+author = "Tessera"
+version = "1.0.0"
+fps = 5
+
+[params.color]
+type = "color"
+default = "#ffffff"
+label = "Colour"

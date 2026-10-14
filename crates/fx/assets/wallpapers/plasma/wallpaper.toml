@@ -1,0 +1,37 @@
+name = "plasma"
+description = "Classic interfering sine plasma with a smooth cosine colour palette"
+author = "Tessera"
+version = "1.0.0"
+
+[params.speed]
+type = "float"
+default = 0.6
+min = 0.0
+max = 4.0
+step = 0.05
+label = "Speed"
+
+[params.scale]
+type = "float"
+default = 6.0
+min = 1.0
+max = 30.0
+step = 0.5
+label = "Scale"
+description = "Size of the plasma blobs (higher = smaller)"
+
+[params.saturation]
+type = "float"
+default = 0.85
+min = 0.0
+max = 1.0
+step = 0.05
+label = "Saturation"
+
+[params.brightness]
+type = "float"
+default = 0.8
+min = 0.0
+max = 1.5
+step = 0.05
+label = "Brightness"
