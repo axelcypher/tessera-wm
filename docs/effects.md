@@ -143,9 +143,11 @@ package shaders, so it also works while GPU work is paused after repeated device
   `protected_content: true`.
 * UAC prompts, the lock screen, display mode changes and exclusive fullscreen games interrupt
   the duplication; the capture shows `waiting` in `tesserac fx status` (`rgb.capture`) and
-  retries. The same happens while too many programs capture the monitor at once (screen
-  recorders, other ambient light software). While interrupted, the devices keep the last
-  picture.
+  retries, first after 0.1 s and then with growing delays (up to a few seconds; the delays only
+  start short again after the capture ran for 10 seconds, so a duplication that is lost right
+  after every start is not recreated ten times a second). The same happens while too many
+  programs capture the monitor at once (screen recorders, other ambient light software). While
+  interrupted, the devices keep the last picture.
 
 `rgb.capture` in `tesserac fx status` shows the state (`capturing`, `paused`, `waiting`,
 `failed`), the captured output, the captured frames per second and the last error.
