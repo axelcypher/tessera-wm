@@ -219,6 +219,8 @@ monitor's GPU).
 tesserac fx effects            installed effects with origin, parameters and errors
 tesserac fx effect <name>      switch the effect (runtime only, not saved)
 tesserac fx devices            devices with connection state and LED count
+tesserac fx devices --leds     a text drawing of where every LED sits on the canvas
+tesserac fx devices --positions   the device list with the canvas position of every LED
 tesserac fx status             includes rgb: source, effective source, effect, errors, fps,
                                canvas GPU time, screen capture state, devices
 ```

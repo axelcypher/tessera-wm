@@ -14,6 +14,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod format;
+mod leds;
 mod log;
 
 use std::path::{Path, PathBuf};
@@ -268,7 +269,15 @@ enum FxAction {
     /// List installed RGB effects.
     Effects,
     /// List RGB devices.
-    Devices,
+    Devices {
+        /// Draw where the LEDs of every device sit on the canvas (a text preview of the layout).
+        #[arg(long, conflicts_with = "positions")]
+        leds: bool,
+        /// Include the canvas position of every LED (`leds: [[x, y], ...]`, 0-1 from the
+        /// top-left corner).
+        #[arg(long)]
+        positions: bool,
+    },
     /// Pause rendering.
     Pause,
     /// Resume rendering.
@@ -327,6 +336,26 @@ fn send(request: &Request) -> Result<Response> {
 fn send_fx(request: &FxRequest) -> Result<Option<String>> {
     let mut client = connect(SERVICE_FX)?;
     expect_ok(client.request(request)?)
+}
+
+/// `tesserac fx devices`: the device list, with the LED positions (`--positions`) or as a
+/// drawing of the layout (`--leds`).
+fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
+    let mut client = connect(SERVICE_FX)?;
+    let value = match client.request(&FxRequest::ListDevices)? {
+        Response::Json { value } => value,
+        other => {
+            print_opt(expect_ok(other)?);
+            return Ok(());
+        }
+    };
+    if leds {
+        println!("{}", leds::preview(&value));
+    } else {
+        let value = if positions { value } else { leds::without_positions(value) };
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
 }
 
 fn print_opt(text: Option<String>) {
@@ -818,7 +847,7 @@ fn run(cli: Cli) -> Result<()> {
                 FxAction::Wallpapers => FxRequest::ListWallpapers,
                 FxAction::Effect { name } => FxRequest::SetEffect { name },
                 FxAction::Effects => FxRequest::ListEffects,
-                FxAction::Devices => FxRequest::ListDevices,
+                FxAction::Devices { leds, positions } => return cmd_fx_devices(leds, positions),
                 FxAction::Pause => FxRequest::SetPaused { paused: true },
                 FxAction::Resume => FxRequest::SetPaused { paused: false },
             };

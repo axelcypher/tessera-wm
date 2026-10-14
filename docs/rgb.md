@@ -13,7 +13,10 @@ shared, animated picture. Five backends are supported:
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
 
 Philips Hue (Entertainment API, DTLS) and the vendors' own SDKs (Corsair iCUE, Logitech G HUB)
-are not supported directly; use OpenRGB for Corsair and Logitech devices.
+are not supported directly; use OpenRGB for Corsair and Logitech devices. Unlike SignalRGB
+there is no graphical layout editor: devices are placed with coordinates in `tessera.toml`,
+and `tesserac fx devices --leds` shows the result as a text drawing
+([Checking the layout](#checking-the-layout)).
 
 RGB is off by default. Turn it on with `[rgb] enabled = true` in `tessera.toml`; the
 wallpaper/RGB service (`tessera-fx`) then connects to the configured devices.
@@ -85,6 +88,37 @@ With `auto`, an OpenRGB controller that has a matrix zone is split into horizont
 per zone, from top to bottom (a matrix zone is as tall as its number of rows, any other zone one
 row); its matrix LEDs sit at their cell centres. A device restricted to one `zone` uses that
 zone's matrix, if it has one.
+
+### Checking the layout
+
+There is no graphical layout editor (as in SignalRGB): devices are placed with the numbers
+above. To check the result, `tesserac fx devices --leds` draws where the running service put
+every LED (after `auto` layouts, rotation and the canvas aspect ratio are applied), one letter
+per device, the first LED of each device in lower case so the direction shows, `*` where
+devices overlap:
+
+```text
+LED positions on the RGB canvas (x to the right, y down; lower case: the first LED of a device, *: LEDs of several devices)
++----------------------------------------------------------------+
+|aAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA|
+|A                                                              A|
+|A                                                              A|
+|A                                                              A|
+|A                         bBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                         BBBBBBBBBBBB                         A|
+|A                                                              A|
+…
++----------------------------------------------------------------+
+A  Backlight (wled): 120 LEDs, first at (0.000, 0.000), last at (0.000, 0.033)
+B  Keyboard (razer): 132 LEDs, first at (0.409, 0.236), last at (0.591, 0.431)
+-  Fan (openrgb): LED positions not known (connecting)
+```
+
+The drawing assumes a 16:9 canvas (64 × 18 characters). `tesserac fx devices --positions`
+lists the exact canvas position of every LED (`leds: [[x, y], …]`, 0–1 from the top-left
+corner) instead. Devices whose LED count is not known yet (still connecting) have no positions.
 
 ### Colour pipeline
 

@@ -215,6 +215,27 @@ fn notification(event: &str, data: Value) -> Notification {
     Notification { event: event.to_owned(), state: None, data: Some(data) }
 }
 
+/// The `ListDevices` answer: the status of every device and, once its LEDs are known, their
+/// canvas positions in LED order (`leds`: `[x, y]`, 0–1 from the top-left corner of the
+/// canvas, rounded to 4 decimals), which `tesserac fx devices --leds` draws as a preview.
+fn devices_json(telemetry: &Telemetry) -> Value {
+    let round = |v: f32| (f64::from(v) * 10_000.0).round() / 10_000.0;
+    let list = telemetry
+        .devices
+        .iter()
+        .map(|d| {
+            let mut value = json!(d);
+            let leds = telemetry.leds.iter().find(|l| l.name == d.name && l.backend == d.backend);
+            if let (Some(leds), Some(object)) = (leds, value.as_object_mut()) {
+                let positions: Vec<[f64; 2]> = leds.positions.iter().map(|p| [round(p[0]), round(p[1])]).collect();
+                object.insert("leds".into(), json!(positions));
+            }
+            value
+        })
+        .collect();
+    Value::Array(list)
+}
+
 impl Service {
     /// Creates the service from the initial configuration (`config_error` is set if loading it
     /// failed and defaults are used).
@@ -846,7 +867,7 @@ impl Service {
                     value: self.effects.list_json(|name| json!(active.as_deref() == Some(name) && self.rgb.enabled)),
                 }
             }
-            FxRequest::ListDevices => Response::Json { value: json!(info.telemetry.devices) },
+            FxRequest::ListDevices => Response::Json { value: devices_json(&info.telemetry) },
             FxRequest::Status => Response::Json { value: self.status(info) },
             FxRequest::Ping => Response::pong(),
             FxRequest::Subscribe => Response::error("subscribe is handled by the IPC transport"),

@@ -505,6 +505,35 @@ fn lists_status_and_devices() {
     let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
     assert_eq!(value, serde_json::json!([]));
     assert!(matches!(f.request(FxRequest::Ping).0, Response::Pong { .. }));
+
+    // Devices with known LEDs list their canvas positions (for the layout preview).
+    let status = |name: &str, backend| tessera_rgb::DeviceStatus {
+        name: name.into(),
+        backend,
+        state: tessera_rgb::ConnectionState::Connected,
+        led_count: Some(2),
+        error: None,
+    };
+    let info = RuntimeInfo {
+        telemetry: Telemetry {
+            devices: vec![
+                status("Strip", tessera_config::fx::RgbBackend::Wled),
+                status("Ram", tessera_config::fx::RgbBackend::Openrgb),
+            ],
+            leds: vec![tessera_rgb::DeviceLeds {
+                name: "Strip".into(),
+                backend: tessera_config::fx::RgbBackend::Wled,
+                positions: vec![[0.25, 0.05], [0.333_333_34, 0.05]],
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let (Response::Json { value }, _) = f.service.request(FxRequest::ListDevices, &info) else { panic!() };
+    assert_eq!(value[0]["name"], "Strip");
+    assert_eq!(value[0]["leds"], serde_json::json!([[0.25, 0.05], [0.3333, 0.05]]));
+    assert_eq!(value[0]["led_count"], 2);
+    assert!(value[1].get("leds").is_none(), "not known yet: {value}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ use std::time::Instant;
 use serde::Serialize;
 use tessera_config::RgbConfig;
 use tessera_core::{MonitorInfo, Rect};
-use tessera_rgb::DeviceStatus;
+use tessera_rgb::{DeviceLeds, DeviceStatus};
 
 use crate::package::params::PackedParams;
 use crate::package::{PackageKind, Program};
@@ -314,6 +314,9 @@ pub struct Telemetry {
     /// RGB devices (from `DeviceManager::devices`, refreshed about once per second while RGB
     /// is active and whenever the render thread handles a command).
     pub devices: Vec<DeviceStatus>,
+    /// The canvas position of every LED (from `DeviceManager::led_positions`, refreshed like
+    /// `devices`), for `tesserac fx devices --leds`.
+    pub leds: Vec<DeviceLeds>,
 }
 
 /// GPU state.

@@ -1838,9 +1838,13 @@ impl Renderer {
         let canvas = (self.shader.pacer.is_some() && self.canvas.is_some())
             .then_some(CanvasTelemetry { fps: self.shader.stats.fps, gpu_ms: self.shader.stats.gpu_ms });
         let capture = self.capture.as_ref().map(ScreenCapture::telemetry);
-        let (rgb_fps, devices) = match self.rgb.as_ref() {
-            Some(rgb) => (if rgb.off { 0.0 } else { rgb.stats.fps }, rgb.manager.devices()),
-            None => (0.0, Vec::new()),
+        let (rgb_fps, devices, leds) = match self.rgb.as_mut() {
+            Some(rgb) => (
+                if rgb.off { 0.0 } else { rgb.stats.fps },
+                rgb.manager.devices(),
+                rgb_ext::led_positions(&mut rgb.manager),
+            ),
+            None => (0.0, Vec::new(), Vec::new()),
         };
         self.telemetry.update(|t| {
             t.gpu = gpu;
@@ -1849,6 +1853,7 @@ impl Renderer {
             t.canvas = canvas;
             t.capture = capture;
             t.devices = devices;
+            t.leds = leds;
         });
     }
 
