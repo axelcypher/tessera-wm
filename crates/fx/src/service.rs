@@ -22,14 +22,21 @@ use tessera_core::{MonitorInfo, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
-use crate::monitors::{OrderedMonitor, covered_by_workspace, focused_workspace_index, order_monitors};
+use crate::monitors::{
+    OrderedMonitor, bounding_box, covered_by_workspace, focused_workspace_index, order_monitors, region_in,
+    workspace_switched,
+};
 use crate::package::params::{self, PackedParams};
 use crate::package::{PackageKind, Program, Registry, SearchDir};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FlashPlan, RenderPlan, RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate,
-    Telemetry, WindowConfig,
+    CanvasSource, DesktopState, FULL_REGION, FlashPlan, RenderPlan, RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan,
+    SystemUpdate, Telemetry, WindowConfig,
 };
+
+/// Parameter override layers: `(configuration key for warnings, values)`, lowest precedence
+/// first.
+type Layers<'a> = Vec<(String, &'a BTreeMap<String, ParamValue>)>;
 
 /// Returns the package search directories for a kind (injected so tests can use temporary
 /// directories).
@@ -86,7 +93,8 @@ pub struct Outputs {
     pub windows: Option<WindowConfig>,
     /// Audio capture on/off.
     pub audio: Option<bool>,
-    /// Package files to watch.
+    /// Package search directories to watch for hot reload (recursively; directories that do
+    /// not exist yet are watched for their creation).
     pub watch: Option<Vec<PathBuf>>,
     /// Notifications for subscribers.
     pub notifications: Vec<Notification>,
@@ -155,6 +163,7 @@ pub struct Service {
     last_shader_error: Option<(PackageKind, String, String)>,
     audio_status: AudioStatus,
     flash: Option<FlashPlan>,
+    watch_dirs: Vec<PathBuf>,
     emitted: Emitted,
 }
 
@@ -197,6 +206,7 @@ impl Service {
             last_shader_error: None,
             audio_status: AudioStatus::Stopped,
             flash: None,
+            watch_dirs: Vec::new(),
             emitted: Emitted::default(),
         };
         service.rescan();
@@ -224,11 +234,13 @@ impl Service {
                 SystemUpdate::Suspended(v) => self.system.suspended = v,
             },
             Input::Daemon(DaemonUpdate::State { event, state }) => {
-                if event == "workspace" && !self.rgb.workspace_colors.is_empty() {
-                    let colors = &self.rgb.workspace_colors;
-                    if let Some(index) = focused_workspace_index(&state) {
-                        self.flash = Some(FlashPlan { color: colors[index % colors.len()].to_f32(), started: now });
-                    }
+                let colors = &self.rgb.workspace_colors;
+                if event == "workspace"
+                    && !colors.is_empty()
+                    && workspace_switched(self.daemon.as_ref(), &state)
+                    && let Some(index) = focused_workspace_index(&state)
+                {
+                    self.flash = Some(FlashPlan { color: colors[index % colors.len()].to_f32(), started: now });
                 }
                 self.daemon = Some(*state);
                 self.reorder();
@@ -279,8 +291,14 @@ impl Service {
 
     /// Re-reads the package directories and the sources of the active programs.
     fn rescan(&mut self) {
-        self.wallpapers = Registry::scan(PackageKind::Wallpaper, &(self.search)(PackageKind::Wallpaper, &self.wallpaper.directories));
-        self.effects = Registry::scan(PackageKind::Effect, &(self.search)(PackageKind::Effect, &[]));
+        let wallpaper_dirs = (self.search)(PackageKind::Wallpaper, &self.wallpaper.directories);
+        let effect_dirs = (self.search)(PackageKind::Effect, &[]);
+        let mut watch: Vec<PathBuf> = wallpaper_dirs.iter().chain(&effect_dirs).map(|d| d.path.clone()).collect();
+        watch.sort();
+        watch.dedup();
+        self.watch_dirs = watch;
+        self.wallpapers = Registry::scan(PackageKind::Wallpaper, &wallpaper_dirs);
+        self.effects = Registry::scan(PackageKind::Effect, &effect_dirs);
         let keys: Vec<(PackageKind, String)> = self.programs.keys().cloned().collect();
         for key in keys {
             let fresh = self.build_program(key.0, &key.1);
@@ -315,7 +333,7 @@ impl Service {
         p
     }
 
-    fn resolve_params(&self, kind: PackageKind, name: &str, layers: &[(String, &BTreeMap<String, ParamValue>)]) -> params::Resolved {
+    fn resolve_params(&self, kind: PackageKind, name: &str, layers: &Layers<'_>) -> params::Resolved {
         let specs = self.registry(kind).get(name).and_then(|p| p.manifest.as_ref()).map(|m| m.params.as_slice());
         let layers: Vec<(&str, &BTreeMap<String, ParamValue>)> = layers.iter().map(|(o, l)| (o.as_str(), *l)).collect();
         match specs {
@@ -325,7 +343,7 @@ impl Service {
     }
 
     /// The wallpaper name and parameter layers of monitor `index`.
-    fn wallpaper_for(&self, index: usize) -> (String, Vec<(String, &BTreeMap<String, ParamValue>)>) {
+    fn wallpaper_for(&self, index: usize) -> (String, Layers<'_>) {
         let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
         let name = self
             .overrides
@@ -398,47 +416,83 @@ impl Service {
                 let resolved = self.resolve_params(PackageKind::Wallpaper, &name, &layers);
                 let program = self.program(PackageKind::Wallpaper, &name);
                 let fps = program.fps.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
-                Assignment { index, key, monitor, params: resolved.packed(), warnings: resolved.warnings, program, fps, pause }
+                Assignment {
+                    index,
+                    key,
+                    monitor,
+                    params: resolved.packed(),
+                    warnings: resolved.warnings,
+                    program,
+                    fps,
+                    pause,
+                }
             })
             .collect()
     }
 
-    /// The RGB canvas (or `None` = LEDs off) and the reason it is off.
-    fn rgb_canvas(&mut self, decision: &PauseDecision, assignments: &[Assignment]) -> (Option<CanvasSource>, Value) {
+    /// The monitor sampled by `source = "wallpaper"`: `rgb.sample_monitor`, or the first monitor
+    /// if that index does not exist (with a note for the status).
+    fn sample_monitor(&self) -> Option<(&OrderedMonitor, Option<String>)> {
+        let wanted = self.rgb.sample_monitor;
+        match self.monitors.iter().find(|m| m.index == wanted) {
+            Some(m) => Some((m, None)),
+            None => self.monitors.first().map(|m| {
+                (m, Some(format!("rgb.sample_monitor = {wanted} does not exist; sampling monitor {}", m.index)))
+            }),
+        }
+    }
+
+    /// What `source = "wallpaper"` samples: the surface showing the sample monitor and the part
+    /// of it that belongs to that monitor. `None` when no wallpaper is shown.
+    fn wallpaper_sample(&self, assignments: &[Assignment]) -> Option<(SurfaceKey, [f32; 4], Option<String>)> {
+        if !self.wallpaper.enabled {
+            return None;
+        }
+        let (monitor, note) = self.sample_monitor()?;
+        if self.wallpaper.span {
+            let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
+            assignments.iter().find(|a| a.key == SurfaceKey::Span)?;
+            return Some((SurfaceKey::Span, region_in(&monitor.info.rect, &bbox), note));
+        }
+        let a = assignments.iter().find(|a| a.index == monitor.index)?;
+        Some((a.key.clone(), FULL_REGION, note))
+    }
+
+    /// The RGB canvas (or `None` = LEDs off), the reason it is off and a note for the status.
+    fn rgb_canvas(
+        &mut self,
+        decision: &PauseDecision,
+        assignments: &[Assignment],
+    ) -> (Option<CanvasSource>, Value, Option<String>) {
         if let Some(reason) = decision.rgb_off {
-            return (None, json!(reason));
+            return (None, json!(reason), None);
         }
-        let sample_key = || -> Option<SurfaceKey> {
-            if !self.wallpaper.enabled {
-                return None;
-            }
-            assignments.iter().find(|a| a.index == self.rgb.sample_monitor || a.key == SurfaceKey::Span).map(|a| a.key.clone())
-        };
-        match self.rgb.source {
-            RgbSource::Off => (None, json!("source-off")),
-            RgbSource::Wallpaper if sample_key().is_some() => {
-                (sample_key().map(|key| CanvasSource::Wallpaper { key }), Value::Null)
-            }
-            // `source = "wallpaper"` without a wallpaper to sample falls back to the effect.
-            RgbSource::Effect | RgbSource::Wallpaper => {
-                let name = self.effective_effect();
-                let layers = [("rgb.effect_params".to_owned(), &self.rgb.effect_params)];
-                let resolved = self.resolve_params(PackageKind::Effect, &name, &layers);
-                let program = self.program(PackageKind::Effect, &name);
-                let fps = program.fps.map_or(self.rgb.fps, |cap| cap.min(self.rgb.fps)).max(1);
-                (Some(CanvasSource::Effect { program, params: resolved.packed(), fps }), Value::Null)
-            }
+        if self.rgb.source == RgbSource::Off {
+            return (None, json!("source-off"), None);
         }
+        if self.rgb.source == RgbSource::Wallpaper
+            && let Some((key, region, note)) = self.wallpaper_sample(assignments)
+        {
+            return (Some(CanvasSource::Wallpaper { key, region }), Value::Null, note);
+        }
+        // `source = "wallpaper"` without a wallpaper to sample falls back to the effect.
+        let name = self.effective_effect();
+        let layers = vec![("rgb.effect_params".to_owned(), &self.rgb.effect_params)];
+        let resolved = self.resolve_params(PackageKind::Effect, &name, &layers);
+        let program = self.program(PackageKind::Effect, &name);
+        let fps = program.fps.map_or(self.rgb.fps, |cap| cap.min(self.rgb.fps)).max(1);
+        let note = (self.rgb.source == RgbSource::Wallpaper)
+            .then(|| "no wallpaper is shown; rendering the effect instead".to_owned());
+        (Some(CanvasSource::Effect { program, params: Box::new(resolved.packed()), fps }), Value::Null, note)
     }
 
     /// Computes the desired outputs and emits what changed.
     fn emit(&mut self, mut notifications: Vec<Notification>) -> Outputs {
         let decision = self.pause_decision();
         let assignments = self.assignments(&decision);
-        let (canvas, _) =
-            if self.rgb.enabled { self.rgb_canvas(&decision, &assignments) } else { (None, Value::Null) };
+        let canvas = if self.rgb.enabled { self.rgb_canvas(&decision, &assignments).0 } else { None };
         let sample = match &canvas {
-            Some(CanvasSource::Wallpaper { key }) => Some(key.clone()),
+            Some(CanvasSource::Wallpaper { key, .. }) => Some(key.clone()),
             _ => None,
         };
         let surfaces: Vec<SurfacePlan> = assignments
@@ -477,13 +531,7 @@ impl Service {
             && (plan.surfaces.iter().any(|s| !s.paused && s.program.audio)
                 || matches!(plan.rgb.as_ref().and_then(|r| r.canvas.as_ref()), Some(CanvasSource::Effect { program, .. }) if program.audio));
 
-        let mut watch: Vec<PathBuf> = used
-            .iter()
-            .filter_map(|(kind, name)| self.registry(*kind).get(name))
-            .flat_map(|p| p.watch_files())
-            .collect();
-        watch.sort();
-        watch.dedup();
+        let watch = self.watch_dirs.clone();
 
         let windows = WindowConfig {
             enabled: self.wallpaper.enabled,
@@ -495,7 +543,8 @@ impl Service {
         let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.program.name.clone())).collect();
         if self.emitted.wallpapers.as_ref().is_some_and(|w| *w != wallpapers) {
             let list: Vec<Value> = wallpapers.iter().map(|(i, n)| json!({ "monitor": i, "name": n })).collect();
-            notifications.push(notification("wallpaper-changed", json!({ "span": self.wallpaper.span, "monitors": list })));
+            notifications
+                .push(notification("wallpaper-changed", json!({ "span": self.wallpaper.span, "monitors": list })));
         }
         self.emitted.wallpapers = Some(wallpapers);
 
@@ -707,7 +756,8 @@ impl Service {
                 })
             })
             .collect();
-        let (canvas, off_reason) = if self.rgb.enabled { self.rgb_canvas(&decision, &assignments) } else { (None, Value::Null) };
+        let (canvas, off_reason, rgb_note) =
+            if self.rgb.enabled { self.rgb_canvas(&decision, &assignments) } else { (None, Value::Null, None) };
         let (effective_source, effect_error) = match &canvas {
             Some(CanvasSource::Effect { program, .. }) => ("effect", self.program_error(program)),
             Some(CanvasSource::Wallpaper { .. }) => ("wallpaper", None),
@@ -733,6 +783,7 @@ impl Service {
                 "effect": self.effective_effect(),
                 "effect_error": effect_error,
                 "off_reason": off_reason,
+                "note": rgb_note,
                 "fps": self.rgb.fps,
                 "measured_fps": telemetry.rgb_fps,
                 "brightness": self.rgb.brightness,

@@ -56,6 +56,32 @@ pub fn covered_by_workspace(snapshot: &StateSnapshot, id: &str) -> bool {
     !ws.containers.is_empty() && (ws.tiling || ws.monocle)
 }
 
+/// Whether `next` shows a different workspace than `prev` on any monitor (matched by id). The
+/// daemon also reports renames and moved windows as `workspace` events; only an actual switch
+/// should flash the RGB devices. Without a previous snapshot every event counts as a switch.
+#[must_use]
+pub fn workspace_switched(prev: Option<&StateSnapshot>, next: &StateSnapshot) -> bool {
+    let Some(prev) = prev else { return true };
+    next.monitors.iter().any(|m| {
+        prev.monitors.iter().find(|p| p.id == m.id).is_some_and(|p| p.focused_workspace != m.focused_workspace)
+    })
+}
+
+/// The part of `bbox` covered by `rect` in normalized coordinates (`x`, `y`, `width`,
+/// `height`), clamped to `0..=1`. Used to sample one monitor of a spanned wallpaper.
+#[must_use]
+pub fn region_in(rect: &Rect, bbox: &Rect) -> [f32; 4] {
+    if bbox.is_empty() || rect.is_empty() {
+        return [0.0, 0.0, 1.0, 1.0];
+    }
+    let (bw, bh) = (bbox.width as f32, bbox.height as f32);
+    let x = ((rect.x - bbox.x) as f32 / bw).clamp(0.0, 1.0);
+    let y = ((rect.y - bbox.y) as f32 / bh).clamp(0.0, 1.0);
+    let w = (rect.width as f32 / bw).clamp(0.0, 1.0 - x);
+    let h = (rect.height as f32 / bh).clamp(0.0, 1.0 - y);
+    [x, y, w, h]
+}
+
 /// Index of the focused workspace on the focused monitor (used to pick the flash colour).
 #[must_use]
 pub fn focused_workspace_index(snapshot: &StateSnapshot) -> Option<usize> {
@@ -170,8 +196,8 @@ mod tests {
     #[test]
     fn daemon_order_wins_when_consistent() {
         let monitors = vec![mon("A", 0, 0), mon("B", 1920, 0)];
-        let mut snap = StateSnapshot::default();
-        snap.monitors = vec![snap_monitor("B", 0), snap_monitor("A", 1)];
+        let mut snap =
+            StateSnapshot { monitors: vec![snap_monitor("B", 0), snap_monitor("A", 1)], ..StateSnapshot::default() };
         let order: Vec<String> = order_monitors(&monitors, Some(&snap)).into_iter().map(|m| m.info.id).collect();
         assert_eq!(order, vec!["B", "A"]);
         // The daemon does not know monitor C yet (hot-plug race): fall back to local order.
@@ -180,15 +206,13 @@ mod tests {
         assert_eq!(order, vec!["A", "B", "C"]);
         // Inconsistent indices (duplicates) are not trusted either.
         snap.monitors = vec![snap_monitor("A", 0), snap_monitor("B", 0)];
-        let order: Vec<String> =
-            order_monitors(&monitors[..2], Some(&snap)).into_iter().map(|m| m.info.id).collect();
+        let order: Vec<String> = order_monitors(&monitors[..2], Some(&snap)).into_iter().map(|m| m.info.id).collect();
         assert_eq!(order, vec!["A", "B"]);
     }
 
     #[test]
     fn coverage_from_workspace() {
-        let mut snap = StateSnapshot::default();
-        snap.monitors = vec![snap_monitor("A", 0)];
+        let mut snap = StateSnapshot { monitors: vec![snap_monitor("A", 0)], ..StateSnapshot::default() };
         assert!(!covered_by_workspace(&snap, "A"), "empty workspace");
         snap.monitors[0].workspaces[0].containers.push(ContainerSnapshot { windows: Vec::new(), focused: 0 });
         assert!(covered_by_workspace(&snap, "A"));
@@ -212,6 +236,32 @@ mod tests {
         snap.monitors[1].focused_workspace = 3;
         snap.focused_monitor = 1;
         assert_eq!(focused_workspace_index(&snap), Some(3));
+    }
+
+    #[test]
+    fn workspace_switches() {
+        let a =
+            StateSnapshot { monitors: vec![snap_monitor("A", 0), snap_monitor("B", 1)], ..StateSnapshot::default() };
+        assert!(workspace_switched(None, &a), "nothing to compare with");
+        assert!(!workspace_switched(Some(&a), &a), "a rename or layout change is not a switch");
+        let mut b = a.clone();
+        b.monitors[1].focused_workspace = 2;
+        assert!(workspace_switched(Some(&a), &b));
+        // A monitor that appeared in the meantime is not a switch by itself.
+        let mut c = a.clone();
+        c.monitors.push(snap_monitor("C", 2));
+        assert!(!workspace_switched(Some(&a), &c));
+    }
+
+    #[test]
+    fn regions() {
+        let bbox = Rect::new(-1920, 0, 3840, 1080);
+        assert_eq!(region_in(&Rect::new(0, 0, 1920, 1080), &bbox), [0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(region_in(&Rect::new(-1920, 0, 1920, 1080), &bbox), [0.0, 0.0, 0.5, 1.0]);
+        assert_eq!(region_in(&Rect::new(0, 0, 10, 10), &Rect::default()), [0.0, 0.0, 1.0, 1.0]);
+        let tall = Rect::new(0, 0, 1000, 2000);
+        let r = region_in(&Rect::new(0, 500, 1000, 4000), &tall);
+        assert!(r[1] + r[3] <= 1.0, "clamped to the bounding box: {r:?}");
     }
 
     #[test]

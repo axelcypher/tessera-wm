@@ -137,8 +137,15 @@ impl Package {
     #[must_use]
     pub fn load_dir(kind: PackageKind, origin: Origin, dir: &Path) -> Self {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut package =
-            Self { name: name.clone(), kind, origin, dir: Some(dir.to_path_buf()), manifest: None, error: None, builtin: None };
+        let mut package = Self {
+            name: name.clone(),
+            kind,
+            origin,
+            dir: Some(dir.to_path_buf()),
+            manifest: None,
+            error: None,
+            builtin: None,
+        };
         let manifest_path = dir.join(kind.manifest_file());
         let text = match files::read_text(&manifest_path, files::MAX_MANIFEST_SIZE) {
             Ok(t) => t,
@@ -248,21 +255,6 @@ impl Package {
         }
     }
 
-    /// Files whose modification should trigger a hot reload (empty for built-ins).
-    #[must_use]
-    pub fn watch_files(&self) -> Vec<PathBuf> {
-        let Some(dir) = &self.dir else { return Vec::new() };
-        let mut out = vec![dir.join(self.kind.manifest_file())];
-        if let Some(m) = &self.manifest {
-            for rel in std::iter::once(&m.entry).chain(m.textures.iter().map(|t| &t.path)) {
-                let mut p = dir.clone();
-                p.extend(rel.split('/'));
-                out.push(p);
-            }
-        }
-        out
-    }
-
     /// The package as listed by `ListWallpapers` / `ListEffects`.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
@@ -292,14 +284,16 @@ mod tests {
     fn program_of_a_directory_package() {
         let tmp = TempDir::new("program");
         tmp.write("demo/wallpaper.toml", "[params.speed]\ntype = \"float\"\ndefault = 1\n");
-        tmp.write("demo/shader.hlsl", "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return speed; }");
+        tmp.write(
+            "demo/shader.hlsl",
+            "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return speed; }",
+        );
         let pkg = Package::load_dir(PackageKind::Wallpaper, Origin::User, &tmp.path().join("demo"));
         assert!(pkg.is_valid(), "{:?}", pkg.error);
         let program = pkg.program();
         let src = program.source.as_ref().unwrap();
         assert!(src.text.contains("#define speed params[0].x"));
         assert!(src.text.contains("return speed;"));
-        assert_eq!(pkg.watch_files().len(), 2);
 
         // Editing the shader changes the identity; an identical re-read does not.
         assert_eq!(pkg.program().hash, program.hash);
@@ -331,6 +325,5 @@ mod tests {
         let program = pkg.program();
         assert_eq!(program.textures.len(), 1);
         assert_eq!(program.textures[0].slot, 1);
-        assert_eq!(pkg.watch_files().len(), 3);
     }
 }

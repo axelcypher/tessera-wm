@@ -8,7 +8,8 @@
 //!   forwards requests to the controller.
 //! * The **daemon subscriber** keeps a subscription to the window manager (reconnecting with
 //!   0.5 s → 5 s backoff) and forwards its snapshots.
-//! * File watchers (configuration, active package files) post change events.
+//! * File watchers (the configuration files, the package search directories) post change
+//!   events; see [`crate::watch`].
 
 use std::io;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use tokio::sync::{broadcast, oneshot};
 use crate::audio::SharedAudio;
 use crate::plan::{RenderPlan, SharedTelemetry, WindowConfig};
 use crate::service::{DaemonUpdate, Input, Outputs, RuntimeInfo, Service};
+use crate::watch::PackageWatcher;
 
 /// How long an IPC request may wait for the controller.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -82,7 +84,8 @@ pub struct Controller<P: Platform> {
     telemetry: SharedTelemetry,
     audio: SharedAudio,
     loader: ConfigLoader,
-    package_watcher: Option<notify::RecommendedWatcher>,
+    package_watcher: Option<PackageWatcher>,
+    watched_dirs: Vec<PathBuf>,
 }
 
 impl<P: Platform> std::fmt::Debug for Controller<P> {
@@ -105,7 +108,18 @@ impl<P: Platform> Controller<P> {
         audio: SharedAudio,
         loader: ConfigLoader,
     ) -> Self {
-        Self { service, events, sender, platform, notifications, telemetry, audio, loader, package_watcher: None }
+        Self {
+            service,
+            events,
+            sender,
+            platform,
+            notifications,
+            telemetry,
+            audio,
+            loader,
+            package_watcher: None,
+            watched_dirs: Vec::new(),
+        }
     }
 
     /// Runs until [`ControlEvent::Shutdown`] or until every sender is gone.
@@ -129,6 +143,15 @@ impl<P: Platform> Controller<P> {
                 // The client may have given up (timeout); that is not an error here.
                 let _ = reply.send(response);
                 outputs
+            }
+            ControlEvent::Input(Input::PackagesChanged) => {
+                tracing::debug!("package files changed; rescanning");
+                // A search directory that appeared (or vanished) needs a different watch.
+                if self.package_watcher.as_ref().is_some_and(PackageWatcher::layout_changed) {
+                    let dirs = self.watched_dirs.clone();
+                    self.watch_packages(&dirs);
+                }
+                self.service.handle(Input::PackagesChanged, Instant::now())
             }
             ControlEvent::Input(input) => self.service.handle(input, Instant::now()),
             ControlEvent::ConfigChanged => {
@@ -155,8 +178,8 @@ impl<P: Platform> Controller<P> {
         if let Some(audio) = outputs.audio {
             self.platform.audio(audio);
         }
-        if let Some(files) = outputs.watch {
-            self.watch_packages(&files);
+        if let Some(dirs) = outputs.watch {
+            self.watch_packages(&dirs);
         }
         for n in outputs.notifications {
             tracing::debug!(event = %n.event, "notification");
@@ -165,20 +188,37 @@ impl<P: Platform> Controller<P> {
         }
     }
 
-    fn watch_packages(&mut self, files: &[PathBuf]) {
+    fn watch_packages(&mut self, dirs: &[PathBuf]) {
         self.package_watcher = None;
-        if files.is_empty() {
+        self.watched_dirs = dirs.to_vec();
+        if dirs.is_empty() {
             return;
         }
         let sender = self.sender.clone();
-        match tessera_config::watch::watch_files(files, move || {
+        match PackageWatcher::new(dirs, move || {
+            // Fails only while shutting down.
             let _ = sender.send(ControlEvent::Input(Input::PackagesChanged));
         }) {
             Ok(w) => {
-                tracing::debug!(files = files.len(), "watching package files for hot reload");
+                tracing::debug!(?dirs, "watching package directories for hot reload");
                 self.package_watcher = Some(w);
             }
-            Err(e) => tracing::warn!("cannot watch package files (hot reload disabled): {e}"),
+            Err(e) => tracing::warn!("cannot watch package directories (hot reload disabled): {e}"),
+        }
+    }
+}
+
+/// Watches the configuration files and posts [`ControlEvent::ConfigChanged`] (debounced). The
+/// returned watcher must be kept alive; `None` means the files cannot be watched (logged).
+#[must_use]
+pub fn watch_config(files: &[PathBuf], controller: Sender<ControlEvent>) -> Option<notify::RecommendedWatcher> {
+    match tessera_config::watch::watch_files(files, move || {
+        let _ = controller.send(ControlEvent::ConfigChanged);
+    }) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            tracing::warn!("cannot watch the configuration (changes need a restart): {e}");
+            None
         }
     }
 }
@@ -337,7 +377,10 @@ mod tests {
     ) -> (Controller<Recorder>, Sender<ControlEvent>, Recorder, broadcast::Receiver<Notification>) {
         let cfg = tessera_config::parse_str(config, "test").unwrap();
         let search: SearchFn = Box::new(|kind, _| {
-            vec![SearchDir { path: PathBuf::from("/nonexistent/tessera-test").join(kind.dir_name()), origin: Origin::User }]
+            vec![SearchDir {
+                path: PathBuf::from("/nonexistent/tessera-test").join(kind.dir_name()),
+                origin: Origin::User,
+            }]
         });
         let service = Service::new(&cfg, "tessera.toml".into(), None, search);
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -358,7 +401,8 @@ mod tests {
 
     #[test]
     fn requests_round_trip_through_the_controller_thread() {
-        let (ctl, tx, recorder, mut notifications) = controller("[wallpaper]\nenabled = true\n", Box::new(|| Err("unused".into())));
+        let (ctl, tx, recorder, mut notifications) =
+            controller("[wallpaper]\nenabled = true\n", Box::new(|| Err("unused".into())));
         let handle = std::thread::spawn(move || ctl.run());
         tx.send(ControlEvent::Input(Input::Monitors(vec![tessera_core::MonitorInfo {
             id: "M".into(),
@@ -372,10 +416,8 @@ mod tests {
         .unwrap();
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let reply = runtime.block_on(route_request(
-            FxRequest::SetWallpaper { monitor: Some(0), name: "plasma".into() },
-            tx.clone(),
-        ));
+        let reply = runtime
+            .block_on(route_request(FxRequest::SetWallpaper { monitor: Some(0), name: "plasma".into() }, tx.clone()));
         assert!(matches!(reply, Reply::Response(Response::Ok { .. })), "{reply:?}");
         let reply = runtime.block_on(route_request(FxRequest::Status, tx.clone()));
         let Reply::Response(Response::Json { value }) = reply else { panic!("{reply:?}") };

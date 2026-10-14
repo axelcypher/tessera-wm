@@ -36,10 +36,12 @@ pub const CACHE_FORMAT_VERSION: u32 = 1;
 
 /// Per-frame constants, laid out exactly like `cbuffer Frame` in the preamble.
 ///
-/// HLSL packs constant buffers into 16-byte registers; a member never straddles a register
-/// boundary and every array element starts a new register. The order below packs without
-/// implicit padding, and the remaining space is explicit (`_pad`). The layout is verified by
-/// unit tests against an independent implementation of the HLSL packing rules.
+/// HLSL packs constant buffers into 16-byte registers: a scalar or vector never straddles a
+/// register boundary and every array element starts a new register. The members are declared
+/// in the documented order (see `docs/wallpapers.md`); the gaps the HLSL packing rules leave
+/// are explicit `_pad` members here, so the struct can be copied byte for byte into the GPU
+/// buffer. The layout is verified by unit tests against an independent implementation of the
+/// packing rules, and at compile time by [`FIELDS`] offsets being strictly increasing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FrameConstants {
@@ -47,14 +49,14 @@ pub struct FrameConstants {
     pub time: f32,
     /// Seconds since the previous frame.
     pub delta: f32,
+    /// Frame counter.
+    pub frame: u32,
+    /// Padding: `resolution` (a `float2`) would straddle the first register.
+    pub _pad0: u32,
     /// Render target size in pixels.
     pub resolution: [f32; 2],
     /// Cursor position, normalized to the surface (0 when the package does not request it).
     pub mouse: [f32; 2],
-    /// Frame counter.
-    pub frame: u32,
-    /// Window manager index of the monitor (0 in span mode and for effects).
-    pub monitor_index: u32,
     /// Overall loudness (0..1).
     pub audio_level: f32,
     /// Low frequencies (0..1).
@@ -65,10 +67,12 @@ pub struct FrameConstants {
     pub audio_treble: f32,
     /// 16 logarithmically spaced bands (40 Hz – 16 kHz), four per element.
     pub audio_bands: [[f32; 4]; 4],
+    /// Window manager index of the monitor (0 in span mode and for effects).
+    pub monitor_index: u32,
     /// `resolution.x / resolution.y`.
     pub aspect: f32,
-    /// Explicit padding to the next register.
-    pub _pad: [f32; 3],
+    /// Padding: arrays start at a register boundary.
+    pub _pad1: [u32; 2],
     /// Package parameters in declaration order.
     pub params: [[f32; 4]; 16],
 }
@@ -87,7 +91,8 @@ struct Field {
     doc: &'static str,
 }
 
-/// The single source of truth for the cbuffer declaration.
+/// The single source of truth for the cbuffer declaration (HLSL members only; the Rust
+/// padding members have no HLSL counterpart because the packing rules insert the gaps).
 const FIELDS: &[Field] = &[
     Field {
         ty: "float",
@@ -104,6 +109,13 @@ const FIELDS: &[Field] = &[
         doc: "seconds since the previous frame",
     },
     Field {
+        ty: "uint",
+        name: "frame",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, frame),
+        doc: "frame counter",
+    },
+    Field {
         ty: "float2",
         name: "resolution",
         array: 0,
@@ -116,20 +128,6 @@ const FIELDS: &[Field] = &[
         array: 0,
         offset: std::mem::offset_of!(FrameConstants, mouse),
         doc: "cursor, 0..1 from the top-left (needs mouse = true)",
-    },
-    Field {
-        ty: "uint",
-        name: "frame",
-        array: 0,
-        offset: std::mem::offset_of!(FrameConstants, frame),
-        doc: "frame counter",
-    },
-    Field {
-        ty: "uint",
-        name: "monitor_index",
-        array: 0,
-        offset: std::mem::offset_of!(FrameConstants, monitor_index),
-        doc: "monitor index (window manager order)",
     },
     Field {
         ty: "float",
@@ -167,18 +165,18 @@ const FIELDS: &[Field] = &[
         doc: "16 log-spaced bands, see audio_band(i)",
     },
     Field {
+        ty: "uint",
+        name: "monitor_index",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, monitor_index),
+        doc: "monitor index (window manager order)",
+    },
+    Field {
         ty: "float",
         name: "aspect",
         array: 0,
         offset: std::mem::offset_of!(FrameConstants, aspect),
         doc: "resolution.x / resolution.y",
-    },
-    Field {
-        ty: "float3",
-        name: "_pad",
-        array: 0,
-        offset: std::mem::offset_of!(FrameConstants, _pad),
-        doc: "padding",
     },
     Field {
         ty: "float4",
@@ -189,12 +187,23 @@ const FIELDS: &[Field] = &[
     },
 ];
 
+/// Compile time check that the declaration order of [`FIELDS`] matches the Rust layout.
+const _: () = {
+    let mut i = 1;
+    while i < FIELDS.len() {
+        assert!(FIELDS[i - 1].offset < FIELDS[i].offset, "FIELDS must follow the FrameConstants layout");
+        i += 1;
+    }
+    assert!(std::mem::size_of::<FrameConstants>().is_multiple_of(16), "constant buffers are multiples of 16 bytes");
+};
+
 /// The static part of the preamble shared by every package.
 fn write_static_preamble(out: &mut String) {
     out.push_str("// ---- tessera-fx preamble (generated; do not edit) ----\n");
     out.push_str("cbuffer Frame : register(b0)\n{\n");
     for f in FIELDS {
-        let decl = if f.array > 0 { format!("{} {}[{}];", f.ty, f.name, f.array) } else { format!("{} {};", f.ty, f.name) };
+        let decl =
+            if f.array > 0 { format!("{} {}[{}];", f.ty, f.name, f.array) } else { format!("{} {};", f.ty, f.name) };
         let _ = writeln!(out, "    {decl:<28}// {}", f.doc);
     }
     out.push_str("};\n");
@@ -259,15 +268,13 @@ const MAX_ERROR_BYTES: usize = 4096;
 #[must_use]
 pub fn rewrite_compile_errors(raw: &str, source: &AssembledSource) -> String {
     let mut out = String::new();
-    let mut lines = 0usize;
-    for line in raw.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()) {
-        if lines == MAX_ERROR_LINES || out.len() >= MAX_ERROR_BYTES {
+    for (count, line) in raw.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).enumerate() {
+        if count == MAX_ERROR_LINES || out.len() >= MAX_ERROR_BYTES {
             out.push_str("... (further messages omitted)\n");
             break;
         }
         out.push_str(&rewrite_line(line, source));
         out.push('\n');
-        lines += 1;
     }
     let mut out = out.trim_end().to_owned();
     if out.len() > MAX_ERROR_BYTES {
@@ -414,26 +421,52 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 }
 ";
 
-/// Box-filters a large texture into the small RGB canvas: 4x4 bilinear taps spread over the
-/// footprint of the destination pixel, so thin details are averaged instead of aliased.
+/// Box-filters a region of a large texture into the small RGB canvas: 4x4 bilinear taps
+/// spread over the footprint of the destination pixel, so thin details are averaged instead of
+/// aliased. `region` selects the sampled part of the source (`xy` = offset, `zw` = size in
+/// normalized source coordinates; the whole texture is `(0, 0, 1, 1)`), which lets a spanned
+/// wallpaper be sampled on one monitor only. See [`DownsampleConstants`].
 pub const DOWNSAMPLE_PS: &str = r"
 Texture2D src : register(t0);
 SamplerState samp : register(s0);
-cbuffer Downsample : register(b0) { float2 footprint; float2 _pad; };
+cbuffer Downsample : register(b0) { float4 region; float2 footprint; float2 _pad; };
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
+    float2 base = region.xy + uv * region.zw;
     float3 acc = 0;
     [unroll] for (int y = 0; y < 4; y++)
     {
         [unroll] for (int x = 0; x < 4; x++)
         {
             float2 o = (float2(x, y) - 1.5) * 0.25 * footprint;
-            acc += src.SampleLevel(samp, uv + o, 0).rgb;
+            acc += src.SampleLevel(samp, base + o, 0).rgb;
         }
     }
     return float4(acc / 16.0, 1.0);
 }
 ";
+
+/// Constants of [`DOWNSAMPLE_PS`] (`cbuffer Downsample`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DownsampleConstants {
+    /// Sampled part of the source: offset (`x`, `y`) and size (`z`, `w`), normalized.
+    pub region: [f32; 4],
+    /// Size of one destination pixel in normalized source coordinates.
+    pub footprint: [f32; 2],
+    /// Padding to a full register.
+    pub _pad: [f32; 2],
+}
+
+impl DownsampleConstants {
+    /// Constants for downsampling `region` of the source into a `width` x `height` target.
+    #[must_use]
+    pub fn new(region: [f32; 4], width: u32, height: u32) -> Self {
+        let w = width.max(1) as f32;
+        let h = height.max(1) as f32;
+        Self { region, footprint: [region[2] / w, region[3] / h], _pad: [0.0; 2] }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -481,14 +514,18 @@ mod tests {
             assert_eq!(f.offset, *hlsl, "member {} is at {} in Rust but {} in HLSL", f.name, f.offset, hlsl);
         }
         assert_eq!(total, size_of::<FrameConstants>());
-        // Spot checks of the documented offsets.
-        assert_eq!(offset_of!(FrameConstants, resolution), 8);
-        assert_eq!(offset_of!(FrameConstants, frame), 24);
+        // Spot checks of the documented offsets (docs/wallpapers.md lists them).
+        assert_eq!(offset_of!(FrameConstants, frame), 8);
+        assert_eq!(offset_of!(FrameConstants, resolution), 16, "a float2 may not straddle a register");
+        assert_eq!(offset_of!(FrameConstants, mouse), 24);
+        assert_eq!(offset_of!(FrameConstants, audio_level), 32);
         assert_eq!(offset_of!(FrameConstants, audio_bands), 48);
-        assert_eq!(offset_of!(FrameConstants, aspect), 112);
-        assert_eq!(offset_of!(FrameConstants, params), 128);
-        // No implicit padding: the struct can be copied byte-wise to the GPU.
-        let sum: usize = [4, 4, 8, 8, 4, 4, 4, 4, 4, 4, 64, 4, 12, 256].iter().sum();
+        assert_eq!(offset_of!(FrameConstants, monitor_index), 112);
+        assert_eq!(offset_of!(FrameConstants, aspect), 116);
+        assert_eq!(offset_of!(FrameConstants, params), 128, "arrays start at a register boundary");
+        // No implicit padding: every byte belongs to a member, so the struct can be copied
+        // byte-wise to the GPU.
+        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 8, 256].iter().sum();
         assert_eq!(sum, size_of::<FrameConstants>());
     }
 
@@ -497,7 +534,11 @@ mod tests {
         let text = preamble(&[], "shader.hlsl");
         let mut last = 0;
         for f in FIELDS {
-            let decl = if f.array > 0 { format!("{} {}[{}];", f.ty, f.name, f.array) } else { format!("{} {};", f.ty, f.name) };
+            let decl = if f.array > 0 {
+                format!("{} {}[{}];", f.ty, f.name, f.array)
+            } else {
+                format!("{} {};", f.ty, f.name)
+            };
             let pos = text.find(&decl).unwrap_or_else(|| panic!("{decl} missing"));
             assert!(pos > last, "{} out of order", f.name);
             last = pos;
@@ -555,7 +596,8 @@ mod tests {
     #[test]
     fn long_errors_are_truncated() {
         let src = assemble(&[], "shader.hlsl", "");
-        let raw: String = (0..100).map(|i| format!("shader.hlsl({i},1): warning X3206: implicit truncation\n")).collect();
+        let raw: String =
+            (0..100).map(|i| format!("shader.hlsl({i},1): warning X3206: implicit truncation\n")).collect();
         let out = rewrite_compile_errors(&raw, &src);
         assert!(out.lines().count() <= MAX_ERROR_LINES + 1);
         assert!(out.ends_with("(further messages omitted)"));
@@ -576,6 +618,15 @@ mod tests {
         assert_ne!(k, cache_key("src ", "ps_5_0", "main", 1));
         assert_ne!(cache_key("ab", "c", "main", 0), cache_key("a", "bc", "main", 0), "fields are delimited");
         assert_eq!(cache_file_name(0xab), "00000000000000ab.cso");
+    }
+
+    #[test]
+    fn downsample_constants() {
+        assert_eq!(size_of::<DownsampleConstants>(), 32);
+        assert_eq!(offset_of!(DownsampleConstants, footprint), 16);
+        let c = DownsampleConstants::new([0.5, 0.0, 0.5, 1.0], 128, 64);
+        assert_eq!(c.footprint, [0.5 / 128.0, 1.0 / 64.0]);
+        assert_eq!(DownsampleConstants::new([0.0, 0.0, 1.0, 1.0], 0, 0).footprint, [1.0, 1.0], "no division by zero");
     }
 
     #[test]

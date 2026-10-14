@@ -39,9 +39,8 @@ impl Fixture {
     fn new(config_text: &str) -> Self {
         let tmp = TempDir::new("service");
         let user = tmp.path().join("user");
-        let search: SearchFn = Box::new(move |kind, _extra| {
-            vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]
-        });
+        let search: SearchFn =
+            Box::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
         let service = Service::new(&config(config_text), PathBuf::from("tessera.toml"), None, search);
         let mut f = Self { service, tmp, now: Instant::now() };
         let _ = f.service.start();
@@ -107,12 +106,10 @@ fn initial_plan_uses_the_default_on_every_monitor_in_wm_order() {
     assert!(plan.surfaces.iter().all(|s| s.fps == 30 && !s.paused && !s.rgb_sample));
     assert!(plan.rgb.is_none());
     assert!(plan.needs_gpu());
-    assert_eq!(f.service.emitted.windows, Some(WindowConfig {
-        enabled: true,
-        span: false,
-        poll_coverage: true,
-        track_fullscreen: true
-    }));
+    assert_eq!(
+        f.service.emitted.windows,
+        Some(WindowConfig { enabled: true, span: false, poll_coverage: true, track_fullscreen: true })
+    );
 }
 
 #[test]
@@ -165,7 +162,9 @@ fn set_wallpaper_errors() {
 
 #[test]
 fn span_mode() {
-    let mut f = Fixture::new("[wallpaper]\nenabled = true\nspan = true\n[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"plasma\"\n");
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = true\n[[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"plasma\"\n",
+    );
     let plan = f.plan();
     assert_eq!(plan.surfaces.len(), 1);
     assert_eq!(plan.surfaces[0].key, SurfaceKey::Span);
@@ -177,7 +176,8 @@ fn span_mode() {
     // The span surface pauses only when every monitor is paused.
     let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
     assert!(!f.plan().surfaces[0].paused);
-    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into(), "B".into()], ..DesktopState::default() }));
+    let _ =
+        f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into(), "B".into()], ..DesktopState::default() }));
     assert!(f.plan().surfaces[0].paused);
 }
 
@@ -252,16 +252,23 @@ fn daemon_coverage_replaces_polling() {
 #[test]
 fn workspace_flash() {
     let mut f = Fixture::new("[rgb]\nenabled = true\nworkspace_colors = [\"#ff0000\", \"#00ff00\"]\n");
-    let out = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 3)) }));
+    let out =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 0)) }));
     assert!(out.plan.is_none_or(|p| p.rgb.unwrap().flash.is_none()), "the initial snapshot does not flash");
+    // A "workspace" event that does not switch (e.g. a rename) does not flash either.
+    let _ =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 0)) }));
+    assert!(f.plan().rgb.as_ref().unwrap().flash.is_none());
     f.now += std::time::Duration::from_secs(1);
-    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 3)) }));
+    let _ =
+        f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 3)) }));
     let flash = f.plan().rgb.as_ref().unwrap().flash.unwrap();
     assert_eq!(flash.color, [0.0, 1.0, 0.0, 1.0], "workspace 3 -> colour 3 % 2 = 1");
     assert_eq!(flash.started, f.now);
     // Without colours there is no flash.
     let mut g = Fixture::new("[rgb]\nenabled = true\n");
-    let _ = g.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 1)) }));
+    let _ =
+        g.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snapshot(false, 1)) }));
     assert!(g.plan().rgb.as_ref().unwrap().flash.is_none());
 }
 
@@ -294,9 +301,24 @@ fn rgb_sources() {
     let _ = f.input(Input::Config(Ok(Box::new(config(
         "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
     )))));
-    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Monitor("B".into()) }));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Monitor("B".into()), region: FULL_REGION }));
     let samples: Vec<bool> = f.plan().surfaces.iter().map(|s| s.rgb_sample).collect();
     assert_eq!(samples, [false, true]);
+    // A sample monitor that does not exist falls back to the first monitor (with a note).
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 7\n",
+    )))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Monitor("A".into()), region: FULL_REGION }));
+    assert!(f.status()["rgb"]["note"].as_str().unwrap().contains("sample_monitor = 7"));
+    // In span mode the sampled region is the sample monitor's part of the span.
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\nspan = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    )))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: [0.5, 0.0, 0.5, 1.0] }));
+    assert!(f.plan().surfaces[0].rgb_sample);
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    )))));
 
     // Idle switches the LEDs off.
     let _ = f.input(Input::System(SystemUpdate::Locked(true)));
@@ -334,7 +356,8 @@ fn params_resolve_and_update_without_recompiling() {
 fn fps_caps() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"gradient\"\n");
     assert!(f.plan().surfaces.iter().all(|s| s.fps == 15), "package cap");
-    let _ = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"gradient\"\nfps = 10\n")))));
+    let _ =
+        f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"gradient\"\nfps = 10\n")))));
     assert!(f.plan().surfaces.iter().all(|s| s.fps == 10), "config is lower");
 }
 
@@ -347,7 +370,8 @@ fn config_reload_and_errors() {
     assert_eq!(f.names(), ["plasma", "plasma"]);
     assert!(f.plan().surfaces.iter().all(|s| s.fps == 20));
     // Editing the assignments clears it.
-    let out = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\nfps = 20\ndefault = \"waves\"\n")))));
+    let out =
+        f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\nfps = 20\ndefault = \"waves\"\n")))));
     assert_eq!(f.names(), ["waves", "waves"]);
     assert_eq!(events(&out), ["wallpaper-changed"]);
     // A broken configuration keeps the old one and is reported.
@@ -370,8 +394,9 @@ fn hot_reload_of_user_packages() {
     let first = out.plan.unwrap().surfaces[0].program.clone();
     assert!(first.error().is_none());
     assert_eq!(first.origin, Some(Origin::User));
-    let watch = out.watch.unwrap();
-    assert_eq!(watch.len(), 2, "manifest and shader: {watch:?}");
+    assert!(out.watch.is_none(), "the watched directories did not change");
+    let watch = f.service.emitted.watch.clone().unwrap();
+    assert_eq!(watch, [f.tmp.path().join("user/effects"), f.tmp.path().join("user/wallpapers")]);
 
     f.write_package(PackageKind::Wallpaper, "mine", "", "// edited\n");
     let out = f.input(Input::PackagesChanged);
@@ -414,7 +439,9 @@ fn audio_capture_follows_consumers() {
     assert_eq!(out.audio, Some(false), "no capture while every consumer is paused");
     let out = f.ok(FxRequest::SetPaused { paused: false });
     assert_eq!(out.audio, Some(true));
-    let out = f.input(Input::Config(Ok(Box::new(config("[wallpaper]\nenabled = true\ndefault = \"spectrum\"\naudio = false\n")))));
+    let out = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\ndefault = \"spectrum\"\naudio = false\n",
+    )))));
     assert_eq!(out.audio, Some(false), "globally disabled");
     let out = f.input(Input::Config(Ok(Box::new(config("[rgb]\nenabled = true\neffect = \"spectrum\"\n")))));
     assert_eq!(out.audio, Some(true), "audio reactive effect");

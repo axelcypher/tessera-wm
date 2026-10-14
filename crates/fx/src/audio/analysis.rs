@@ -113,7 +113,8 @@ impl Analyzer {
                 (lo, hi)
             } else {
                 // Narrow band (fewer than one bin wide): use the bin nearest to its centre.
-                let centre = ((band_edge(k) * band_edge(k + 1)).sqrt() * FFT_SIZE as f32 / sample_rate).round() as usize;
+                let centre =
+                    ((band_edge(k) * band_edge(k + 1)).sqrt() * FFT_SIZE as f32 / sample_rate).round() as usize;
                 if centre >= 1 && centre < nyquist_bin { (centre, centre + 1) } else { (0, 0) }
             };
         }
@@ -193,7 +194,8 @@ impl Analyzer {
         let scale = 4.0 / FFT_SIZE as f32;
         let mut raw = [0.0f32; BANDS];
         for (k, &(lo, hi)) in self.bins.iter().enumerate() {
-            let power: f32 = (lo..hi).map(|i| (self.re[i] * self.re[i] + self.im[i] * self.im[i]) * scale * scale).sum();
+            let power: f32 =
+                (lo..hi).map(|i| (self.re[i] * self.re[i] + self.im[i] * self.im[i]) * scale * scale).sum();
             raw[k] = to_unit(power.sqrt());
         }
         let rms = {
@@ -224,8 +226,13 @@ impl Analyzer {
             let n = range.len() as f32;
             self.smoothed[range].iter().sum::<f32>() / n
         };
-        self.frame =
-            AudioFrame { level: self.level, bass: mean(BASS), mid: mean(MID), treble: mean(TREBLE), bands: self.smoothed };
+        self.frame = AudioFrame {
+            level: self.level,
+            bass: mean(BASS),
+            mid: mean(MID),
+            treble: mean(TREBLE),
+            bands: self.smoothed,
+        };
     }
 }
 
@@ -327,7 +334,12 @@ mod tests {
         a.push(&[f32::NAN, f32::INFINITY, 1.0e30, -1.0e30]);
         a.push(&sine(3000.0, 1.0, 8_000, 0.5));
         let f = a.frame();
-        assert!(f.bands.iter().chain([&f.level, &f.bass, &f.mid, &f.treble]).all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        assert!(
+            f.bands
+                .iter()
+                .chain([&f.level, &f.bass, &f.mid, &f.treble])
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        );
         // Bands above the Nyquist frequency (4 kHz) stay at zero.
         assert_eq!(f.bands[15], 0.0);
     }

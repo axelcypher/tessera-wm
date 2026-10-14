@@ -53,8 +53,8 @@ pub enum CanvasSource {
     Effect {
         /// The effect program.
         program: Arc<Program>,
-        /// Parameter values.
-        params: PackedParams,
+        /// Parameter values (boxed: the array is large compared to the other variant).
+        params: Box<PackedParams>,
         /// Render rate of the effect (`min(rgb.fps, package fps)`).
         fps: u32,
     },
@@ -62,8 +62,15 @@ pub enum CanvasSource {
     Wallpaper {
         /// The sampled surface.
         key: SurfaceKey,
+        /// The sampled part of the surface: offset (`x`, `y`) and size (`z`, `w`) in normalized
+        /// surface coordinates. The whole surface for per-monitor windows; the area of
+        /// `rgb.sample_monitor` inside a spanned wallpaper.
+        region: [f32; 4],
     },
 }
+
+/// The whole surface as a sampling region.
+pub const FULL_REGION: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// A workspace flash.
 #[derive(Debug, Clone, Copy, PartialEq)]

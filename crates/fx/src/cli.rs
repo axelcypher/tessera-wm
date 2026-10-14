@@ -80,7 +80,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             "--parent-pid" => {
                 let v = value("--parent-pid")?;
                 let s = v.to_string_lossy();
-                let pid = s.parse::<u32>().ok().filter(|p| *p != 0).ok_or_else(|| format!("invalid process id '{s}'"))?;
+                let pid =
+                    s.parse::<u32>().ok().filter(|p| *p != 0).ok_or_else(|| format!("invalid process id '{s}'"))?;
                 out.parent_pid = Some(pid);
             }
             "--log-level" => out.log_level = Some(parse_level(&value("--log-level")?.to_string_lossy())?),

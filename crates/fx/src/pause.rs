@@ -218,8 +218,13 @@ mod tests {
     use super::*;
     use PauseReason::*;
 
-    const ALL: PausePolicy =
-        PausePolicy { on_fullscreen: true, on_battery: true, when_covered: true, on_lock: true, rgb_off_when_idle: true };
+    const ALL: PausePolicy = PausePolicy {
+        on_fullscreen: true,
+        on_battery: true,
+        when_covered: true,
+        on_lock: true,
+        rgb_off_when_idle: true,
+    };
     const NONE: PausePolicy = PausePolicy {
         on_fullscreen: false,
         on_battery: false,
@@ -254,7 +259,15 @@ mod tests {
 
         // (policy, manual, system, notification, monitors, expected per monitor, expected rgb)
         #[allow(clippy::type_complexity)]
-        let table: Vec<(PausePolicy, bool, SystemState, NotificationState, Vec<MonitorInputs>, Vec<Option<PauseReason>>, Option<PauseReason>)> = vec![
+        let table: Vec<(
+            PausePolicy,
+            bool,
+            SystemState,
+            NotificationState,
+            Vec<MonitorInputs>,
+            Vec<Option<PauseReason>>,
+            Option<PauseReason>,
+        )> = vec![
             (ALL, false, sys, Normal, vec![M, M], vec![None, None], None),
             (ALL, true, sys, Normal, vec![M, M], vec![Some(Manual), Some(Manual)], None),
             (ALL, false, locked, Normal, vec![M], vec![Some(Locked)], Some(Locked)),
@@ -266,7 +279,15 @@ mod tests {
             (ALL, false, sys, Normal, vec![cov, M], vec![Some(Covered), None], None),
             (ALL, false, sys, Normal, vec![both], vec![Some(Fullscreen)], None),
             // QUNS fullscreen applies to the foreground monitor only...
-            (ALL, false, sys, FullscreenApp, vec![MonitorInputs { foreground: true, ..M }, M], vec![Some(Fullscreen), None], None),
+            (
+                ALL,
+                false,
+                sys,
+                FullscreenApp,
+                vec![MonitorInputs { foreground: true, ..M }, M],
+                vec![Some(Fullscreen), None],
+                None,
+            ),
             // ...or to every monitor if the foreground monitor is unknown.
             (ALL, false, sys, FullscreenApp, vec![M, M], vec![Some(Fullscreen), Some(Fullscreen)], None),
             (ALL, false, sys, Presentation, vec![M, M], vec![Some(Fullscreen), Some(Fullscreen)], None),

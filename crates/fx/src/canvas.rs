@@ -42,7 +42,8 @@ impl CpuImage {
         for y in 0..height {
             let row = &data[y * row_pitch..y * row_pitch + width * 4];
             pixels.extend(
-                row.chunks_exact(4).map(|p| [f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]),
+                row.chunks_exact(4)
+                    .map(|p| [f32::from(p[0]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[2]) / 255.0]),
             );
         }
         Some(Self { width, height, pixels })
