@@ -423,6 +423,23 @@ impl Bar {
         layout::hit_test_widget(&self.boxes, layout::px_to_dip(x, self.target.dpi))
     }
 
+    /// The window rectangle (screen pixels).
+    pub(crate) const fn screen_rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The screen rectangle of a widget's cells (the full height of the bar).
+    pub(crate) fn widget_screen_rect(&self, widget: usize) -> Option<Rect> {
+        let scale = self.scale();
+        let mut cells = self.boxes.iter().filter(|b| b.widget == widget);
+        let first = cells.next()?;
+        let (left, right) = cells.fold((first.x, first.right()), |(l, r), b| (l.min(b.x), r.max(b.right())));
+        // Bounded by the window width; the casts cannot overflow.
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |v: f32| (v * scale).round() as i32;
+        Some(Rect::new(self.rect.x + px(left), self.rect.y, (px(right) - px(left)).max(1), self.rect.height))
+    }
+
     /// The screen point a menu of `widget` is anchored at: below (top bar) or above (bottom
     /// bar) the widget's first cell.
     pub(crate) fn menu_anchor(&self, widget: usize, position: BarPosition) -> POINT {

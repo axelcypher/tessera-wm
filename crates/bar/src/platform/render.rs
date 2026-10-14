@@ -61,6 +61,29 @@ pub(crate) fn execute<'a>(
                     dc.DrawRoundedRectangle(&raw const r, brush, *width, None::<&ID2D1StrokeStyle>);
                 }
             }
+            Op::Label { rect, text: label, color: c, size, bold, icon, align } => {
+                let layout = match fonts.label(label, *size, *bold, *icon, (rect.width, rect.height), *align) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        tracing::debug!("cannot lay out a popup label: {e}");
+                        continue;
+                    }
+                };
+                let c = color(*c);
+                let clip = d2d_rect(rect);
+                // SAFETY: see above; the clip is pushed and popped within this block.
+                unsafe {
+                    brush.SetColor(&raw const c);
+                    dc.PushAxisAlignedClip(&raw const clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    dc.DrawTextLayout(
+                        Vector2 { X: rect.x, Y: rect.y },
+                        &layout,
+                        brush,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    );
+                    dc.PopAxisAlignedClip();
+                }
+            }
             Op::Text { widget, cell, rect, color: c, trim } => {
                 let Some(layout) = text(*widget, *cell) else { continue };
                 if let Err(e) = fonts.fit(layout, rect.width, rect.height, *trim) {

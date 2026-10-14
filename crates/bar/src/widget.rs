@@ -12,8 +12,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
-use tessera_config::bar::{WidgetConfig, WidgetKind};
-use tessera_config::hotkey::Actions;
+use tessera_config::bar::{BarAction, WidgetAction, WidgetActions, WidgetConfig, WidgetKind};
 use tessera_core::command::Cycle;
 use tessera_core::snapshot::MonitorSnapshot;
 use tessera_core::{Command, Layout, StateSnapshot};
@@ -61,13 +60,14 @@ pub mod icons {
     ];
     /// `BatteryUnknown`.
     pub const BATTERY_UNKNOWN: &str = "\u{E996}";
+    /// `Microphone`.
+    pub const MICROPHONE: &str = "\u{E720}";
+    /// `MicOff`.
+    pub const MICROPHONE_OFF: &str = "\u{EC54}";
 }
 
 /// Maximum length of a sanitised window title or media text.
 const MAX_EXTERNAL_TEXT: usize = 512;
-
-/// Volume change per scroll step, in percentage points.
-pub const VOLUME_STEP: i8 = 2;
 
 /// Section of the bar a widget is placed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -160,6 +160,63 @@ pub enum Gesture {
     ScrollDown,
 }
 
+/// A level the bar can show and change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Level {
+    /// Output volume of the default playback device.
+    Volume,
+    /// Input volume of the default recording device.
+    Microphone,
+    /// Brightness of the built-in display.
+    Brightness,
+}
+
+impl Level {
+    /// The level shown by a widget kind.
+    #[must_use]
+    pub const fn of(kind: WidgetKind) -> Option<Self> {
+        match kind {
+            WidgetKind::Volume => Some(Self::Volume),
+            _ => None,
+        }
+    }
+
+    /// The default scroll step in percentage points.
+    #[must_use]
+    pub const fn default_step(self) -> u8 {
+        match self {
+            Self::Volume | Self::Microphone => 2,
+            Self::Brightness => 5,
+        }
+    }
+}
+
+/// The popup of a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PopupKind {
+    /// The calendar of a clock.
+    Calendar,
+    /// The slider of a level.
+    Level(Level),
+    /// The power menu.
+    PowerMenu,
+}
+
+impl PopupKind {
+    /// The popup of a widget kind.
+    #[must_use]
+    pub const fn of(kind: WidgetKind) -> Option<Self> {
+        match kind {
+            WidgetKind::Clock => Some(Self::Calendar),
+            WidgetKind::Power => Some(Self::PowerMenu),
+            _ => match Level::of(kind) {
+                Some(level) => Some(Self::Level(level)),
+                None => None,
+            },
+        }
+    }
+}
+
 /// What a gesture does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -169,18 +226,22 @@ pub enum Action {
     Commands(Vec<Command>),
     /// Switch between `format` and `alt_format`.
     ToggleAlt,
-    /// Change the output volume by this many percentage points.
-    VolumeStep(i8),
-    /// Toggle mute of the output device.
-    ToggleMute,
+    /// Change a level by this many percentage points.
+    Step(Level, i8),
+    /// Toggle mute of a level.
+    ToggleMute(Level),
     /// Play/pause the current media session.
     MediaPlayPause,
     /// Skip to the next track.
     MediaNext,
     /// Skip to the previous track.
     MediaPrevious,
-    /// Show the power menu.
-    PowerMenu,
+    /// Open (or close) a popup.
+    Popup(PopupKind),
+    /// Sample the widget's source now.
+    Refresh,
+    /// Several actions in order.
+    Many(Vec<Action>),
 }
 
 /// The colour role for a value with optional thresholds. With `low_is_bad` (battery), values
@@ -770,7 +831,7 @@ impl Widget {
         })
     }
 
-    fn configured_action(&self, gesture: Gesture) -> Option<&Actions> {
+    fn configured_action(&self, gesture: Gesture) -> Option<&WidgetActions> {
         match gesture {
             Gesture::Left => self.config.on_click.as_ref(),
             Gesture::Right => self.config.on_right_click.as_ref(),
@@ -780,11 +841,59 @@ impl Widget {
         }
     }
 
+    /// The scroll step of the widget's level.
+    fn step(&self, level: Level) -> i8 {
+        let step = self.config.step.unwrap_or(level.default_step()).clamp(1, 100);
+        i8::try_from(step).unwrap_or(i8::MAX)
+    }
+
+    /// What a built-in action means for this widget.
+    fn bar_action(&self, action: BarAction) -> Action {
+        let level = Level::of(self.kind);
+        match action {
+            BarAction::ToggleAlt if self.has_alt() => Action::ToggleAlt,
+            BarAction::Popup => PopupKind::of(self.kind).map_or(Action::None, Action::Popup),
+            BarAction::ToggleMute => match level {
+                Some(l @ (Level::Volume | Level::Microphone)) => Action::ToggleMute(l),
+                _ => Action::None,
+            },
+            BarAction::Increase => level.map_or(Action::None, |l| Action::Step(l, self.step(l))),
+            BarAction::Decrease => level.map_or(Action::None, |l| Action::Step(l, -self.step(l))),
+            BarAction::PlayPause => Action::MediaPlayPause,
+            BarAction::NextTrack => Action::MediaNext,
+            BarAction::PreviousTrack => Action::MediaPrevious,
+            BarAction::Refresh => Action::Refresh,
+            BarAction::ToggleAlt => Action::None,
+        }
+    }
+
+    /// The action of a configured `on_*` option: consecutive commands are sent together.
+    fn configured(&self, actions: &WidgetActions) -> Action {
+        let mut out: Vec<Action> = Vec::new();
+        for a in actions.actions() {
+            match a {
+                WidgetAction::Command(c) => match out.last_mut() {
+                    Some(Action::Commands(list)) => list.push(c.clone()),
+                    _ => out.push(Action::Commands(vec![c.clone()])),
+                },
+                WidgetAction::Bar(b) => match self.bar_action(*b) {
+                    Action::None => {}
+                    action => out.push(action),
+                },
+            }
+        }
+        match out.len() {
+            0 => Action::None,
+            1 => out.pop().unwrap_or(Action::None),
+            _ => Action::Many(out),
+        }
+    }
+
     /// What a gesture on cell `cell` (index into the view's cells) does.
     #[must_use]
     pub fn action(&self, gesture: Gesture, cell: Option<usize>, ctx: &Context<'_>) -> Action {
         if let Some(actions) = self.configured_action(gesture) {
-            return Action::Commands(actions.commands().to_vec());
+            return self.configured(actions);
         }
         let wm = || ctx.state.zip(ctx.monitor);
         let commands = |c: Option<Command>| c.map_or(Action::None, |c| Action::Commands(vec![c]));
@@ -805,13 +914,16 @@ impl Widget {
             (WidgetKind::Layout, Gesture::Right | Gesture::ScrollUp) => commands(
                 wm().and_then(|(s, m)| workspaces::layout_cycle_command(s, m, ctx.layout_cycle, Cycle::Previous)),
             ),
-            (WidgetKind::Volume, Gesture::Left) => Action::ToggleMute,
-            (WidgetKind::Volume, Gesture::ScrollUp) => Action::VolumeStep(VOLUME_STEP),
-            (WidgetKind::Volume, Gesture::ScrollDown) => Action::VolumeStep(-VOLUME_STEP),
+            (WidgetKind::Volume, Gesture::Left) => self.bar_action(BarAction::ToggleMute),
+            (WidgetKind::Volume, Gesture::Right) | (WidgetKind::Clock, Gesture::Right) => {
+                self.bar_action(BarAction::Popup)
+            }
+            (WidgetKind::Volume, Gesture::ScrollUp) => self.bar_action(BarAction::Increase),
+            (WidgetKind::Volume, Gesture::ScrollDown) => self.bar_action(BarAction::Decrease),
             (WidgetKind::Media, Gesture::Left) => Action::MediaPlayPause,
             (WidgetKind::Media, Gesture::Right) => Action::MediaNext,
             (WidgetKind::Media, Gesture::Middle) => Action::MediaPrevious,
-            (WidgetKind::Power, Gesture::Left | Gesture::Right) => Action::PowerMenu,
+            (WidgetKind::Power, Gesture::Left | Gesture::Right) => Action::Popup(PopupKind::PowerMenu),
             (_, Gesture::Left) if self.alt_format.is_some() => Action::ToggleAlt,
             _ => Action::None,
         }
@@ -1003,7 +1115,7 @@ mod tests {
         assert!(w.refresh(&c));
         assert_eq!(text_of(&w), "12.0 GB / 16.0 GB");
         // A configured on_click wins over the toggle.
-        let cfg = WidgetConfig { on_click: Some(Actions::One(Command::Retile)), ..Default::default() };
+        let cfg = WidgetConfig { on_click: Some(Command::Retile.into()), ..Default::default() };
         let w = widget(WidgetKind::Memory, cfg);
         assert_eq!(w.action(Gesture::Left, Some(0), &c), Action::Commands(vec![Command::Retile]));
         // Kinds without alternative do nothing.
@@ -1163,15 +1275,21 @@ mod tests {
         let values = SystemValues::default();
         let c = ctx(&values, None, "");
         let v = widget(WidgetKind::Volume, WidgetConfig::default());
-        assert_eq!(v.action(Gesture::ScrollUp, None, &c), Action::VolumeStep(2));
-        assert_eq!(v.action(Gesture::ScrollDown, None, &c), Action::VolumeStep(-2));
-        assert_eq!(v.action(Gesture::Left, None, &c), Action::ToggleMute);
+        assert_eq!(v.action(Gesture::ScrollUp, None, &c), Action::Step(Level::Volume, 2));
+        assert_eq!(v.action(Gesture::ScrollDown, None, &c), Action::Step(Level::Volume, -2));
+        assert_eq!(v.action(Gesture::Left, None, &c), Action::ToggleMute(Level::Volume));
+        assert_eq!(v.action(Gesture::Right, None, &c), Action::Popup(PopupKind::Level(Level::Volume)));
+        let clock = widget(WidgetKind::Clock, WidgetConfig::default());
+        assert_eq!(clock.action(Gesture::Right, None, &c), Action::Popup(PopupKind::Calendar));
         let m = widget(WidgetKind::Media, WidgetConfig::default());
         assert_eq!(m.action(Gesture::Left, None, &c), Action::MediaPlayPause);
         let p = widget(WidgetKind::Power, WidgetConfig::default());
-        assert_eq!(p.action(Gesture::Left, None, &c), Action::PowerMenu);
+        assert_eq!(p.action(Gesture::Left, None, &c), Action::Popup(PopupKind::PowerMenu));
         let cfg = WidgetConfig {
-            on_scroll_up: Some(Actions::Many(vec![Command::Retile, Command::Exec("calc.exe".into())])),
+            on_scroll_up: Some(WidgetActions::Many(vec![
+                WidgetAction::Command(Command::Retile),
+                WidgetAction::Command(Command::Exec("calc.exe".into())),
+            ])),
             ..Default::default()
         };
         let p = widget(WidgetKind::Power, cfg);
@@ -1180,6 +1298,51 @@ mod tests {
             Action::Commands(vec![Command::Retile, Command::Exec("calc.exe".into())])
         );
         assert_eq!(p.action(Gesture::Middle, None, &c), Action::None);
+    }
+
+    #[test]
+    fn configured_bar_actions_follow_the_widget_kind() {
+        let values = SystemValues::default();
+        let c = ctx(&values, None, "");
+        let parse = |items: &[&str]| -> WidgetActions {
+            WidgetActions::Many(items.iter().map(|t| WidgetAction::parse(t).unwrap()).collect())
+        };
+        // The clock opens its calendar with a left click and toggles the format on the right.
+        let cfg = WidgetConfig {
+            on_click: Some(parse(&["popup"])),
+            on_right_click: Some(BarAction::ToggleAlt.into()),
+            ..Default::default()
+        };
+        let clock = widget(WidgetKind::Clock, cfg);
+        assert_eq!(clock.action(Gesture::Left, None, &c), Action::Popup(PopupKind::Calendar));
+        assert_eq!(clock.action(Gesture::Right, None, &c), Action::ToggleAlt);
+        // A larger volume step, and mixed lists keep their order.
+        let cfg = WidgetConfig {
+            step: Some(5),
+            on_click: Some(parse(&["toggle-mute", "retile", "focus left", "increase"])),
+            ..Default::default()
+        };
+        let v = widget(WidgetKind::Volume, cfg);
+        assert_eq!(v.action(Gesture::ScrollUp, None, &c), Action::Step(Level::Volume, 5));
+        assert_eq!(
+            v.action(Gesture::Left, None, &c),
+            Action::Many(vec![
+                Action::ToggleMute(Level::Volume),
+                Action::Commands(vec![Command::Retile, Command::Focus(tessera_core::Direction::Left)]),
+                Action::Step(Level::Volume, 5),
+            ])
+        );
+        // Actions without meaning for a widget do nothing; an empty list disables a default.
+        let cpu = widget(WidgetKind::Cpu, WidgetConfig { on_click: Some(parse(&["popup"])), ..Default::default() });
+        assert_eq!(cpu.action(Gesture::Left, None, &c), Action::None);
+        let quiet = widget(
+            WidgetKind::Volume,
+            WidgetConfig { on_click: Some(WidgetActions::Many(vec![])), ..Default::default() },
+        );
+        assert_eq!(quiet.action(Gesture::Left, None, &c), Action::None);
+        let any =
+            widget(WidgetKind::Text, WidgetConfig { on_click: Some(parse(&["play-pause"])), ..Default::default() });
+        assert_eq!(any.action(Gesture::Left, None, &c), Action::MediaPlayPause);
     }
 
     #[test]

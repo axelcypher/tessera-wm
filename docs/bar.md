@@ -130,7 +130,9 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `foreground` | Text colour of this widget. Warning, critical and muted states still use the bar's colours. |
 | `background` | Pill colour of this widget (overrides `widget_background`). |
 | `tooltip` | Tooltip format (same placeholders as `format`; a strftime format for clocks). |
-| `on_click`, `on_right_click`, `on_middle_click`, `on_scroll_up`, `on_scroll_down` | Tessera command(s) to run instead of the built-in behaviour, e.g. `"cycle-layout next"` or `["focus-workspace 0", "retile"]`. Any `tesserac` command works, including `exec <program>`. |
+| `on_click`, `on_right_click`, `on_middle_click`, `on_scroll_up`, `on_scroll_down` | Action(s) instead of the built-in behaviour: a [bar action](#bar-actions) such as `"popup"` or any `tesserac` command, e.g. `"cycle-layout next"`, `"exec calc.exe"` or `["toggle-alt", "retile"]`. `[]` disables the button. |
+| `step` | `volume`, `microphone`, `brightness`: percentage points per scroll step (default 2, brightness 5). |
+| `week_start`, `week_numbers` | `clock`: first day of the week in the calendar popup (`"monday"`, `"sunday"` or `"saturday"`) and whether it shows ISO week numbers. |
 | `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk` (reached when the value is at or above) and `battery` (reached at or below). |
 | `hide_empty` | `workspaces`: hide empty workspaces (the focused one stays visible). |
 | `path` | `disk`: the drive or folder to report (default `C:\`). |
@@ -254,7 +256,8 @@ workspace. The desktop and the taskbar have no title.
 ### `clock` (every second or minute)
 
 - `format`: strftime, default `%H:%M`. `alt_format`, default `%A, %d %B %Y  %H:%M`.
-- Left click toggles between `format` and `alt_format`. The `tooltip` is a strftime format too.
+- Left click toggles between `format` and `alt_format`; right click opens the calendar popup
+  (options `week_start`, `week_numbers`). The `tooltip` is a strftime format too.
 - The clock ticks exactly on the full minute, or on the full second while the visible format
   shows seconds (`%S`, `%T`, `%c`, …).
 
@@ -297,8 +300,8 @@ workspace. The desktop and the taskbar have no title.
 - Placeholders: `{volume}` / `{percent}`, `{muted}` (`muted` or empty), `{icon}` (changes with
   the level and when muted). Default format `{icon} {volume}%`; muted volume uses the muted
   colour.
-- Left click toggles mute, scrolling changes the volume by 2 %. Follows changes from every
-  application and the default output device.
+- Left click toggles mute, right click opens the volume slider, scrolling changes the volume by
+  `step` (2 %). Follows changes from every application and the default output device.
 
 ### `media` (event driven)
 
@@ -356,8 +359,9 @@ An icon that opens a menu with **Lock**, **Sleep**, **Sign out**, **Restart…**
 |--------|------|-------|--------|-------|
 | `workspaces` | focus the workspace | – | – | previous / next workspace |
 | `layout` | next layout | previous layout | – | previous / next layout |
-| `clock`, `memory`, `disk` | toggle `alt_format` | – | – | – |
-| `volume` | toggle mute | – | – | ±2 % |
+| `clock` | toggle `alt_format` | calendar | – | – |
+| `memory`, `disk` | toggle `alt_format` | – | – | – |
+| `volume` | toggle mute | volume slider | – | ± `step` |
 | `media` | play / pause | next track | previous track | – |
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
@@ -366,6 +370,44 @@ A configured `on_*` action replaces the built-in behaviour of that button. Comma
 to the daemon; when it is not running, `exec` commands are run by the bar itself. A click counts
 when the button is pressed and released over the same widget (for workspaces: the same button).
 The bar never takes the keyboard focus.
+
+### Bar actions
+
+Besides `tesserac` commands, the `on_*` options accept these actions of the bar itself (in a
+list they can be mixed with commands and run in order):
+
+| Action | Meaning |
+|--------|---------|
+| `toggle-alt` | Switch between `format` and `alt_format`. |
+| `popup` | Open or close the widget's popup: the calendar of a `clock`, the slider of `volume` (and `microphone`, `brightness`), the menu of `power`. |
+| `toggle-mute` | Mute or unmute (`volume`, `microphone`). |
+| `increase`, `decrease` | Change the level by `step` (`volume`, `microphone`, `brightness`). |
+| `play-pause`, `next-track`, `previous-track` | Control the media session (from any widget). |
+| `refresh` | Sample the polled sources now (e.g. run custom commands again). |
+
+An action that means nothing for a widget (e.g. `toggle-mute` on a clock) does nothing.
+
+```toml
+[bar.widgets.clock]
+on_click = "popup"
+on_right_click = "toggle-alt"
+week_numbers = true
+
+[bar.widgets.volume]
+step = 5
+on_middle_click = "exec cmd /c start ms-settings:sound"
+```
+
+### Popups
+
+Popups open next to their widget (below a top bar, above a bottom bar) in the bar's colours and
+font size. They close with Escape, when you click elsewhere, or when their widget's button is
+pressed again.
+
+- **Calendar** (`clock`): the month with today highlighted; the arrows (or the mouse wheel)
+  change the month, a click on the title returns to today. Month and weekday names are English.
+- **Slider** (`volume`, `microphone`, `brightness`): drag or click the track, scroll over it,
+  or click the speaker / microphone button to mute. The value follows changes made elsewhere.
 
 ## Multiple monitors
 

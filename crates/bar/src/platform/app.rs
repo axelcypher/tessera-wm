@@ -40,18 +40,20 @@ use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
 use super::mailbox::{self, Mailbox, WM_APP_MAILBOX};
 use super::media::{Media, MediaCmd};
+use super::popup::{PopupEvent, PopupWindow};
 use super::sampler::Sampler;
 use super::stats::Stats;
 use super::system::ActivityNotifications;
 use super::util::{lparam_point, wheel_delta};
-use super::window::{self, Deferred, WM_APP_DISPLAY, WM_APP_DISPLAY_STATE};
+use super::window::{self, Deferred, WM_APP_CLOSE_POPUP, WM_APP_DISPLAY, WM_APP_DISPLAY_STATE};
 use super::{appbar, exit, system};
 use crate::mailbox::WmStatus;
 use crate::model::BarModel;
 use crate::monitors;
+use crate::popup::{Calendar, Popup, PopupStyle, Slider};
 use crate::shell::{Activity, FULLSCREEN_RECHECKS_MS};
 use crate::sources::{self, KindSet, SourcePlan, SystemValues};
-use crate::widget::{Action, Context, Gesture};
+use crate::widget::{Action, Context, Gesture, Level, PopupKind};
 use crate::workspaces;
 
 /// Debounce of display changes.
@@ -72,6 +74,10 @@ const TIMER_DEVICE: usize = 3;
 const TIMER_FULLSCREEN: usize = 4;
 const TIMER_RENDER: usize = 5;
 const TIMER_STATS: usize = 6;
+const TIMER_POPUP: usize = 7;
+
+/// How often an open popup that could not be activated checks whether the user went elsewhere.
+const POPUP_CHECK: Duration = Duration::from_millis(400);
 
 /// Runs the bar until it is asked to exit; returns the exit code.
 pub(crate) fn run(
@@ -132,6 +138,8 @@ pub(crate) struct App {
     render_retry: Duration,
     /// `--stats`: the measurement and its interval.
     stats: Option<(Stats, Duration)>,
+    /// The open popup (calendar, slider).
+    popup: Option<PopupWindow>,
     values: SystemValues,
     plan: SourcePlan,
     sampler: Option<Sampler>,
@@ -205,6 +213,7 @@ impl App {
             fullscreen_step: 0,
             render_retry: Duration::ZERO,
             stats: stats.map(|interval| (Stats::new(), interval)),
+            popup: None,
             values: SystemValues::default(),
             plan: SourcePlan::default(),
             sampler: None,
@@ -241,8 +250,138 @@ impl App {
         if hwnd == self.controller {
             return self.controller_message(msg, wparam, lparam);
         }
+        if self.popup.as_ref().is_some_and(|p| p.hwnd == hwnd) {
+            return self.popup_message(msg, wparam, lparam);
+        }
         let index = self.bars.iter().position(|b| b.hwnd == hwnd)?;
         self.bar_message(index, msg, wparam, lparam, deferred)
+    }
+
+    fn popup_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let event = self.popup.as_mut()?.handle(msg, wparam, lparam)?;
+        match event {
+            PopupEvent::None => {}
+            PopupEvent::Close => {
+                // Closed after this message: destroying a window inside its own activation
+                // change is not reliable.
+                // SAFETY: posting to our own window has no memory safety preconditions.
+                let _ = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        Some(self.controller),
+                        WM_APP_CLOSE_POPUP,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
+            PopupEvent::SetLevel(level, value) => self.set_level(level, value),
+            PopupEvent::ToggleMute(level) => self.toggle_mute(level),
+        }
+        self.render();
+        Some(LRESULT(0))
+    }
+
+    /// Opens the popup of a widget, or closes it when it is already open.
+    fn toggle_popup(&mut self, index: usize, widget: usize, kind: PopupKind) {
+        let Some(bar) = self.bars.get(index) else { return };
+        let owner = (bar.hwnd, widget);
+        if self.popup.take().is_some_and(|p| p.owner == owner) {
+            return;
+        }
+        let content = match kind {
+            PopupKind::Calendar => {
+                let Some(cfg) = bar.model.widgets().get(widget).map(|w| w.config()) else { return };
+                let today = Local::now().date_naive();
+                Popup::Calendar(Calendar::new(
+                    today,
+                    cfg.week_start.unwrap_or_default(),
+                    cfg.week_numbers.unwrap_or(false),
+                ))
+            }
+            PopupKind::Level(level) => Popup::Slider(self.slider(level)),
+            PopupKind::PowerMenu => return,
+        };
+        let Some(anchor) = bar.widget_screen_rect(widget) else { return };
+        let below = bar.cfg.position == BarPosition::Top;
+        let style = PopupStyle::from_bar(&bar.cfg);
+        let opened = PopupWindow::open(
+            self.instance,
+            owner,
+            content,
+            style,
+            bar.target.dpi,
+            anchor,
+            bar.screen_rect(),
+            bar.target.rect,
+            below,
+        );
+        match opened {
+            Ok(p) => {
+                self.popup = Some(p);
+                self.schedule(TIMER_POPUP, POPUP_CHECK);
+                self.render();
+            }
+            Err(e) => tracing::warn!("cannot open the popup: {e}"),
+        }
+    }
+
+    /// The slider of a level with its current value.
+    fn slider(&self, level: Level) -> Slider {
+        let reading = match level {
+            Level::Volume => self.values.volume.map(|v| (v.percent, v.muted)),
+            Level::Microphone | Level::Brightness => None,
+        };
+        Slider { level, value: reading.map(|r| r.0), muted: reading.is_some_and(|r| r.1) }
+    }
+
+    /// Updates an open popup after a refresh of `kinds`.
+    fn update_popup(&mut self, kinds: KindSet) {
+        let Some(level) = self.popup.as_ref().and_then(|p| match p.content() {
+            Popup::Slider(s) => Some(s.level),
+            Popup::Calendar(_) => None,
+        }) else {
+            if kinds.contains(tessera_config::bar::WidgetKind::Clock)
+                && let Some(p) = &mut self.popup
+            {
+                let today = Local::now().date_naive();
+                p.update(|c| match c {
+                    Popup::Calendar(cal) => cal.set_today(today),
+                    Popup::Slider(_) => false,
+                });
+            }
+            return;
+        };
+        let fresh = self.slider(level);
+        if let Some(p) = &mut self.popup {
+            p.update(|c| match c {
+                Popup::Slider(s) if *s != fresh => {
+                    *s = fresh;
+                    true
+                }
+                _ => false,
+            });
+        }
+    }
+
+    fn set_level(&self, level: Level, value: u8) {
+        match level {
+            Level::Volume => self.audio_command(AudioCmd::Set(value)),
+            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+        }
+    }
+
+    fn step_level(&self, level: Level, delta: i8) {
+        match level {
+            Level::Volume => self.audio_command(AudioCmd::Step(delta)),
+            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+        }
+    }
+
+    fn toggle_mute(&self, level: Level) {
+        match level {
+            Level::Volume => self.audio_command(AudioCmd::ToggleMute),
+            Level::Microphone | Level::Brightness => tracing::debug!(?level, "no source for this level"),
+        }
     }
 
     fn controller_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -265,6 +404,7 @@ impl App {
                 return Some(LRESULT(0));
             }
             WM_APP_DISPLAY_STATE => self.on_activity(|a| a.set_display_on(wparam.0 != 0)),
+            WM_APP_CLOSE_POPUP => self.popup = None,
             WM_POWERBROADCAST if u32::try_from(wparam.0).unwrap_or(0) == PBT_POWERSETTINGCHANGE => {
                 // SAFETY: the lParam of the PBT_POWERSETTINGCHANGE notification being handled.
                 if let Some(on) = unsafe { system::display_state(lparam) } {
@@ -371,6 +511,11 @@ impl App {
                 }
                 self.render();
             }
+            TIMER_POPUP => match &self.popup {
+                Some(p) if p.should_close() => self.popup = None,
+                Some(_) => self.schedule(TIMER_POPUP, POPUP_CHECK),
+                None => {}
+            },
             TIMER_STATS => {
                 if let Some((stats, interval)) = &mut self.stats {
                     stats.log();
@@ -490,6 +635,7 @@ impl App {
         for w in &warnings {
             tracing::warn!("{w}");
         }
+        self.popup = None;
         self.cfg = config.bar;
         self.layout_cycle = config.layout.cycle;
         log_model_warnings(&self.cfg);
@@ -590,6 +736,7 @@ impl App {
             bar.recheck_fullscreen();
         }
         self.update_clock_resolution();
+        self.update_popup(kinds);
         self.render();
     }
 
@@ -618,12 +765,25 @@ impl App {
                 }
             }
         }
+        if !lost && let Some(popup) = &mut self.popup {
+            match popup.render(device, &self.fonts) {
+                Ok(()) => {}
+                Err(e) if gfx::is_device_lost(&e) => lost = true,
+                Err(e) => {
+                    tracing::debug!("drawing the popup failed: {e}; closing it");
+                    self.popup = None;
+                }
+            }
+        }
         if lost {
             // The surfaces release their composition targets (and commit the old composition
             // device) before the device itself goes away, so that the windows are free for the
             // targets of the new device (P4-N8).
             for bar in &mut self.bars {
                 bar.release_surface();
+            }
+            if let Some(popup) = &mut self.popup {
+                popup.release_surface();
             }
             self.device = None;
             self.schedule(TIMER_DEVICE, DEVICE_RETRY_FIRST);
@@ -662,6 +822,8 @@ impl App {
     // ----------------------------------------------------------------------------------------
 
     fn refresh_displays(&mut self) {
+        // The popup's position belongs to the old arrangement.
+        self.popup = None;
         self.displays = tessera_common::display::monitors();
         tracing::debug!(displays = self.displays.len(), "displays enumerated");
         if self.displays.is_empty() {
@@ -700,6 +862,10 @@ impl App {
             }
         }
         self.bars.sort_by_key(|b| b.target.index);
+        // A popup whose bar went away or got other widgets is closed.
+        if changed || self.popup.as_ref().is_some_and(|p| !self.bars.iter().any(|b| b.hwnd == p.owner.0)) {
+            self.popup = None;
+        }
         self.update_sources();
         if changed {
             self.refresh(KindSet::ALL);
@@ -739,6 +905,11 @@ impl App {
         if let Some(bar) = self.bars.get_mut(index) {
             let hit = bar.cell_at(x);
             bar.clicks.press(gesture, hit);
+            // A click elsewhere on a bar closes the popup (its own widget toggles it).
+            let owner = hit.map(|(w, _)| (bar.hwnd, w));
+            if self.popup.as_ref().is_some_and(|p| Some(p.owner) != owner) {
+                self.popup = None;
+            }
         }
     }
 
@@ -791,6 +962,18 @@ impl App {
         let kind = w.kind();
         let action = w.action(gesture, cell, &ctx);
         tracing::debug!(widget = w.name(), ?gesture, ?action, "widget action");
+        self.run_action(index, widget, kind, action, deferred);
+    }
+
+    /// Runs an action of a widget.
+    fn run_action(
+        &mut self,
+        index: usize,
+        widget: usize,
+        kind: tessera_config::bar::WidgetKind,
+        action: Action,
+        deferred: &mut Option<Deferred>,
+    ) {
         match action {
             Action::None => {}
             Action::Commands(commands) => match &self.commands {
@@ -803,15 +986,27 @@ impl App {
                 }
                 self.refresh(KindSet::of(kind));
             }
-            Action::VolumeStep(delta) => self.audio_command(AudioCmd::Step(delta)),
-            Action::ToggleMute => self.audio_command(AudioCmd::ToggleMute),
+            Action::Step(level, delta) => self.step_level(level, delta),
+            Action::ToggleMute(level) => self.toggle_mute(level),
             Action::MediaPlayPause => self.media_command(MediaCmd::PlayPause),
             Action::MediaNext => self.media_command(MediaCmd::Next),
             Action::MediaPrevious => self.media_command(MediaCmd::Previous),
-            Action::PowerMenu => {
+            Action::Popup(PopupKind::PowerMenu) => {
+                let Some(bar) = self.bars.get(index) else { return };
                 let upwards = bar.cfg.position == BarPosition::Bottom;
                 let anchor = bar.menu_anchor(widget, bar.cfg.position);
                 *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards });
+            }
+            Action::Popup(popup) => self.toggle_popup(index, widget, popup),
+            Action::Refresh => {
+                if let Some(s) = &self.sampler {
+                    s.refresh();
+                }
+            }
+            Action::Many(actions) => {
+                for a in actions {
+                    self.run_action(index, widget, kind, a, deferred);
+                }
             }
         }
     }
@@ -836,6 +1031,7 @@ impl Drop for App {
         if let Some((stats, _)) = &mut self.stats {
             stats.finish();
         }
+        self.popup = None;
         // Bars first: their AppBar registrations are removed before anything else stops.
         self.bars.clear();
         self.audio = None;

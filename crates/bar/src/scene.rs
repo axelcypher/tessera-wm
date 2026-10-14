@@ -112,6 +112,35 @@ pub enum Op {
         /// The text does not fit and is trimmed with an ellipsis.
         trim: bool,
     },
+    /// Draw a short text (popups), clipped to `rect`, vertically centred and aligned
+    /// horizontally as given.
+    Label {
+        /// Text box.
+        rect: RectF,
+        /// The text.
+        text: String,
+        /// Text colour (straight alpha).
+        color: Color,
+        /// Font size.
+        size: f32,
+        /// Bold text.
+        bold: bool,
+        /// Drawn with the icon font.
+        icon: bool,
+        /// Horizontal alignment.
+        align: Align,
+    },
+}
+
+/// Horizontal alignment of a [`Op::Label`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    /// Left.
+    Leading,
+    /// Centred.
+    Center,
+    /// Right.
+    Trailing,
 }
 
 /// The text colour of a cell.

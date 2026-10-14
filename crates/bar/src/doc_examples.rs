@@ -115,6 +115,9 @@ fn every_option_is_documented() {
         border_width: _,
         border_color: _,
         hover_background: _,
+        week_start: _,
+        week_numbers: _,
+        step: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -152,6 +155,9 @@ fn every_option_is_documented() {
         "border_width",
         "border_color",
         "hover_background",
+        "week_start",
+        "week_numbers",
+        "step",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }

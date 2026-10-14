@@ -2518,6 +2518,74 @@
         "wallpaper"
       ]
     },
+    "WeekStart": {
+      "description": "First day of the week in the calendar popup.",
+      "oneOf": [
+        {
+          "description": "Monday (ISO 8601).",
+          "type": "string",
+          "const": "monday"
+        },
+        {
+          "description": "Sunday.",
+          "type": "string",
+          "const": "sunday"
+        },
+        {
+          "description": "Saturday.",
+          "type": "string",
+          "const": "saturday"
+        }
+      ]
+    },
+    "WidgetActions": {
+      "description": "A built-in bar action (toggle-alt, popup, toggle-mute, increase, decrease, play-pause, next-track, previous-track, refresh) or a Tessera command, or an array of them",
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "enum": [
+                "toggle-alt",
+                "popup",
+                "toggle-mute",
+                "increase",
+                "decrease",
+                "play-pause",
+                "next-track",
+                "previous-track",
+                "refresh"
+              ]
+            },
+            {
+              "$ref": "#/$defs/Command"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "enum": [
+                  "toggle-alt",
+                  "popup",
+                  "toggle-mute",
+                  "increase",
+                  "decrease",
+                  "play-pause",
+                  "next-track",
+                  "previous-track",
+                  "refresh"
+                ]
+              },
+              {
+                "$ref": "#/$defs/Command"
+              }
+            ]
+          }
+        }
+      ]
+    },
     "WidgetConfig": {
       "description": "Configuration of one widget instance (`[bar.widgets.<name>]`).\n\nA widget whose name is a built-in kind (e.g. `clock`) does not need a `type`.",
       "type": "object",
@@ -2723,10 +2791,10 @@
           ]
         },
         "on_click": {
-          "description": "Command(s) run on a left click.",
+          "description": "Action(s) on a left click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2734,10 +2802,10 @@
           ]
         },
         "on_middle_click": {
-          "description": "Command(s) run on a middle click.",
+          "description": "Action(s) on a middle click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2745,10 +2813,10 @@
           ]
         },
         "on_right_click": {
-          "description": "Command(s) run on a right click.",
+          "description": "Action(s) on a right click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2756,10 +2824,10 @@
           ]
         },
         "on_scroll_down": {
-          "description": "Command(s) run when scrolling down over the widget.",
+          "description": "Action(s) when scrolling down over the widget.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2767,10 +2835,10 @@
           ]
         },
         "on_scroll_up": {
-          "description": "Command(s) run when scrolling up over the widget.",
+          "description": "Action(s) when scrolling up over the widget.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2799,6 +2867,16 @@
             "null"
           ]
         },
+        "step": {
+          "description": "Volume, microphone, brightness: percentage points per scroll step.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
         "tooltip": {
           "description": "Tooltip text shown on hover.",
           "type": [
@@ -2824,6 +2902,24 @@
             "null"
           ],
           "format": "float"
+        },
+        "week_numbers": {
+          "description": "Clock: show ISO week numbers in the calendar popup.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "week_start": {
+          "description": "Clock: first day of the week in the calendar popup.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeekStart"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false

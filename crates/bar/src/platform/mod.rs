@@ -14,6 +14,7 @@ mod gfx;
 mod ipc;
 mod mailbox;
 mod media;
+mod popup;
 mod power;
 mod render;
 mod sampler;

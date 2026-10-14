@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tessera_core::{Color, Sides};
 
-use crate::hotkey::Actions;
+use tessera_core::Command;
 
 /// Edge of the monitor the bar is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
@@ -341,6 +341,205 @@ impl JsonSchema for FontWeight {
     }
 }
 
+/// A built-in action of the bar, usable in the `on_*` options of a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BarAction {
+    /// Switch between `format` and `alt_format`.
+    ToggleAlt,
+    /// Open (or close) the widget's popup: the calendar of a clock, the slider of volume,
+    /// microphone and brightness, the menu of the power widget.
+    Popup,
+    /// Mute or unmute (volume, microphone).
+    ToggleMute,
+    /// Raise the level (volume, microphone, brightness) by one step.
+    Increase,
+    /// Lower the level by one step.
+    Decrease,
+    /// Play or pause the media session.
+    PlayPause,
+    /// Next track.
+    NextTrack,
+    /// Previous track.
+    PreviousTrack,
+    /// Sample the widget's source now (custom commands, weather).
+    Refresh,
+}
+
+impl BarAction {
+    /// All actions.
+    pub const ALL: [Self; 9] = [
+        Self::ToggleAlt,
+        Self::Popup,
+        Self::ToggleMute,
+        Self::Increase,
+        Self::Decrease,
+        Self::PlayPause,
+        Self::NextTrack,
+        Self::PreviousTrack,
+        Self::Refresh,
+    ];
+
+    /// The name used in the configuration.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ToggleAlt => "toggle-alt",
+            Self::Popup => "popup",
+            Self::ToggleMute => "toggle-mute",
+            Self::Increase => "increase",
+            Self::Decrease => "decrease",
+            Self::PlayPause => "play-pause",
+            Self::NextTrack => "next-track",
+            Self::PreviousTrack => "previous-track",
+            Self::Refresh => "refresh",
+        }
+    }
+
+    /// Looks up an action by name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == name.trim())
+    }
+}
+
+/// One action of an `on_*` option: a built-in bar action or a Tessera command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetAction {
+    /// A built-in action ([`BarAction`]).
+    Bar(BarAction),
+    /// A window manager command (any `tesserac` command, including `exec`).
+    Command(Command),
+}
+
+impl WidgetAction {
+    /// Parses a built-in action name or a command.
+    ///
+    /// # Errors
+    ///
+    /// The command parser's message when the text is neither.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match BarAction::from_name(text) {
+            Some(a) => Ok(Self::Bar(a)),
+            None => Command::parse(text).map(Self::Command).map_err(|e| e.message),
+        }
+    }
+}
+
+impl std::fmt::Display for WidgetAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bar(a) => f.write_str(a.name()),
+            Self::Command(c) => write!(f, "{c}"),
+        }
+    }
+}
+
+/// The value of an `on_*` option: one action or a list run in order.
+///
+/// (De)serialized by hand: strings are parsed as [`WidgetAction`]s so that the command parser's
+/// error ("unknown command 'focuss' (did you mean 'focus'?)") reaches the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetActions {
+    /// A single action.
+    One(WidgetAction),
+    /// Several actions, run in order (an empty list does nothing).
+    Many(Vec<WidgetAction>),
+}
+
+impl WidgetActions {
+    /// The actions in order.
+    #[must_use]
+    pub fn actions(&self) -> &[WidgetAction] {
+        match self {
+            Self::One(a) => std::slice::from_ref(a),
+            Self::Many(v) => v,
+        }
+    }
+}
+
+impl From<Command> for WidgetActions {
+    fn from(c: Command) -> Self {
+        Self::One(WidgetAction::Command(c))
+    }
+}
+
+impl From<BarAction> for WidgetActions {
+    fn from(a: BarAction) -> Self {
+        Self::One(WidgetAction::Bar(a))
+    }
+}
+
+impl Serialize for WidgetActions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::One(a) => serializer.serialize_str(&a.to_string()),
+            Self::Many(v) => serializer.collect_seq(v.iter().map(ToString::to_string)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WidgetActions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WidgetActions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an action such as \"popup\" or \"focus left\", or an array of actions")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<WidgetActions, E> {
+                WidgetAction::parse(v).map(WidgetActions::One).map_err(E::custom)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<WidgetActions, A::Error> {
+                let mut actions = Vec::new();
+                while let Some(text) = seq.next_element::<String>()? {
+                    let action = WidgetAction::parse(&text).map_err(|e| {
+                        serde::de::Error::custom(format!("action {} of the list: {e}", actions.len() + 1))
+                    })?;
+                    actions.push(action);
+                }
+                Ok(WidgetActions::Many(actions))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for WidgetActions {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "WidgetActions".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let names: Vec<&str> = BarAction::ALL.iter().map(|a| a.name()).collect();
+        let command = generator.subschema_for::<Command>();
+        let one = schemars::json_schema!({
+            "anyOf": [ { "enum": names }, command ]
+        });
+        schemars::json_schema!({
+            "description": "A built-in bar action (toggle-alt, popup, toggle-mute, increase, decrease, play-pause, next-track, previous-track, refresh) or a Tessera command, or an array of them",
+            "anyOf": [ one, { "type": "array", "items": one } ]
+        })
+    }
+}
+
+/// First day of the week in the calendar popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WeekStart {
+    /// Monday (ISO 8601).
+    #[default]
+    Monday,
+    /// Sunday.
+    Sunday,
+    /// Saturday.
+    Saturday,
+}
+
 /// Built-in widget types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -486,21 +685,21 @@ pub struct WidgetConfig {
     /// Tooltip text shown on hover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
-    /// Command(s) run on a left click.
+    /// Action(s) on a left click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_click: Option<Actions>,
-    /// Command(s) run on a right click.
+    pub on_click: Option<WidgetActions>,
+    /// Action(s) on a right click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_right_click: Option<Actions>,
-    /// Command(s) run on a middle click.
+    pub on_right_click: Option<WidgetActions>,
+    /// Action(s) on a middle click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_middle_click: Option<Actions>,
-    /// Command(s) run when scrolling up over the widget.
+    pub on_middle_click: Option<WidgetActions>,
+    /// Action(s) when scrolling up over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_scroll_up: Option<Actions>,
-    /// Command(s) run when scrolling down over the widget.
+    pub on_scroll_up: Option<WidgetActions>,
+    /// Action(s) when scrolling down over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_scroll_down: Option<Actions>,
+    pub on_scroll_down: Option<WidgetActions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<f32>,
@@ -560,6 +759,15 @@ pub struct WidgetConfig {
     /// Background while the mouse is over the widget (default: `bar.widget_hover_background`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hover_background: Option<Color>,
+    /// Clock: first day of the week in the calendar popup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<WeekStart>,
+    /// Clock: show ISO week numbers in the calendar popup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_numbers: Option<bool>,
+    /// Volume, microphone, brightness: percentage points per scroll step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
 }
 
 impl WidgetConfig {
@@ -768,6 +976,31 @@ mod tests {
         assert!(!by(BarMonitor::Name("Sid".into())), "aliases match exactly");
         assert!(by(BarMonitor::Index(2)) && !by(BarMonitor::Index(0)));
         assert!(!BarMonitors::List(vec![BarMonitor::Name("dell".into())]).includes(2, false), "no names known");
+    }
+
+    #[test]
+    fn widget_actions_mix_bar_actions_and_commands() {
+        let parse = |v: &str| toml::from_str::<WidgetConfig>(&format!("on_click = {v}")).map(|w| w.on_click);
+        assert_eq!(parse("\"popup\"").unwrap(), Some(BarAction::Popup.into()));
+        assert_eq!(parse("\"retile\"").unwrap(), Some(Command::Retile.into()));
+        let many = parse("[\"toggle-alt\", \"exec calc.exe\"]").unwrap().unwrap();
+        assert_eq!(
+            many.actions(),
+            [WidgetAction::Bar(BarAction::ToggleAlt), WidgetAction::Command(Command::Exec("calc.exe".into()))]
+        );
+        assert_eq!(parse("[]").unwrap(), Some(WidgetActions::Many(vec![])));
+        let err = parse("\"focuss left\"").unwrap_err().to_string();
+        assert!(err.contains("unknown command") && !err.contains("untagged"), "{err}");
+        let err = parse("[\"popup\", \"nope\"]").unwrap_err().to_string();
+        assert!(err.contains("action 2 of the list"), "{err}");
+        // Round trip.
+        let w = WidgetConfig { on_click: Some(many), ..WidgetConfig::default() };
+        let text = toml::to_string(&w).unwrap();
+        assert_eq!(toml::from_str::<WidgetConfig>(&text).unwrap(), w, "{text}");
+        // Built-in names never shadow a window manager command.
+        for a in BarAction::ALL {
+            assert!(Command::parse(a.name()).is_err(), "{} is also a command", a.name());
+        }
     }
 
     #[test]

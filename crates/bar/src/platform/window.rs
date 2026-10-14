@@ -49,6 +49,12 @@ pub(crate) const WM_APP_DISPLAY: u32 = WM_APP + 3;
 /// the `App` was borrowed (the `PBT_POWERSETTINGCHANGE` data is only valid during the message).
 pub(crate) const WM_APP_DISPLAY_STATE: u32 = WM_APP + 4;
 
+/// `WM_ACTIVATE` of a popup that arrived while the `App` was borrowed (same parameters).
+pub(crate) const WM_APP_ACTIVATE: u32 = WM_APP + 5;
+
+/// Posted to the controller window to close the popup after the message that asked for it.
+pub(crate) const WM_APP_CLOSE_POPUP: u32 = WM_APP + 6;
+
 /// The registered `TaskbarCreated` message (Explorer restarted; AppBars must register again).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// Set after a panic was caught in the window procedure: the `App` may be inconsistent, so it
@@ -309,10 +315,9 @@ fn stateless(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
             }
             Some(default(hwnd, msg, wparam, lparam))
         }
-        WM_ACTIVATE => {
-            if appbar::is_registered(hwnd) {
-                appbar::activate(hwnd);
-            }
+        // Bars: required by the AppBar protocol. Popups handle activation in the `App`.
+        WM_ACTIVATE if appbar::is_registered(hwnd) => {
+            appbar::activate(hwnd);
             Some(default(hwnd, msg, wparam, lparam))
         }
         _ => None,
@@ -342,6 +347,11 @@ fn reentrant(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
                 Some(on) => repost(hwnd, WM_APP_DISPLAY_STATE, WPARAM(usize::from(on)), LPARAM(0)),
                 None => None,
             }
+        }
+        // A popup losing the activation while the `App` is busy: handled right after.
+        WM_ACTIVATE => {
+            let _ = repost(hwnd, WM_APP_ACTIVATE, wparam, LPARAM(0));
+            None
         }
         // Resume notifications carry plain values; the answer (TRUE) is given now.
         WM_POWERBROADCAST => {

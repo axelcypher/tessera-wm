@@ -36,8 +36,9 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
     IDWriteTextFormat, IDWriteTextLayout,
 };
@@ -53,6 +54,7 @@ use windows::core::{BOOL, Interface, PCWSTR, Result};
 
 use super::util::{from_wide, wide};
 use crate::format::Span;
+use crate::scene::Align;
 
 /// Whether an error means the device (and everything created from it) must be recreated.
 pub(crate) fn is_device_lost(e: &windows::core::Error) -> bool {
@@ -484,6 +486,39 @@ impl Fonts {
             layout.GetMetrics(&raw mut metrics)?;
             let width = metrics.widthIncludingTrailingWhitespace;
             Ok((layout, if width.is_finite() { width.max(0.0).ceil() } else { 0.0 }))
+        }
+    }
+
+    /// Lays out a popup label in a box of `width × height` DIPs (vertically centred).
+    pub(crate) fn label(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        icon: bool,
+        (width, height): (f32, f32),
+        align: Align,
+    ) -> Result<IDWriteTextLayout> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::try_from(wide.len()).unwrap_or(u32::MAX) };
+        let size = if size.is_finite() { size.clamp(4.0, 72.0) } else { self.size };
+        let alignment = match align {
+            Align::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        // SAFETY: `wide` and the family name outlive the calls; the range covers `wide`.
+        unsafe {
+            let layout = self.dwrite.CreateTextLayout(&wide, &self.format, width.max(1.0), height.max(1.0))?;
+            layout.SetFontSize(size, all)?;
+            if icon {
+                layout.SetFontFamilyName(PCWSTR(self.icon_family.as_ptr()), all)?;
+            }
+            if bold {
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, all)?;
+            }
+            layout.SetTextAlignment(alignment)?;
+            Ok(layout)
         }
     }
 

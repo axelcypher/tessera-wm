@@ -37,6 +37,8 @@ pub(crate) enum AudioCmd {
     Step(i8),
     /// Toggle mute.
     ToggleMute,
+    /// Set the volume to this many percent (the slider popup).
+    Set(u8),
     /// The default device changed (sent by the notification client).
     DeviceChanged,
     /// Unregister everything and end the thread.
@@ -161,6 +163,13 @@ impl Endpoint {
                 AudioCmd::ToggleMute => {
                     let muted = self.volume.GetMute()?.as_bool();
                     self.volume.SetMute(!muted, std::ptr::null())
+                }
+                AudioCmd::Set(percent) => {
+                    let target = f32::from(percent.min(100)) / 100.0;
+                    if self.volume.GetMute()?.as_bool() && percent > 0 {
+                        self.volume.SetMute(false, std::ptr::null())?;
+                    }
+                    self.volume.SetMasterVolumeLevelScalar(target, std::ptr::null())
                 }
                 AudioCmd::DeviceChanged | AudioCmd::Stop => Ok(()),
             }
