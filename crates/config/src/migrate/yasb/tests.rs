@@ -584,3 +584,119 @@ fn yasb_replaces_komorebi_bar_and_its_offset() {
     let (_, report) = migrate_all(&MigrationInput { yasb_styles: Some("* {}".into()), ..MigrationInput::default() });
     assert!(report.to_markdown().contains("only migrated together"));
 }
+
+const ONE_CLOCK: &str = "widgets:\n  clock: { type: 'yasb.clock.ClockWidget', options: { label: '{%H:%M}' } }\n  cpu: { type: 'yasb.cpu.CpuWidget' }\n";
+
+/// V2-M1: bars on `primary` next to bars on named screens keep every monitor.
+#[test]
+fn primary_and_named_screens_are_combined() {
+    let bars = |main: &str, second: &str| {
+        format!(
+            "bars:\n  main:\n    screens: {main}\n    widgets: {{ left: ['clock'] }}\n  second:\n    screens: {second}\n    widgets: {{ left: ['cpu'] }}\n{ONE_CLOCK}"
+        )
+    };
+    let dell = || BarMonitor::Name("DELL U2720Q".into());
+    let (cfg, _) = run(&bars("['primary']", "['DELL U2720Q']"), None);
+    assert_eq!(cfg.bar.monitors, BarMonitors::List(vec![BarMonitor::Primary, dell()]));
+    assert_eq!(cfg.bar.overrides[0].monitors, BarMonitors::List(vec![dell()]));
+    let (cfg, _) = run(&bars("['DELL U2720Q']", "['primary']"), None);
+    assert_eq!(cfg.bar.monitors, BarMonitors::List(vec![dell(), BarMonitor::Primary]));
+    assert_eq!(cfg.bar.overrides[0].monitors, BarMonitors::Keyword(BarMonitorKeyword::Primary));
+    let one = format!(
+        "bars:\n  main:\n    screens: ['primary', 'DELL U2720Q']\n    widgets: {{ left: ['clock'] }}\n{ONE_CLOCK}"
+    );
+    let (cfg, _) = run(&one, None);
+    assert_eq!(cfg.bar.monitors, BarMonitors::List(vec![BarMonitor::Primary, dell()]));
+    // A second bar on a monitor the first one already covers replaces it there (reported).
+    let (cfg, report) = run(&bars("['*']", "['DELL U2720Q']"), None);
+    assert_eq!(cfg.bar.monitors, BarMonitors::default());
+    assert!(report.to_markdown().contains("Tessera shows one bar per monitor"), "{}", report.to_markdown());
+    let (_, report) = run(&bars("['primary']", "['DELL U2720Q']"), None);
+    assert!(!report.to_markdown().contains("one bar per monitor"), "no overlap");
+}
+
+/// V2-M2: a bar that does not reserve space keeps komorebi's offsets; one that does reserve
+/// space reduces them, and the report says which monitors it could not reduce.
+#[test]
+fn work_area_offsets_follow_reserve_space() {
+    let komorebi = r#"{"global_work_area_offset": {"left": 0, "top": 40, "right": 0, "bottom": 0}}"#;
+    let yasb = |flags: &str, screens: &str| {
+        format!(
+            "bars:\n  b:\n    screens: {screens}\n    window_flags: {{ windows_app_bar: {flags} }}\n    dimensions: {{ height: 32 }}\n    widgets: {{ left: ['clock'] }}\n{ONE_CLOCK}"
+        )
+    };
+    let run_all = |yaml: String, komorebi: &str| {
+        migrate_all(&MigrationInput {
+            komorebi_json: Some(komorebi.into()),
+            yasb_config: Some(yaml),
+            ..MigrationInput::default()
+        })
+    };
+    let (cfg, report) = run_all(yasb("false", "['*']"), komorebi);
+    assert!(!cfg.bar.reserve_space);
+    assert_eq!(cfg.general.global_work_area_offset.top, 40);
+    assert!(report.to_markdown().contains("offsets were kept"), "{}", report.to_markdown());
+    let (cfg, _) = run_all(yasb("true", "['*']"), komorebi);
+    assert_eq!(cfg.general.global_work_area_offset.top, 8);
+    // Floating without an offset: the report says that the bar covers the windows.
+    let (cfg, report) = run_all(yasb("false", "['*']"), "{}");
+    assert_eq!(cfg.general.global_work_area_offset.top, 0);
+    assert!(report.to_markdown().contains("covers the top of tiled windows"), "{}", report.to_markdown());
+    // Reserved, on the primary monitor only: the offset cannot be assigned to an entry.
+    let (cfg, report) = run_all(yasb("true", "['primary']"), komorebi);
+    assert_eq!(cfg.general.global_work_area_offset.top, 40);
+    assert!(report.to_markdown().contains("of the primary monitor was not reduced"), "{}", report.to_markdown());
+}
+
+/// V2-N6, V2-N7, V2-N8: `var()` with a function as fallback, the label colour wins over the
+/// bar's, class names keep their case.
+#[test]
+fn css_variables_text_colours_and_class_names() {
+    let vars: BTreeMap<String, String> = [("--bg".to_owned(), "#112233".to_owned())].into_iter().collect();
+    assert_eq!(resolve_vars("var(--bg, rgb(0, 0, 0))", &vars), "#112233");
+    assert_eq!(resolve_vars("var(--none, rgb(1, 2, 3))", &vars), "rgb(1, 2, 3)");
+    assert_eq!(resolve_vars("1px solid var(--none, var(--bg))", &vars), "1px solid #112233");
+    assert_eq!(resolve_vars("var(--bg", &vars), "var(--bg", "unbalanced: left alone");
+    let one = "bars:\n  b:\n    class_name: 'TopBar'\n    widgets: { left: ['clock'] }\nwidgets:\n  clock: { type: 'yasb.clock.ClockWidget', options: { class_name: 'MyClock' } }\n";
+    let css = ":root { --Accent: #abcdef; }\n.label { color: #eeeeee; }\n.TopBar { color: #111111; background: var(--Accent); }\n* { color: #222222; }\n.MyClock { color: #333333; }\n.topbar { border: 2px solid red; }";
+    let (cfg, report) = run(one, Some(css));
+    let md = report.to_markdown();
+    assert_eq!(cfg.bar.foreground, Color::rgb(0xee, 0xee, 0xee), "{md}");
+    assert_eq!(cfg.bar.background, Color::rgb(0xab, 0xcd, 0xef), "custom properties keep their case: {md}");
+    assert_eq!(cfg.bar.widgets["clock"].foreground, Some(Color::rgb(0x33, 0x33, 0x33)), "{md}");
+    assert_eq!(cfg.bar.border_width, 0.0, ".topbar is another class than .TopBar");
+    assert!(md.contains(".TopBar: not migrated, a rule that styles the text more directly"), "{md}");
+    assert!(md.contains("*: not migrated, a rule that styles the text more directly"), "{md}");
+    assert!(md.contains("**yasb styles.css**: .label: color"), "{md}");
+}
+
+/// V2-N9: Windows' strftime flags become chrono's; formats chrono cannot use are reported.
+#[test]
+fn windows_strftime_flags() {
+    assert_eq!(windows_strftime("%a %#d. %b %#H:%M").0, "%a %-d. %b %-H:%M");
+    assert_eq!(windows_strftime("%#A %#x %%#d %#Q").0, "%A %x %%#d %#Q");
+    assert_eq!(windows_strftime("%#A").1, ["%#A → %A"]);
+    let mut notes = LabelNotes::default();
+    let mut report = MigrationReport::default();
+    assert_eq!(clock_format("{%a %#d. %b} {%#I:%M %p}", "c", &mut notes, &mut report), "%a %-d. %b %-I:%M %p");
+    assert!(report.to_markdown().contains("%#d → %-d"), "{}", report.to_markdown());
+    let mut report = MigrationReport::default();
+    assert_eq!(clock_format("{%H:%Q}", "c", &mut notes, &mut report), "", "invalid: dropped");
+    assert!(report.to_markdown().contains("invalid strftime format '%H:%Q'"), "{}", report.to_markdown());
+}
+
+/// V2-N10: nested aliases cannot expand to millions of values.
+#[test]
+fn alias_expansion_is_bounded() {
+    let mut yaml = String::from("a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n");
+    for i in 1..6 {
+        let refs = vec![format!("*a{}", i - 1); 10].join(", ");
+        yaml.push_str(&format!("a{i}: &a{i} [{refs}]\n"));
+    }
+    let err = parse_yaml(&yaml).err().unwrap_or_default();
+    assert!(err.contains("aliases") && err.contains("expand"), "{err}");
+    // Ordinary anchors and aliases still work.
+    let ok = "base: &base { type: 'yasb.cpu.CpuWidget' }\nbars:\n  b:\n    widgets: { left: ['cpu'] }\nwidgets:\n  cpu: *base\n";
+    let (cfg, _) = run(ok, None);
+    assert_eq!(cfg.bar.left, ["cpu"]);
+}
