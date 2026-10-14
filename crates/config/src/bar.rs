@@ -19,18 +19,49 @@ pub enum BarPosition {
     Bottom,
 }
 
-/// A monitor in a [`BarMonitors`] list: its index, or a name.
+/// A monitor in a [`BarMonitors`] list: its index, `"primary"`, or a name.
 ///
 /// A name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as
 /// shown by `tesserac monitor-information`, e.g. `"DELL U2720Q"`) contains it, or whose device
-/// id equals it; case is ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
-#[serde(untagged)]
+/// id equals it; case is ignored. `"primary"` (any case) is the primary monitor, so a list can
+/// combine it with names, e.g. `["primary", "DELL U2720Q"]`.
+///
+/// (De)serialized by hand: an index is an integer, `"primary"` and names are strings.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BarMonitor {
     /// Monitor index (as in `tesserac state`).
     Index(usize),
+    /// The primary monitor (`"primary"`).
+    Primary,
     /// Monitor name.
     Name(String),
+}
+
+impl Serialize for BarMonitor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Index(i) => serializer.serialize_u64(*i as u64),
+            Self::Primary => serializer.serialize_str("primary"),
+            Self::Name(name) => serializer.serialize_str(name),
+        }
+    }
+}
+
+impl JsonSchema for BarMonitor {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "BarMonitor".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A monitor: its index, \"primary\" or a name (matches the [[monitors]] name, a part of the model name or the device id; case is ignored)",
+            "anyOf": [
+                { "description": "Monitor index (as in `tesserac state`).", "type": "integer", "format": "uint", "minimum": 0 },
+                { "description": "The primary monitor.", "const": "primary" },
+                { "description": "Monitor name.", "type": "string", "minLength": 1 }
+            ]
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for BarMonitor {
@@ -41,7 +72,7 @@ impl<'de> Deserialize<'de> for BarMonitor {
             type Value = BarMonitor;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a monitor index (0, 1, ...) or a monitor name")
+                f.write_str("a monitor index (0, 1, ...), \"primary\" or a monitor name")
             }
 
             fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<BarMonitor, E> {
@@ -59,6 +90,9 @@ impl<'de> Deserialize<'de> for BarMonitor {
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitor, E> {
                 if v.trim().is_empty() {
                     return Err(E::custom("a monitor name must not be empty"));
+                }
+                if v.trim().eq_ignore_ascii_case("primary") {
+                    return Ok(BarMonitor::Primary);
                 }
                 Ok(BarMonitor::Name(v.to_owned()))
             }
@@ -89,6 +123,7 @@ impl BarMonitor {
     pub fn matches(&self, m: &MonitorFacts<'_>) -> bool {
         match self {
             Self::Index(i) => *i == m.index,
+            Self::Primary => m.primary,
             Self::Name(name) => {
                 let name = name.trim().to_lowercase();
                 !name.is_empty()
@@ -109,7 +144,7 @@ impl BarMonitor {
 pub enum BarMonitors {
     /// `"all"` or `"primary"`.
     Keyword(BarMonitorKeyword),
-    /// Monitor indices and names.
+    /// Monitor indices, names and `"primary"`.
     List(Vec<BarMonitor>),
 }
 
@@ -168,6 +203,33 @@ impl BarMonitors {
     #[must_use]
     pub fn indices(indices: impl IntoIterator<Item = usize>) -> Self {
         Self::List(indices.into_iter().map(BarMonitor::Index).collect())
+    }
+
+    /// The entries of the selection as a list (`"primary"` becomes `["primary"]`); `None` for
+    /// `"all"`.
+    #[must_use]
+    pub fn entries(&self) -> Option<Vec<BarMonitor>> {
+        match self {
+            Self::Keyword(BarMonitorKeyword::All) => None,
+            Self::Keyword(BarMonitorKeyword::Primary) => Some(vec![BarMonitor::Primary]),
+            Self::List(list) => Some(list.clone()),
+        }
+    }
+
+    /// The monitors selected by `self` or by `other` (`"all"` if either selects every monitor;
+    /// duplicate entries are dropped, the order of first appearance is kept).
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        if self == other {
+            return self.clone();
+        }
+        let (Some(mut list), Some(more)) = (self.entries(), other.entries()) else { return Self::default() };
+        for m in more {
+            if !list.contains(&m) {
+                list.push(m);
+            }
+        }
+        Self::List(list)
     }
 
     /// Whether the monitor with the given index (and primary flag) is selected; names in the
@@ -883,7 +945,7 @@ pub struct WidgetConfig {
     /// Text font of this widget (default: `bar.font_family`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
-    /// Text and icon size of this widget (default: `bar.font_size`).
+    /// Text and icon size of this widget in device independent pixels (default: `bar.font_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
     /// Text weight of this widget (default: normal).
@@ -952,6 +1014,27 @@ impl WidgetConfig {
     }
 }
 
+/// Why a clock format is invalid, or `None` when it is valid.
+///
+/// Clock formats are [chrono strftime](https://docs.rs/chrono/latest/chrono/format/strftime/)
+/// formats that may contain `{icon}`; the bar parses them the same way and shows `%H:%M` instead
+/// of an invalid one.
+#[must_use]
+pub fn clock_format_error(format: &str) -> Option<String> {
+    use chrono::format::{Item, StrftimeItems};
+    // `{icon}` separates the strftime parts (a `%` before it does not continue after it).
+    let valid = format.split("{icon}").all(|part| !StrftimeItems::new(part).any(|item| matches!(item, Item::Error)));
+    if valid {
+        return None;
+    }
+    let hint = if format.contains("%#") {
+        " (Windows' `%#d` for a day without leading zero is written `%-d`)"
+    } else {
+        " (see https://docs.rs/chrono/latest/chrono/format/strftime/; write a literal % as %%)"
+    };
+    Some(format!("invalid strftime format '{format}'{hint}; the bar shows %H:%M instead"))
+}
+
 /// The `[bar]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -962,7 +1045,8 @@ pub struct BarConfig {
     pub position: BarPosition,
     /// Height in logical pixels.
     pub height: u32,
-    /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices.
+    /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices, names and
+    /// `"primary"`.
     pub monitors: BarMonitors,
     /// Space around the bar (a non-zero margin gives a floating look).
     pub margin: Sides,
@@ -990,7 +1074,7 @@ pub struct BarConfig {
     pub backdrop: Backdrop,
     /// Text font family.
     pub font_family: String,
-    /// Text font size in points.
+    /// Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,
@@ -1150,6 +1234,38 @@ mod tests {
         assert!(!by(BarMonitor::Name("Sid".into())), "aliases match exactly");
         assert!(by(BarMonitor::Index(2)) && !by(BarMonitor::Index(0)));
         assert!(!BarMonitors::List(vec![BarMonitor::Name("dell".into())]).includes(2, false), "no names known");
+    }
+
+    /// V2-M1: `"primary"` can stand next to names in a list.
+    #[test]
+    fn primary_in_a_list() {
+        let parse = |v: &str| toml::from_str::<BarConfig>(&format!("monitors = {v}")).map(|b| b.monitors);
+        let list = parse("[\"primary\", \"DELL U2720Q\", 2]").unwrap();
+        assert_eq!(
+            list,
+            BarMonitors::List(vec![BarMonitor::Primary, BarMonitor::Name("DELL U2720Q".into()), BarMonitor::Index(2)])
+        );
+        assert_eq!(parse("[\" Primary \"]").unwrap(), BarMonitors::List(vec![BarMonitor::Primary]), "any case");
+        let laptop = MonitorFacts { index: 0, primary: true, model: "BOE 0A1B", alias: None, id: "D1" };
+        let dell = MonitorFacts { index: 1, primary: false, model: "DELL U2720Q", alias: None, id: "D2" };
+        let lg = MonitorFacts { index: 3, primary: false, model: "LG", alias: None, id: "D3" };
+        assert!(list.matches(&laptop) && list.matches(&dell) && !list.matches(&lg));
+        // Round trip through the configuration file.
+        let bar = BarConfig { monitors: list.clone(), ..BarConfig::default() };
+        let text = toml::to_string(&bar).unwrap();
+        assert!(text.contains("monitors = [\"primary\", \"DELL U2720Q\", 2]"), "{text}");
+        assert_eq!(toml::from_str::<BarConfig>(&text).unwrap().monitors, list);
+    }
+
+    #[test]
+    fn monitor_selections_are_united() {
+        let primary = BarMonitors::Keyword(BarMonitorKeyword::Primary);
+        let dell = BarMonitors::List(vec![BarMonitor::Name("DELL".into())]);
+        assert_eq!(primary.union(&dell), BarMonitors::List(vec![BarMonitor::Primary, BarMonitor::Name("DELL".into())]));
+        assert_eq!(dell.union(&primary), BarMonitors::List(vec![BarMonitor::Name("DELL".into()), BarMonitor::Primary]));
+        assert_eq!(primary.union(&primary), primary, "the keyword is kept");
+        assert_eq!(dell.union(&BarMonitors::default()), BarMonitors::default());
+        assert_eq!(dell.union(&dell), dell, "no duplicates");
     }
 
     #[test]

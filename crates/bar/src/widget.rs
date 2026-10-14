@@ -202,6 +202,13 @@ impl Level {
             Self::Brightness => 5,
         }
     }
+
+    /// The step of a widget whose `step` option is `configured`: the default when it is not
+    /// given, at least 1 and at most 100.
+    #[must_use]
+    pub fn step(self, configured: Option<u8>) -> u8 {
+        configured.unwrap_or(self.default_step()).clamp(1, 100)
+    }
 }
 
 /// The popup of a widget.
@@ -932,8 +939,7 @@ impl Widget {
 
     /// The scroll step of the widget's level.
     fn step(&self, level: Level) -> i8 {
-        let step = self.config.step.unwrap_or(level.default_step()).clamp(1, 100);
-        i8::try_from(step).unwrap_or(i8::MAX)
+        i8::try_from(level.step(self.config.step)).unwrap_or(i8::MAX)
     }
 
     /// What a built-in action means for this widget.

@@ -232,6 +232,12 @@ impl App {
     /// Starts the data sources and creates the bars.
     fn start(&mut self) {
         log_model_warnings(&self.cfg);
+        // The lock notifications only report changes: a bar started in a locked session starts
+        // its sources paused (V2-N18).
+        if system::session_locked() == Some(true) {
+            tracing::debug!("the session is locked; the sources start paused");
+            let _ = self.activity.set_locked(true);
+        }
         if self.device.is_none() {
             self.schedule(TIMER_DEVICE, DEVICE_RETRY);
         }
@@ -303,7 +309,10 @@ impl App {
                     cfg.week_numbers.unwrap_or(false),
                 ))
             }
-            PopupKind::Level(level) => Popup::Slider(self.slider(level)),
+            PopupKind::Level(level) => {
+                let step = bar.model.widgets().get(widget).and_then(|w| w.config().step);
+                Popup::Slider(Slider::new(level, self.level_reading(level), step))
+            }
             PopupKind::PowerMenu => return,
         };
         let Some(anchor) = bar.widget_screen_rect(widget) else { return };
@@ -330,14 +339,13 @@ impl App {
         }
     }
 
-    /// The slider of a level with its current value.
-    fn slider(&self, level: Level) -> Slider {
-        let reading = match level {
+    /// The current value and muted state of a level.
+    fn level_reading(&self, level: Level) -> Option<(u8, bool)> {
+        match level {
             Level::Volume => self.values.volume.map(|v| (v.percent, v.muted)),
             Level::Microphone => self.values.microphone.map(|v| (v.percent, v.muted)),
             Level::Brightness => self.values.brightness.map(|b| (b, false)),
-        };
-        Slider { level, value: reading.map(|r| r.0), muted: reading.is_some_and(|r| r.1) }
+        }
     }
 
     /// Updates an open popup after a refresh of `kinds`.
@@ -357,27 +365,38 @@ impl App {
             }
             return;
         };
-        let fresh = self.slider(level);
+        let reading = self.level_reading(level);
         if let Some(p) = &mut self.popup {
             p.update(|c| match c {
-                Popup::Slider(s) if *s != fresh => {
-                    *s = fresh;
-                    true
-                }
-                _ => false,
+                Popup::Slider(s) => s.set_reading(reading),
+                Popup::Calendar(_) => false,
             });
         }
     }
 
-    fn set_level(&self, level: Level, value: u8) {
+    fn set_level(&mut self, level: Level, value: u8) {
         match level {
             Level::Volume => self.audio_command(AudioCmd::Set(Flow::Playback, value)),
             Level::Microphone => self.audio_command(AudioCmd::Set(Flow::Recording, value)),
-            Level::Brightness => self.poller_send(&PollKind::Brightness, PollerMsg::SetLevel(value.min(100))),
+            Level::Brightness => {
+                let value = value.min(100);
+                if !self.pollers.iter().any(|(job, _)| job.kind == PollKind::Brightness) {
+                    tracing::debug!("no brightness source to set");
+                    return;
+                }
+                self.poller_send(&PollKind::Brightness, PollerMsg::SetLevel(value));
+                // Setting the brightness through WMI can take a while: the new value is shown at
+                // once and further wheel steps start from it; the poller reads the real value
+                // back after setting it (V2-N13).
+                if self.values.brightness != Some(value) {
+                    self.values.brightness = Some(value);
+                    self.refresh(KindSet::of(tessera_config::bar::WidgetKind::Brightness));
+                }
+            }
         }
     }
 
-    fn step_level(&self, level: Level, delta: i8) {
+    fn step_level(&mut self, level: Level, delta: i8) {
         match level {
             Level::Volume => self.audio_command(AudioCmd::Step(Flow::Playback, delta)),
             Level::Microphone => self.audio_command(AudioCmd::Step(Flow::Recording, delta)),
@@ -567,6 +586,9 @@ impl App {
         for (_, poller) in &self.pollers {
             poller.send(PollerMsg::Pause(!active));
         }
+        if let Some(media) = &self.media {
+            media.pause(!active);
+        }
     }
 
     /// Sends a message to the poller of a source (if it runs).
@@ -654,19 +676,26 @@ impl App {
                 if !self.connected {
                     tracing::info!(monitors = state.monitors.len(), "window manager state received");
                 }
+                // The window manager's monitor indices and names decide which monitors
+                // `bar.monitors` selects and which overrides apply. Most events (focus, windows,
+                // workspaces) leave them as they are, and then there is nothing to reconcile
+                // (V2-N19).
+                let reassigned = !monitors::same_assignment(self.state.as_ref(), &state);
                 self.state = Some(*state);
                 self.connected = true;
+                if reassigned {
+                    self.reconcile();
+                }
             }
             None => {
                 if self.connected {
                     tracing::info!("disconnected from the window manager");
                 }
-                // The state is kept for the monitor indices; the widgets see no state.
+                // The state is kept for the monitor indices, so the assignment does not change;
+                // the widgets see no state.
                 self.connected = false;
             }
         }
-        // The window manager's monitor indices decide which monitors `bar.monitors` selects.
-        self.reconcile();
     }
 
     fn on_config(&mut self, result: Result<Box<LoadedConfig>, String>) {
@@ -721,7 +750,7 @@ impl App {
         }
         match &self.sampler {
             Some(sampler) => sampler.set_plan(plan.clone()),
-            None => match Sampler::spawn(Arc::clone(&self.mailbox), plan.clone()) {
+            None => match Sampler::spawn(Arc::clone(&self.mailbox), plan.clone(), !self.activity.active()) {
                 Ok(s) => self.sampler = Some(s),
                 Err(e) => tracing::error!("cannot start the sampler thread: {e}"),
             },
@@ -756,7 +785,7 @@ impl App {
                         media.send(MediaCmd::Interval(interval));
                     }
                 }
-                None => match Media::spawn(Arc::clone(&self.mailbox), interval) {
+                None => match Media::spawn(Arc::clone(&self.mailbox), interval, !self.activity.active()) {
                     Ok(m) => self.media = Some(m),
                     Err(e) => tracing::error!("cannot start the media thread: {e}"),
                 },

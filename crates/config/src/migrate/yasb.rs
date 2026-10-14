@@ -23,7 +23,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 use tessera_core::{Color, Layout};
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::parser::{MarkedEventReceiver, Parser};
+use yaml_rust2::scanner::Marker;
+use yaml_rust2::{Event, Yaml, YamlLoader};
 
 use super::{MigrationReport, Obj};
 use crate::Config;
@@ -89,11 +91,67 @@ fn yaml_to_json(y: &Yaml) -> Value {
     }
 }
 
+/// Most nodes a `config.yaml` may expand to (aliases count with the size of their anchor). A
+/// large yasb configuration has a few thousand.
+const MAX_YAML_NODES: u64 = 100_000;
+
+/// Counts the nodes of a YAML stream as the loader would build them: an alias is a copy of its
+/// anchored node, so it counts with that node's size (V2-N10, "billion laughs").
+#[derive(Default)]
+struct NodeCounter {
+    /// Nodes so far.
+    nodes: u64,
+    /// Size of every anchored node, by anchor id.
+    anchors: BTreeMap<usize, u64>,
+    /// Open collections: anchor id and the node count before them.
+    open: Vec<(usize, u64)>,
+}
+
+impl MarkedEventReceiver for NodeCounter {
+    fn on_event(&mut self, event: Event, _: Marker) {
+        match event {
+            Event::Scalar(_, _, anchor, _) => {
+                self.nodes = self.nodes.saturating_add(1);
+                if anchor > 0 {
+                    self.anchors.insert(anchor, 1);
+                }
+            }
+            Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _) => {
+                self.open.push((anchor, self.nodes));
+                self.nodes = self.nodes.saturating_add(1);
+            }
+            Event::SequenceEnd | Event::MappingEnd => {
+                if let Some((anchor, before)) = self.open.pop()
+                    && anchor > 0
+                {
+                    self.anchors.insert(anchor, self.nodes - before);
+                }
+            }
+            Event::Alias(id) => {
+                let size = self.anchors.get(&id).copied().unwrap_or(1);
+                self.nodes = self.nodes.saturating_add(size);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Parses `config.yaml`: the document (which keeps the order of mapping keys) and the same as a
 /// JSON object (whose keys are sorted).
 fn parse_yaml(text: &str) -> Result<(Yaml, Map<String, Value>), String> {
-    let docs =
-        YamlLoader::load_from_str(&fix_surrogate_escapes(text)).map_err(|e| format!("cannot parse the file: {e}"))?;
+    let text = fix_surrogate_escapes(text);
+    // The loader copies the anchored node for every alias, so nested aliases grow exponentially:
+    // count first (in time linear in the size of the file) and refuse a file that would expand
+    // to more nodes than any real configuration has.
+    let mut counter = NodeCounter::default();
+    Parser::new_from_str(&text).load(&mut counter, true).map_err(|e| format!("cannot parse the file: {e}"))?;
+    if counter.nodes > MAX_YAML_NODES {
+        return Err(format!(
+            "cannot read the file: its aliases (*name) expand to more than {MAX_YAML_NODES} values; \
+             write the repeated parts out instead of nesting aliases"
+        ));
+    }
+    let docs = YamlLoader::load_from_str(&text).map_err(|e| format!("cannot parse the file: {e}"))?;
     let doc = docs.into_iter().next().ok_or("the file is empty")?;
     match yaml_to_json(&doc) {
         Value::Object(o) => Ok((doc, o)),
@@ -192,9 +250,70 @@ fn convert_label(
     out
 }
 
+/// Translates the flags of Windows' `strftime` (yasb runs on Python for Windows, which uses it)
+/// to chrono's: `%#d` (no leading zero) is `%-d`; `#` is ignored by Windows for names, `%p`,
+/// `%X` and time zones; `%#c` and `%#x` (the long date) become `%c` and `%x`. Returns the
+/// format and the translated specifiers.
+fn windows_strftime(format: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(format.len());
+    let mut translated = Vec::new();
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c != '%' {
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('%') => {
+                out.push('%');
+                chars.next();
+            }
+            Some('#') => {
+                let mut ahead = chars.clone();
+                ahead.next();
+                let replacement = match ahead.next() {
+                    Some(n @ ('d' | 'H' | 'I' | 'j' | 'm' | 'M' | 'S' | 'U' | 'w' | 'W' | 'y' | 'Y')) => {
+                        Some(format!("-{n}"))
+                    }
+                    Some(n @ ('a' | 'A' | 'b' | 'B' | 'p' | 'X' | 'z' | 'Z' | 'c' | 'x' | '%')) => Some(n.to_string()),
+                    _ => None,
+                };
+                if let Some(r) = replacement {
+                    chars.next();
+                    chars.next();
+                    translated.push(format!("%#{} → %{r}", r.trim_start_matches('-')));
+                    out.push_str(&r);
+                }
+            }
+            _ => {}
+        }
+    }
+    (out, translated)
+}
+
 /// Converts a clock label (`<span>…</span> {%a %d %b %H:%M}`) to a strftime format: the
-/// `{%…}` parts are strftime already, `%` in the text around them is escaped.
+/// `{%…}` parts are strftime already (Windows' flags translated, see [`windows_strftime`]), `%`
+/// in the text around them is escaped. A format chrono cannot use is reported and dropped (the
+/// widget keeps its default format).
 fn clock_format(label: &str, ctx: &str, notes: &mut LabelNotes, report: &mut MigrationReport) -> String {
+    let format = clock_format_raw(label, ctx, notes, report);
+    let (format, translated) = windows_strftime(&format);
+    if !translated.is_empty() {
+        report.approximated(
+            SRC,
+            format!("{ctx}: Windows strftime flags translated for the bar's clock: {}", translated.join(", ")),
+        );
+    }
+    match crate::bar::clock_format_error(&format) {
+        Some(e) => {
+            report.skipped(SRC, format!("{ctx}: {e}; the label was not migrated"));
+            String::new()
+        }
+        None => format,
+    }
+}
+
+fn clock_format_raw(label: &str, ctx: &str, notes: &mut LabelNotes, report: &mut MigrationReport) -> String {
     let (text, markup) = strip_markup(label);
     notes.markup |= markup;
     notes.icons |= text.chars().any(is_icon_char);
@@ -848,7 +967,8 @@ fn screens(value: Option<&Value>, ctx: &str, report: &mut MigrationReport) -> Ba
     if names.is_empty() || names.contains(&"*") {
         return BarMonitors::default();
     }
-    if names.iter().any(|n| n.eq_ignore_ascii_case("primary")) && names.len() == 1 {
+    let is_primary = |n: &&str| n.eq_ignore_ascii_case("primary");
+    if names.iter().all(is_primary) {
         return BarMonitors::Keyword(BarMonitorKeyword::Primary);
     }
     report.approximated(
@@ -858,7 +978,23 @@ fn screens(value: Option<&Value>, ctx: &str, report: &mut MigrationReport) -> Ba
              check them with `tesserac monitor-information`"
         ),
     );
-    BarMonitors::List(names.into_iter().map(|n| BarMonitor::Name(n.to_owned())).collect())
+    let mut list: Vec<BarMonitor> = Vec::new();
+    for name in names {
+        let m = if is_primary(&name) { BarMonitor::Primary } else { BarMonitor::Name(name.to_owned()) };
+        if !list.contains(&m) {
+            list.push(m);
+        }
+    }
+    BarMonitors::List(list)
+}
+
+/// Whether two selections certainly share a monitor (`"all"`, or a common entry; a name and
+/// `"primary"` may or may not be the same monitor).
+fn overlap(a: &BarMonitors, b: &BarMonitors) -> bool {
+    match (a.entries(), b.entries()) {
+        (Some(a), Some(b)) => a.iter().any(|m| b.contains(m)),
+        _ => true,
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1044,15 +1180,18 @@ fn parse_css(text: &str) -> Vec<Rule> {
         if selector.starts_with('@') {
             continue;
         }
+        // Property names are case-insensitive, custom properties (`--name`) are not.
+        let property = |p: &str| if p.starts_with("--") { p.to_owned() } else { p.to_ascii_lowercase() };
         let declarations = body
             .split(';')
             .filter_map(|d| d.split_once(':'))
-            .map(|(p, v)| (p.trim().to_ascii_lowercase(), v.trim().trim_end_matches("!important").trim().to_owned()))
+            .map(|(p, v)| (property(p.trim()), v.trim().trim_end_matches("!important").trim().to_owned()))
             .filter(|(p, v)| !p.is_empty() && !v.is_empty())
             .collect();
+        // Class names are case-sensitive (V2-N8): selectors keep their case.
         let selectors = selector
             .split(',')
-            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase())
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|s| !s.is_empty())
             .collect();
         rules.push(Rule { selectors, declarations });
@@ -1060,16 +1199,33 @@ fn parse_css(text: &str) -> Vec<Rule> {
     rules
 }
 
-/// Replaces `var(--name)` and `var(--name, fallback)` (up to a few levels deep).
+/// Replaces `var(--name)` and `var(--name, fallback)` (up to a few levels deep). The fallback
+/// may contain parentheses itself, e.g. `var(--bg, rgb(0, 0, 0))` (V2-N6).
 fn resolve_vars(value: &str, vars: &BTreeMap<String, String>) -> String {
     let mut v = value.to_owned();
     for _ in 0..5 {
         let Some(start) = v.find("var(") else { break };
-        let Some(len) = v[start..].find(')') else { break };
-        let inner = &v[start + 4..start + len];
-        let (name, fallback) = inner.split_once(',').map_or((inner, None), |(n, f)| (n, Some(f.trim())));
+        // The matching parenthesis, and the first comma outside nested parentheses.
+        let (mut depth, mut comma, mut close) = (0usize, None, None);
+        for (i, c) in v[start + 4..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    close = Some(start + 4 + i);
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 0 && comma.is_none() => comma = Some(start + 4 + i),
+                _ => {}
+            }
+        }
+        let Some(close) = close else { break };
+        let (name, fallback) = match comma {
+            Some(comma) => (&v[start + 4..comma], Some(v[comma + 1..close].trim())),
+            None => (&v[start + 4..close], None),
+        };
         let replacement = vars.get(name.trim()).map(String::as_str).or(fallback).unwrap_or("").to_owned();
-        v.replace_range(start..=start + len, &replacement);
+        v.replace_range(start..=close, &replacement);
     }
     v
 }
@@ -1203,34 +1359,39 @@ fn target(selector: &str, bar_class: &str, widget_classes: &BTreeSet<String>) ->
     let bar = format!(".{bar_class}");
     let s = selector.trim();
     let s = s.strip_prefix(&format!("{bar} ")).unwrap_or(s);
-    Some(match s {
-        "*" | "html" | "body" => Target::Global,
-        _ if s == bar => Target::Bar,
-        ".widget" | ".widget .widget-container" => Target::Widgets,
-        ".widget:hover" => Target::WidgetsHover,
-        ".widget .label" | ".label" => Target::Labels,
-        ".komorebi-workspaces .ws-btn.active" | ".ws-btn.active" => Target::ActiveWorkspace,
-        ".komorebi-workspaces .ws-btn" | ".ws-btn" | ".komorebi-workspaces .ws-btn.empty" | ".ws-btn.empty" => {
-            Target::EmptyWorkspace
-        }
+    // Element names and pseudo-classes are case-insensitive; class names are not (V2-N8).
+    let hover_at = s.len().checked_sub(":hover".len()).filter(|&i| s.is_char_boundary(i));
+    let (s, hover) = match hover_at {
+        Some(i) if s[i..].eq_ignore_ascii_case(":hover") => (&s[..i], true),
+        _ => (s, false),
+    };
+    if !hover && ["*", "html", "body"].iter().any(|e| s.eq_ignore_ascii_case(e)) {
+        return Some(Target::Global);
+    }
+    Some(match (s, hover) {
+        (_, false) if s == bar => Target::Bar,
+        (".widget" | ".widget .widget-container", false) => Target::Widgets,
+        (".widget", true) => Target::WidgetsHover,
+        (".widget .label" | ".label", false) => Target::Labels,
+        (".komorebi-workspaces .ws-btn.active" | ".ws-btn.active", false) => Target::ActiveWorkspace,
+        (
+            ".komorebi-workspaces .ws-btn" | ".ws-btn" | ".komorebi-workspaces .ws-btn.empty" | ".ws-btn.empty",
+            false,
+        ) => Target::EmptyWorkspace,
         _ => {
             for class in widget_classes {
                 let c = format!(".{class}");
-                for (form, hover) in [
-                    (c.clone(), false),
-                    (format!(".widget{c}"), false),
-                    (format!("{c} .widget-container"), false),
-                    (format!("{c} .label"), false),
-                    (format!("{c}:hover"), true),
-                    (format!(".widget{c}:hover"), true),
-                ] {
-                    if s == form {
-                        return Some(if hover {
-                            Target::WidgetHover(class.clone())
-                        } else {
-                            Target::Widget(class.clone())
-                        });
-                    }
+                let forms = if hover {
+                    vec![c.clone(), format!(".widget{c}")]
+                } else {
+                    vec![c.clone(), format!(".widget{c}"), format!("{c} .widget-container"), format!("{c} .label")]
+                };
+                if forms.iter().any(|f| f == s) {
+                    return Some(if hover {
+                        Target::WidgetHover(class.clone())
+                    } else {
+                        Target::Widget(class.clone())
+                    });
                 }
             }
             return None;
@@ -1238,8 +1399,43 @@ fn target(selector: &str, bar_class: &str, widget_classes: &BTreeSet<String>) ->
     })
 }
 
+/// The text properties of the bar that several selectors set.
+const TEXT_PROPERTIES: [&str; 3] = ["color", "font-family", "font-size"];
+
+/// How directly a rule styles the widgets' text (V2-N7). Qt style sheets (which yasb uses) do
+/// not inherit `color` and fonts from a parent widget, and in CSS a rule that matches the label
+/// itself beats an inherited value: `.label` rules win over `*`, which wins over the bar's rule.
+fn text_priority(t: &Target) -> Option<u8> {
+    match t {
+        Target::Bar => Some(1),
+        Target::Global => Some(2),
+        Target::Labels => Some(3),
+        _ => None,
+    }
+}
+
+/// Whether a value of a text property can be migrated.
+fn text_value_ok(prop: &str, value: &str) -> bool {
+    match prop {
+        "color" => css_color(value).is_some(),
+        "font-family" => css_font(value).is_some(),
+        "font-size" => css_px(value).is_some(),
+        _ => false,
+    }
+}
+
+/// What happened to a declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Migrated.
+    Applied,
+    /// A rule that styles the text more directly sets the same property; this one is not used.
+    Overridden,
+    /// No Tessera equivalent or an unsupported value.
+    Unsupported,
+}
+
 /// Applies `styles.css`. `widgets` maps yasb classes to the Tessera widgets that carry them.
-#[allow(clippy::too_many_lines)]
 fn apply_css(
     text: &str,
     bar_class: &str,
@@ -1248,37 +1444,64 @@ fn apply_css(
     report: &mut MigrationReport,
 ) {
     let rules = parse_css(text);
+    let is_root = |s: &&String| s.eq_ignore_ascii_case(":root");
     let mut vars = BTreeMap::new();
-    for r in &rules {
-        if r.selectors.iter().any(|s| s == ":root") {
-            for (p, v) in &r.declarations {
-                if p.starts_with("--") {
-                    vars.insert(p.clone(), v.clone());
-                }
+    for r in rules.iter().filter(|r| r.selectors.iter().any(|s| is_root(&s))) {
+        for (p, v) in &r.declarations {
+            if p.starts_with("--") {
+                vars.insert(p.clone(), v.clone());
             }
         }
     }
     let classes: BTreeSet<String> = widgets.keys().cloned().collect();
-    let mut unmapped: Vec<String> = Vec::new();
-    let mut foreground_set = false;
+    // The most direct rule that sets each text property with a usable value.
+    let mut winners: BTreeMap<&str, u8> = BTreeMap::new();
     for rule in &rules {
-        for selector in &rule.selectors {
-            if selector == ":root" {
-                continue;
+        for t in rule.selectors.iter().filter(|s| !is_root(s)).filter_map(|s| target(s, bar_class, &classes)) {
+            let Some(priority) = text_priority(&t) else { continue };
+            for (prop, raw) in &rule.declarations {
+                if let Some(p) = TEXT_PROPERTIES.iter().find(|p| **p == prop.as_str())
+                    && text_value_ok(p, &resolve_vars(raw, &vars))
+                {
+                    let best = winners.entry(p).or_insert(priority);
+                    *best = (*best).max(priority);
+                }
             }
+        }
+    }
+    let mut unmapped: Vec<String> = Vec::new();
+    for rule in &rules {
+        for selector in rule.selectors.iter().filter(|s| !is_root(s)) {
             let Some(t) = target(selector, bar_class, &classes) else {
                 unmapped.push(selector.clone());
                 continue;
             };
             let mut applied = Vec::new();
+            let mut overridden = Vec::new();
             let mut ignored = Vec::new();
             for (prop, raw) in &rule.declarations {
                 let value = resolve_vars(raw, &vars);
-                let ok = apply_declaration(&t, prop, &value, widgets, cfg, &mut foreground_set);
-                if ok { applied.push(prop.as_str()) } else { ignored.push(format!("{prop}: {value}")) }
+                let outranked =
+                    text_priority(&t).is_some_and(|p| winners.get(prop.as_str()).is_some_and(|best| p < *best));
+                let outcome =
+                    if outranked { Outcome::Overridden } else { apply_declaration(&t, prop, &value, widgets, cfg) };
+                match outcome {
+                    Outcome::Applied => applied.push(prop.as_str()),
+                    Outcome::Overridden => overridden.push(format!("{prop}: {value}")),
+                    Outcome::Unsupported => ignored.push(format!("{prop}: {value}")),
+                }
             }
             if !applied.is_empty() {
                 report.migrated(CSS_SRC, format!("{selector}: {}", applied.join(", ")));
+            }
+            if !overridden.is_empty() {
+                report.skipped(
+                    CSS_SRC,
+                    format!(
+                        "{selector}: not migrated, a rule that styles the text more directly (.label, *) wins: {}",
+                        overridden.join("; ")
+                    ),
+                );
             }
             if !ignored.is_empty() {
                 report.skipped(CSS_SRC, format!("{selector}: not migrated: {}", ignored.join("; ")));
@@ -1300,30 +1523,25 @@ fn apply_css(
     }
 }
 
-/// Applies one declaration; returns whether it was migrated.
+/// Applies one declaration.
 fn apply_declaration(
     t: &Target,
     prop: &str,
     value: &str,
     widgets: &BTreeMap<String, Vec<String>>,
     cfg: &mut Config,
-    foreground_set: &mut bool,
-) -> bool {
+) -> Outcome {
     let bar = &mut cfg.bar;
-    match (t, prop) {
+    let applied = match (t, prop) {
         (Target::Global | Target::Bar | Target::Labels, "font-family") => {
             css_font(value).map(|f| bar.font_family = f).is_some()
         }
         (Target::Global | Target::Bar | Target::Labels, "font-size") => {
             css_px(value).map(|s| bar.font_size = s.clamp(4.0, 72.0)).is_some()
         }
-        (Target::Global | Target::Labels, "color") if *foreground_set => css_color(value).is_some(),
-        (Target::Global | Target::Bar | Target::Labels, "color") => css_color(value)
-            .map(|c| {
-                bar.foreground = c;
-                *foreground_set = matches!(t, Target::Bar | Target::Labels);
-            })
-            .is_some(),
+        (Target::Global | Target::Bar | Target::Labels, "color") => {
+            css_color(value).map(|c| bar.foreground = c).is_some()
+        }
         (Target::Bar, "background" | "background-color") => css_background(value).map(|c| bar.background = c).is_some(),
         (Target::Bar, "border-radius") => css_px(value).map(|r| bar.corner_radius = r.clamp(0.0, 100.0)).is_some(),
         (Target::Bar, "border") => css_border(value)
@@ -1363,7 +1581,8 @@ fn apply_declaration(
             ok
         }
         _ => false,
-    }
+    };
+    if applied { Outcome::Applied } else { Outcome::Unsupported }
 }
 
 fn apply_widget_declaration(w: &mut WidgetConfig, prop: &str, value: &str, hover: bool) -> bool {
@@ -1509,13 +1728,16 @@ pub(super) fn migrate(yaml: &str, css: Option<&str>, cfg: &mut Config, report: &
             cfg.bar.right.join(", ")
         ),
     );
+    let mut covered = main.monitors.clone();
     for bar in &converted[1..] {
-        if bar.monitors == BarMonitors::default() {
+        if overlap(&covered, &bar.monitors) {
+            let screens = if bar.monitors == BarMonitors::default() { "every monitor" } else { "its screens" };
             report.approximated(
                 SRC,
                 format!(
-                    "bars.{}: a second bar on every monitor is not supported; it replaces the settings of bars.{}",
-                    bar.name, main.name
+                    "bars.{}: Tessera shows one bar per monitor; on {screens} it replaces the widgets (and the \
+                     position, height and padding it sets) of the bar migrated before it",
+                    bar.name
                 ),
             );
         }
@@ -1530,18 +1752,12 @@ pub(super) fn migrate(yaml: &str, css: Option<&str>, cfg: &mut Config, report: &
             right: Some(keep(&bar.widgets[2])),
         };
         report.migrated(SRC, format!("bars.{} → [[bar.overrides]] for its screens", bar.name));
-        // A bar on monitors the main bar does not cover makes those monitors show a bar.
-        if let (BarMonitors::List(main_list), BarMonitors::List(extra)) = (&mut cfg.bar.monitors, &bar.monitors) {
-            for m in extra {
-                if !main_list.contains(m) {
-                    main_list.push(m.clone());
-                }
-            }
-        } else if bar.monitors == BarMonitors::default() {
-            cfg.bar.monitors = BarMonitors::default();
-        }
+        // A bar on monitors the bars before it do not cover makes those monitors show a bar
+        // (V2-M1: also `"primary"` next to names).
+        covered = covered.union(&bar.monitors);
         cfg.bar.overrides.push(o);
     }
+    cfg.bar.monitors = covered;
     if notes.markup {
         report.approximated(SRC, "HTML markup in labels (<span>, classes) was removed; text and icons are kept");
     }

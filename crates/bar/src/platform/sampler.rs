@@ -1,10 +1,10 @@
 //! The sampler thread: runs every polling source at its interval and ticks the clock.
 //!
 //! The schedule (deadlines, plan changes, clock alignment, pausing, de-duplication) is the
-//! platform independent [`Scheduler`](crate::schedule::Scheduler); this module only takes the
-//! readings. The thread blocks on its control channel until the next deadline
-//! (`recv_deadline`), so it never busy-waits and costs nothing between samples; while the
-//! session is locked or the display is off it is paused and waits for messages only. Sources
+//! platform independent [`Scheduler`]; this module only takes the readings. The thread blocks
+//! on its control channel until the next deadline (`recv_deadline`), so it never busy-waits and
+//! costs nothing between samples; while the session is locked or the display is off (also when
+//! it starts then) it is paused and waits for messages only. Sources
 //! that can block for a long time (disk space of a network drive, custom commands) run on
 //! short-lived worker threads with at most one run in flight per source, so they can never
 //! delay the clock or the other sources.
@@ -61,10 +61,10 @@ pub(crate) struct Sampler {
 }
 
 impl Sampler {
-    /// Starts the thread.
-    pub(crate) fn spawn(mailbox: Arc<Mailbox>, plan: SourcePlan) -> std::io::Result<Self> {
+    /// Starts the thread, paused if `paused` (nobody can see the bar).
+    pub(crate) fn spawn(mailbox: Arc<Mailbox>, plan: SourcePlan, paused: bool) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        super::spawn_worker("tessera-bar-sampler", Arc::clone(&mailbox), move || run(&mailbox, &rx, &plan))?;
+        super::spawn_worker("tessera-bar-sampler", Arc::clone(&mailbox), move || run(&mailbox, &rx, &plan, paused))?;
         Ok(Self { tx })
     }
 
@@ -208,9 +208,9 @@ fn wall_clock() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
-fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<SamplerMsg>, plan: &SourcePlan) {
-    let mut schedule: Scheduler<State> = Scheduler::new();
-    schedule.set_plan(&plan.polls, plan.clock_seconds, Instant::now(), State::for_kind);
+fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<SamplerMsg>, plan: &SourcePlan, paused: bool) {
+    let mut schedule: Scheduler<State> =
+        Scheduler::started(&plan.polls, plan.clock_seconds, paused, Instant::now(), State::for_kind);
     loop {
         let now = Instant::now();
         for job in schedule.due(now) {

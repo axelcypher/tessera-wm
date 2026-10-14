@@ -8,7 +8,8 @@
 //!   the directory of the bar, the system directory, the Windows directory and then `PATH`,
 //!   appending `.exe` to names without an extension. The current directory is never searched.
 //!   Batch files are refused (their arguments would be parsed by `cmd.exe` with different
-//!   rules): they must be started with `cmd /c`.
+//!   rules): they must be started with `cmd /c`. Names that Windows opens as a batch file are
+//!   refused as well (`run.bat.`, `run.bat::$DATA`, see [`is_batch_file`]).
 //! * [`command_line`] quotes the arguments so that the program's C runtime
 //!   (`CommandLineToArgvW` rules) gets exactly the tokens back.
 
@@ -66,6 +67,27 @@ fn extension(program: &str) -> Option<String> {
     Path::new(program).extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
 }
 
+/// Whether Windows may start `program` as a batch file (through `cmd.exe`, whose quoting rules
+/// differ from the C runtime's, V2-N17). The last path component is checked the way Windows
+/// opens it: without trailing dots and spaces, which Win32 path normalisation strips
+/// (`run.bat.` and `run.bat .` open `run.bat`), and with every part of an alternate data stream
+/// name (`run.bat::$DATA` is `run.bat`, `x.exe:y.bat` names a `.bat` stream). Any of them ending
+/// in `.bat` or `.cmd`, in any case, counts. `\\?\` paths, which Windows does not normalise,
+/// are treated the same: refusing more is the safe side.
+#[must_use]
+pub fn is_batch_file(program: &str) -> bool {
+    let program = program.trim();
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    // A drive-relative path (`C:run.bat`): the colon belongs to the drive.
+    let name = match name.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() && name.len() == program.len() => &name[2..],
+        _ => name,
+    };
+    name.split(':').map(|part| part.trim_end_matches(['.', ' '])).any(|part| {
+        part.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+    })
+}
+
 /// Finds the program of a command line. `dirs` are searched in order for a bare name;
 /// `is_file` tells whether a path is an existing file.
 ///
@@ -81,10 +103,11 @@ pub fn resolve_program(program: &str, dirs: &[PathBuf], is_file: impl Fn(&Path) 
     if program.contains('"') {
         return Err(format!("invalid program name '{program}'"));
     }
-    let ext = extension(program);
-    if matches!(ext.as_deref(), Some("bat" | "cmd")) {
-        return Err(format!("'{program}' is a batch file; start it with `cmd /c {program}`"));
+    let batch = || Err(format!("'{program}' is a batch file; start it with `cmd /c {program}`"));
+    if is_batch_file(program) {
+        return batch();
     }
+    let ext = extension(program);
     let candidates = |base: PathBuf| -> Vec<PathBuf> {
         if ext.is_some() {
             vec![base]
@@ -94,20 +117,24 @@ pub fn resolve_program(program: &str, dirs: &[PathBuf], is_file: impl Fn(&Path) 
             vec![PathBuf::from(with_exe)]
         }
     };
-    if has_separator(program) {
+    let found = if has_separator(program) {
         let path = PathBuf::from(program);
         if is_file(&path) {
-            return Ok(path);
+            Ok(path)
+        } else {
+            candidates(path).into_iter().find(|p| is_file(p)).ok_or_else(|| format!("'{program}' was not found"))
         }
-        return candidates(path.clone())
-            .into_iter()
+    } else {
+        dirs.iter()
+            .flat_map(|dir| candidates(dir.join(program)))
             .find(|p| is_file(p))
-            .ok_or_else(|| format!("'{program}' was not found"));
+            .ok_or_else(|| format!("'{program}' was not found on PATH"))
+    }?;
+    // The path that is started must not be a batch file either.
+    if is_batch_file(&found.to_string_lossy()) {
+        return batch();
     }
-    dirs.iter()
-        .flat_map(|dir| candidates(dir.join(program)))
-        .find(|p| is_file(p))
-        .ok_or_else(|| format!("'{program}' was not found on PATH"))
+    Ok(found)
 }
 
 /// The directories of the `PATH` variable (empty entries are skipped, quotes removed).
@@ -227,6 +254,32 @@ mod tests {
         assert!(r("C:\\x\\Deploy.CMD").unwrap_err().contains("batch"));
         assert!(r("  ").is_err());
         assert!(r("a\"b").is_err());
+    }
+
+    /// V2-N17: Windows strips trailing dots and spaces and opens the main stream of
+    /// `file::$DATA`, so these names are batch files too.
+    #[test]
+    fn batch_files_in_disguise_are_refused() {
+        for name in [
+            "run.bat",
+            "C:\\tools\\run.bat.",
+            "C:\\tools\\run.BAT. .",
+            "run.cmd ",
+            "C:\\tools\\run.bat::$DATA",
+            "C:\\tools\\run.bat:stream",
+            "C:run.bat",
+            "D:\\x/run.cmd...",
+            ".bat",
+            "C:\\tools\\run.exe:payload.bat",
+        ] {
+            assert!(is_batch_file(name), "{name}");
+            let r = resolve_program(name, &[PathBuf::from("C:\\tools")], |_| true);
+            assert!(r.is_err_and(|e| e.contains("batch file")), "{name}");
+        }
+        for name in ["run.exe", "C:\\batch\\run.exe", "run.bat.exe", "C:\\tools\\run.batch", "C:run", "run"] {
+            assert!(!is_batch_file(name), "{name}");
+        }
+        assert!(is_batch_file("\\\\?\\C:\\tools\\run.bat::$DATA"), "the stream is still the batch file");
     }
 
     #[test]

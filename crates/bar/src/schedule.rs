@@ -66,6 +66,23 @@ impl<S> Scheduler<S> {
         Self::default()
     }
 
+    /// The scheduler of a thread that starts now with `polls` and the clock, paused from the
+    /// start if `paused` (V2-N3): a sampler or poller started while nobody can see the bar (a
+    /// configuration change or a new monitor while the session is locked) takes its first
+    /// readings when it is resumed, not before it handles its first message.
+    #[must_use]
+    pub fn started(
+        polls: &[PollJob],
+        clock_seconds: Option<bool>,
+        paused: bool,
+        now: Instant,
+        make: impl FnMut(&PollKind) -> S,
+    ) -> Self {
+        let mut scheduler = Self { paused, ..Self::default() };
+        scheduler.set_plan(polls, clock_seconds, now, make);
+        scheduler
+    }
+
     /// Replaces the jobs and the clock resolution. Jobs that continue keep their state and run
     /// no later than one (new) interval from now; new jobs run at once. A clock that changes
     /// its resolution (or starts) ticks at once and then aligns to the new boundary.
@@ -162,6 +179,36 @@ impl<S> Scheduler<S> {
     pub const fn paused(&self) -> bool {
         self.paused
     }
+}
+
+/// Messages to a dedicated poller thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PollerMsg {
+    /// Another interval.
+    Interval(Duration),
+    /// Take a reading now.
+    Refresh,
+    /// Pause (nobody can see the bar) or resume.
+    Pause(bool),
+    /// Set the level of the source (brightness) in percent.
+    SetLevel(u8),
+}
+
+/// The messages a poller handles from a batch it took from its channel (the first message and
+/// the ones queued behind it): only the last [`PollerMsg::SetLevel`] is kept, the other
+/// messages keep their order (V2-N13). Dragging the brightness slider queues a level per mouse
+/// move, and setting one through WMI can take longer than the next move; the display then
+/// follows the slider instead of working through every value it passed.
+#[must_use]
+pub fn coalesce_levels(batch: impl IntoIterator<Item = PollerMsg>) -> Vec<PollerMsg> {
+    let batch: Vec<PollerMsg> = batch.into_iter().collect();
+    let last_level = batch.iter().rposition(|m| matches!(m, PollerMsg::SetLevel(_)));
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(i, m)| !matches!(m, PollerMsg::SetLevel(_)) || Some(*i) == last_level)
+        .map(|(_, m)| m)
+        .collect()
 }
 
 /// What changes when the dedicated pollers go from `running` to `wanted`.
@@ -281,6 +328,37 @@ mod tests {
         let j = s.due(later).next().unwrap();
         assert!(j.is_new(&SourceUpdate::Cpu(1.0)), "the first reading after a pause is always posted");
         assert!(s.clock_due(later, Duration::ZERO));
+    }
+
+    /// V2-N3: a thread started while nobody can see the bar takes no reading until it is
+    /// resumed, and then reads at once.
+    #[test]
+    fn a_scheduler_started_paused_waits_for_the_resume() {
+        let t0 = Instant::now();
+        let mut s: Scheduler<()> = Scheduler::started(&[job(PollKind::Cpu, 1_000)], Some(false), true, t0, |_| ());
+        assert!(s.paused());
+        assert_eq!(s.due(t0).count(), 0);
+        assert!(!s.clock_due(t0, Duration::ZERO));
+        assert_eq!(s.deadline(), None, "waits for messages only");
+        let later = t0 + Duration::from_secs(60);
+        assert!(s.set_paused(false, later));
+        assert_eq!(s.due(later).count(), 1);
+        assert!(s.clock_due(later, Duration::ZERO));
+        let mut s: Scheduler<()> = Scheduler::started(&[job(PollKind::Cpu, 1_000)], None, false, t0, |_| ());
+        assert_eq!(s.due(t0).count(), 1, "not paused: the first reading is due at once");
+    }
+
+    /// V2-N13: only the last level of a batch is set; other messages keep their order.
+    #[test]
+    fn queued_levels_are_coalesced() {
+        use PollerMsg::{Pause, Refresh, SetLevel};
+        assert_eq!(
+            coalesce_levels([SetLevel(10), SetLevel(12), Refresh, SetLevel(15), Pause(true), SetLevel(18)]),
+            [Refresh, Pause(true), SetLevel(18)]
+        );
+        assert_eq!(coalesce_levels([SetLevel(10), Refresh]), [SetLevel(10), Refresh]);
+        assert_eq!(coalesce_levels([Refresh, Refresh]), [Refresh, Refresh]);
+        assert!(coalesce_levels([]).is_empty());
     }
 
     #[test]

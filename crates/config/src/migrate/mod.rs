@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::bar::{BarMonitorKeyword, BarMonitors};
+use crate::bar::BarMonitor;
 use crate::paths::home_dir;
 use crate::{Config, DEFAULT_CONFIG_TEMPLATE};
 
@@ -307,8 +307,12 @@ struct BarFacts {
 
 /// Makes sure the built-in bar is not enabled silently next to another bar.
 ///
-/// * A migrated `komorebi.bar.json` enables the bar; top offsets that komorebi reserved for the
-///   bar are reduced by the bar height (Tessera's bar reserves its own space).
+/// * A migrated `komorebi.bar.json` or yasb bar enables the bar. When the bar reserves its own
+///   space (`reserve_space`, an AppBar: Windows shrinks the work area by the bar's band), the top
+///   offsets that komorebi reserved for the old bar are reduced by that band, so that windows do
+///   not keep a gap of the bar's height. A bar that does not reserve space floats above the
+///   windows, exactly like the old bar did, so the offsets are kept: they are what keeps tiled
+///   windows clear of it (V2-M2).
 /// * Without a bar configuration but with a top work area offset another bar (yasb, komorebi-bar
 ///   with a separate configuration, ...) is assumed and the built-in bar is disabled.
 /// * Otherwise the built-in bar keeps its default (enabled) and the report says so.
@@ -316,35 +320,16 @@ fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, facts: &BarFact
     const SRC: &str = "komorebi.bar.json";
     let &BarFacts { migrated: bar_migrated, source, top_offset, komorebi } = facts;
     if bar_migrated {
-        if top_offset && cfg.bar.position == crate::bar::BarPosition::Top {
-            let height = i32::try_from(cfg.bar.height).unwrap_or(i32::MAX);
-            let global = &mut cfg.general.global_work_area_offset.top;
-            if matches!(cfg.bar.monitors, BarMonitors::Keyword(BarMonitorKeyword::All)) {
-                // The bar is on every monitor: take its height from the global offset first.
-                let from_global = (*global).clamp(0, height);
-                *global -= from_global;
-                let rest = height - from_global;
-                for m in &mut cfg.monitors {
-                    m.work_area_offset.top = m.work_area_offset.top.saturating_sub(rest).max(0);
-                }
-            } else {
-                // Only some monitors show the bar: compensate on those monitors (offsets add up).
-                let global = *global;
-                for (i, m) in cfg.monitors.iter_mut().enumerate() {
-                    if cfg.bar.monitors.includes(i, false) {
-                        let total = global.saturating_add(m.work_area_offset.top);
-                        let wanted = total.saturating_sub(height).max(0);
-                        m.work_area_offset.top = wanted.saturating_sub(global);
-                    }
-                }
-            }
-            report.approximated(
-                source,
-                format!(
-                    "the top work area offsets of the monitors with a bar were reduced by the bar height ({height} px): \
-                     Tessera's bar reserves its own space"
-                ),
-            );
+        let top = cfg.bar.position == crate::bar::BarPosition::Top;
+        // The band the bar takes at its edge (logical pixels).
+        let band = i32::try_from(cfg.bar.height)
+            .unwrap_or(i32::MAX)
+            .saturating_add(cfg.bar.margin.top.max(0))
+            .saturating_add(cfg.bar.margin.bottom.max(0));
+        if !cfg.bar.reserve_space {
+            floating_bar_offsets(cfg, report, source, band);
+        } else if top_offset && top {
+            reduce_top_offsets(cfg, report, source, band);
         }
         return;
     }
@@ -362,6 +347,113 @@ fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, facts: &BarFact
         report.approximated(
             SRC,
             "Tessera's built-in bar is enabled (its default); set [bar] enabled = false if you use another bar",
+        );
+    }
+}
+
+/// How a monitor of a bar selection is named in the report.
+fn describe_monitor(m: &BarMonitor) -> String {
+    match m {
+        BarMonitor::Index(i) => format!("monitor {i}"),
+        BarMonitor::Primary => "the primary monitor".to_owned(),
+        BarMonitor::Name(name) => format!("monitor '{name}'"),
+    }
+}
+
+/// The bar reserves its band (`reserve_space = true`): komorebi's top offsets for the old bar
+/// are reduced by it on the monitors that show the bar.
+fn reduce_top_offsets(cfg: &mut Config, report: &mut MigrationReport, source: &'static str, band: i32) {
+    let global = &mut cfg.general.global_work_area_offset.top;
+    let Some(selected) = cfg.bar.monitors.entries() else {
+        // The bar is on every monitor: take its band from the global offset first.
+        let from_global = (*global).clamp(0, band);
+        *global -= from_global;
+        let rest = band - from_global;
+        for m in &mut cfg.monitors {
+            m.work_area_offset.top = m.work_area_offset.top.saturating_sub(rest).max(0);
+        }
+        report.approximated(
+            source,
+            format!(
+                "the top work area offsets were reduced by the bar's height ({band} px): Tessera's bar reserves its \
+                 own space (reserve_space = true)"
+            ),
+        );
+        return;
+    };
+    // Only some monitors show the bar: compensate on those monitors (offsets add up).
+    let global = *global;
+    let mut reduced = Vec::new();
+    for (i, m) in cfg.monitors.iter_mut().enumerate() {
+        if selected.contains(&BarMonitor::Index(i)) {
+            let total = global.saturating_add(m.work_area_offset.top);
+            let wanted = total.saturating_sub(band).max(0);
+            m.work_area_offset.top = wanted.saturating_sub(global);
+            reduced.push(i);
+        }
+    }
+    if !reduced.is_empty() {
+        let list: Vec<String> = reduced.iter().map(ToString::to_string).collect();
+        report.approximated(
+            source,
+            format!(
+                "the top work area offsets of the monitors with a bar ({}) were reduced by the bar's height ({band} px): \
+                 Tessera's bar reserves its own space (reserve_space = true)",
+                list.join(", ")
+            ),
+        );
+    }
+    // Monitors selected by name, as "primary", or by an index without a [[monitors]] entry.
+    let unresolved: Vec<String> = selected
+        .iter()
+        .filter(|m| !matches!(m, BarMonitor::Index(i) if reduced.contains(i)))
+        .map(describe_monitor)
+        .collect();
+    if !unresolved.is_empty() && global > 0 {
+        report.skipped(
+            source,
+            format!(
+                "the top work area offset of {} was not reduced (the migration cannot tell which [[monitors]] entry \
+                 it is): Tessera's bar reserves its own {band} px there, so reduce that monitor's offset by hand (a \
+                 [[monitors]] work_area_offset.top of -{} cancels the global offset)",
+                unresolved.join(", "),
+                global.min(band)
+            ),
+        );
+    }
+}
+
+/// The bar floats above the windows (`reserve_space = false`), like a yasb bar with
+/// `windows_app_bar: false`: the work area offsets are what keeps tiled windows clear of it, so
+/// they are kept; the report says when they are too small for the bar.
+fn floating_bar_offsets(cfg: &Config, report: &mut MigrationReport, source: &'static str, band: i32) {
+    let (edge, global) = match cfg.bar.position {
+        crate::bar::BarPosition::Top => ("top", cfg.general.global_work_area_offset.top),
+        crate::bar::BarPosition::Bottom => ("bottom", cfg.general.global_work_area_offset.bottom),
+    };
+    let per_monitor = |m: &crate::MonitorSettings| match cfg.bar.position {
+        crate::bar::BarPosition::Top => m.work_area_offset.top,
+        crate::bar::BarPosition::Bottom => m.work_area_offset.bottom,
+    };
+    // The largest offset any monitor has at the bar's edge.
+    let largest = cfg.monitors.iter().map(|m| global.saturating_add(per_monitor(m))).fold(global, i32::max);
+    if largest >= band {
+        report.approximated(
+            source,
+            format!(
+                "the bar does not reserve space (reserve_space = false) and floats above the windows like the old \
+                 bar, so the {edge} work area offsets were kept: they keep tiled windows clear of the bar"
+            ),
+        );
+    } else {
+        report.approximated(
+            source,
+            format!(
+                "the bar does not reserve space (reserve_space = false): it floats above the {edge} {band} px of the \
+                 windows, but the {edge} work area offset is only {largest} px, so the bar covers the {edge} of tiled \
+                 windows (as the old bar did). Set general.global_work_area_offset.{edge} = {band} or \
+                 [bar] reserve_space = true"
+            ),
         );
     }
 }
