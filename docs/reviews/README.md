@@ -8,3 +8,4 @@ abgelegt und begründet die vergebene Note.
 | Phase | Versuch | Note | Ergebnis | Bericht |
 |-------|---------|------|----------|---------|
 | 1 – tessera-core | 1 | 7.4 | nicht bestanden | [phase-1-attempt-1.md](phase-1-attempt-1.md) |
+| 1 – tessera-core | 2 | 7.6 | nicht bestanden | [phase-1-attempt-2.md](phase-1-attempt-2.md) |
