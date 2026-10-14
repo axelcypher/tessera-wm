@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
+use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
 use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
@@ -101,30 +101,17 @@ impl Options {
     }
 }
 
-/// Loads the configuration. If the user file is broken, the machine defaults and policy are used
-/// and the error is returned alongside.
+/// Loads the configuration. Whatever cannot be applied is left out and described in the returned
+/// error, and the machine policy stays enforceable: a policy that cannot be applied locks the
+/// settings it names, or all settings (see [`tessera_config::load_with_fallback`]).
 #[must_use]
 pub fn load_config(path: Option<&Path>) -> (LoadedConfig, Option<String>) {
-    match tessera_config::load(path) {
-        Ok(loaded) => (loaded, None),
-        Err(e) => {
-            let mut sources = Sources::standard(path);
-            let user = sources.user.clone();
-            sources.user = user.with_extension("tessera-unavailable");
-            let fallback = tessera_config::load_from(&sources).unwrap_or_else(|_| LoadedConfig {
-                config: Config::default(),
-                path: user.clone(),
-                user_file_exists: false,
-                files: Vec::new(),
-                locked_keys: Vec::new(),
-                warnings: Vec::new(),
-            });
-            let mut fallback = fallback;
-            fallback.path = user.clone();
-            fallback.files.push(user);
-            (fallback, Some(e.to_string()))
-        }
+    let (mut loaded, error) = tessera_config::load_with_fallback(path);
+    if error.is_some() && !loaded.files.contains(&loaded.path) {
+        // Listed although it was not applied: it is the file the user is about to fix.
+        loaded.files.push(loaded.path.clone());
     }
+    (loaded, error)
 }
 
 /// Why the manager stopped.
@@ -190,10 +177,8 @@ impl<P: Platform> Manager<P> {
         msg_tx: Option<Sender<Msg>>,
     ) -> Result<Self, String> {
         let wm = WindowManager::new(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
-        let mut files = loaded.files.clone();
-        if !files.contains(&loaded.path) {
-            files.push(loaded.path.clone());
-        }
+        let files = loaded.watch_paths();
+        let locked_keys = loaded.runtime_locked_keys();
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
         for e in errors {
             tracing::warn!("{e}");
@@ -203,7 +188,7 @@ impl<P: Platform> Manager<P> {
             wm,
             config: loaded.config,
             config_files: files,
-            locked_keys: loaded.locked_keys,
+            locked_keys,
             options,
             hotkeys,
             timers: TimerQueue::default(),
@@ -982,14 +967,13 @@ impl<P: Platform> Manager<P> {
             self.reported_hotkey_errors.clear();
             self.platform.set_hotkeys(self.hotkeys.registrations());
         }
-        let mut files = loaded.files.clone();
-        if !files.contains(&loaded.path) {
-            files.push(loaded.path.clone());
-        }
+        // Every source is watched, also machine files that do not exist yet: a policy deployed
+        // later applies without a restart.
+        let files = loaded.watch_paths();
         let rewatch =
             files != self.config_files || loaded.config.daemon.watch_config != self.config.daemon.watch_config;
         self.config_files = files;
-        self.locked_keys = loaded.locked_keys;
+        self.locked_keys = loaded.runtime_locked_keys();
         self.config = loaded.config;
         if rewatch {
             self.watch_config();

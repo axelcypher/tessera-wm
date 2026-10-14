@@ -5,7 +5,8 @@
 //!
 //! * [`load`] reads the standard files (machine defaults, user file, machine policy), merges them
 //!   and validates the result. See the [`load`](crate::load()) function and
-//!   `docs/configuration.md` for the layering rules.
+//!   `docs/configuration.md` for the layering rules. [`load_with_fallback`] never fails: it
+//!   leaves out what cannot be applied and keeps the machine policy enforceable (fail closed).
 //! * [`policy::locked_setting_for`] tells the daemon which runtime commands would change a
 //!   setting that the machine policy locks.
 //! * [`migrate`] converts a komorebi configuration.
@@ -40,7 +41,7 @@ pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
 pub use load::{
     ConfigError, LoadOptions, LoadedConfig, Sources, decode_text, load, load_from, load_from_str, load_from_with,
-    merge_tables, parse_str,
+    load_from_with_fallback, load_with_fallback, merge_tables, parse_str,
 };
 pub use policy::locked_setting_for;
 pub use validate::{Diagnostic, Severity, validate};

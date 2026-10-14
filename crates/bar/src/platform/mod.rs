@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use tessera_common::instance::InstanceError;
 use tessera_common::logging::{LogOptions, init as init_logging};
-use tessera_config::{Config, LoadedConfig};
+use tessera_config::LoadedConfig;
 
 use crate::cli::{self, Invocation};
 use mailbox::Mailbox;
@@ -123,24 +123,11 @@ pub fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// Loads the configuration; on failure the defaults are used (like the daemon does) and the
-/// error is returned for logging. The file watcher picks up the fixed file later.
+/// Loads the configuration like the daemon does: what cannot be applied is left out (a policy
+/// that cannot be applied keeps its settings at their defaults) and the error is returned for
+/// logging. The file watcher picks up the fixed file later.
 fn load_config(path: Option<&Path>) -> (LoadedConfig, Option<String>) {
-    match tessera_config::load(path) {
-        Ok(loaded) => (loaded, None),
-        Err(e) => {
-            let sources = tessera_config::Sources::standard(path);
-            let fallback = LoadedConfig {
-                config: Config::default(),
-                user_file_exists: sources.user.exists(),
-                path: sources.user.clone(),
-                files: vec![sources.user],
-                locked_keys: Vec::new(),
-                warnings: Vec::new(),
-            };
-            (fallback, Some(e.to_string()))
-        }
-    }
+    tessera_config::load_with_fallback(path)
 }
 
 /// Starts a named worker thread. A panic in the worker (which the panic hook has already
