@@ -123,6 +123,8 @@ pub const SYSTEM_CLASSES: &[&str] = &[
     "Shell_LightDismissOverlay",
     "Microsoft.UI.Content.PopupWindowSiteBridge",
     "DesktopWindowXamlSource",
+    // Tessera's own bar (other Tessera windows belong to the daemon process and are skipped).
+    "TesseraBar",
 ];
 
 /// Executables that belong to the Windows shell and must never be managed.
