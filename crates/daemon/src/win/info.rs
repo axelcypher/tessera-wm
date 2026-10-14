@@ -13,6 +13,7 @@ use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, FILETIME, HANDLE, 
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -23,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 /// Process information is cached briefly: bursts of events for the same application are common,
 /// while process ids can be reused after a process exits.
@@ -368,4 +369,77 @@ pub fn top_level_windows() -> Vec<WindowId> {
         let _ = EnumWindows(Some(collect_window), LPARAM((&raw mut list) as isize));
     }
     list
+}
+
+/// The file description in the version resource of an executable (`Google Chrome` for
+/// `chrome.exe`; the names whkd matches and Task Manager shows), `None` if it has none.
+///
+/// The languages of the resource's translation table are tried in order, then US English with
+/// the Unicode and the Windows-1252 code page (used by executables without a table).
+#[must_use]
+pub fn file_description(path: &str) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let wide = HSTRING::from(path);
+    // SAFETY: `wide` is a NUL terminated path that outlives the call.
+    let size = unsafe { GetFileVersionInfoSizeW(&wide, None) };
+    if size == 0 {
+        return None;
+    }
+    // A u32 buffer: the structures of a version resource are 32-bit aligned, so the UTF-16 data
+    // VerQueryValueW points into is aligned for u16 reads.
+    let mut data = vec![0u32; (size as usize).div_ceil(4)];
+    // SAFETY: `data` is writable for at least `size` bytes.
+    unsafe { GetFileVersionInfoW(&wide, None, size, data.as_mut_ptr().cast()) }.ok()?;
+    let block: *const c_void = data.as_ptr().cast();
+    let mut languages: Vec<(u16, u16)> = Vec::new();
+    let mut table: *mut c_void = std::ptr::null_mut();
+    let mut table_len = 0u32;
+    // SAFETY: `block` is the version resource read above; on success `table` points into it and
+    // `table_len` is the size of the translation table in bytes.
+    let found = unsafe { VerQueryValueW(block, w!("\\VarFileInfo\\Translation"), &raw mut table, &raw mut table_len) };
+    if found.as_bool() && !table.is_null() {
+        let count = table_len as usize / 2;
+        // SAFETY: the translation table consists of `count` aligned u16 values inside `data`,
+        // which outlives the slice.
+        let values = unsafe { std::slice::from_raw_parts(table.cast::<u16>(), count) };
+        languages.extend(values.chunks_exact(2).map(|pair| (pair[0], pair[1])));
+    }
+    languages.extend([(0x0409, 0x04B0), (0x0409, 0x04E4)]);
+    for (language, code_page) in languages {
+        let query = HSTRING::from(format!("\\StringFileInfo\\{language:04x}{code_page:04x}\\FileDescription"));
+        let mut value: *mut c_void = std::ptr::null_mut();
+        let mut chars = 0u32;
+        // SAFETY: as above; on success `value` points to `chars` UTF-16 units inside `data`.
+        let found = unsafe { VerQueryValueW(block, &query, &raw mut value, &raw mut chars) };
+        if !found.as_bool() || value.is_null() || chars == 0 {
+            continue;
+        }
+        // SAFETY: `value` points to `chars` aligned UTF-16 units inside `data`, which outlives the
+        // slice.
+        let units = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), chars as usize) };
+        let text = String::from_utf16_lossy(units).trim_matches(char::from(0)).trim().to_owned();
+        if !text.is_empty() {
+            return Some(text);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_descriptions_come_from_the_version_resource() {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let notepad = format!(r"{system}\System32\notepad.exe");
+        if std::path::Path::new(&notepad).exists() {
+            let description = file_description(&notepad);
+            assert!(description.as_deref().is_some_and(|d| !d.is_empty()), "{description:?}");
+        }
+        assert_eq!(file_description(""), None);
+        assert_eq!(file_description(r"C:\does\not\exist.exe"), None);
+    }
 }

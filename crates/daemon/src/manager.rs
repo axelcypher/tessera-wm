@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_config::hotkey::FocusedApp;
 use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
@@ -709,13 +710,19 @@ impl<P: Platform> Manager<P> {
     }
 
     fn on_hotkey(&mut self, key: Hotkey) {
-        // The focused application only matters for application specific bindings.
+        // The focused application only matters for application specific bindings, which match
+        // its executable name or the file description of the executable (whkd's names).
         let app = if self.hotkeys.has_app_bindings() {
-            self.platform.foreground_window().and_then(|w| self.platform.window_info(w)).map(|i| i.exe)
+            self.platform.foreground_window().and_then(|w| self.platform.window_info(w)).map(|info| {
+                let description = self.platform.file_description(&info.path);
+                (info.exe, description)
+            })
         } else {
             None
         };
-        let press = self.hotkeys.press(key, app.as_deref());
+        let focused =
+            app.as_ref().map(|(exe, description)| FocusedApp::exe(exe).with_description(description.as_deref()));
+        let press = self.hotkeys.press(key, focused);
         if press.mode_changed {
             self.platform.set_hotkeys(self.hotkeys.registrations());
             self.sync_tray();

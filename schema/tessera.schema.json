@@ -324,11 +324,11 @@
       ]
     },
     "AppBindings": {
-      "description": "A binding whose effect depends on the focused application (like whkd's application specific\nbindings):\n\n```toml\n[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"WindowsTerminal.exe\" = \"pass\", \"code.exe\" = [\"focus left\", \"retile\"] }\n```",
+      "description": "A binding whose effect depends on the focused application (like whkd's application specific\nbindings):\n\n```toml\n[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"WindowsTerminal.exe\" = \"pass\", \"code.exe\" = [\"focus left\", \"retile\"], \"Google Chrome\" = \"pass\" }\n```",
       "type": "object",
       "properties": {
         "apps": {
-          "description": "Executable name of the focused window (case-insensitive; `.exe` may be omitted) → commands,\nor `\"pass\"` to let the application receive the key combination.",
+          "description": "Application → commands, or `\"pass\"` to let the application receive the key combination.\nAn application is named by the executable of the focused window (`code.exe`; `.exe` may be\nomitted) or by the file description of that executable (`Google Chrome`, as Task Manager\nshows it and whkd matches it); case does not matter. An entry naming the executable wins\nover one matching the description.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/AppAction"

@@ -136,7 +136,12 @@ pub struct WinPlatform {
     /// Hidden windows whose native maximization must end when they are shown.
     deferred_unmaximize: HashSet<WindowId>,
     dwm_border_unsupported: bool,
+    /// File descriptions of executables by path (application specific hotkeys).
+    descriptions: HashMap<String, Option<String>>,
 }
+
+/// Upper bound of cached file descriptions (the cache starts over when it is full).
+const MAX_CACHED_DESCRIPTIONS: usize = 256;
 
 impl std::fmt::Debug for WinPlatform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,6 +170,7 @@ impl WinPlatform {
             deferred_restore: HashSet::new(),
             deferred_unmaximize: HashSet::new(),
             dwm_border_unsupported: false,
+            descriptions: HashMap::new(),
         })
     }
 
@@ -464,6 +470,18 @@ impl Platform for WinPlatform {
 
     fn top_level_windows(&mut self) -> Vec<WindowId> {
         info::top_level_windows()
+    }
+
+    fn file_description(&mut self, exe_path: &str) -> Option<String> {
+        if let Some(cached) = self.descriptions.get(exe_path) {
+            return cached.clone();
+        }
+        if self.descriptions.len() >= MAX_CACHED_DESCRIPTIONS {
+            self.descriptions.clear();
+        }
+        let description = info::file_description(exe_path);
+        self.descriptions.insert(exe_path.to_owned(), description.clone());
+        description
     }
 
     fn foreground_window(&mut self) -> Option<WindowId> {
