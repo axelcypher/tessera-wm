@@ -200,6 +200,11 @@ cbuffer Frame : register(b0)
     float4 audio_bands[4];      // 16 log-spaced bands, see audio_band(i)
     uint monitor_index;         // monitor index (window manager order)
     float aspect;               // resolution.x / resolution.y
+    uint workspace_index;       // workspace shown on this monitor
+    uint workspace_count;       // workspaces of this monitor (0 = unknown)
+    float workspace_changed;    // seconds since the last switch (86400 = never)
+    float local_time;           // seconds since local midnight
+    uint4 date;                 // year, month, day, weekday (0 = Monday)
     float4 params[16];          // package parameters (use the #defines below)
 };
 Texture2D t0 : register(t0);
@@ -218,8 +223,8 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 
 | Name | Type | Byte offset | Meaning |
 |---|---|---|---|
-| `time` | `float` | 0 | Seconds the wallpaper has been running. Stops while it is paused and continues afterwards; wraps to 0 every 4 hours (14400 s, divisible by most loop lengths) to keep `float` precision. |
-| `delta` | `float` | 4 | Seconds since the previous frame (at most 0.1, also after a pause). |
+| `time` | `float` | 0 | Seconds the wallpaper has been rendering, at any frame rate. Stops while it is paused and continues afterwards; wraps to 0 every 4 hours (14400 s, divisible by most loop lengths) to keep `float` precision. |
+| `delta` | `float` | 4 | Seconds since the previous frame (0 after a pause). A gap much longer than the frame interval (a stall of the renderer) counts as at most `max(0.1 s, 2 frame intervals)`. |
 | `frame` | `uint` | 8 | Frame counter (wraps at 2³²). |
 | `resolution` | `float2` | 16 | Render target size in pixels (after `render_scale`). |
 | `mouse` | `float2` | 24 | Cursor position relative to the wallpaper, 0..1 from the top-left; outside 0..1 while the cursor is on another monitor. 0 unless `mouse = true`. |
@@ -228,10 +233,32 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 | `audio_bands[4]` | `float4[4]` | 48 | 16 logarithmically spaced bands from 40 Hz to 16 kHz, four per element; read them with `audio_band(i)` (`i` = 0…15, clamped). |
 | `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 in span mode). Useful to vary a wallpaper per monitor. |
 | `aspect` | `float` | 116 | `resolution.x / resolution.y`. Multiply `uv.x` by it for round shapes. |
-| `params[16]` | `float4[16]` | 128 | Parameters in declaration order; use the generated `#define`s. |
+| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). In span mode and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
+| `workspace_count` | `uint` | 124 | The number of workspaces of that monitor; 0 while the window manager is not running (use it to tell "workspace 0" from "unknown"). |
+| `workspace_changed` | `float` | 128 | Seconds since the shown workspace of that monitor last changed, counted in real time also while the wallpaper is paused; 86400 (one day, "long ago") before the first switch. `saturate(workspace_changed / 0.5)` is a half-second transition. |
+| `local_time` | `float` | 132 | Seconds since local midnight (0–86399.999; follows daylight saving changes). `local_time / 3600` is the hour of the day. |
+| `date` | `uint4` | 144 | The local date: `.x` year, `.y` month (1–12), `.z` day (1–31), `.w` weekday (0 = Monday … 6 = Sunday). |
+| `params[16]` | `float4[16]` | 160 | Parameters in declaration order; use the generated `#define`s. |
 
-The constant buffer is 384 bytes; the offsets follow the HLSL packing rules and are verified by
+The constant buffer is 416 bytes; the offsets follow the HLSL packing rules and are verified by
 the test suite (and were checked against the DXC reflection output).
+
+A wallpaper that reacts to workspace switches, for example a short brightening sweep:
+
+```hlsl
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float3 base = lerp(float3(0.05, 0.06, 0.10), float3(0.10, 0.20, 0.35), uv.y);
+    // A different hue per workspace, and a flash that fades out in 0.6 s after a switch.
+    float hue = workspace_count > 0 ? (float)workspace_index / (float)workspace_count : 0.0;
+    float3 tint = 0.5 + 0.5 * cos(6.2832 * (hue + float3(0.0, 0.33, 0.67)));
+    float flash = 1.0 - saturate(workspace_changed / 0.6);
+    float sweep = flash * smoothstep(0.15, 0.0, abs(uv.x - (1.0 - flash)));
+    // Darker at night: local_time / 3600 is the hour.
+    float daylight = 0.6 + 0.4 * sin(3.1416 * saturate((local_time / 3600.0 - 6.0) / 12.0));
+    return float4((base + 0.15 * tint + sweep * tint) * daylight, 1.0);
+}
+```
 
 ## Parameters and configuration overrides
 

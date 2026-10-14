@@ -485,6 +485,7 @@ fn lists_status_and_devices() {
                 height: 1080,
                 fps: 29.5,
                 frame_ms: 0.4,
+                gpu_ms: Some(1.25),
                 frames: 100,
             }],
             ..Telemetry::default()
@@ -493,6 +494,7 @@ fn lists_status_and_devices() {
     };
     let (Response::Json { value }, _) = f.service.request(FxRequest::Status, &info) else { panic!() };
     assert_eq!(value["wallpaper"]["monitors"][0]["fps"], 29.5);
+    assert_eq!(value["wallpaper"]["monitors"][0]["gpu_ms"], 1.25);
     assert_eq!(value["wallpaper"]["monitors"][0]["resolution"], serde_json::json!([1920, 1080]));
     assert_eq!(value["wallpaper"]["monitors"][1]["wallpaper"], "plasma");
     assert_eq!(value["wallpaper"]["runtime_override"], true);
@@ -513,4 +515,196 @@ fn daemon_monitor_order_is_used() {
     let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "monitors".into(), state: Box::new(snap) }));
     let keys: Vec<(u32, SurfaceKey)> = f.plan().surfaces.iter().map(|s| (s.monitor_index, s.key.clone())).collect();
     assert_eq!(keys, [(0, SurfaceKey::Monitor("B".into())), (1, SurfaceKey::Monitor("A".into()))]);
+}
+
+/// REVIEW P5-M2: with `source = "wallpaper"` the LEDs only move while the sampled wallpaper is
+/// rendered. In a tiling window manager the desktop is covered whenever a workspace has a tiled
+/// window, so the sampled surface is paused and the devices freeze on its last frame (only the
+/// 2 fps keepalive runs). SignalRGB-style sync keeps animating (e.g. by rendering the shader
+/// directly into the 128x64 canvas while the surface itself is paused).
+#[test]
+fn review_rgb_wallpaper_source_keeps_animating_while_the_desktop_is_covered() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    );
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(true, 0)) }));
+    let plan = f.plan();
+    let frozen = matches!(
+        plan.rgb.as_ref().unwrap().canvas.as_ref(),
+        Some(CanvasSource::Wallpaper { key, .. }) if plan.surfaces.iter().any(|s| &s.key == key && s.paused)
+    );
+    assert!(!frozen, "the RGB canvas samples a paused (covered) wallpaper: the LEDs stop animating");
+}
+
+#[test]
+fn a_covered_sampled_wallpaper_is_rendered_into_the_canvas() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nfps = 24\n[rgb]\nenabled = true\nfps = 60\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    );
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(true, 0)) }));
+    let plan = f.plan().clone();
+    let Some(CanvasSource::Proxy(proxy)) = plan.canvas() else { panic!("{:?}", plan.canvas()) };
+    let surface = &plan.surfaces[1];
+    assert!(surface.paused && !surface.rgb_sample, "the paused surface is not read back");
+    assert_eq!(proxy.key, surface.key);
+    assert!(Arc::ptr_eq(&proxy.program, &surface.program), "the same program (compiled once)");
+    assert_eq!(proxy.params, surface.params);
+    assert_eq!((proxy.fps, proxy.monitor_index, proxy.surface, proxy.region), (24, 1, [1920, 1080], FULL_REGION));
+    assert_eq!(f.status()["rgb"]["effective_source"], "wallpaper-offscreen");
+    // Uncovered: back to sampling the live frames.
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 0)) }));
+    assert!(matches!(f.plan().canvas(), Some(CanvasSource::Wallpaper { .. })));
+    assert!(f.plan().surfaces[1].rgb_sample);
+    // Paused for another reason (manual pause): the LEDs keep animating too.
+    f.ok(FxRequest::SetPaused { paused: true });
+    assert!(matches!(f.plan().canvas(), Some(CanvasSource::Proxy(_))));
+    // An audio reactive wallpaper keeps the capture running for the LEDs.
+    f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "spectrum".into() });
+    assert_eq!(f.service.emitted.audio, Some(true));
+}
+
+#[test]
+fn a_spanned_wallpaper_proxy_keeps_the_sampled_region() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    );
+    f.ok(FxRequest::SetPaused { paused: true });
+    let Some(CanvasSource::Proxy(proxy)) = f.plan().canvas() else { panic!() };
+    assert_eq!(
+        (proxy.key.clone(), proxy.surface, proxy.region),
+        (SurfaceKey::Span, [3840, 1080], [0.5, 0.0, 0.5, 1.0])
+    );
+}
+
+#[test]
+fn shaders_get_the_workspace_of_their_monitor() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
+    let ws = |f: &Fixture| f.plan().surfaces.iter().map(|s| s.workspace).collect::<Vec<_>>();
+    assert!(ws(&f).iter().all(|w| *w == WorkspaceInputs::default()), "nothing known without the window manager");
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 0)) }));
+    assert_eq!(ws(&f)[1], WorkspaceInputs { index: 0, count: 4, changed: None }, "no switch seen yet");
+    let t0 = f.now;
+    f.now += std::time::Duration::from_secs(5);
+    let mut snap = snapshot(false, 0);
+    snap.monitors[1].focused_workspace = 2;
+    let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "workspace".into(), state: Box::new(snap) }));
+    let w = ws(&f);
+    assert_eq!(w[0], WorkspaceInputs { index: 0, count: 4, changed: None }, "monitor A did not switch");
+    assert_eq!(w[1], WorkspaceInputs { index: 2, count: 4, changed: Some(t0 + std::time::Duration::from_secs(5)) });
+    // Effects get the focused monitor's (B, index 1).
+    let Some(CanvasSource::Effect { workspace, .. }) = f.plan().canvas() else { panic!() };
+    assert_eq!(*workspace, w[1]);
+    assert_eq!(f.status()["wallpaper"]["monitors"][1]["workspace"], 2);
+}
+
+#[derive(Clone)]
+struct FakeClock(Arc<std::sync::Mutex<LocalTime>>);
+
+impl FakeClock {
+    fn at(h: u32, m: u32) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(LocalTime::from_civil(2026, 10, 14, (h * 60 + m) * 60_000).unwrap())))
+    }
+
+    fn set(&self, h: u32, m: u32) {
+        *self.0.lock().unwrap() = LocalTime::from_civil(2026, 10, 14, (h * 60 + m) * 60_000).unwrap();
+    }
+}
+
+impl LocalClock for FakeClock {
+    fn now(&self) -> LocalTime {
+        *self.0.lock().unwrap()
+    }
+
+    fn until(&self, at: crate::playlist::WallTime) -> std::time::Duration {
+        self.now().wall.until(at)
+    }
+}
+
+#[test]
+fn schedules_choose_wallpapers_by_time_and_rotate_playlists() {
+    let text = "[wallpaper]\nenabled = true\ndefault = \"gradient\"\n\
+                [[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"starfield\"\n\
+                [[wallpaper.schedule]]\nmonitor = 1\nfrom = \"07:00\"\nto = \"19:00\"\nwallpaper = \"waves\"\n\
+                [[wallpaper.schedule]]\nfrom = \"22:00\"\nto = \"06:00\"\nplaylist = [\"nebula\", \"plasma\"]\ninterval_minutes = 30\n";
+    let mut f = Fixture::new(text);
+    let clock = FakeClock::at(12, 0);
+    f.service.set_clock(Box::new(clock.clone()));
+    let _ = f.input(Input::Tick);
+    assert_eq!(f.names(), ["starfield", "waves"], "monitor 0 has no matching entry: its own assignment");
+    assert_eq!(f.status()["wallpaper"]["monitors"][1]["schedule"], 0);
+    // The next change is the end of the day range, seven hours ahead.
+    let wake = f.service.next_wake().unwrap();
+    assert!(wake > std::time::Duration::from_secs(7 * 3600) && wake < std::time::Duration::from_secs(7 * 3600 + 1));
+
+    clock.set(19, 0);
+    let out = f.input(Input::Tick);
+    assert_eq!(f.names(), ["starfield", "gradient"]);
+    assert_eq!(events(&out), ["wallpaper-changed"]);
+    assert_eq!(f.service.next_wake().map(|d| d.as_secs()), Some(3 * 3600), "until 22:00");
+
+    // At night both monitors rotate through the playlist, in step.
+    clock.set(23, 10);
+    let _ = f.input(Input::Tick);
+    let night = f.names();
+    assert_eq!(night[0], night[1]);
+    assert_eq!(f.service.next_wake().map(|d| d.as_secs()), Some(20 * 60), "the next playlist step at 23:30");
+    clock.set(23, 30);
+    let _ = f.input(Input::Tick);
+    assert_ne!(f.names(), night);
+    assert!(f.names().iter().all(|n| n == "nebula" || n == "plasma"));
+
+    // A runtime switch wins over the schedule.
+    f.ok(FxRequest::SetWallpaper { monitor: None, name: "aurora".into() });
+    assert_eq!(f.names(), ["aurora", "aurora"]);
+    assert_eq!(f.service.next_wake(), None, "nothing scheduled is shown");
+}
+
+#[test]
+fn the_screen_source_captures_the_sample_monitor() {
+    let mut f = Fixture::new("[rgb]\nenabled = true\nsource = \"screen\"\nsample_monitor = 1\noff_when_idle = false\n");
+    let canvas = |f: &Fixture| f.plan().canvas().cloned();
+    let expected = |active| CanvasSource::Screen {
+        monitor: "B".into(),
+        rect: tessera_core::Rect::new(1920, 0, 1920, 1080),
+        active,
+    };
+    assert_eq!(canvas(&f), Some(expected(true)));
+    assert!(!f.plan().needs_gpu(), "capture uses its own device; no render device is needed");
+    assert_eq!(f.status()["rgb"]["effective_source"], "screen");
+    // Nothing to capture while locked: the last picture stays.
+    let _ = f.input(Input::System(SystemUpdate::Locked(true)));
+    assert_eq!(canvas(&f), Some(expected(false)));
+    // With off_when_idle (the default) the LEDs go off instead.
+    let _ = f.input(Input::Config(Ok(Box::new(config("[rgb]\nenabled = true\nsource = \"screen\"\n")))));
+    assert_eq!(canvas(&f), None);
+    assert_eq!(f.status()["rgb"]["off_reason"], "locked");
+    let _ = f.input(Input::System(SystemUpdate::Locked(false)));
+    assert!(matches!(canvas(&f), Some(CanvasSource::Screen { active: true, .. })));
+}
+
+#[test]
+fn repeated_gpu_losses_disable_rendering_until_resume() {
+    let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
+    let epoch = f.plan().gpu_epoch;
+    let out = f.input(Input::Gpu(GpuNotice::Disabled("lost 3 times".into())));
+    assert_eq!(events(&out)[0], "gpu-disabled", "followed by the changes it causes");
+    assert!(f.plan().surfaces.is_empty() && f.plan().canvas().is_none(), "no GPU work");
+    assert!(!f.service.emitted.windows.unwrap().enabled, "the static wallpaper is shown again");
+    assert_eq!(f.status()["gpu"]["disabled"], "lost 3 times");
+    assert_eq!(f.status()["rgb"]["off_reason"], "gpu-disabled");
+    let (response, _) = f.request(FxRequest::SetPaused { paused: false });
+    let Response::Ok { message: Some(message) } = response else { panic!("{response:?}") };
+    assert!(message.contains("enabled again"), "{message}");
+    assert_eq!(f.plan().surfaces.len(), 2);
+    assert!(f.service.emitted.windows.unwrap().enabled);
+    assert_eq!(f.plan().gpu_epoch, epoch + 1, "the render thread lifts its lockout and quarantine");
+    assert_eq!(f.status()["gpu"]["disabled"], Value::Null);
+}
+
+#[test]
+fn render_height_limit_and_epoch_are_planned() {
+    let f = Fixture::new("[wallpaper]\nenabled = true\nmax_render_height = 1440\n");
+    assert_eq!(f.plan().max_render_height, 1440);
+    let f = Fixture::new(ENABLED);
+    assert_eq!(f.plan().max_render_height, 1080, "the default caps 4K at 1080p");
 }

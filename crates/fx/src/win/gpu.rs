@@ -1,31 +1,34 @@
 //! Direct3D 11 objects used by the render thread: the device, render textures, swap chains and
 //! the fullscreen-triangle draw calls. Everything here lives on the render thread.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HMODULE, HWND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HMODULE, HWND, S_FALSE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
-    D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
+    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
-    D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_FLAG,
     D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC,
-    D3D11_SDK_VERSION, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE_ADDRESS_WRAP,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
-    D3D11CreateDevice, ID3D11Buffer, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RenderTargetView, ID3D11Resource, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11VertexShader,
+    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_QUERY, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT,
+    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT,
+    D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11DepthStencilView,
+    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11Query, ID3D11RenderTargetView, ID3D11Resource,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_WAS_STILL_DRAWING, DXGI_MWA_NO_ALT_ENTER,
-    DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
     DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIFactory2, IDXGIOutput,
     IDXGISwapChain1, IDXGISwapChain2,
@@ -36,6 +39,7 @@ use windows::core::{HRESULT, Interface};
 use super::compile::{CompileError, ShaderCache};
 use super::util::{OwnedHandle, from_wide};
 use crate::canvas::CpuImage;
+use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, PIXEL_TARGET, VERTEX_TARGET,
 };
@@ -60,8 +64,26 @@ impl std::fmt::Display for GpuError {
 
 /// Whether an HRESULT means the device must be recreated.
 pub(crate) fn is_device_lost(code: HRESULT) -> bool {
-    code == DXGI_ERROR_DEVICE_REMOVED || code == DXGI_ERROR_DEVICE_RESET
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR]
+        .contains(&code)
 }
+
+/// Classifies the reason `GetDeviceRemovedReason` reports.
+pub(crate) fn loss_cause(reason: HRESULT) -> LossCause {
+    if reason == DXGI_ERROR_DEVICE_HUNG {
+        LossCause::Hung
+    } else if reason == DXGI_ERROR_DEVICE_RESET {
+        LossCause::Reset
+    } else if reason == DXGI_ERROR_DEVICE_REMOVED {
+        LossCause::Removed
+    } else {
+        LossCause::Other
+    }
+}
+
+/// PCI vendor and device id of the "Microsoft Basic Render Driver" (WARP behind a hardware
+/// device: no GPU driver is installed).
+const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x008c);
 
 /// Classifies an API error with context.
 pub(crate) fn gpu_error(what: &str, e: &windows::core::Error) -> GpuError {
@@ -246,15 +268,19 @@ pub(crate) struct Gpu {
     downsample_cb: ID3D11Buffer,
 }
 
-fn create_device(driver: D3D_DRIVER_TYPE) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_device(
+    adapter: Option<&IDXGIAdapter>,
+    driver: D3D_DRIVER_TYPE,
+) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     let mut device = None;
     let mut context = None;
     let mut level = D3D_FEATURE_LEVEL::default();
-    // SAFETY: valid feature level array and out pointers that outlive the call.
+    // SAFETY: valid feature level array and out pointers that outlive the call; an explicit
+    // adapter requires D3D_DRIVER_TYPE_UNKNOWN (the caller passes it).
     unsafe {
         D3D11CreateDevice(
-            None::<&IDXGIAdapter>,
+            adapter,
             driver,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_FLAG(0),
@@ -343,15 +369,32 @@ fn create_vertex_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11
 impl Gpu {
     /// Creates a hardware device (feature level 11.0+), falling back to WARP.
     pub(crate) fn new(cache: &ShaderCache) -> Result<Self, GpuError> {
-        let (device, context, software) = match create_device(D3D_DRIVER_TYPE_HARDWARE) {
+        let (device, context, warp) = match create_device(None, D3D_DRIVER_TYPE_HARDWARE) {
             Ok((d, c)) => (d, c, false),
             Err(hw) => {
                 tracing::warn!("no hardware Direct3D 11 device ({hw}); using the WARP software rasterizer");
                 let (d, c) =
-                    create_device(D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
+                    create_device(None, D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
                 (d, c, true)
             }
         };
+        Self::finish(cache, device, context, warp)
+    }
+
+    /// Creates a device on a specific adapter (screen capture needs the adapter that drives
+    /// the captured monitor).
+    pub(crate) fn on_adapter(cache: &ShaderCache, adapter: &IDXGIAdapter) -> Result<Self, GpuError> {
+        let (device, context) = create_device(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN)
+            .map_err(|e| gpu_error("D3D11CreateDevice (capture adapter)", &e))?;
+        Self::finish(cache, device, context, false)
+    }
+
+    fn finish(
+        cache: &ShaderCache,
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        warp: bool,
+    ) -> Result<Self, GpuError> {
         let dxgi: IDXGIDevice = device.cast().map_err(|e| gpu_error("IDXGIDevice", &e))?;
         // Bounds queued frames of bitblt swap chains (flip swap chains use their own setting).
         if let Ok(d1) = dxgi.cast::<IDXGIDevice1>() {
@@ -361,7 +404,11 @@ impl Gpu {
         // SAFETY: plain getters on a live device.
         let adapter = unsafe { dxgi.GetAdapter() }.map_err(|e| gpu_error("GetAdapter", &e))?;
         // SAFETY: as above.
-        let description = unsafe { adapter.GetDesc() }.map(|d| from_wide(&d.Description)).unwrap_or_default();
+        let desc = unsafe { adapter.GetDesc() }.unwrap_or_default();
+        let description = from_wide(&desc.Description);
+        // A "hardware" device on the Microsoft Basic Render Driver is WARP as well (no timeout
+        // detection either).
+        let software = warp || (desc.VendorId, desc.DeviceId) == BASIC_RENDER_DRIVER;
         // SAFETY: the adapter's parent is the factory that created it.
         let factory: IDXGIFactory2 = unsafe { adapter.GetParent() }.map_err(|e| gpu_error("IDXGIFactory2", &e))?;
 
@@ -386,10 +433,92 @@ impl Gpu {
         Ok(gpu)
     }
 
-    /// The reason the device was removed, if it was.
-    pub(crate) fn removed_reason(&self) -> Option<String> {
+    /// The reason the device was removed, if it was, with its classification.
+    pub(crate) fn removed_reason(&self) -> Option<(String, LossCause)> {
         // SAFETY: plain query on a live device object.
-        unsafe { self.device.GetDeviceRemovedReason() }.err().map(|e| e.to_string())
+        unsafe { self.device.GetDeviceRemovedReason() }.err().map(|e| (e.to_string(), loss_cause(e.code())))
+    }
+
+    fn query(&self, kind: D3D11_QUERY) -> Result<ID3D11Query, GpuError> {
+        let desc = D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 };
+        let mut query = None;
+        // SAFETY: `desc` is fully initialized; `query` receives the result.
+        unsafe { self.device.CreateQuery(&raw const desc, Some(&raw mut query)) }
+            .map_err(|e| gpu_error("CreateQuery", &e))?;
+        query.ok_or_else(|| GpuError::Failed("CreateQuery returned nothing".into()))
+    }
+
+    /// Reads the result of a query without flushing or waiting: `None` while the GPU has not
+    /// reached it yet.
+    fn poll<T: Copy + Default>(&self, query: &ID3D11Query) -> Result<Option<T>, GpuError> {
+        let mut data = T::default();
+        let size = u32::try_from(std::mem::size_of::<T>()).unwrap_or(0);
+        // SAFETY: the vtable function is called directly because the wrapper maps S_FALSE ("not
+        // ready") to success. `query` is an ID3D11Query, which starts with the
+        // ID3D11Asynchronous interface the function expects (COM single inheritance); `data`
+        // is a writable `T` of exactly `size` bytes, the size of the query's result type
+        // (BOOL, u64 or D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, see the callers).
+        let hr = unsafe {
+            (Interface::vtable(&self.context).GetData)(
+                Interface::as_raw(&self.context),
+                Interface::as_raw(query),
+                (&raw mut data).cast(),
+                size,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+            )
+        };
+        if hr == S_OK {
+            Ok(Some(data))
+        } else if hr == S_FALSE {
+            Ok(None)
+        } else {
+            Err(gpu_error("GetData", &windows::core::Error::from_hresult(hr)))
+        }
+    }
+
+    /// Submits queued commands to the GPU (without waiting).
+    pub(crate) fn submit(&self) {
+        // SAFETY: context call on the render thread.
+        unsafe { self.context.Flush() };
+    }
+
+    /// Creates a pixel shader from a built-in source (through the cache).
+    pub(crate) fn internal_pixel_shader(
+        &self,
+        cache: &ShaderCache,
+        source: &str,
+    ) -> Result<ID3D11PixelShader, GpuError> {
+        internal_shader(cache, source, PIXEL_TARGET, |b| create_pixel_shader(&self.device, b))
+    }
+
+    /// A dynamic constant buffer of `size` bytes.
+    pub(crate) fn constant_buffer(&self, size: usize) -> Result<ID3D11Buffer, GpuError> {
+        constant_buffer(&self.device, size)
+    }
+
+    /// A shader resource view of a texture (e.g. a duplicated desktop image).
+    pub(crate) fn shader_view(&self, texture: &ID3D11Texture2D) -> Result<ID3D11ShaderResourceView, GpuError> {
+        let mut srv = None;
+        // SAFETY: view of a live texture of this device.
+        unsafe { self.device.CreateShaderResourceView(texture, None, Some(&raw mut srv)) }
+            .map_err(|e| gpu_error("CreateShaderResourceView", &e))?;
+        srv.ok_or_else(|| GpuError::Failed("CreateShaderResourceView returned nothing".into()))
+    }
+
+    /// Draws the fullscreen triangle with `ps` into `target`, with constants uploaded to `cb`
+    /// and linear clamped sampling of `source`.
+    pub(crate) fn filter<T: Copy>(
+        &self,
+        target: &RenderTexture,
+        ps: &ID3D11PixelShader,
+        cb: &ID3D11Buffer,
+        constants: &T,
+        source: &ID3D11ShaderResourceView,
+    ) -> Result<(), GpuError> {
+        self.upload(cb, constants)?;
+        let textures = [Some(source.clone()), None, None, None];
+        self.draw(&target.rtv, (target.width, target.height), ps, cb, &self.clamp, &textures);
+        Ok(())
     }
 
     /// Creates a pixel shader from bytecode.
@@ -687,6 +816,147 @@ impl Gpu {
             self.context.ClearState();
             self.context.Flush();
         }
+    }
+}
+
+/// One timestamp measurement: a disjoint query around two timestamps.
+#[derive(Debug)]
+struct TimerSet {
+    disjoint: ID3D11Query,
+    start: ID3D11Query,
+    end: ID3D11Query,
+}
+
+/// Number of measurements in flight per timer (results arrive one to three frames later).
+const TIMER_SETS: usize = 4;
+
+/// Measures the GPU time of a consumer's frames with timestamp queries, without ever waiting:
+/// results are collected a few frames later; a frame is not measured while every query set is
+/// still in flight. The time includes whatever the GPU did for other applications between the
+/// two timestamps.
+#[derive(Debug)]
+pub(crate) struct GpuTimer {
+    sets: Vec<TimerSet>,
+    in_flight: VecDeque<usize>,
+    free: Vec<usize>,
+}
+
+impl GpuTimer {
+    pub(crate) fn new(gpu: &Gpu) -> Result<Self, GpuError> {
+        let sets = (0..TIMER_SETS)
+            .map(|_| {
+                Ok(TimerSet {
+                    disjoint: gpu.query(D3D11_QUERY_TIMESTAMP_DISJOINT)?,
+                    start: gpu.query(D3D11_QUERY_TIMESTAMP)?,
+                    end: gpu.query(D3D11_QUERY_TIMESTAMP)?,
+                })
+            })
+            .collect::<Result<Vec<_>, GpuError>>()?;
+        Ok(Self { sets, in_flight: VecDeque::new(), free: (0..TIMER_SETS).rev().collect() })
+    }
+
+    /// Starts a measurement; pass the result to [`Self::end`] after the frame's commands.
+    pub(crate) fn begin(&mut self, gpu: &Gpu) -> Option<usize> {
+        let i = self.free.pop()?;
+        let set = &self.sets[i];
+        // SAFETY: queries of this device, used on the render thread.
+        unsafe {
+            gpu.context.Begin(&*set.disjoint);
+            gpu.context.End(&*set.start);
+        }
+        Some(i)
+    }
+
+    /// Ends the measurement started by [`Self::begin`].
+    pub(crate) fn end(&mut self, gpu: &Gpu, i: usize) {
+        let Some(set) = self.sets.get(i) else { return };
+        // SAFETY: as in `begin`.
+        unsafe {
+            gpu.context.End(&*set.end);
+            gpu.context.End(&*set.disjoint);
+        }
+        self.in_flight.push_back(i);
+    }
+
+    /// Hands every finished measurement (milliseconds, oldest first) to `record`.
+    pub(crate) fn collect(&mut self, gpu: &Gpu, mut record: impl FnMut(f64)) -> Result<(), GpuError> {
+        while let Some(&i) = self.in_flight.front() {
+            let set = &self.sets[i];
+            let Some(disjoint) = gpu.poll::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(&set.disjoint)? else { break };
+            // The timestamps are done when the disjoint query (ended after them) is.
+            let start = gpu.poll::<u64>(&set.start)?;
+            let end = gpu.poll::<u64>(&set.end)?;
+            self.in_flight.pop_front();
+            self.free.push(i);
+            if let (Some(start), Some(end)) = (start, end)
+                && !disjoint.Disjoint.as_bool()
+                && disjoint.Frequency > 0
+                && end >= start
+            {
+                record((end - start) as f64 * 1000.0 / disjoint.Frequency as f64);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A probe frame of a new program on probation (see [`crate::gpu_guard`]): its commands are
+/// followed by an event query that tells when the GPU finished them.
+#[derive(Debug)]
+pub(crate) struct Probe {
+    timer: TimerSet,
+    done: ID3D11Query,
+}
+
+impl Gpu {
+    /// Renders one frame of `ps` into `target` (a tiny probe target), measured, and submits it.
+    pub(crate) fn start_probe(
+        &self,
+        target: &RenderTexture,
+        ps: &ID3D11PixelShader,
+        textures: &[Option<ID3D11ShaderResourceView>; 4],
+        constants: &FrameConstants,
+    ) -> Result<Probe, GpuError> {
+        let timer = TimerSet {
+            disjoint: self.query(D3D11_QUERY_TIMESTAMP_DISJOINT)?,
+            start: self.query(D3D11_QUERY_TIMESTAMP)?,
+            end: self.query(D3D11_QUERY_TIMESTAMP)?,
+        };
+        let done = self.query(D3D11_QUERY_EVENT)?;
+        // SAFETY: queries of this device, used on the render thread.
+        unsafe {
+            self.context.Begin(&*timer.disjoint);
+            self.context.End(&*timer.start);
+        }
+        self.draw_program(&target.rtv, target.width, target.height, ps, textures, constants)?;
+        // SAFETY: as above.
+        unsafe {
+            self.context.End(&*timer.end);
+            self.context.End(&*timer.disjoint);
+            self.context.End(&*done);
+            // Make sure the probe reaches the GPU now, not with the next frame.
+            self.context.Flush();
+        }
+        Ok(Probe { timer, done })
+    }
+
+    /// Whether the probe finished (`None` = not yet) and how much GPU time it took (`None`
+    /// inside when the GPU could not time it).
+    pub(crate) fn poll_probe(&self, probe: &Probe) -> Result<Option<Option<Duration>>, GpuError> {
+        let Some(done) = self.poll::<windows::core::BOOL>(&probe.done)? else { return Ok(None) };
+        if !done.as_bool() {
+            return Ok(None);
+        }
+        let disjoint = self.poll::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(&probe.timer.disjoint)?;
+        let start = self.poll::<u64>(&probe.timer.start)?;
+        let end = self.poll::<u64>(&probe.timer.end)?;
+        let time = match (disjoint, start, end) {
+            (Some(d), Some(s), Some(e)) if !d.Disjoint.as_bool() && d.Frequency > 0 && e >= s => {
+                Some(Duration::from_secs_f64((e - s) as f64 / d.Frequency as f64))
+            }
+            _ => None,
+        };
+        Ok(Some(time))
     }
 }
 

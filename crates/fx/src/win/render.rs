@@ -1,17 +1,21 @@
 //! The render thread: owns the Direct3D 11 device, one swap chain per wallpaper window, the RGB
-//! canvas and the RGB [`DeviceManager`].
+//! canvas, the screen capture and the RGB [`DeviceManager`].
 //!
 //! It reconciles its objects with the latest [`RenderPlan`] (from the controller) and window
 //! list (from the UI thread), renders every consumer whose frame is due and then sleeps on a
 //! waitable timer until the next deadline, or indefinitely when nothing is due (everything
 //! paused or idle), waking early when a command arrives. It never spins: every consumer that is
-//! due either renders or is rescheduled.
+//! due either renders or is rescheduled. The scheduling decisions are the pure functions of
+//! [`crate::schedule`].
 //!
-//! Programs are compiled and their textures decoded on a worker thread ([`super::compile`]);
-//! until a new program is ready, a surface keeps showing the previous one (or the fallback
-//! colour), so hot reload never flashes.
+//! Programs are compiled and their textures decoded on a worker thread ([`super::compile`]).
+//! A new program then renders one test frame into a 16×16 target and is only shown at full
+//! size once the GPU finished it ([`crate::gpu_guard`]); until then a surface keeps showing the
+//! previous program (or the fallback colour), so hot reload never flashes. Device losses are
+//! attributed to programs by the [`GpuGuard`], which quarantines culprits and disables GPU work
+//! after repeated losses.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -26,20 +30,25 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11PixelShader, ID3D11RenderTarget
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
+use super::capture::ScreenCapture;
 use super::compile::{PrepareJob, Prepared, ShaderCache, spawn_worker};
-use super::gpu::{Gpu, GpuError, Readback, RenderTexture, STALLED_SWAP_CHAIN, SwapTarget};
+use super::gpu::{Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN, SwapTarget};
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
-use crate::package::Program;
+use crate::gpu_guard::{self, GpuGuard, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
 use crate::package::params::PackedParams;
+use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
-    CanvasSource, GpuTelemetry, RenderPlan, RgbPlan, ShaderStatus, SharedTelemetry, SurfaceKey, SurfacePlan,
-    SurfaceTelemetry,
+    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, RenderPlan, ShaderStatus, SharedTelemetry, SurfaceKey,
+    SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
 };
+use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
-use crate::schedule::{FrameStats, Pacer, ShaderClock};
+use crate::schedule::{
+    DeviceState, FrameStats, Pacer, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
+};
 use crate::service::Input;
 use crate::shader::FrameConstants;
 
@@ -47,8 +56,8 @@ use crate::shader::FrameConstants;
 const WALLPAPER_FALLBACK: [f32; 4] = [0.059, 0.063, 0.078, 1.0];
 /// Shown on the RGB canvas when the effect cannot run (LEDs dark).
 const EFFECT_FALLBACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// Device update rate while the canvas content cannot change (keeps devices that fall back to
-/// their own effect after a timeout, like WLED, on our colours without wasting CPU).
+/// Device update rate while the canvas content cannot change: a device that connects later
+/// still gets the colours within half a second.
 const RGB_KEEPALIVE_FPS: u32 = 2;
 /// Telemetry is published at most this often while rendering.
 const TELEMETRY_INTERVAL: Duration = Duration::from_secs(1);
@@ -56,6 +65,15 @@ const GPU_RETRY_MIN: Duration = Duration::from_secs(1);
 const GPU_RETRY_MAX: Duration = Duration::from_secs(30);
 /// Delay before retrying a failed swap chain creation.
 const SWAP_RETRY: Duration = Duration::from_secs(2);
+/// First gap between two checks of a probe frame; doubles up to [`PROBE_CHECK_MAX`].
+const PROBE_CHECK_MIN: Duration = Duration::from_millis(1);
+const PROBE_CHECK_MAX: Duration = Duration::from_millis(100);
+/// How long a suspending PC waits for the LEDs to be switched off.
+const SUSPEND_OFF_TIMEOUT: Duration = Duration::from_millis(400);
+/// Largest side of the target a covered wallpaper is rendered into for the LEDs.
+const PROXY_MAX: u32 = 1024;
+/// How long shutdown waits for RGB managers that were switched off earlier.
+const RGB_RETIRE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A wallpaper window as reported by the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +96,11 @@ pub(crate) enum RenderCommand {
     Windows(Vec<SurfaceWindow>),
     /// A program prepared by the worker.
     Prepared(Box<Prepared>),
+    /// The PC is suspending: switch the LEDs off (with `off_when_idle`) and confirm through the
+    /// event once they were sent black (or after a short timeout).
+    Suspend(Arc<Event>),
+    /// The PC resumed.
+    Resume,
     /// Turn the LEDs off, release everything and exit.
     Shutdown,
 }
@@ -160,8 +183,12 @@ struct GpuProgram {
 
 #[derive(Debug)]
 enum ProgramState {
+    /// Being prepared by the worker.
     Pending,
-    Ready(Rc<GpuProgram>),
+    /// Its test frame was submitted; not shown until the GPU finished it.
+    Probing { program: Rc<GpuProgram>, probe: Probe, started: Instant, next_check: Instant, interval: Duration },
+    /// Shown; `since` it passed its probe.
+    Ready { program: Rc<GpuProgram>, since: Instant },
     /// Shows the fallback colour (the reason was reported to the controller and logged).
     Failed,
 }
@@ -183,16 +210,32 @@ enum Show {
     Keep,
 }
 
-/// Picks the program to show for `hash`, keeping the current one while a new one is pending.
+/// Picks the program to show for `hash`, keeping the current one while a new one is pending
+/// or on probation.
 fn resolve(programs: &HashMap<u64, ProgramEntry>, hash: u64, current: Option<&Rc<GpuProgram>>) -> Show {
     match programs.get(&hash).map(|e| &e.state) {
-        Some(ProgramState::Ready(p)) => Show::Program(Rc::clone(p)),
+        Some(ProgramState::Ready { program, .. }) => Show::Program(Rc::clone(program)),
         Some(ProgramState::Failed) => Show::Fallback,
-        Some(ProgramState::Pending) | None => match current {
+        Some(ProgramState::Pending | ProgramState::Probing { .. }) | None => match current {
             Some(p) => Show::Program(Rc::clone(p)),
             None => Show::Keep,
         },
     }
+}
+
+const fn showing(shown: Option<&Rc<GpuProgram>>, fallback: bool) -> Showing {
+    match (shown, fallback) {
+        (Some(_), _) => Showing::Program,
+        (None, true) => Showing::Fallback,
+        (None, false) => Showing::Nothing,
+    }
+}
+
+/// Inputs every frame of this loop iteration shares.
+struct FrameInputs<'a> {
+    now: Instant,
+    local: &'a LocalTime,
+    audio: &'a SharedAudio,
 }
 
 /// A wallpaper surface.
@@ -207,6 +250,7 @@ struct Surface {
     clock: ShaderClock,
     pacer: Pacer,
     stats: FrameStats,
+    timer: Option<GpuTimer>,
     paused: bool,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
@@ -227,6 +271,7 @@ impl Surface {
             clock: ShaderClock::default(),
             pacer: Pacer::new(30),
             stats: FrameStats::default(),
+            timer: None,
             paused: false,
             needs_frame: true,
             token: false,
@@ -234,8 +279,20 @@ impl Surface {
         }
     }
 
+    fn frame(&self, paused: bool) -> SurfaceFrame {
+        SurfaceFrame {
+            showing: showing(self.shown.as_ref(), self.showing_fallback),
+            paused,
+            needs_frame: self.needs_frame,
+            has_swap_chain: self.swap.is_some(),
+            swap_retry: self.swap_retry,
+            deadline: self.pacer.deadline(),
+        }
+    }
+
     /// Draws one frame into `backbuffer` (through the offscreen texture when scaling or when the
     /// RGB canvas samples this surface).
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
         gpu: &Gpu,
@@ -243,7 +300,7 @@ impl Surface {
         (backbuffer, width, height): (&ID3D11RenderTargetView, u32, u32),
         scale: f32,
         rgb: Option<(&mut Canvas, [f32; 4])>,
-        audio: &SharedAudio,
+        inputs: &FrameInputs<'_>,
     ) -> Result<(), GpuError> {
         let Some(program) = self.shown.clone() else {
             gpu.clear(backbuffer, WALLPAPER_FALLBACK);
@@ -265,8 +322,9 @@ impl Surface {
             &plan.params,
             plan.monitor_index,
             (rw, rh),
-            audio,
+            plan.workspace,
             Some(&self.window.screen),
+            inputs,
         );
         match &self.offscreen {
             Some(target) => {
@@ -290,18 +348,11 @@ impl Surface {
         self.needs_frame = true;
     }
 
-    /// When this surface next needs the thread (`None` = not until something changes).
-    fn next_due(&self, plan: Option<&SurfacePlan>, now: Instant) -> Option<Instant> {
-        let plan = plan?;
-        if plan.paused && !self.needs_frame {
-            return None;
-        }
-        if self.swap.is_none() {
-            return Some(self.swap_retry.unwrap_or(now));
-        }
-        // A frame dropped for back pressure (see `render_surface`) reschedules the pacer, so a
-        // pending `needs_frame` waits for the next slot instead of spinning.
-        Some(self.pacer.deadline().unwrap_or(now))
+    /// Drops every object of the device (the device is gone or being released).
+    fn release(&mut self) {
+        self.drop_swap_chain();
+        self.shown = None;
+        self.timer = None;
     }
 }
 
@@ -312,13 +363,29 @@ struct Canvas {
     readback: Readback,
 }
 
-/// The effect rendered to the canvas.
+/// A shader rendered into the RGB canvas: the effect, or a covered wallpaper (proxy).
 #[derive(Debug, Default)]
-struct EffectState {
+struct CanvasShader {
     shown: Option<Rc<GpuProgram>>,
     showing_fallback: bool,
+    needs_frame: bool,
     clock: ShaderClock,
+    /// The clock continues a surface's animation: do not restart it for the program switch.
+    continued: bool,
     pacer: Option<Pacer>,
+    /// The offscreen target of a proxy (the wallpaper's aspect ratio).
+    proxy_target: Option<RenderTexture>,
+    timer: Option<GpuTimer>,
+    stats: FrameStats,
+}
+
+impl CanvasShader {
+    fn release(&mut self) {
+        self.shown = None;
+        self.proxy_target = None;
+        self.timer = None;
+        self.needs_frame = true;
+    }
 }
 
 /// RGB devices.
@@ -329,13 +396,19 @@ struct Rgb {
     image: CpuImage,
     /// `all_off` was sent for the current "off" period.
     off: bool,
+    /// The PC is suspending: no updates until it resumed.
+    suspended: bool,
     aspect: f32,
     stats: FrameStats,
 }
 
 impl std::fmt::Debug for Rgb {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Rgb").field("off", &self.off).field("aspect", &self.aspect).finish_non_exhaustive()
+        f.debug_struct("Rgb")
+            .field("off", &self.off)
+            .field("suspended", &self.suspended)
+            .field("aspect", &self.aspect)
+            .finish_non_exhaustive()
     }
 }
 
@@ -355,11 +428,21 @@ struct Renderer {
     gpu_retry: Option<Instant>,
     gpu_backoff: Duration,
     gpu_created: Option<Instant>,
+    guard: GpuGuard,
+    gpu_epoch: u64,
+    device_losses: u32,
+    /// Names of quarantined programs (`kind/name`) for the status.
+    quarantined: BTreeMap<u64, String>,
     programs: HashMap<u64, ProgramEntry>,
+    probe_target: Option<RenderTexture>,
     surfaces: Vec<Surface>,
     canvas: Option<Canvas>,
-    effect: EffectState,
+    shader: CanvasShader,
+    capture: Option<ScreenCapture>,
     rgb: Option<Rgb>,
+    /// RGB managers that were switched off and are turning their LEDs off in the background.
+    retiring_rgb: Vec<JoinHandle<()>>,
+    local: LocalTime,
     published: Option<Instant>,
     telemetry_dirty: bool,
 }
@@ -390,11 +473,19 @@ impl Renderer {
             gpu_retry: None,
             gpu_backoff: GPU_RETRY_MIN,
             gpu_created: None,
+            guard: GpuGuard::default(),
+            gpu_epoch: 0,
+            device_losses: 0,
+            quarantined: BTreeMap::new(),
             programs: HashMap::new(),
+            probe_target: None,
             surfaces: Vec::new(),
             canvas: None,
-            effect: EffectState::default(),
+            shader: CanvasShader::default(),
+            capture: None,
             rgb: None,
+            retiring_rgb: Vec::new(),
+            local: SystemClock.now(),
             published: None,
             telemetry_dirty: true,
         }
@@ -413,8 +504,15 @@ impl Renderer {
                 }
             }
             let now = Instant::now();
+            self.local = SystemClock.now();
             self.ensure_gpu(now);
-            if let Err(e) = self.render_due(now) {
+            if let Err(e) = self.check_probes(now).and_then(|()| self.render_due(now)) {
+                self.handle_gpu_error(e);
+            }
+            if let Some(capture) = self.capture.as_mut() {
+                capture.tick(now);
+            }
+            if let Err(e) = self.update_devices(now) {
                 self.handle_gpu_error(e);
             }
             self.publish(Instant::now());
@@ -429,18 +527,112 @@ impl Renderer {
             RenderCommand::Plan(plan) => self.apply_plan(*plan),
             RenderCommand::Windows(windows) => self.apply_windows(windows),
             RenderCommand::Prepared(prepared) => self.prepared(*prepared),
+            RenderCommand::Suspend(done) => {
+                self.suspend();
+                done.set();
+            }
+            RenderCommand::Resume => {
+                if let Some(rgb) = self.rgb.as_mut() {
+                    rgb.suspended = false;
+                    rgb.pacer.reset();
+                }
+            }
             RenderCommand::Shutdown => {}
         }
         self.telemetry_dirty = true;
     }
 
+    /// The PC suspends: the LEDs go off right now (the controller's plan follows a moment
+    /// later, which may be too late), and nothing is sent until it resumed.
+    fn suspend(&mut self) {
+        let Some(rgb) = self.rgb.as_mut() else { return };
+        rgb.suspended = true;
+        if rgb.config.off_when_idle {
+            rgb.manager.all_off();
+            rgb.off = true;
+            rgb.stats.idle();
+            if rgb.manager.wait_off(SUSPEND_OFF_TIMEOUT) {
+                tracing::debug!("LEDs switched off for the suspend");
+            } else {
+                tracing::warn!("not every RGB device confirmed \"off\" before the suspend");
+            }
+        }
+    }
+
     fn apply_plan(&mut self, plan: RenderPlan) {
-        // RGB devices.
+        if plan.gpu_epoch != self.gpu_epoch {
+            self.gpu_epoch = plan.gpu_epoch;
+            if self.guard.disabled().is_some() || !self.quarantined.is_empty() {
+                tracing::info!("trying the GPU and the quarantined programs again");
+            }
+            self.guard.reset();
+            self.quarantined.clear();
+            self.programs.retain(|_, e| !matches!(e.state, ProgramState::Failed));
+            self.gpu_retry = None;
+            self.gpu_backoff = GPU_RETRY_MIN;
+        }
+        self.apply_rgb(&plan);
+        // A covered wallpaper rendered for the LEDs continues the surface's animation, and the
+        // surface continues the LEDs' when it becomes visible again.
+        let proxy_key = |p: &RenderPlan| match p.canvas() {
+            Some(CanvasSource::Proxy(proxy)) => Some(proxy.key.clone()),
+            _ => None,
+        };
+        let (old, new) = (proxy_key(&self.plan), proxy_key(&plan));
+        if old != new {
+            if let Some(key) = &new
+                && let Some(s) = self.surfaces.iter().find(|s| &s.window.key == key)
+            {
+                self.shader.clock.continue_from(&s.clock);
+                self.shader.continued = true;
+            }
+            if let Some(key) = &old
+                && let Some(s) = self.surfaces.iter_mut().find(|s| &s.window.key == key)
+            {
+                s.clock.continue_from(&self.shader.clock);
+            }
+        }
+        // Screen capture.
+        match plan.canvas() {
+            Some(CanvasSource::Screen { monitor, rect, active }) => {
+                let fps = plan.rgb.as_ref().map_or(30, |r| r.fps);
+                match self.capture.as_mut() {
+                    Some(c) if c.captures(monitor, rect) => c.update(*active, fps),
+                    _ => self.capture = Some(ScreenCapture::new(self.cache.clone(), monitor, *rect, *active, fps)),
+                }
+            }
+            _ => {
+                if self.capture.take().is_some() {
+                    tracing::debug!("screen capture stopped");
+                }
+            }
+        }
+        if !matches!(plan.canvas(), Some(CanvasSource::Effect { .. } | CanvasSource::Proxy(_))) {
+            self.shader.pacer = None;
+            self.shader.proxy_target = None;
+        }
+        self.plan = plan;
+        self.request_programs();
+        self.evict_programs();
+    }
+
+    fn apply_rgb(&mut self, plan: &RenderPlan) {
+        self.retiring_rgb.retain(|h| !h.is_finished());
         match plan.rgb.as_ref() {
             None => {
                 if let Some(rgb) = self.rgb.take() {
-                    tracing::info!("RGB disabled; switching the LEDs off");
-                    rgb_ext::shutdown(rgb.manager);
+                    // Turning the LEDs off waits for the devices (up to a few seconds); the
+                    // wallpapers must not stand still meanwhile.
+                    tracing::info!("RGB disabled; switching the LEDs off in the background");
+                    let manager = rgb.manager;
+                    match std::thread::Builder::new()
+                        .name("fx-rgb-off".into())
+                        .spawn(move || rgb_ext::shutdown(manager))
+                    {
+                        Ok(handle) => self.retiring_rgb.push(handle),
+                        // The manager was dropped with the closure, which switched the LEDs off.
+                        Err(e) => tracing::warn!("cannot start a thread to switch the LEDs off: {e}"),
+                    }
                 }
             }
             Some(r) => match self.rgb.as_mut() {
@@ -458,6 +650,7 @@ impl Renderer {
                         pacer: Pacer::new(r.fps),
                         image: CpuImage::solid([0.0; 3]),
                         off: false,
+                        suspended: false,
                         aspect: 0.0,
                         stats: FrameStats::default(),
                     });
@@ -475,12 +668,6 @@ impl Renderer {
                 rgb.off = false;
             }
         }
-        if !matches!(plan.rgb.as_ref().and_then(|r| r.canvas.as_ref()), Some(CanvasSource::Effect { .. })) {
-            self.effect.pacer = None;
-        }
-        self.plan = plan;
-        self.request_programs();
-        self.evict_programs();
     }
 
     fn apply_windows(&mut self, windows: Vec<SurfaceWindow>) {
@@ -519,10 +706,17 @@ impl Renderer {
 
     fn all_programs(&self) -> Vec<Arc<Program>> {
         let mut list: Vec<Arc<Program>> = self.plan.surfaces.iter().map(|s| Arc::clone(&s.program)).collect();
-        if let Some(CanvasSource::Effect { program, .. }) = self.plan.rgb.as_ref().and_then(|r| r.canvas.as_ref()) {
-            list.push(Arc::clone(program));
+        match self.plan.canvas() {
+            Some(CanvasSource::Effect { program, .. }) => list.push(Arc::clone(program)),
+            Some(CanvasSource::Proxy(proxy)) => list.push(Arc::clone(&proxy.program)),
+            _ => {}
         }
         list
+    }
+
+    fn report(&self, kind: PackageKind, name: &str, hash: u64, error: Option<String>) {
+        let status = ShaderStatus { kind, name: name.to_owned(), hash, error };
+        let _ = self.control.send(ControlEvent::Input(Input::Shader(status)));
     }
 
     /// Submits programs of the plan that are not known yet (only while a device exists).
@@ -538,7 +732,10 @@ impl Renderer {
                 // Invalid packages are reported by the service from the program itself.
                 Err(_) => ProgramState::Failed,
                 Ok(_) => {
-                    if self.jobs.send(PrepareJob { program: Arc::clone(&program), skip_cache: false }).is_err() {
+                    if let Some(message) = self.guard.quarantined(program.hash) {
+                        self.report(program.kind, &program.name, program.hash, Some(message.to_owned()));
+                        ProgramState::Failed
+                    } else if self.jobs.send(PrepareJob { program: Arc::clone(&program), skip_cache: false }).is_err() {
                         tracing::error!("the shader worker is not running");
                         ProgramState::Failed
                     } else {
@@ -555,38 +752,87 @@ impl Renderer {
         self.programs.retain(|hash, _| used.contains(hash));
     }
 
+    /// Constants for the test frame of a program: the parameters and resolution it will run
+    /// with (loops often depend on them).
+    fn probe_constants(&self, hash: u64, kind: PackageKind) -> FrameConstants {
+        let params = self
+            .plan
+            .surfaces
+            .iter()
+            .find(|s| s.program.hash == hash)
+            .map(|s| s.params)
+            .or_else(|| match self.plan.canvas() {
+                Some(CanvasSource::Effect { program, params, .. }) if program.hash == hash => Some(**params),
+                Some(CanvasSource::Proxy(p)) if p.program.hash == hash => Some(p.params),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let resolution = match kind {
+            PackageKind::Effect => (CANVAS_WIDTH, CANVAS_HEIGHT),
+            PackageKind::Wallpaper => {
+                self.windows.iter().map(|w| (w.width, w.height)).max_by_key(|(w, h)| w * h).unwrap_or((1920, 1080))
+            }
+        };
+        FrameConstants {
+            time: 1.0,
+            delta: 1.0 / 30.0,
+            frame: 1,
+            resolution: [resolution.0 as f32, resolution.1 as f32],
+            aspect: resolution.0 as f32 / resolution.1.max(1) as f32,
+            workspace_count: 1,
+            local_time: self.local.seconds(),
+            date: self.local.date(),
+            params,
+            ..FrameConstants::default()
+        }
+    }
+
     fn prepared(&mut self, prepared: Prepared) {
         enum Outcome {
-            Ready(GpuProgram),
+            Probing(Rc<GpuProgram>, Probe),
             Failed(String),
             /// The cached bytecode was rejected; a fresh compilation was requested.
             Recompiling,
+            /// The device was lost meanwhile; the next GPU call reports it.
+            Lost,
         }
         let Some(gpu) = &self.gpu else { return };
-        let Some(entry) = self.programs.get_mut(&prepared.hash) else { return };
+        let Some(entry) = self.programs.get(&prepared.hash) else { return };
         if !matches!(entry.state, ProgramState::Pending) {
             return;
         }
+        let builtin = entry.program.origin == Some(Origin::Builtin);
+        let (audio, mouse, recompiled) = (entry.program.audio, entry.program.mouse, entry.recompiled);
+        let program_arc = Arc::clone(&entry.program);
+        let constants = self.probe_constants(prepared.hash, prepared.kind);
+        if self.probe_target.is_none() {
+            match gpu.render_texture(PROBE_SIZE, PROBE_SIZE) {
+                Ok(t) => self.probe_target = Some(t),
+                Err(e) => tracing::debug!("cannot create the probe target: {e}"),
+            }
+        }
         let outcome = match prepared.result {
             Err(e) => Outcome::Failed(e),
+            Ok(_) if !gpu_guard::may_run(gpu.software, builtin) => Outcome::Failed(gpu_guard::SOFTWARE_REFUSED.into()),
             Ok(p) => match gpu.pixel_shader(&p.bytecode) {
-                Err(GpuError::Failed(e)) if p.from_cache.is_some() && !entry.recompiled => {
+                Err(GpuError::Failed(e)) if p.from_cache.is_some() && !recompiled => {
                     // A damaged or foreign cache entry: drop it and compile again.
                     tracing::warn!(name = %prepared.name, "cached shader rejected ({e}); recompiling");
                     if let Some(path) = &p.from_cache {
                         ShaderCache::invalidate(path);
                     }
-                    entry.recompiled = true;
-                    if self.jobs.send(PrepareJob { program: Arc::clone(&entry.program), skip_cache: true }).is_ok() {
+                    if let Some(entry) = self.programs.get_mut(&prepared.hash) {
+                        entry.recompiled = true;
+                    }
+                    if self.jobs.send(PrepareJob { program: Arc::clone(&program_arc), skip_cache: true }).is_ok() {
                         Outcome::Recompiling
                     } else {
                         Outcome::Failed("the shader worker is not running".into())
                     }
                 }
                 Err(GpuError::Lost(e)) => {
-                    // The next GPU call reports the loss and recreates everything.
                     tracing::debug!("{e}");
-                    return;
+                    Outcome::Lost
                 }
                 Err(e) => Outcome::Failed(e.to_string()),
                 Ok(ps) => {
@@ -605,41 +851,106 @@ impl Renderer {
                             }
                         }
                     }
-                    match failed {
-                        Some(e) => Outcome::Failed(e),
-                        None => Outcome::Ready(GpuProgram {
-                            hash: prepared.hash,
-                            name: prepared.name.clone(),
-                            ps,
-                            textures,
-                            audio: entry.program.audio,
-                            mouse: entry.program.mouse,
-                        }),
+                    match (failed, &self.probe_target) {
+                        (Some(e), _) => Outcome::Failed(e),
+                        (None, None) => Outcome::Failed("cannot create the probe target".into()),
+                        (None, Some(target)) => {
+                            let program = GpuProgram {
+                                hash: prepared.hash,
+                                name: prepared.name.clone(),
+                                ps,
+                                textures,
+                                audio,
+                                mouse,
+                            };
+                            match gpu.start_probe(target, &program.ps, &program.textures, &constants) {
+                                Ok(probe) => Outcome::Probing(Rc::new(program), probe),
+                                Err(GpuError::Lost(e)) => {
+                                    tracing::debug!("{e}");
+                                    Outcome::Lost
+                                }
+                                Err(GpuError::Failed(e)) => Outcome::Failed(e),
+                            }
+                        }
                     }
                 }
             },
         };
-        let error = match outcome {
-            Outcome::Recompiling => return,
-            Outcome::Ready(program) => {
-                tracing::info!(kind = prepared.kind.as_str(), name = %prepared.name, "program ready");
-                entry.state = ProgramState::Ready(Rc::new(program));
-                None
+        let Some(entry) = self.programs.get_mut(&prepared.hash) else { return };
+        match outcome {
+            Outcome::Recompiling | Outcome::Lost => {}
+            Outcome::Probing(program, probe) => {
+                tracing::debug!(kind = prepared.kind.as_str(), name = %prepared.name, "program ready; test frame submitted");
+                let now = Instant::now();
+                entry.state = ProgramState::Probing {
+                    program,
+                    probe,
+                    started: now,
+                    next_check: now + PROBE_CHECK_MIN,
+                    interval: PROBE_CHECK_MIN,
+                };
             }
             Outcome::Failed(e) => {
                 tracing::warn!(kind = prepared.kind.as_str(), name = %prepared.name, "program failed: {e}");
                 entry.state = ProgramState::Failed;
-                Some(e)
+                self.report(prepared.kind, &prepared.name, prepared.hash, Some(e));
             }
-        };
-        let status = ShaderStatus { kind: prepared.kind, name: prepared.name, hash: prepared.hash, error };
-        let _ = self.control.send(ControlEvent::Input(Input::Shader(status)));
+        }
+    }
+
+    /// Checks the test frames of programs on probation that are due.
+    fn check_probes(&mut self, now: Instant) -> Result<(), GpuError> {
+        let Some(gpu) = &self.gpu else { return Ok(()) };
+        let mut reports = Vec::new();
+        for (hash, entry) in &mut self.programs {
+            let ProgramState::Probing { program, probe, started, next_check, interval } = &mut entry.state else {
+                continue;
+            };
+            if now < *next_check {
+                continue;
+            }
+            match gpu.poll_probe(probe)? {
+                Some(time) if GpuGuard::probe_passes(time) => {
+                    tracing::info!(
+                        kind = entry.program.kind.as_str(),
+                        name = %entry.program.name,
+                        probe_ms = time.map(|t| t.as_secs_f64() * 1000.0),
+                        "program ready"
+                    );
+                    entry.state = ProgramState::Ready { program: Rc::clone(program), since: now };
+                    reports.push((entry.program.kind, entry.program.name.clone(), *hash, None));
+                }
+                Some(time) => {
+                    let message = self.guard.probe_failed(*hash, time);
+                    entry.state = ProgramState::Failed;
+                    reports.push((entry.program.kind, entry.program.name.clone(), *hash, Some(message)));
+                }
+                None if now.saturating_duration_since(*started) > PROBE_TIMEOUT => {
+                    let message = self.guard.probe_failed(*hash, None);
+                    entry.state = ProgramState::Failed;
+                    reports.push((entry.program.kind, entry.program.name.clone(), *hash, Some(message)));
+                }
+                None => {
+                    *interval = (*interval * 2).min(PROBE_CHECK_MAX);
+                    *next_check = now + *interval;
+                }
+            }
+        }
+        for (kind, name, hash, error) in reports {
+            if let Some(message) = &error {
+                tracing::error!(kind = kind.as_str(), name = %name, "{message}");
+                self.quarantined.insert(hash, format!("{}/{name}", kind.as_str()));
+            }
+            self.report(kind, &name, hash, error);
+            self.telemetry_dirty = true;
+        }
+        Ok(())
     }
 
     // ---- device lifecycle ------------------------------------------------------------------
 
     fn ensure_gpu(&mut self, now: Instant) {
-        let needed = self.plan.needs_gpu();
+        let needed = self.plan.needs_gpu() && self.guard.disabled().is_none();
         if !needed {
             if self.gpu.is_some() {
                 tracing::info!("nothing to render; releasing the GPU device");
@@ -653,6 +964,12 @@ impl Renderer {
         }
         match Gpu::new(&self.cache) {
             Ok(gpu) => {
+                if gpu.software {
+                    tracing::warn!(
+                        adapter = %gpu.adapter,
+                        "rendering in software (no GPU driver): only built-in packages run, and slowly"
+                    );
+                }
                 self.gpu = Some(gpu);
                 self.gpu_error = None;
                 self.gpu_retry = None;
@@ -672,11 +989,11 @@ impl Renderer {
     /// Drops every GPU object (swap chains are recreated for the same windows later).
     fn release_gpu(&mut self) {
         for s in &mut self.surfaces {
-            s.drop_swap_chain();
-            s.shown = None;
+            s.release();
         }
         self.canvas = None;
-        self.effect.shown = None;
+        self.shader.release();
+        self.probe_target = None;
         self.programs.clear();
         if let Some(gpu) = &self.gpu {
             gpu.flush();
@@ -688,14 +1005,42 @@ impl Renderer {
     fn handle_gpu_error(&mut self, error: GpuError) {
         match error {
             GpuError::Lost(message) => {
-                let reason = self.gpu.as_ref().and_then(Gpu::removed_reason).unwrap_or_default();
+                let now = Instant::now();
+                let (reason, cause) = self
+                    .gpu
+                    .as_ref()
+                    .and_then(Gpu::removed_reason)
+                    .unwrap_or_else(|| ("unknown".to_owned(), LossCause::Other));
                 tracing::error!("{message} (reason: {reason}); recreating the device");
+                self.device_losses = self.device_losses.saturating_add(1);
+                let runs: Vec<ProgramRun> = self
+                    .programs
+                    .iter()
+                    .filter_map(|(&hash, e)| match &e.state {
+                        ProgramState::Probing { .. } => Some(ProgramRun { hash, probing: true, since: None }),
+                        ProgramState::Ready { since, .. } => {
+                            Some(ProgramRun { hash, probing: false, since: Some(*since) })
+                        }
+                        ProgramState::Pending | ProgramState::Failed => None,
+                    })
+                    .collect();
+                let verdict = self.guard.device_lost(now, cause, &runs);
+                for (hash, message) in verdict.quarantine {
+                    if let Some(entry) = self.programs.get(&hash) {
+                        let (kind, name) = (entry.program.kind, entry.program.name.clone());
+                        tracing::error!(kind = kind.as_str(), name = %name, "{message}");
+                        self.quarantined.insert(hash, format!("{}/{name}", kind.as_str()));
+                        self.report(kind, &name, hash, Some(message));
+                    }
+                }
+                if let Some(reason) = verdict.disable {
+                    let _ = self.control.send(ControlEvent::Input(Input::Gpu(GpuNotice::Disabled(reason))));
+                }
                 // Repeated losses shortly after creation back off; an isolated one (driver
                 // update, TDR) recovers immediately.
-                let now = Instant::now();
                 let recent = self.gpu_created.is_some_and(|t| now.duration_since(t) < Duration::from_secs(10));
                 self.release_gpu();
-                self.gpu_error = Some(message);
+                self.gpu_error = Some(format!("{message} ({reason})"));
                 if recent {
                     self.gpu_retry = Some(now + self.gpu_backoff);
                     self.gpu_backoff = (self.gpu_backoff * 2).min(GPU_RETRY_MAX);
@@ -713,9 +1058,9 @@ impl Renderer {
 
     // ---- rendering -------------------------------------------------------------------------
 
-    /// Renders every consumer that is due. A failure of one consumer is logged and does not
-    /// affect the others (each failure path reschedules its consumer); only the loss of the
-    /// device is returned.
+    /// Renders every consumer of the render device that is due. A failure of one consumer is
+    /// logged and does not affect the others (each failure path reschedules its consumer);
+    /// only the loss of the device is returned.
     fn render_due(&mut self, now: Instant) -> Result<(), GpuError> {
         fn contain(result: Result<(), GpuError>) -> Result<(), GpuError> {
             match result {
@@ -730,17 +1075,12 @@ impl Renderer {
         for i in 0..self.surfaces.len() {
             contain(self.render_surface(i, now))?;
         }
-        contain(self.render_effect(now))?;
-        contain(self.update_devices(now))
+        contain(self.render_canvas(now))
     }
 
-    fn canvas_source(&self) -> Option<&CanvasSource> {
-        self.plan.rgb.as_ref().and_then(|r| r.canvas.as_ref())
-    }
-
-    /// Creates or drops the GPU side of the RGB canvas.
+    /// Creates or drops the GPU side of the RGB canvas (screen capture has its own).
     fn update_canvas_target(&mut self) -> Result<(), GpuError> {
-        let wanted = self.canvas_source().is_some();
+        let wanted = self.plan.canvas().is_some_and(|c| !matches!(c, CanvasSource::Screen { .. }));
         match (&self.gpu, wanted, &self.canvas) {
             (Some(gpu), true, None) => {
                 let target = gpu.render_texture(CANVAS_WIDTH, CANVAS_HEIGHT)?;
@@ -754,8 +1094,9 @@ impl Renderer {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
@@ -771,6 +1112,7 @@ impl Renderer {
             }
         }
         surface.pacer.set_fps(sp.fps);
+        surface.clock.set_interval(surface.pacer.interval());
 
         // Program switches.
         match resolve(programs, sp.program.hash, surface.shown.as_ref()) {
@@ -794,12 +1136,7 @@ impl Renderer {
             Show::Keep => {}
         }
 
-        let due = surface.needs_frame || (!sp.paused && surface.pacer.is_due(now));
-        if !due {
-            return Ok(());
-        }
-        // Nothing to show yet (first program still compiling): wait for it, it wakes us.
-        if surface.shown.is_none() && !surface.showing_fallback {
+        if !surface.frame(sp.paused).due(now) {
             return Ok(());
         }
 
@@ -811,6 +1148,11 @@ impl Renderer {
             match gpu.swap_chain(hwnd_from_isize(surface.window.hwnd), surface.window.width, surface.window.height) {
                 Ok(swap) => {
                     tracing::debug!(key = ?surface.window.key, flip = swap.flip, "swap chain created");
+                    if !swap.flip {
+                        // The bitblt model draws into the window's redirection surface, which a
+                        // child of the raised desktop (24H2) only gets as a layered window.
+                        post_to_ui(msg::BITBLT, surface.window.hwnd as usize, 0);
+                    }
                     surface.swap = Some(swap);
                     surface.swap_retry = None;
                 }
@@ -837,19 +1179,21 @@ impl Renderer {
         }
 
         // Frame latency: never queue more than one frame.
-        if !surface.token {
-            if swap.ready() {
+        let ready = surface.token || swap.ready();
+        match frame_slot(surface.token, ready, surface.not_ready_since, now, STALLED_SWAP_CHAIN) {
+            Slot::Render => {
                 surface.token = true;
                 surface.not_ready_since = None;
-            } else {
-                let since = *surface.not_ready_since.get_or_insert(now);
-                if now.duration_since(since) > STALLED_SWAP_CHAIN {
-                    tracing::warn!(key = ?surface.window.key, "swap chain stalled; recreating it");
-                    surface.drop_swap_chain();
-                } else {
-                    // Drop this frame; the next one is scheduled normally.
-                    surface.pacer.frame_done(now);
-                }
+            }
+            Slot::Skip { since } => {
+                surface.not_ready_since = Some(since);
+                // Drop this frame; the next one is scheduled normally.
+                surface.pacer.frame_done(now);
+                return Ok(());
+            }
+            Slot::Recreate => {
+                tracing::warn!(key = ?surface.window.key, "swap chain stalled; recreating it");
+                surface.drop_swap_chain();
                 return Ok(());
             }
         }
@@ -859,16 +1203,23 @@ impl Renderer {
             return Ok(());
         };
         let started = Instant::now();
-        let rgb = match canvas_source_of(plan.rgb.as_ref()) {
+        let rgb = match plan.canvas() {
             Some(CanvasSource::Wallpaper { key, region }) if *key == surface.window.key => {
                 canvas.as_mut().map(|c| (c, *region))
             }
             _ => None,
         };
-        let scale = plan.render_scale.clamp(0.1, 1.0);
-        let result = surface
-            .draw(gpu, sp, (&backbuffer, width, height), scale, rgb, audio)
-            .and_then(|()| surface.swap.as_ref().map_or(Ok(()), SwapTarget::present));
+        let scale = effective_scale(plan.render_scale, plan.max_render_height, surface.window.height);
+        if surface.timer.is_none() && surface.shown.is_some() {
+            surface.timer = GpuTimer::new(gpu).inspect_err(|e| tracing::debug!("no GPU timing: {e}")).ok();
+        }
+        let measurement = surface.timer.as_mut().and_then(|t| t.begin(gpu));
+        let inputs = FrameInputs { now, local, audio };
+        let drawn = surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs);
+        if let (Some(timer), Some(m)) = (surface.timer.as_mut(), measurement) {
+            timer.end(gpu, m);
+        }
+        let result = drawn.and_then(|()| surface.swap.as_ref().map_or(Ok(()), SwapTarget::present));
         // The frame slot is used up whether or not the frame made it.
         surface.token = false;
         match result {
@@ -886,73 +1237,150 @@ impl Renderer {
         if !surface.paused {
             surface.stats.record(now, started.elapsed());
         }
+        if let Some(timer) = surface.timer.as_mut() {
+            let stats = &mut surface.stats;
+            timer.collect(gpu, |ms| stats.record_gpu(ms))?;
+        }
         Ok(())
     }
 
-    fn render_effect(&mut self, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, programs, plan, canvas, effect, audio, .. } = self;
+    /// Renders the effect, or the wallpaper of a covered surface, into the RGB canvas.
+    fn render_canvas(&mut self, now: Instant) -> Result<(), GpuError> {
+        let Self { gpu, programs, plan, canvas, shader, audio, local, .. } = self;
         let (Some(gpu), Some(canvas)) = (gpu.as_ref(), canvas.as_mut()) else { return Ok(()) };
-        let Some(CanvasSource::Effect { program, params, fps }) = canvas_source_of(plan.rgb.as_ref()) else {
-            return Ok(());
+        let (program, params, fps, monitor_index, workspace, proxy) = match plan.canvas() {
+            Some(CanvasSource::Effect { program, params, fps, workspace }) => {
+                (program, **params, *fps, 0, *workspace, None)
+            }
+            Some(CanvasSource::Proxy(p)) => {
+                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region)))
+            }
+            _ => return Ok(()),
         };
-        let pacer = effect.pacer.get_or_insert_with(|| Pacer::new(*fps));
-        pacer.set_fps(*fps);
-        let mut changed = false;
-        match resolve(programs, program.hash, effect.shown.as_ref()) {
+        let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
+        pacer.set_fps(fps);
+        shader.clock.set_interval(pacer.interval());
+        match resolve(programs, program.hash, shader.shown.as_ref()) {
             Show::Program(p) => {
-                if effect.shown.as_ref().is_none_or(|s| s.hash != p.hash) || effect.showing_fallback {
-                    if effect.shown.as_ref().is_some_and(|s| s.name != p.name) {
-                        effect.clock.restart();
+                if shader.shown.as_ref().is_none_or(|s| s.hash != p.hash) || shader.showing_fallback {
+                    if shader.shown.as_ref().is_some_and(|s| s.name != p.name) && !shader.continued {
+                        shader.clock.restart();
                     }
-                    effect.shown = Some(p);
-                    effect.showing_fallback = false;
-                    changed = true;
+                    shader.shown = Some(p);
+                    shader.showing_fallback = false;
+                    shader.needs_frame = true;
                 }
             }
             Show::Fallback => {
-                if !effect.showing_fallback {
-                    effect.shown = None;
-                    effect.showing_fallback = true;
-                    changed = true;
+                if !shader.showing_fallback {
+                    shader.shown = None;
+                    shader.showing_fallback = true;
+                    shader.needs_frame = true;
                 }
             }
             Show::Keep => {}
         }
-        if !changed && !pacer.is_due(now) {
+        shader.continued = false;
+        let frame = SurfaceFrame {
+            showing: showing(shader.shown.as_ref(), shader.showing_fallback),
+            paused: false,
+            needs_frame: shader.needs_frame,
+            has_swap_chain: true,
+            swap_retry: None,
+            deadline: pacer.deadline(),
+        };
+        if !frame.due(now) {
             return Ok(());
         }
+        let started = Instant::now();
         let target = &canvas.target;
-        let result = match &effect.shown {
-            Some(p) => {
-                let constants =
-                    frame_constants(&mut effect.clock, p, params, 0, (target.width, target.height), audio, None);
-                gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &constants)
+        if let Some((surface, region)) = proxy {
+            let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), PROXY_MAX);
+            if shader.proxy_target.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
+                shader.proxy_target = None;
+                shader.proxy_target = Some(gpu.render_texture(w, h)?);
             }
-            None if effect.showing_fallback => {
+        }
+        let result = match shader.shown.clone() {
+            Some(p) => {
+                if shader.timer.is_none() {
+                    shader.timer = GpuTimer::new(gpu).ok();
+                }
+                let measurement = shader.timer.as_mut().and_then(|t| t.begin(gpu));
+                let inputs = FrameInputs { now, local, audio };
+                let drawn = match proxy {
+                    Some((_, region)) => match &shader.proxy_target {
+                        Some(t) => {
+                            let c = frame_constants(
+                                &mut shader.clock,
+                                &p,
+                                &params,
+                                monitor_index,
+                                (t.width, t.height),
+                                workspace,
+                                None,
+                                &inputs,
+                            );
+                            gpu.draw_program(&t.rtv, t.width, t.height, &p.ps, &p.textures, &c)
+                                .and_then(|()| gpu.downsample(t, target, region))
+                        }
+                        None => Ok(()),
+                    },
+                    None => {
+                        let c = frame_constants(
+                            &mut shader.clock,
+                            &p,
+                            &params,
+                            monitor_index,
+                            (target.width, target.height),
+                            workspace,
+                            None,
+                            &inputs,
+                        );
+                        gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
+                    }
+                };
+                if let (Some(timer), Some(m)) = (shader.timer.as_mut(), measurement) {
+                    timer.end(gpu, m);
+                }
+                drawn
+            }
+            None if shader.showing_fallback => {
                 gpu.clear(&target.rtv, EFFECT_FALLBACK);
                 Ok(())
             }
-            // Still compiling the first program.
-            None => Ok(()),
+            // Still preparing the first program.
+            None => return Ok(()),
         };
         if result.is_ok() {
             canvas.readback.copy_from(gpu, &target.texture);
+            shader.stats.record(now, started.elapsed());
         }
-        // Rescheduled even after a failure, so a broken effect cannot keep the thread busy.
+        // Rescheduled even after a failure, so a broken shader cannot keep the thread busy.
+        shader.needs_frame = false;
         pacer.frame_done(now);
+        if let Some(timer) = shader.timer.as_mut() {
+            let stats = &mut shader.stats;
+            timer.collect(gpu, |ms| stats.record_gpu(ms))?;
+        }
         result
     }
 
-    /// Reads the canvas back and feeds the devices.
+    /// Reads the canvas (or the screen capture) and feeds the devices.
     fn update_devices(&mut self, now: Instant) -> Result<(), GpuError> {
         let Some(r) = self.plan.rgb.as_ref() else { return Ok(()) };
         let Some(source) = r.canvas.as_ref() else { return Ok(()) };
         let flash = r.flash;
         let fps = r.fps;
-        // Whether the canvas can change: an effect, a wallpaper that is rendering, or a flash.
+        // Whether the canvas can change: a shader, a wallpaper that is rendering, a live
+        // capture, or a flash.
         let flashing = flash.is_some_and(|f| now.saturating_duration_since(f.started) < crate::canvas::FLASH_DURATION);
         let (dynamic, aspect) = match source {
             CanvasSource::Effect { .. } => (true, CANVAS_WIDTH as f32 / CANVAS_HEIGHT as f32),
+            CanvasSource::Proxy(p) => {
+                let (w, h) = (p.surface[0] as f32 * p.region[2], p.surface[1] as f32 * p.region[3]);
+                (true, w / h.max(1.0))
+            }
             CanvasSource::Wallpaper { key, region } => {
                 let surface = self.surfaces.iter().find(|s| &s.window.key == key);
                 let rendering = self.plan.surfaces.iter().any(|s| &s.key == key && !s.paused);
@@ -961,8 +1389,16 @@ impl Renderer {
                 });
                 (rendering, aspect)
             }
+            CanvasSource::Screen { rect, .. } => (
+                self.capture.as_ref().is_some_and(ScreenCapture::live),
+                rect.width as f32 / (rect.height as f32).max(1.0),
+            ),
         };
+        let screen = matches!(source, CanvasSource::Screen { .. });
         let Some(rgb) = self.rgb.as_mut() else { return Ok(()) };
+        if rgb.suspended {
+            return Ok(());
+        }
         rgb.pacer.set_fps(if dynamic || flashing { fps } else { RGB_KEEPALIVE_FPS.min(fps) });
         if (aspect - rgb.aspect).abs() > 1e-3 && aspect.is_finite() && aspect > 0.0 {
             rgb.aspect = aspect;
@@ -973,7 +1409,11 @@ impl Renderer {
         }
         let started = Instant::now();
         let mut result = Ok(());
-        if let (Some(gpu), Some(canvas)) = (&self.gpu, self.canvas.as_mut()) {
+        if screen {
+            if let Some(image) = self.capture.as_mut().and_then(ScreenCapture::take_image) {
+                rgb.image = image;
+            }
+        } else if let (Some(gpu), Some(canvas)) = (&self.gpu, self.canvas.as_mut()) {
             match canvas.readback.read(gpu) {
                 Ok(Some(image)) => rgb.image = image,
                 // Not finished yet: the devices get the previous frame.
@@ -998,41 +1438,60 @@ impl Renderer {
 
     // ---- waiting and telemetry -------------------------------------------------------------
 
-    fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        let mut next: Option<Instant> = None;
-        let mut consider = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
-        if self.gpu.is_none() {
-            if self.plan.needs_gpu()
-                && let Some(t) = self.gpu_retry
-            {
-                consider(t);
+    fn wakeups(&self, now: Instant) -> Wakeups {
+        let device = match &self.gpu {
+            Some(_) => DeviceState::Ready,
+            None if self.plan.needs_gpu() && self.guard.disabled().is_none() => DeviceState::Missing(self.gpu_retry),
+            None => DeviceState::Missing(None),
+        };
+        let surfaces = self
+            .surfaces
+            .iter()
+            .filter_map(|s| {
+                let plan = self.plan.surfaces.iter().find(|p| p.key == s.window.key)?;
+                Some(s.frame(plan.paused))
+            })
+            .collect();
+        let canvas = match (&self.shader.pacer, &self.canvas) {
+            (Some(pacer), Some(_)) => {
+                let frame = SurfaceFrame {
+                    showing: showing(self.shader.shown.as_ref(), self.shader.showing_fallback),
+                    paused: false,
+                    needs_frame: self.shader.needs_frame,
+                    has_swap_chain: true,
+                    swap_retry: None,
+                    deadline: pacer.deadline(),
+                };
+                frame.next_due(now).map(Some)
             }
-        } else {
-            for s in &self.surfaces {
-                let plan = self.plan.surfaces.iter().find(|p| p.key == s.window.key);
-                if s.shown.is_none() && !s.showing_fallback {
-                    continue;
-                }
-                if let Some(t) = s.next_due(plan, now) {
-                    consider(t);
-                }
-            }
-            if let (Some(pacer), Some(_)) = (&self.effect.pacer, &self.canvas) {
-                consider(pacer.deadline().unwrap_or(now));
-            }
+            _ => None,
+        };
+        let probes = self
+            .programs
+            .values()
+            .filter_map(|e| match &e.state {
+                ProgramState::Probing { next_check, .. } => Some(*next_check),
+                _ => None,
+            })
+            .min();
+        let devices = match (&self.rgb, self.plan.canvas()) {
+            (Some(rgb), Some(_)) if !rgb.suspended => Some(rgb.pacer.deadline()),
+            _ => None,
+        };
+        Wakeups {
+            device,
+            surfaces,
+            canvas,
+            probes,
+            capture: self.capture.as_ref().and_then(|c| c.next_due(now)).map(Some),
+            devices,
         }
-        if let (Some(rgb), Some(r)) = (&self.rgb, &self.plan.rgb)
-            && r.canvas.is_some()
-        {
-            consider(rgb.pacer.deadline().unwrap_or(now));
-        }
-        next
     }
 
     /// Sleeps until the next deadline or a command (never longer than needed, never spinning).
     fn wait(&self) {
         let now = Instant::now();
-        let deadline = self.next_deadline(now);
+        let deadline = next_deadline(&self.wakeups(now), now);
         let result = match deadline {
             Some(t) if t <= now => return,
             Some(t) => {
@@ -1082,6 +1541,7 @@ impl Renderer {
                     height,
                     fps: s.stats.fps,
                     frame_ms: s.stats.frame_ms,
+                    gpu_ms: s.stats.gpu_ms,
                     frames: s.stats.frames,
                 }
             })
@@ -1091,7 +1551,13 @@ impl Renderer {
             software: self.gpu.as_ref().is_some_and(|g| g.software),
             active: self.gpu.is_some(),
             error: self.gpu_error.clone(),
+            device_losses: self.device_losses,
+            disabled: self.guard.disabled().map(str::to_owned),
+            quarantined: self.quarantined.values().cloned().collect(),
         };
+        let canvas = (self.shader.pacer.is_some() && self.canvas.is_some())
+            .then_some(CanvasTelemetry { fps: self.shader.stats.fps, gpu_ms: self.shader.stats.gpu_ms });
+        let capture = self.capture.as_ref().map(ScreenCapture::telemetry);
         let (rgb_fps, devices) = match self.rgb.as_ref() {
             Some(rgb) => (if rgb.off { 0.0 } else { rgb.stats.fps }, rgb.manager.devices()),
             None => (0.0, Vec::new()),
@@ -1100,14 +1566,27 @@ impl Renderer {
             t.gpu = gpu;
             t.surfaces = surfaces;
             t.rgb_fps = rgb_fps;
+            t.canvas = canvas;
+            t.capture = capture;
             t.devices = devices;
         });
     }
 
     fn shutdown(&mut self) {
         tracing::debug!("render thread stopping");
+        self.capture = None;
         if let Some(rgb) = self.rgb.take() {
             rgb_ext::shutdown(rgb.manager);
+        }
+        // Managers switched off earlier finish turning their LEDs off before the process ends.
+        let deadline = Instant::now() + RGB_RETIRE_TIMEOUT;
+        for handle in self.retiring_rgb.drain(..) {
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() && handle.join().is_err() {
+                tracing::error!("an RGB shutdown thread panicked");
+            }
         }
         let hwnds: Vec<isize> = self.surfaces.iter().map(|s| s.window.hwnd).collect();
         self.release_gpu();
@@ -1119,12 +1598,10 @@ impl Renderer {
             t.gpu = GpuTelemetry::default();
             t.surfaces.clear();
             t.rgb_fps = 0.0;
+            t.canvas = None;
+            t.capture = None;
         });
     }
-}
-
-fn canvas_source_of(rgb: Option<&RgbPlan>) -> Option<&CanvasSource> {
-    rgb.and_then(|r| r.canvas.as_ref())
 }
 
 fn scaled(size: u32, scale: f32) -> u32 {
@@ -1142,16 +1619,18 @@ fn mouse_in(screen: &Rect) -> [f32; 2] {
 }
 
 /// Builds the constant buffer of one frame (advancing the shader clock).
+#[allow(clippy::too_many_arguments)]
 fn frame_constants(
     clock: &mut ShaderClock,
     program: &GpuProgram,
     params: &PackedParams,
     monitor_index: u32,
     (width, height): (u32, u32),
-    audio: &SharedAudio,
+    workspace: WorkspaceInputs,
     screen: Option<&Rect>,
+    inputs: &FrameInputs<'_>,
 ) -> FrameConstants {
-    let tick = clock.tick(Instant::now());
+    let tick = clock.tick(inputs.now);
     let mut c = FrameConstants {
         time: tick.time,
         delta: tick.delta,
@@ -1159,6 +1638,11 @@ fn frame_constants(
         resolution: [width as f32, height as f32],
         monitor_index,
         aspect: width as f32 / height.max(1) as f32,
+        workspace_index: workspace.index,
+        workspace_count: workspace.count,
+        workspace_changed: workspace.seconds_since_change(inputs.now),
+        local_time: inputs.local.seconds(),
+        date: inputs.local.date(),
         params: *params,
         ..FrameConstants::default()
     };
@@ -1168,7 +1652,7 @@ fn frame_constants(
         c.mouse = mouse_in(screen);
     }
     if program.audio {
-        let a = audio.get();
+        let a = inputs.audio.get();
         c.audio_level = a.level;
         c.audio_bass = a.bass;
         c.audio_mid = a.mid;

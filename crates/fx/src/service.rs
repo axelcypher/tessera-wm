@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::fx::{ParamValue, RgbSource};
@@ -30,9 +30,16 @@ use crate::package::params::{self, PackedParams};
 use crate::package::{PackageKind, Program, Registry, SearchDir};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FULL_REGION, FlashPlan, RenderPlan, RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan,
-    SystemUpdate, Telemetry, WindowConfig,
+    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, ProxyPlan, RenderPlan, RgbPlan, ShaderStatus,
+    SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
 };
+use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
+
+/// Shortest wait for the next schedule change (guards against a clock that reports a change
+/// as due right away, e.g. around daylight saving changes).
+const MIN_SCHEDULE_WAKE: Duration = Duration::from_millis(500);
+/// Woken this long after a schedule change, so the local clock has surely passed it.
+const SCHEDULE_MARGIN: Duration = Duration::from_millis(50);
 
 /// Parameter override layers: `(configuration key for warnings, values)`, lowest precedence
 /// first.
@@ -82,6 +89,10 @@ pub enum Input {
     PackagesChanged,
     /// The configuration was reloaded (or failed to load).
     Config(Result<Box<Config>, String>),
+    /// GPU state reported by the render thread.
+    Gpu(GpuNotice),
+    /// Time passed (the schedule's next change is due) or the system clock was changed.
+    Tick,
 }
 
 /// What changed as the result of an input or request.
@@ -141,6 +152,18 @@ struct Assignment {
     warnings: Vec<String>,
     fps: u32,
     pause: Option<PauseReason>,
+    /// The `[[wallpaper.schedule]]` entry that chose the wallpaper.
+    schedule: Option<usize>,
+    workspace: WorkspaceInputs,
+    /// Size of the surface in pixels.
+    size: [u32; 2],
+}
+
+/// Where a monitor's wallpaper comes from (highest precedence first).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Choice {
+    name: String,
+    schedule: Option<usize>,
 }
 
 /// The state machine. See the module documentation.
@@ -165,6 +188,16 @@ pub struct Service {
     flash: Option<FlashPlan>,
     watch_dirs: Vec<PathBuf>,
     emitted: Emitted,
+    clock: Box<dyn LocalClock>,
+    /// The local time of the current decision.
+    local: LocalTime,
+    /// When the shown workspace of each monitor (by id) last changed.
+    switched: HashMap<String, Instant>,
+    /// GPU work is disabled after repeated device losses (the reason).
+    gpu_disabled: Option<String>,
+    gpu_epoch: u64,
+    /// When the schedule changes next (relative to the last decision).
+    wake: Option<Duration>,
 }
 
 impl std::fmt::Debug for Service {
@@ -208,9 +241,28 @@ impl Service {
             flash: None,
             watch_dirs: Vec::new(),
             emitted: Emitted::default(),
+            clock: Box::new(SystemClock),
+            local: SystemClock.now(),
+            switched: HashMap::new(),
+            gpu_disabled: None,
+            gpu_epoch: 0,
+            wake: None,
         };
         service.rescan();
         service
+    }
+
+    /// Replaces the local clock (tests use a controllable one).
+    pub fn set_clock(&mut self, clock: Box<dyn LocalClock>) {
+        self.local = clock.now();
+        self.clock = clock;
+    }
+
+    /// How long until the wallpaper schedule changes next (`None` = it does not change by
+    /// itself). The controller sends [`Input::Tick`] then.
+    #[must_use]
+    pub const fn next_wake(&self) -> Option<Duration> {
+        self.wake
     }
 
     /// The outputs for the initial state (everything is "changed").
@@ -242,6 +294,14 @@ impl Service {
                 {
                     self.flash = Some(FlashPlan { color: colors[index % colors.len()].to_f32(), started: now });
                 }
+                if let Some(previous) = &self.daemon {
+                    for m in &state.monitors {
+                        let before = previous.monitors.iter().find(|p| p.id == m.id).map(|p| p.focused_workspace);
+                        if before.is_some_and(|b| b != m.focused_workspace) {
+                            self.switched.insert(m.id.clone(), now);
+                        }
+                    }
+                }
                 self.daemon = Some(*state);
                 self.reorder();
             }
@@ -261,8 +321,35 @@ impl Service {
                 tracing::warn!("configuration not applied: {e}");
                 self.config_error = Some(e);
             }
+            Input::Gpu(GpuNotice::Disabled(reason)) => {
+                tracing::error!("{reason}");
+                notes.push(notification("gpu-disabled", json!({ "reason": reason })));
+                self.gpu_disabled = Some(reason);
+            }
+            Input::Tick => {}
         }
         self.emit(notes)
+    }
+
+    /// The workspace inputs of the monitor `id` (from the window manager).
+    fn workspace_inputs(&self, id: &str) -> WorkspaceInputs {
+        let Some(m) = self.daemon.as_ref().and_then(|s| s.monitors.iter().find(|m| m.id == id)) else {
+            return WorkspaceInputs::default();
+        };
+        WorkspaceInputs {
+            index: u32::try_from(m.focused_workspace).unwrap_or(0),
+            count: u32::try_from(m.workspaces.len()).unwrap_or(u32::MAX),
+            changed: self.switched.get(id).copied(),
+        }
+    }
+
+    /// The workspace inputs of the focused monitor (span mode, effects).
+    fn focused_workspace_inputs(&self) -> WorkspaceInputs {
+        self.daemon
+            .as_ref()
+            .and_then(|s| s.monitors.iter().find(|m| m.index == s.focused_monitor))
+            .map(|m| self.workspace_inputs(&m.id))
+            .unwrap_or_default()
     }
 
     fn reorder(&mut self) {
@@ -342,17 +429,30 @@ impl Service {
         }
     }
 
-    /// The wallpaper name and parameter layers of monitor `index`.
-    fn wallpaper_for(&self, index: usize) -> (String, Layers<'_>) {
-        let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
+    /// Which wallpaper monitor `index` shows: a runtime override (`tesserac fx wallpaper`), the
+    /// first matching `[[wallpaper.schedule]]` entry, its `[[wallpaper.monitors]]` entry or
+    /// `default`, in this order.
+    fn choice_for(&self, index: usize) -> Choice {
+        if let Some(name) = self.overrides.monitors.get(&index).or(self.overrides.all.as_ref()) {
+            return Choice { name: name.clone(), schedule: None };
+        }
+        if let Some((entry, name)) = playlist::pick(&self.wallpaper.schedule, index, self.local.wall) {
+            return Choice { name: name.trim().to_owned(), schedule: Some(entry) };
+        }
         let name = self
-            .overrides
+            .wallpaper
             .monitors
-            .get(&index)
-            .or(self.overrides.all.as_ref())
-            .cloned()
-            .or_else(|| entry.map(|e| e.wallpaper.clone()))
-            .unwrap_or_else(|| self.wallpaper.default.clone());
+            .iter()
+            .find(|m| m.monitor == index)
+            .map_or_else(|| self.wallpaper.default.clone(), |e| e.wallpaper.clone());
+        Choice { name, schedule: None }
+    }
+
+    /// The wallpaper choice and parameter layers of monitor `index`.
+    fn wallpaper_for(&self, index: usize) -> (Choice, Layers<'_>) {
+        let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
+        let choice = self.choice_for(index);
+        let name = choice.name.clone();
         let mut layers = Vec::new();
         if let Some(global) = self.wallpaper.params.get(&name) {
             layers.push((format!("wallpaper.params.{name}"), global));
@@ -362,7 +462,7 @@ impl Service {
         if let Some(e) = entry.filter(|e| e.wallpaper == name) {
             layers.push((format!("wallpaper.monitors[monitor = {index}].params"), &e.params));
         }
-        (name, layers)
+        (choice, layers)
     }
 
     fn effective_effect(&self) -> String {
@@ -395,26 +495,40 @@ impl Service {
     }
 
     fn assignments(&mut self, decision: &PauseDecision) -> Vec<Assignment> {
-        if !self.wallpaper.enabled || self.monitors.is_empty() {
+        if !self.wallpaper.enabled || self.monitors.is_empty() || self.gpu_disabled.is_some() {
             return Vec::new();
         }
-        let targets: Vec<(usize, SurfaceKey, Option<OrderedMonitor>, Option<PauseReason>)> = if self.wallpaper.span {
-            vec![(0, SurfaceKey::Span, None, decision.span())]
+        let size = |r: &tessera_core::Rect| {
+            [u32::try_from(r.width).unwrap_or(1).max(1), u32::try_from(r.height).unwrap_or(1).max(1)]
+        };
+        #[allow(clippy::type_complexity)]
+        let targets: Vec<(
+            usize,
+            SurfaceKey,
+            Option<OrderedMonitor>,
+            Option<PauseReason>,
+            WorkspaceInputs,
+            [u32; 2],
+        )> = if self.wallpaper.span {
+            let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
+            vec![(0, SurfaceKey::Span, None, decision.span(), self.focused_workspace_inputs(), size(&bbox))]
         } else {
             self.monitors
                 .iter()
                 .map(|m| {
                     let pause = decision.monitors.get(m.index).copied().flatten();
-                    (m.index, SurfaceKey::Monitor(m.info.id.clone()), Some(m.clone()), pause)
+                    let workspace = self.workspace_inputs(&m.info.id);
+                    let key = SurfaceKey::Monitor(m.info.id.clone());
+                    (m.index, key, Some(m.clone()), pause, workspace, size(&m.info.rect))
                 })
                 .collect()
         };
         targets
             .into_iter()
-            .map(|(index, key, monitor, pause)| {
-                let (name, layers) = self.wallpaper_for(index);
-                let resolved = self.resolve_params(PackageKind::Wallpaper, &name, &layers);
-                let program = self.program(PackageKind::Wallpaper, &name);
+            .map(|(index, key, monitor, pause, workspace, size)| {
+                let (choice, layers) = self.wallpaper_for(index);
+                let resolved = self.resolve_params(PackageKind::Wallpaper, &choice.name, &layers);
+                let program = self.program(PackageKind::Wallpaper, &choice.name);
                 let fps = program.fps.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
                 Assignment {
                     index,
@@ -425,6 +539,9 @@ impl Service {
                     program,
                     fps,
                     pause,
+                    schedule: choice.schedule,
+                    workspace,
+                    size,
                 }
             })
             .collect()
@@ -470,9 +587,39 @@ impl Service {
         if self.rgb.source == RgbSource::Off {
             return (None, json!("source-off"), None);
         }
+        if self.gpu_disabled.is_some() && self.rgb.source != RgbSource::Screen {
+            return (None, json!("gpu-disabled"), None);
+        }
+        if self.rgb.source == RgbSource::Screen {
+            let Some((monitor, note)) = self.sample_monitor() else {
+                return (None, json!("no-monitor"), Some("no monitor to capture".to_owned()));
+            };
+            let s = self.system;
+            let canvas = CanvasSource::Screen {
+                monitor: monitor.info.id.clone(),
+                rect: monitor.info.rect,
+                active: !(s.session_locked || s.display_off || s.suspended),
+            };
+            return (Some(canvas), Value::Null, note);
+        }
         if self.rgb.source == RgbSource::Wallpaper
             && let Some((key, region, note)) = self.wallpaper_sample(assignments)
         {
+            // A paused surface shows a still frame; the LEDs keep following the wallpaper by
+            // rendering it into the canvas itself (a few thousand pixels).
+            if let Some(a) = assignments.iter().find(|a| a.key == key && a.pause.is_some()) {
+                let proxy = ProxyPlan {
+                    key,
+                    program: Arc::clone(&a.program),
+                    params: a.params,
+                    fps: self.rgb.fps.min(a.fps).max(1),
+                    monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
+                    surface: a.size,
+                    region,
+                    workspace: a.workspace,
+                };
+                return (Some(CanvasSource::Proxy(Box::new(proxy))), Value::Null, note);
+            }
             return (Some(CanvasSource::Wallpaper { key, region }), Value::Null, note);
         }
         // `source = "wallpaper"` without a wallpaper to sample falls back to the effect.
@@ -489,11 +636,13 @@ impl Service {
         let fps = program.fps.map_or(self.rgb.fps, |cap| cap.min(self.rgb.fps)).max(1);
         let note = (self.rgb.source == RgbSource::Wallpaper)
             .then(|| "no wallpaper is shown; rendering the effect instead".to_owned());
-        (Some(CanvasSource::Effect { program, params: Box::new(resolved.packed()), fps }), Value::Null, note)
+        let workspace = self.focused_workspace_inputs();
+        (Some(CanvasSource::Effect { program, params: Box::new(resolved.packed()), fps, workspace }), Value::Null, note)
     }
 
     /// Computes the desired outputs and emits what changed.
     fn emit(&mut self, mut notifications: Vec<Notification>) -> Outputs {
+        self.local = self.clock.now();
         let decision = self.pause_decision();
         let assignments = self.assignments(&decision);
         let canvas = if self.rgb.enabled { self.rgb_canvas(&decision, &assignments).0 } else { None };
@@ -511,6 +660,7 @@ impl Service {
                 fps: a.fps,
                 paused: a.pause.is_some(),
                 rgb_sample: sample.as_ref() == Some(&a.key),
+                workspace: a.workspace,
             })
             .collect();
         let rgb = self.rgb.enabled.then(|| RgbPlan {
@@ -519,12 +669,18 @@ impl Service {
             fps: self.rgb.fps.max(1),
             flash: self.flash,
         });
-        let plan = RenderPlan { render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0), surfaces, rgb };
+        let plan = RenderPlan {
+            render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
+            max_render_height: self.wallpaper.max_render_height,
+            surfaces,
+            rgb,
+            gpu_epoch: self.gpu_epoch,
+        };
 
         // Only programs in use stay cached.
         let mut used: Vec<(PackageKind, String)> =
             plan.surfaces.iter().map(|s| (PackageKind::Wallpaper, s.program.name.clone())).collect();
-        if let Some(CanvasSource::Effect { program, .. }) = plan.rgb.as_ref().and_then(|r| r.canvas.as_ref()) {
+        if let Some(CanvasSource::Effect { program, .. }) = plan.canvas() {
             used.push((PackageKind::Effect, program.name.clone()));
         }
         self.programs.retain(|k, _| used.contains(k));
@@ -533,17 +689,34 @@ impl Service {
             self.last_shader_error = None;
         }
 
-        let audio = self.wallpaper.audio
-            && (plan.surfaces.iter().any(|s| !s.paused && s.program.audio)
-                || matches!(plan.rgb.as_ref().and_then(|r| r.canvas.as_ref()), Some(CanvasSource::Effect { program, .. }) if program.audio));
+        let canvas_audio = match plan.canvas() {
+            Some(CanvasSource::Effect { program, .. }) => program.audio,
+            Some(CanvasSource::Proxy(proxy)) => proxy.program.audio,
+            _ => false,
+        };
+        let audio =
+            self.wallpaper.audio && (plan.surfaces.iter().any(|s| !s.paused && s.program.audio) || canvas_audio);
 
         let watch = self.watch_dirs.clone();
 
+        // The next change of the wallpaper schedule, for the monitors that follow it (a runtime
+        // override takes precedence).
+        let following: Vec<usize> = assignments
+            .iter()
+            .map(|a| a.index)
+            .filter(|i| self.overrides.all.is_none() && !self.overrides.monitors.contains_key(i))
+            .collect();
+        self.wake = playlist::next_change(&self.wallpaper.schedule, &following, self.local.wall)
+            .map(|at| (self.clock.until(at) + SCHEDULE_MARGIN).max(MIN_SCHEDULE_WAKE));
+
+        // Without GPU work (after repeated device losses) the windows go and the desktop shows
+        // the static wallpaper again.
+        let enabled = self.wallpaper.enabled && self.gpu_disabled.is_none();
         let windows = WindowConfig {
-            enabled: self.wallpaper.enabled,
+            enabled,
             span: self.wallpaper.span,
-            poll_coverage: self.wallpaper.enabled && self.wallpaper.pause_when_covered && self.daemon.is_none(),
-            track_fullscreen: self.wallpaper.enabled && self.wallpaper.pause_on_fullscreen,
+            poll_coverage: enabled && self.wallpaper.pause_when_covered && self.daemon.is_none(),
+            track_fullscreen: enabled && self.wallpaper.pause_on_fullscreen,
         };
 
         let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.program.name.clone())).collect();
@@ -626,15 +799,25 @@ impl Service {
             FxRequest::SetEffect { name } => self.set_effect(name.trim()),
             FxRequest::SetPaused { paused } => {
                 self.overrides.paused = paused;
-                Response::Ok {
-                    message: Some(if paused {
-                        "wallpapers paused until `tesserac fx resume` or a restart (not saved; RGB lighting keeps \
-                         running)"
-                            .to_owned()
-                    } else {
-                        "wallpapers resumed".to_owned()
-                    }),
+                let mut message = if paused {
+                    "wallpapers paused until `tesserac fx resume` or a restart (not saved; RGB lighting keeps running)"
+                        .to_owned()
+                } else {
+                    "wallpapers resumed".to_owned()
+                };
+                if !paused {
+                    // Resuming also retries what the GPU guard stopped.
+                    self.gpu_epoch += 1;
+                    if self.gpu_disabled.take().is_some() {
+                        tracing::info!("GPU work enabled again on request");
+                        message.push_str("; GPU work is enabled again after the device losses");
+                    }
+                    let timeouts = self.shader_errors.values().filter(|(_, m)| m.starts_with("GPU timeout")).count();
+                    if timeouts > 0 {
+                        message.push_str(&format!("; {timeouts} program(s) stopped for a GPU timeout are tried again"));
+                    }
                 }
+                Response::Ok { message: Some(message) }
             }
             FxRequest::ListWallpapers => {
                 self.rescan();
@@ -738,6 +921,7 @@ impl Service {
     /// The `Status` response.
     #[must_use]
     pub fn status(&mut self, info: &RuntimeInfo) -> Value {
+        self.local = self.clock.now();
         let decision = self.pause_decision();
         let assignments = self.assignments(&decision);
         let telemetry = &info.telemetry;
@@ -752,11 +936,14 @@ impl Service {
                     "span": a.key == SurfaceKey::Span,
                     "wallpaper": a.program.name,
                     "origin": a.program.origin,
+                    "schedule": a.schedule,
+                    "workspace": (a.workspace.count > 0).then_some(a.workspace.index),
                     "paused": a.pause.is_some(),
                     "pause_reason": a.pause,
                     "target_fps": a.fps,
                     "fps": t.map(|t| t.fps),
                     "frame_ms": t.map(|t| t.frame_ms),
+                    "gpu_ms": t.and_then(|t| t.gpu_ms),
                     "resolution": t.map(|t| [t.width, t.height]),
                     "frames": t.map(|t| t.frames),
                     "error": self.program_error(&a.program),
@@ -769,8 +956,16 @@ impl Service {
         let (effective_source, effect_error) = match &canvas {
             Some(CanvasSource::Effect { program, .. }) => ("effect", self.program_error(program)),
             Some(CanvasSource::Wallpaper { .. }) => ("wallpaper", None),
+            // The sampled wallpaper is paused: it is rendered into the canvas for the LEDs.
+            Some(CanvasSource::Proxy(proxy)) => ("wallpaper-offscreen", self.program_error(&proxy.program)),
+            Some(CanvasSource::Screen { .. }) => ("screen", None),
             None => ("off", None),
         };
+        let next_change = self.wake.map(|d| d.as_secs());
+        let mut gpu = serde_json::to_value(&telemetry.gpu).unwrap_or(Value::Null);
+        if let (Some(reason), Some(g)) = (&self.gpu_disabled, gpu.as_object_mut()) {
+            g.insert("disabled".into(), json!(reason));
+        }
         json!({
             "version": tessera_common::version(),
             "config": { "path": self.config_path.display().to_string(), "error": self.config_error },
@@ -780,8 +975,11 @@ impl Service {
                 "span": self.wallpaper.span,
                 "fps": self.wallpaper.fps,
                 "render_scale": self.wallpaper.render_scale,
+                "max_render_height": self.wallpaper.max_render_height,
                 "manual_pause": self.overrides.paused,
                 "runtime_override": self.overrides.all.is_some() || !self.overrides.monitors.is_empty(),
+                "schedule_entries": self.wallpaper.schedule.len(),
+                "next_schedule_change_s": next_change,
                 "monitors": monitors,
             },
             "rgb": {
@@ -794,6 +992,8 @@ impl Service {
                 "note": rgb_note,
                 "fps": self.rgb.fps,
                 "measured_fps": telemetry.rgb_fps,
+                "canvas": telemetry.canvas,
+                "capture": telemetry.capture,
                 "brightness": self.rgb.brightness,
                 "devices": telemetry.devices,
             },
@@ -806,7 +1006,7 @@ impl Service {
                 "mid": info.audio.mid,
                 "treble": info.audio.treble,
             },
-            "gpu": telemetry.gpu,
+            "gpu": gpu,
             "shader_error": self.last_shader_error.as_ref().map(|(kind, name, message)| {
                 json!({ "kind": kind, "name": name, "message": message })
             }),

@@ -26,6 +26,7 @@ tracing.workspace = true
 tokio.workspace = true
 crossbeam-channel.workspace = true
 notify.workspace = true
+chrono.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
