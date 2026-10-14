@@ -71,8 +71,10 @@ pub struct Layers {
     pub machine: Table,
     /// Built-in defaults, machine defaults and the machine policy.
     pub policy: Table,
-    /// The values the policy sets for its locked keys, as the loader merges them on top of the
-    /// user file (only the locked keys; hotkeys in canonical spelling).
+    /// The policy as the loader merges it on top of the user file: the values of its locked keys
+    /// and its empty tables (which create their key, e.g. an empty `[wallpaper.params.aurora]`);
+    /// without the arrays it appends to and the keys the loader ignores. Hotkeys in canonical
+    /// spelling.
     pub policy_values: Table,
     /// Keys set by the policy (read-only for the user). Leaf keys, exactly like the loader's
     /// `locked_keys`, but as unambiguous segments (`apps."WindowsTerminal.exe"`).
@@ -165,6 +167,15 @@ pub fn layers_from(defaults: Option<PathBuf>, policy: Option<PathBuf>, options: 
                     let _ = crate::value::set(&mut layers.policy_values, key, v.clone());
                 }
             }
+            // Empty tables set no locked value but create their key in the loader's merge. Keys
+            // the loader ignored (unknown to this version) are not in its result.
+            for path in raw_policy.as_ref().map(empty_tables).unwrap_or_default() {
+                if crate::value::get(&layers.policy, &path).is_some()
+                    && crate::value::get(&layers.policy_values, &path).is_none()
+                {
+                    let _ = crate::value::set(&mut layers.policy_values, &path, Value::Table(Table::new()));
+                }
+            }
             layers.machine_keys =
                 crate::value::diff(&layers.builtin, &layers.machine).into_iter().map(|c| c.path).collect();
             layers.appended = appended_arrays(&layers);
@@ -196,6 +207,27 @@ fn appended_arrays(layers: &Layers) -> Vec<(KeyPath, Vec<Value>)> {
             Some((c.path, all.get(below..).map(<[Value]>::to_vec).unwrap_or_default()))
         })
         .collect()
+}
+
+/// The empty tables of a layer (a hotkey binding is a value, not a table, see
+/// [`is_binding_table`]).
+fn empty_tables(table: &Table) -> Vec<KeyPath> {
+    fn walk(t: &Table, prefix: &KeyPath, out: &mut Vec<KeyPath>) {
+        if is_binding_table(prefix) {
+            return;
+        }
+        for (k, v) in t {
+            let path = prefix.key(k.clone());
+            match v {
+                Value::Table(inner) if inner.is_empty() => out.push(path),
+                Value::Table(inner) => walk(inner, &path, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(table, &KeyPath::root(), &mut out);
+    out
 }
 
 /// The policy file as the loader merges it: its table without the `[policy]` section, with the
@@ -805,6 +837,27 @@ mod tests {
         std::fs::write(&policy, "[layout]\ncontainer_padding = \"x\"\n").unwrap();
         let l = layers_from(None, Some(policy), &cfg::LoadOptions::unverified());
         assert!(l.error.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-N13: empty tables of the policy are merged like the loader merges them (they create
+    /// their key); unknown ones are ignored like the loader ignores them.
+    #[test]
+    fn empty_tables_of_the_policy() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let policy = dir.join("policy.toml");
+        std::fs::write(&policy, "[wallpaper.params.aurora]\n[general]\n[bogus]\n[hotkeys.bindings.\"alt+h\"]\n")
+            .unwrap();
+        let l = layers_from(None, Some(policy), &cfg::LoadOptions::unverified());
+        assert_eq!(l.error, None);
+        let aurora = KeyPath::parse("wallpaper.params.aurora");
+        assert_eq!(crate::value::get(&l.policy_values, &aurora), Some(&Value::Table(Table::new())));
+        assert!(!l.policy_values.contains_key("bogus"), "the loader ignores unknown keys");
+        assert_eq!(l.locked, vec![KeyPath::parse("hotkeys.bindings.\"alt+h\"")], "a binding is a value");
+        let t: Table = toml::from_str("[a]\n[b.c]\n[d]\nx = 1\n[hotkeys.bindings.\"alt+h\"]\n").unwrap();
+        let found: Vec<String> = empty_tables(&t).iter().map(ToString::to_string).collect();
+        assert_eq!(found, ["a", "b.c"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
