@@ -352,7 +352,7 @@ fn bar(c: &mut Checker, cfg: &Config) {
             c.error(format!("{base}.command"), "custom widgets need a command");
         }
         if let Some(ms) = w.interval_ms {
-            let min = if kind == WidgetKind::Custom { 1_000 } else { 100 };
+            let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
         }
         for (k, v) in [("warning", w.warning), ("critical", w.critical)] {
@@ -382,6 +382,22 @@ fn bar(c: &mut Checker, cfg: &Config) {
                     c.error(path, "an entry with a command needs a label");
                 }
                 _ => {}
+            }
+        }
+        if kind == WidgetKind::Weather {
+            match (w.latitude, w.longitude, w.location.as_deref().map(str::trim)) {
+                (Some(lat), Some(lon), None) => {
+                    c.range_f(&format!("{base}.latitude"), lat, -90.0, 90.0);
+                    c.range_f(&format!("{base}.longitude"), lon, -180.0, 180.0);
+                }
+                (None, None, Some(l)) if !l.is_empty() => {}
+                (_, _, Some(_)) if w.latitude.is_some() || w.longitude.is_some() => {
+                    c.error(format!("{base}.location"), "give either location or latitude and longitude, not both")
+                }
+                _ => c.error(
+                    base.clone(),
+                    "the weather widget needs a place: location = \"Berlin\" or latitude and longitude",
+                ),
             }
         }
         if w.menu.is_some() && kind != WidgetKind::Power {
@@ -549,6 +565,14 @@ mod tests {
             "[bar.widgets.power]\nmenu = [{ action = \"lock\", command = \"retile\" }, { label = \"x\" }, { command = \"retile\" }]",
         );
         assert_eq!(e.len(), 3, "{e:?}");
+        // The weather widget needs a place and a slow interval.
+        let e = errors("[bar.widgets.weather]\ninterval_ms = 1000");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().any(|m| m.contains("needs a place")) && e.iter().any(|m| m.contains("interval_ms")), "{e:?}");
+        assert!(errors("[bar.widgets.weather]\nlocation = \"Berlin\"").is_empty());
+        assert!(errors("[bar.widgets.weather]\nlatitude = 52.5\nlongitude = 13.4").is_empty());
+        assert_eq!(errors("[bar.widgets.weather]\nlatitude = 95.0\nlongitude = 13.4").len(), 1);
+        assert_eq!(errors("[bar.widgets.weather]\nlatitude = 1.0\nlocation = \"x\"").len(), 1);
         // Style options have ranges.
         let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
         assert_eq!(e.len(), 4, "{e:?}");

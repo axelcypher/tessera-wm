@@ -686,11 +686,23 @@ pub enum WidgetKind {
     Power,
     /// Input volume and mute state of the default recording device.
     Microphone,
+    /// Wi-Fi network and signal quality.
+    Wifi,
+    /// Bluetooth radio state and connected devices.
+    Bluetooth,
+    /// Brightness of the built-in display.
+    Brightness,
+    /// GPU utilisation.
+    Gpu,
+    /// Current weather from Open-Meteo (opt-in, needs a location).
+    Weather,
+    /// A button that shows the hidden notification area icons.
+    Tray,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 24] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -709,6 +721,12 @@ impl WidgetKind {
         Self::Separator,
         Self::Power,
         Self::Microphone,
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::Brightness,
+        Self::Gpu,
+        Self::Weather,
+        Self::Tray,
     ];
 
     /// The kebab-case name.
@@ -733,6 +751,12 @@ impl WidgetKind {
             Self::Separator => "separator",
             Self::Power => "power",
             Self::Microphone => "microphone",
+            Self::Wifi => "wifi",
+            Self::Bluetooth => "bluetooth",
+            Self::Brightness => "brightness",
+            Self::Gpu => "gpu",
+            Self::Weather => "weather",
+            Self::Tray => "tray",
         }
     }
 
@@ -750,8 +774,22 @@ impl WidgetKind {
             Self::Cpu | Self::Memory | Self::Network => Some(2_000),
             Self::Battery | Self::Disk | Self::Uptime => Some(30_000),
             Self::Volume | Self::Microphone | Self::Media | Self::KeyboardLayout => Some(1_000),
-            Self::Custom => Some(10_000),
-            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power => None,
+            Self::Custom | Self::Wifi | Self::Bluetooth => Some(10_000),
+            Self::Brightness | Self::Gpu => Some(5_000),
+            Self::Weather => Some(1_800_000),
+            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power | Self::Tray => {
+                None
+            }
+        }
+    }
+
+    /// Shortest accepted `interval_ms`.
+    #[must_use]
+    pub const fn min_interval_ms(self) -> u64 {
+        match self {
+            Self::Custom | Self::Wifi | Self::Bluetooth | Self::Brightness => 1_000,
+            Self::Weather => 600_000,
+            _ => 100,
         }
     }
 }
@@ -881,6 +919,29 @@ pub struct WidgetConfig {
     /// Power widget: the entries of the menu (default: lock, sleep, sign out, restart, shut down).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub menu: Option<Vec<PowerMenuItem>>,
+    /// Weather widget: latitude of the place in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    /// Weather widget: longitude of the place in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    /// Weather widget: a place name, looked up once (instead of latitude and longitude).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<WeatherUnits>,
+}
+
+/// Units of the weather widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WeatherUnits {
+    /// °C and km/h.
+    #[default]
+    Metric,
+    /// °F and mph.
+    Imperial,
 }
 
 impl WidgetConfig {

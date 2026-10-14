@@ -2619,6 +2619,21 @@
         "wallpaper"
       ]
     },
+    "WeatherUnits": {
+      "description": "Units of the weather widget.",
+      "oneOf": [
+        {
+          "description": "°C and km/h.",
+          "type": "string",
+          "const": "metric"
+        },
+        {
+          "description": "°F and mph.",
+          "type": "string",
+          "const": "imperial"
+        }
+      ]
+    },
     "WeekStart": {
       "description": "First day of the week in the calendar popup.",
       "oneOf": [
@@ -2867,6 +2882,29 @@
             "null"
           ]
         },
+        "latitude": {
+          "description": "Weather widget: latitude of the place in degrees.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "location": {
+          "description": "Weather widget: a place name, looked up once (instead of latitude and longitude).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longitude": {
+          "description": "Weather widget: longitude of the place in degrees.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
         "margin": {
           "description": "Extra space on both sides of the widget, outside its background.",
           "type": [
@@ -3006,6 +3044,17 @@
             }
           ]
         },
+        "units": {
+          "description": "Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeatherUnits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "warning": {
           "description": "Warning threshold (percent) for cpu/memory/disk/battery.",
           "type": [
@@ -3127,6 +3176,36 @@
           "description": "Input volume and mute state of the default recording device.",
           "type": "string",
           "const": "microphone"
+        },
+        {
+          "description": "Wi-Fi network and signal quality.",
+          "type": "string",
+          "const": "wifi"
+        },
+        {
+          "description": "Bluetooth radio state and connected devices.",
+          "type": "string",
+          "const": "bluetooth"
+        },
+        {
+          "description": "Brightness of the built-in display.",
+          "type": "string",
+          "const": "brightness"
+        },
+        {
+          "description": "GPU utilisation.",
+          "type": "string",
+          "const": "gpu"
+        },
+        {
+          "description": "Current weather from Open-Meteo (opt-in, needs a location).",
+          "type": "string",
+          "const": "weather"
+        },
+        {
+          "description": "A button that shows the hidden notification area icons.",
+          "type": "string",
+          "const": "tray"
         }
       ]
     },

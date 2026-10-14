@@ -40,19 +40,21 @@ use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
 use super::mailbox::{self, Mailbox, WM_APP_MAILBOX};
 use super::media::{Media, MediaCmd};
+use super::poller::{Poller, PollerMsg};
 use super::popup::{PopupEvent, PopupWindow};
 use super::sampler::Sampler;
 use super::stats::Stats;
 use super::system::ActivityNotifications;
 use super::util::{lparam_point, wheel_delta};
 use super::window::{self, Deferred, WM_APP_CLOSE_POPUP, WM_APP_DISPLAY, WM_APP_DISPLAY_STATE};
-use super::{appbar, exit, system};
+use super::{appbar, exit, system, tray};
 use crate::mailbox::WmStatus;
 use crate::model::BarModel;
 use crate::monitors;
 use crate::popup::{Calendar, Popup, PopupStyle, Slider};
+use crate::schedule;
 use crate::shell::{Activity, FULLSCREEN_RECHECKS_MS};
-use crate::sources::{self, KindSet, SourcePlan, SystemValues};
+use crate::sources::{self, KindSet, PollJob, PollKind, SourcePlan, SystemValues};
 use crate::widget::{Action, Context, Gesture, Level, PopupKind};
 use crate::workspaces;
 
@@ -143,6 +145,8 @@ pub(crate) struct App {
     values: SystemValues,
     plan: SourcePlan,
     sampler: Option<Sampler>,
+    /// The dedicated pollers (Wi-Fi, Bluetooth, brightness, GPU, weather) with their jobs.
+    pollers: Vec<(PollJob, Poller)>,
     audio: Option<Audio>,
     media: Option<Media>,
     commands: Option<CommandSender>,
@@ -217,6 +221,7 @@ impl App {
             values: SystemValues::default(),
             plan: SourcePlan::default(),
             sampler: None,
+            pollers: Vec::new(),
             audio: None,
             media: None,
             commands,
@@ -330,7 +335,7 @@ impl App {
         let reading = match level {
             Level::Volume => self.values.volume.map(|v| (v.percent, v.muted)),
             Level::Microphone => self.values.microphone.map(|v| (v.percent, v.muted)),
-            Level::Brightness => None,
+            Level::Brightness => self.values.brightness.map(|b| (b, false)),
         };
         Slider { level, value: reading.map(|r| r.0), muted: reading.is_some_and(|r| r.1) }
     }
@@ -368,7 +373,7 @@ impl App {
         match level {
             Level::Volume => self.audio_command(AudioCmd::Set(Flow::Playback, value)),
             Level::Microphone => self.audio_command(AudioCmd::Set(Flow::Recording, value)),
-            Level::Brightness => tracing::debug!(?level, "no source for this level"),
+            Level::Brightness => self.poller_send(&PollKind::Brightness, PollerMsg::SetLevel(value.min(100))),
         }
     }
 
@@ -376,7 +381,11 @@ impl App {
         match level {
             Level::Volume => self.audio_command(AudioCmd::Step(Flow::Playback, delta)),
             Level::Microphone => self.audio_command(AudioCmd::Step(Flow::Recording, delta)),
-            Level::Brightness => tracing::debug!(?level, "no source for this level"),
+            Level::Brightness => {
+                let Some(current) = self.values.brightness else { return };
+                let target = (i16::from(current) + i16::from(delta)).clamp(0, 100);
+                self.set_level(level, u8::try_from(target).unwrap_or(current));
+            }
         }
     }
 
@@ -422,6 +431,9 @@ impl App {
                     tracing::info!("resumed from sleep");
                     if let Some(s) = &self.sampler {
                         s.refresh();
+                    }
+                    for (_, poller) in &self.pollers {
+                        poller.send(PollerMsg::Refresh);
                     }
                     self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE);
                 }
@@ -552,6 +564,46 @@ impl App {
         if let Some(s) = &self.sampler {
             s.pause(!active);
         }
+        for (_, poller) in &self.pollers {
+            poller.send(PollerMsg::Pause(!active));
+        }
+    }
+
+    /// Sends a message to the poller of a source (if it runs).
+    fn poller_send(&self, kind: &PollKind, msg: PollerMsg) {
+        match self.pollers.iter().find(|(job, _)| job.kind == *kind) {
+            Some((_, poller)) => poller.send(msg),
+            None => tracing::debug!(?kind, "no poller for {msg:?}"),
+        }
+    }
+
+    /// Starts, retimes and stops the dedicated pollers; the values of stopped ones are
+    /// forgotten.
+    fn update_pollers(&mut self, wanted: &[PollJob]) {
+        let running: Vec<PollJob> = self.pollers.iter().map(|(job, _)| job.clone()).collect();
+        let diff = schedule::diff(&running, wanted);
+        for kind in &diff.stop {
+            // Dropping the handle disconnects the channel; the thread ends after its reading.
+            self.pollers.retain(|(job, _)| job.kind != *kind);
+            self.values.forget(kind);
+            tracing::debug!(?kind, "poller stopped");
+        }
+        for job in diff.retime {
+            if let Some(entry) = self.pollers.iter_mut().find(|(j, _)| j.kind == job.kind) {
+                entry.1.send(PollerMsg::Interval(job.interval));
+                entry.0 = job;
+            }
+        }
+        let paused = !self.activity.active();
+        for job in diff.start {
+            match Poller::spawn(&self.mailbox, job.clone(), paused) {
+                Ok(poller) => {
+                    tracing::debug!(kind = ?job.kind, "poller started");
+                    self.pollers.push((job, poller));
+                }
+                Err(e) => tracing::error!(kind = ?job.kind, "cannot start a poller thread: {e}"),
+            }
+        }
     }
 
     /// Records the daemon's connection status.
@@ -674,6 +726,7 @@ impl App {
                 Err(e) => tracing::error!("cannot start the sampler thread: {e}"),
             },
         }
+        self.update_pollers(&plan.dedicated);
         let flows = [plan.volume, plan.microphone];
         if flows.iter().any(|f| *f) {
             match &self.audio {
@@ -1017,7 +1070,13 @@ impl App {
                 if let Some(s) = &self.sampler {
                     s.refresh();
                 }
+                for (job, poller) in &self.pollers {
+                    if job.kind.widget_kind() == kind {
+                        poller.send(PollerMsg::Refresh);
+                    }
+                }
             }
+            Action::ShowHiddenIcons => tray::show_hidden_icons(),
             Action::Many(actions) => {
                 for a in actions {
                     self.run_action(index, widget, kind, a, deferred);
@@ -1060,6 +1119,7 @@ impl Drop for App {
         self.audio = None;
         self.media = None;
         self.sampler = None;
+        self.pollers.clear();
         self.commands = None;
         // Unregistered while the controller window still exists.
         self.activity_notifications = None;

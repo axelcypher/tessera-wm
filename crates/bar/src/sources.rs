@@ -13,7 +13,10 @@ use tessera_config::BarConfig;
 use tessera_config::bar::WidgetKind;
 
 use crate::format::ClockFormat;
-use crate::metrics::{BatteryInfo, DiskInfo, KeyboardInfo, MediaInfo, MemoryInfo, NetRates, VolumeInfo};
+use crate::metrics::{
+    BatteryInfo, BluetoothInfo, DiskInfo, GpuInfo, KeyboardInfo, MediaInfo, MemoryInfo, NetRates, VolumeInfo, WifiInfo,
+};
+use crate::weather::{WeatherInfo, WeatherPlace, WeatherQuery, degrees_e4};
 
 /// Default disk widget path.
 pub const DEFAULT_DISK_PATH: &str = "C:\\";
@@ -47,6 +50,46 @@ pub enum PollKind {
         /// Command line.
         command: String,
     },
+    /// The Wi-Fi connection (WLAN API).
+    Wifi,
+    /// The Bluetooth radio and connected devices.
+    Bluetooth,
+    /// Brightness of the built-in display (WMI).
+    Brightness,
+    /// GPU utilisation (performance counters).
+    Gpu,
+    /// The weather at a place (Open-Meteo).
+    Weather(WeatherQuery),
+}
+
+impl PollKind {
+    /// Whether the source runs on a thread of its own ("poller") instead of the sampler thread:
+    /// sources with expensive, slow or apartment bound state (performance counter queries, WMI
+    /// and WinRT objects, HTTP requests), so that they never delay the clock or other sources.
+    #[must_use]
+    pub const fn dedicated(&self) -> bool {
+        matches!(self, Self::Wifi | Self::Bluetooth | Self::Brightness | Self::Gpu | Self::Weather(_))
+    }
+
+    /// The widget kind the source is for.
+    #[must_use]
+    pub const fn widget_kind(&self) -> WidgetKind {
+        match self {
+            Self::Cpu => WidgetKind::Cpu,
+            Self::Memory => WidgetKind::Memory,
+            Self::Disk(_) => WidgetKind::Disk,
+            Self::Network(_) => WidgetKind::Network,
+            Self::Battery => WidgetKind::Battery,
+            Self::KeyboardLayout => WidgetKind::KeyboardLayout,
+            Self::Uptime => WidgetKind::Uptime,
+            Self::Custom { .. } => WidgetKind::Custom,
+            Self::Wifi => WidgetKind::Wifi,
+            Self::Bluetooth => WidgetKind::Bluetooth,
+            Self::Brightness => WidgetKind::Brightness,
+            Self::Gpu => WidgetKind::Gpu,
+            Self::Weather(_) => WidgetKind::Weather,
+        }
+    }
 }
 
 /// A polled source with its interval.
@@ -61,8 +104,10 @@ pub struct PollJob {
 /// Everything the configuration needs sampled.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourcePlan {
-    /// Polled sources (sorted, deduplicated).
+    /// Sources polled by the sampler thread (sorted, deduplicated).
     pub polls: Vec<PollJob>,
+    /// Sources with a poller thread of their own (see [`PollKind::dedicated`]).
+    pub dedicated: Vec<PollJob>,
     /// Clock ticks: `Some(true)` every second, `Some(false)` every minute, `None` without clock.
     ///
     /// [`plan`] derives it from the `format` of the clock widgets (the format shown at start).
@@ -83,8 +128,22 @@ pub struct SourcePlan {
 #[must_use]
 pub fn widget_interval(kind: WidgetKind, interval_ms: Option<u64>) -> Option<Duration> {
     let default = kind.default_interval_ms()?;
-    let min = if kind == WidgetKind::Custom { MIN_CUSTOM_INTERVAL } else { MIN_INTERVAL };
+    let min = Duration::from_millis(kind.min_interval_ms()).max(MIN_INTERVAL);
     Some(Duration::from_millis(interval_ms.unwrap_or(default)).max(min))
+}
+
+/// The weather query of a weather widget (`None` without a place).
+#[must_use]
+pub fn weather_query(cfg: &tessera_config::bar::WidgetConfig) -> Option<WeatherQuery> {
+    let imperial = cfg.units == Some(tessera_config::bar::WeatherUnits::Imperial);
+    let place = match (cfg.latitude, cfg.longitude, cfg.location.as_deref().map(str::trim)) {
+        (Some(lat), Some(lon), _) if lat.is_finite() && lon.is_finite() => {
+            WeatherPlace::Coordinates { latitude: degrees_e4(lat), longitude: degrees_e4(lon) }
+        }
+        (_, _, Some(name)) if !name.is_empty() => WeatherPlace::Name(name.to_owned()),
+        _ => return None,
+    };
+    Some(WeatherQuery { place, imperial })
 }
 
 /// Determines the sources needed by the widgets placed in the bar.
@@ -130,15 +189,28 @@ pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan
             WidgetKind::Volume => plan.volume = true,
             WidgetKind::Microphone => plan.microphone = true,
             WidgetKind::Media => plan.media = Some(plan.media.map_or(interval, |i| i.min(interval))),
+            WidgetKind::Wifi => add(PollKind::Wifi, interval),
+            WidgetKind::Bluetooth => add(PollKind::Bluetooth, interval),
+            WidgetKind::Brightness => add(PollKind::Brightness, interval),
+            WidgetKind::Gpu => add(PollKind::Gpu, interval),
+            WidgetKind::Weather => {
+                if let Some(query) = weather_query(&cfg) {
+                    add(PollKind::Weather(query), interval);
+                }
+            }
             WidgetKind::Workspaces
             | WidgetKind::Layout
             | WidgetKind::Title
             | WidgetKind::Text
             | WidgetKind::Separator
-            | WidgetKind::Power => {}
+            | WidgetKind::Power
+            | WidgetKind::Tray => {}
         }
     }
-    plan.polls = polls.into_iter().map(|(kind, interval)| PollJob { kind, interval }).collect();
+    let (dedicated, polls): (Vec<PollJob>, Vec<PollJob>) =
+        polls.into_iter().map(|(kind, interval)| PollJob { kind, interval }).partition(|j| j.kind.dedicated());
+    plan.polls = polls;
+    plan.dedicated = dedicated;
     plan
 }
 
@@ -182,6 +254,16 @@ pub enum SourceKey {
     Volume,
     /// [`SourceUpdate::Microphone`].
     Microphone,
+    /// [`SourceUpdate::Wifi`].
+    Wifi,
+    /// [`SourceUpdate::Bluetooth`].
+    Bluetooth,
+    /// [`SourceUpdate::Brightness`].
+    Brightness,
+    /// [`SourceUpdate::Gpu`].
+    Gpu,
+    /// [`SourceUpdate::Weather`].
+    Weather(WeatherQuery),
     /// [`SourceUpdate::Media`].
     Media,
     /// [`SourceUpdate::KeyboardLayout`].
@@ -221,6 +303,21 @@ pub enum SourceUpdate {
     Volume(Option<VolumeInfo>),
     /// Microphone level (`None` without recording device).
     Microphone(Option<VolumeInfo>),
+    /// Wi-Fi connection (`None` without a wireless adapter).
+    Wifi(Option<WifiInfo>),
+    /// Bluetooth state (`None` without a Bluetooth radio).
+    Bluetooth(Option<BluetoothInfo>),
+    /// Brightness of the built-in display in percent (`None` if it cannot be read).
+    Brightness(Option<u8>),
+    /// GPU usage (`None` if unavailable).
+    Gpu(Option<GpuInfo>),
+    /// The weather at a place (`None` while unknown or after an error).
+    Weather {
+        /// The query.
+        query: WeatherQuery,
+        /// The weather.
+        info: Option<WeatherInfo>,
+    },
     /// Media session (`None` without session).
     Media(Option<MediaInfo>),
     /// Keyboard layout (`None` if unknown).
@@ -250,6 +347,11 @@ impl SourceKey {
             Self::Battery => WidgetKind::Battery,
             Self::Volume => WidgetKind::Volume,
             Self::Microphone => WidgetKind::Microphone,
+            Self::Wifi => WidgetKind::Wifi,
+            Self::Bluetooth => WidgetKind::Bluetooth,
+            Self::Brightness => WidgetKind::Brightness,
+            Self::Gpu => WidgetKind::Gpu,
+            Self::Weather(_) => WidgetKind::Weather,
             Self::Media => WidgetKind::Media,
             Self::KeyboardLayout => WidgetKind::KeyboardLayout,
             Self::Uptime => WidgetKind::Uptime,
@@ -293,6 +395,12 @@ impl KindSet {
             WidgetKind::Separator => 15,
             WidgetKind::Power => 16,
             WidgetKind::Microphone => 17,
+            WidgetKind::Wifi => 18,
+            WidgetKind::Bluetooth => 19,
+            WidgetKind::Brightness => 20,
+            WidgetKind::Gpu => 21,
+            WidgetKind::Weather => 22,
+            WidgetKind::Tray => 23,
         };
         1 << index
     }
@@ -339,6 +447,11 @@ impl SourceUpdate {
             Self::Battery(_) => SourceKey::Battery,
             Self::Volume(_) => SourceKey::Volume,
             Self::Microphone(_) => SourceKey::Microphone,
+            Self::Wifi(_) => SourceKey::Wifi,
+            Self::Bluetooth(_) => SourceKey::Bluetooth,
+            Self::Brightness(_) => SourceKey::Brightness,
+            Self::Gpu(_) => SourceKey::Gpu,
+            Self::Weather { query, .. } => SourceKey::Weather(query.clone()),
             Self::Media(_) => SourceKey::Media,
             Self::KeyboardLayout(_) => SourceKey::KeyboardLayout,
             Self::Uptime(_) => SourceKey::Uptime,
@@ -365,6 +478,16 @@ pub struct SystemValues {
     pub volume: Option<VolumeInfo>,
     /// Recording level.
     pub microphone: Option<VolumeInfo>,
+    /// Wi-Fi connection.
+    pub wifi: Option<WifiInfo>,
+    /// Bluetooth state.
+    pub bluetooth: Option<BluetoothInfo>,
+    /// Display brightness in percent.
+    pub brightness: Option<u8>,
+    /// GPU usage.
+    pub gpu: Option<GpuInfo>,
+    /// Weather per query.
+    pub weather: HashMap<WeatherQuery, WeatherInfo>,
     /// Current media session.
     pub media: Option<MediaInfo>,
     /// Keyboard layout of the foreground window.
@@ -395,6 +518,11 @@ impl SystemValues {
             SourceUpdate::Battery(v) => set(&mut self.battery, v),
             SourceUpdate::Volume(v) => set(&mut self.volume, v),
             SourceUpdate::Microphone(v) => set(&mut self.microphone, v),
+            SourceUpdate::Wifi(v) => set(&mut self.wifi, v),
+            SourceUpdate::Bluetooth(v) => set(&mut self.bluetooth, v),
+            SourceUpdate::Brightness(v) => set(&mut self.brightness, v),
+            SourceUpdate::Gpu(v) => set(&mut self.gpu, v),
+            SourceUpdate::Weather { query, info } => replace_entry(&mut self.weather, query, info),
             SourceUpdate::Media(v) => set(&mut self.media, v),
             SourceUpdate::KeyboardLayout(v) => set(&mut self.keyboard, v),
             SourceUpdate::Uptime(v) => set(&mut self.uptime, Some(v)),
@@ -402,6 +530,31 @@ impl SystemValues {
             SourceUpdate::Custom { widget, output } => {
                 replace_entry(&mut self.custom, widget, output.filter(|o| !o.is_empty()))
             }
+        }
+    }
+}
+
+impl SystemValues {
+    /// Forgets the value of a source that no longer runs (its widgets were removed), so that a
+    /// widget added later does not show a stale reading. Returns whether a value was removed.
+    pub fn forget(&mut self, kind: &PollKind) -> bool {
+        fn clear<T>(slot: &mut Option<T>) -> bool {
+            slot.take().is_some()
+        }
+        match kind {
+            PollKind::Cpu => clear(&mut self.cpu),
+            PollKind::Memory => clear(&mut self.memory),
+            PollKind::Disk(path) => self.disks.remove(path).is_some(),
+            PollKind::Network(filter) => self.networks.remove(filter).is_some(),
+            PollKind::Battery => clear(&mut self.battery),
+            PollKind::KeyboardLayout => clear(&mut self.keyboard),
+            PollKind::Uptime => clear(&mut self.uptime),
+            PollKind::Custom { widget, .. } => self.custom.remove(widget).is_some(),
+            PollKind::Wifi => clear(&mut self.wifi),
+            PollKind::Bluetooth => clear(&mut self.bluetooth),
+            PollKind::Brightness => clear(&mut self.brightness),
+            PollKind::Gpu => clear(&mut self.gpu),
+            PollKind::Weather(query) => self.weather.remove(query).is_some(),
         }
     }
 }
@@ -460,6 +613,49 @@ mod tests {
         assert_eq!(p.clock_seconds, Some(false));
         assert!(p.volume);
         assert_eq!(p.media, None);
+    }
+
+    #[test]
+    fn stopped_sources_are_forgotten() {
+        let mut v = SystemValues { brightness: Some(50), gpu: None, ..SystemValues::default() };
+        v.custom.insert("x".into(), "out".into());
+        assert!(v.forget(&PollKind::Brightness));
+        assert!(!v.forget(&PollKind::Brightness), "already gone");
+        assert!(!v.forget(&PollKind::Gpu));
+        assert!(v.forget(&PollKind::Custom { widget: "x".into(), command: "c".into() }));
+        assert_eq!(v, SystemValues::default());
+    }
+
+    #[test]
+    fn heavy_sources_get_their_own_pollers() {
+        let cfg = bar(
+            &["cpu", "gpu", "wifi", "weather", "rain", "nowhere"],
+            &[
+                ("weather", WidgetConfig { location: Some(" Berlin ".into()), ..Default::default() }),
+                (
+                    "rain",
+                    WidgetConfig {
+                        kind: Some(WidgetKind::Weather),
+                        latitude: Some(52.52),
+                        longitude: Some(13.41),
+                        units: Some(tessera_config::bar::WeatherUnits::Imperial),
+                        interval_ms: Some(1_000),
+                        ..Default::default()
+                    },
+                ),
+                ("nowhere", WidgetConfig { kind: Some(WidgetKind::Weather), ..Default::default() }),
+            ],
+        );
+        let p = plan(&cfg);
+        assert_eq!(p.polls.iter().map(|j| &j.kind).collect::<Vec<_>>(), [&PollKind::Cpu]);
+        let dedicated: Vec<&PollKind> = p.dedicated.iter().map(|j| &j.kind).collect();
+        assert_eq!(dedicated.len(), 4, "{dedicated:?}");
+        assert!(dedicated.contains(&&PollKind::Gpu) && dedicated.contains(&&PollKind::Wifi));
+        let rain = p.dedicated.iter().find(|j| matches!(&j.kind, PollKind::Weather(q) if q.imperial)).unwrap();
+        assert_eq!(rain.interval, Duration::from_secs(600), "at most every 10 minutes");
+        assert!(p.dedicated.iter().all(|j| j.kind.widget_kind() != WidgetKind::Cpu));
+        let berlin = WeatherQuery { place: WeatherPlace::Name("Berlin".into()), imperial: false };
+        assert!(dedicated.contains(&&PollKind::Weather(berlin)));
     }
 
     #[test]

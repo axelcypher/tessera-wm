@@ -119,10 +119,10 @@ Options of every widget (`[bar.widgets.<name>]`):
 
 | Option | Description |
 |--------|-------------|
-| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `battery`, `volume`, `microphone`, `media`, `keyboard-layout`, `uptime`, `custom`, `text`, `separator`, `power`). Optional when the name is a kind. |
+| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`). Optional when the name is a kind. |
 | `format` | What the widget shows, see [Format strings](#format-strings). |
 | `alt_format` | Shown instead of `format` after a left click (click again to switch back). |
-| `interval_ms` | Refresh interval of polled widgets (at least 100 ms, 1000 ms for `custom`). |
+| `interval_ms` | Refresh interval of polled widgets (at least 100 ms; 1000 ms for `custom`, `wifi`, `bluetooth` and `brightness`; 600000 ms = 10 minutes for `weather`). |
 | `icon` | Icon glyph, drawn with `icon_font_family`. `icon = ""` removes the default icon. |
 | `label` | Text of `text` and `separator` widgets. |
 | `command` | Command line of a `custom` widget. |
@@ -134,13 +134,16 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `step` | `volume`, `microphone`, `brightness`: percentage points per scroll step (default 2, brightness 5). |
 | `menu` | `power`: the entries of the menu, see [`power`](#power). |
 | `week_start`, `week_numbers` | `clock`: first day of the week in the calendar popup (`"monday"`, `"sunday"` or `"saturday"`) and whether it shows ISO week numbers. |
-| `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk` (reached when the value is at or above) and `battery` (reached at or below). |
+| `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk`, `gpu` (reached when the value is at or above) and `battery` (reached at or below). |
 | `hide_empty` | `workspaces`: hide empty workspaces (the focused one stays visible). |
 | `path` | `disk`: the drive or folder to report (default `C:\`). |
 | `interface` | `network`: the interface alias or description (e.g. `"Wi-Fi"`, `"Ethernet"`); default: all physical interfaces that are connected. |
 | `active_format`, `populated_format`, `empty_format` | `workspaces`: the format of the focused workspace, of workspaces with windows and of empty workspaces (default: `format`). |
 | `icons` | A table of icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `icons = { bsp = "\uE80A", monocle = "\uE740" }`. |
 | `offline_label` | `workspaces`, `layout`, `title`: text shown while the window manager is not running (default `"Tessera offline"` for `workspaces`, nothing for the others; `""` hides the widget). |
+| `location` | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`, `"Springfield, US"` finds the first match). |
+| `latitude`, `longitude` | `weather`: the place in degrees instead of `location` (e.g. `52.52` and `13.41`). |
+| `units` | `weather`: `"metric"` (°C, km/h, the default) or `"imperial"` (°F, mph). |
 
 Styling options of every widget (each one falls back to the bar's setting):
 
@@ -313,6 +316,105 @@ The input level of the default recording device (the one set in *Sound settings 
 - Left click toggles mute, right click opens the slider, scrolling changes the level by `step`
   (2 %). Hidden without a recording device; follows changes of the default device.
 
+### `brightness` (5 s)
+
+The brightness of the built-in display of a laptop or tablet (read and set with WMI, the
+interface laptop panels implement). External monitors are not supported (they would need
+DDC/CI); on a computer without a built-in display the widget stays hidden.
+
+- Placeholders: `{percent}` / `{brightness}`, `{icon}`. Default format `{icon} {percent}%`.
+- Scrolling changes the brightness by `step` (5 %), right click opens the slider. Changes made
+  elsewhere (the keyboard's brightness keys, Quick Settings) appear at the next reading.
+
+### `wifi` (10 s)
+
+The connection of the wireless adapter (the connected one, if there are several).
+
+- Placeholders: `{ssid}` (network name), `{signal}` (signal quality in percent, `?` when
+  unknown), `{state}` (`connected`, `disconnected`, `off`), `{icon}` (one to four bars by
+  signal). Default format `{icon}`; the tooltip names the network and the signal; a
+  disconnected or switched off adapter uses the muted colour.
+- Left click toggles the alternative format `{icon} {ssid} {signal}%`.
+- **Windows 11 24H2 and newer** tell the network name only to apps with location access
+  (*Settings → Privacy & security → Location → Let desktop apps access your location*).
+  Without it the widget shows the connection without a name and signal.
+- Hidden on computers without a wireless adapter.
+
+### `bluetooth` (10 s)
+
+The Bluetooth radio and the connected devices (Classic and Low Energy; a device connected over
+both is listed once).
+
+- Placeholders: `{state}` (`on`, `off`), `{connected}` (number of connected devices),
+  `{devices}` (their names, comma separated), `{icon}`. Default format `{icon}`; the tooltip
+  lists the devices; a switched off radio uses the muted colour.
+- Left click toggles the alternative format `{icon} {devices}`.
+- Hidden on computers without Bluetooth.
+
+### `gpu` (5 s)
+
+The utilisation of the GPU the way Task Manager shows it: the load of the busiest engine (3D,
+video decode, copy, …) summed over all processes, read from the performance counters
+`GPU Engine` and `GPU Adapter Memory`.
+
+- Placeholders: `{percent}`, `{memory}` (dedicated video memory in use; with a unit like
+  `{memory:GB}`), `{icon}`. Default format `{icon} {percent}%`; left click toggles the
+  alternative format `{icon} {memory}`. `warning` / `critical` thresholds as for `cpu`.
+- With several GPUs the busiest engine of all of them counts; the memory is that of the
+  adapter with the most memory in use.
+- Collecting the engine counters costs noticeably more than the other readings (there is one
+  counter per process and engine), hence the 5 s default. `--stats` shows what it costs on
+  your computer. Hidden when the driver provides no GPU counters.
+
+### `weather` (30 min)
+
+The current weather from [Open-Meteo](https://open-meteo.com) (free, no API key, no account).
+**Opt-in:** nothing is requested unless a `weather` widget is placed on a bar, and it needs a
+place:
+
+```toml
+[bar]
+right = ["weather", "clock"]
+
+[bar.widgets.weather]
+location = "Berlin"          # or: latitude = 52.52 and longitude = 13.41
+units = "metric"             # or "imperial"
+```
+
+- Placeholders: `{temp}`, `{min}`, `{max}` (today's range), `{unit}` (`°C` / `°F`),
+  `{condition}` (`clear`, `partly cloudy`, `rain`, `snow`, `thunderstorm`, …), `{humidity}`
+  (percent), `{wind}`, `{wind_unit}` (`km/h` / `mph`), `{place}`, `{icon}` (a weather symbol,
+  drawn with the system's symbol font). Numbers take decimals like `{temp:.1}`. Default format
+  `{icon} {temp}{unit}`; left click toggles `{icon} {condition} {min}–{max}{unit}`; the tooltip
+  has everything.
+- Requests go to `api.open-meteo.com` (and once to `geocoding-api.open-meteo.com` for a
+  `location`) over HTTPS with the system's proxy settings. The place is sent to Open-Meteo;
+  nothing else is.
+- `interval_ms` is at least 10 minutes (default 30). Requests run on a thread of their own with
+  timeouts, so a slow network never delays the bar. After a failure the widget keeps the last
+  forecast and retries after 2, 4, 8, … minutes; when nothing succeeded for two hours it hides.
+  Refreshes (waking the display, the `refresh` action) request again only when the last forecast
+  is older than five minutes.
+
+### `tray`
+
+A button that opens the overflow of the taskbar's notification area ("show hidden icons"), so
+that the tray icons stay reachable when the taskbar is hidden behind the bar or auto-hidden.
+
+- Placeholders: `{icon}` (a chevron). Default format `{icon}`; left or right click opens the
+  overflow.
+- It works like the keyboard does: Win+B moves the focus to the notification area, then Enter
+  opens the overflow; Enter is only sent once the taskbar has the focus. It needs Explorer's
+  taskbar (auto-hide is fine), and it does nothing when Win+B is bound in `[keys]`. With
+  *Hidden icon menu* turned off in the taskbar settings there is no overflow button and Enter
+  opens the first tray icon instead.
+
+Tessera does **not** draw the tray icons itself. Replacing the notification area means taking
+over `Shell_TrayWnd` from Explorer: the icons of every running application are lost whenever
+the bar restarts, and Windows features that talk to the real taskbar (Quick Settings, the
+notification center, icon pinning) stop working or fight with it. The button above keeps
+Explorer in charge.
+
 ### `media` (event driven)
 
 The session shown by Windows' own media overlay (Spotify, browsers, most players).
@@ -394,6 +496,9 @@ menu = [
 | `clock` | toggle `alt_format` | calendar | – | – |
 | `memory`, `disk` | toggle `alt_format` | – | – | – |
 | `volume`, `microphone` | toggle mute | slider | – | ± `step` |
+| `brightness` | – | slider | – | ± `step` |
+| `wifi`, `bluetooth`, `gpu`, `weather` | toggle `alt_format` | – | – | – |
+| `tray` | hidden icons | hidden icons | – | – |
 | `media` | play / pause | next track | previous track | – |
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
@@ -415,7 +520,7 @@ list they can be mixed with commands and run in order):
 | `toggle-mute` | Mute or unmute (`volume`, `microphone`). |
 | `increase`, `decrease` | Change the level by `step` (`volume`, `microphone`, `brightness`). |
 | `play-pause`, `next-track`, `previous-track` | Control the media session (from any widget). |
-| `refresh` | Sample the polled sources now (e.g. run custom commands again). |
+| `refresh` | Sample the polled sources now (e.g. run custom commands again; the weather only when its last forecast is older than five minutes). |
 
 An action that means nothing for a widget (e.g. `toggle-mute` on a clock) does nothing.
 
@@ -663,14 +768,17 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
 - Rendering uses the GPU through Direct2D and DirectComposition (the WARP software renderer
   when no GPU is available); nothing is drawn while the bar is hidden.
 - Slow work (disk queries, custom commands, the daemon connection, media) runs on worker threads
-  and never blocks the bar.
+  and never blocks the bar. Wi-Fi, Bluetooth, brightness, GPU and weather each have a thread of
+  their own, started only while such a widget is placed, so a slow reading delays only its own
+  widget.
 - Polling pauses while the session is locked or the display is off, and everything is sampled
   again at once when the bar becomes visible.
 - Repeated identical problems (for example a daemon connection that keeps failing the same way)
   are logged once, not every few seconds.
 
 Short intervals cost CPU: `interval_ms = 100` on a `cpu` widget wakes the bar ten times per
-second. Custom commands start a process every interval, which is far more expensive than any
+second. The `gpu` widget's counters are the most expensive built-in reading (one counter per
+process and GPU engine); check its cost with `--stats` before shortening its interval. Custom commands start a process every interval, which is far more expensive than any
 built-in widget; prefer intervals of a minute or more for them.
 
 To check the targets on your system, set `[daemon] start_bar = false` (so that the daemon does

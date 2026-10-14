@@ -18,9 +18,10 @@ use tessera_core::snapshot::MonitorSnapshot;
 use tessera_core::{Command, Layout, StateSnapshot};
 
 use crate::format::{ClockFormat, Span, Template, Value, plain_text, truncate_spans};
-use crate::metrics::{self, BatteryState, PlaybackState};
+use crate::metrics::{self, BatteryState, PlaybackState, WifiState};
 use crate::sources::{self, SystemValues};
 use crate::text;
+use crate::weather::{self, WeatherQuery};
 use crate::workspaces;
 
 /// Glyphs of the default icons (Segoe Fluent Icons code points; most also exist in Segoe MDL2
@@ -64,6 +65,16 @@ pub mod icons {
     pub const MICROPHONE: &str = "\u{E720}";
     /// `MicOff`.
     pub const MICROPHONE_OFF: &str = "\u{EC54}";
+    /// `Wifi1`, `Wifi2`, `Wifi3`, `Wifi` (one to four bars).
+    pub const WIFI: [&str; 4] = ["\u{E872}", "\u{E873}", "\u{E874}", "\u{E701}"];
+    /// `Bluetooth`.
+    pub const BLUETOOTH: &str = "\u{E702}";
+    /// `Brightness`.
+    pub const BRIGHTNESS: &str = "\u{E706}";
+    /// `TVMonitor`.
+    pub const GPU: &str = "\u{E7F4}";
+    /// `ChevronUp`.
+    pub const TRAY: &str = "\u{E70E}";
 }
 
 /// Maximum length of a sanitised window title or media text.
@@ -178,6 +189,7 @@ impl Level {
         match kind {
             WidgetKind::Volume => Some(Self::Volume),
             WidgetKind::Microphone => Some(Self::Microphone),
+            WidgetKind::Brightness => Some(Self::Brightness),
             _ => None,
         }
     }
@@ -241,6 +253,8 @@ pub enum Action {
     Popup(PopupKind),
     /// Sample the widget's source now.
     Refresh,
+    /// Open the overflow of the notification area ("show hidden icons").
+    ShowHiddenIcons,
     /// Several actions in order.
     Many(Vec<Action>),
 }
@@ -279,9 +293,16 @@ pub const fn default_format(kind: WidgetKind) -> &'static str {
         WidgetKind::Layout => "{layout}",
         WidgetKind::Title => "{title}",
         WidgetKind::Clock => ClockFormat::DEFAULT,
-        WidgetKind::Cpu | WidgetKind::Memory | WidgetKind::Disk | WidgetKind::Battery => "{icon} {percent}%",
+        WidgetKind::Cpu
+        | WidgetKind::Memory
+        | WidgetKind::Disk
+        | WidgetKind::Battery
+        | WidgetKind::Gpu
+        | WidgetKind::Brightness => "{icon} {percent}%",
         WidgetKind::Network => "{icon} \u{2193}{down} \u{2191}{up}",
         WidgetKind::Volume | WidgetKind::Microphone => "{icon} {volume}%",
+        WidgetKind::Wifi | WidgetKind::Bluetooth | WidgetKind::Tray => "{icon}",
+        WidgetKind::Weather => "{icon} {temp}{unit}",
         WidgetKind::Media => "{icon} {artist} \u{2013} {title}",
         WidgetKind::KeyboardLayout => "{icon} {lang}",
         WidgetKind::Uptime => "{icon} {uptime}",
@@ -299,6 +320,10 @@ pub const fn default_alt_format(kind: WidgetKind) -> Option<&'static str> {
         WidgetKind::Clock => Some("%A, %d %B %Y  %H:%M"),
         WidgetKind::Memory => Some("{icon} {used} / {total}"),
         WidgetKind::Disk => Some("{icon} {free} free"),
+        WidgetKind::Gpu => Some("{icon} {memory}"),
+        WidgetKind::Wifi => Some("{icon} {ssid} {signal}%"),
+        WidgetKind::Bluetooth => Some("{icon} {devices}"),
+        WidgetKind::Weather => Some("{icon} {condition} {min}\u{2013}{max}{unit}"),
         _ => None,
     }
 }
@@ -332,8 +357,24 @@ pub const fn default_icon(kind: WidgetKind) -> &'static str {
         WidgetKind::KeyboardLayout => icons::KEYBOARD,
         WidgetKind::Uptime => icons::UPTIME,
         WidgetKind::Power => icons::POWER,
+        WidgetKind::Bluetooth => icons::BLUETOOTH,
+        WidgetKind::Brightness => icons::BRIGHTNESS,
+        WidgetKind::Gpu => icons::GPU,
+        WidgetKind::Tray => icons::TRAY,
         _ => "",
     }
+}
+
+/// Wi-Fi icon for a signal quality (one bar up to 25 %, four above 75 %).
+#[must_use]
+pub fn wifi_icon(signal: Option<u8>) -> &'static str {
+    let bars = match signal.unwrap_or(100) {
+        0..=25 => 0,
+        26..=50 => 1,
+        51..=75 => 2,
+        _ => 3,
+    };
+    icons::WIFI[bars]
 }
 
 /// Battery icon for a charge level.
@@ -383,11 +424,13 @@ struct Content<'a> {
     fields: Vec<(&'static str, Value<'a>)>,
     icon: Cow<'a, str>,
     tone: Tone,
+    /// The default tooltip, for kinds whose tooltip leaves out unknown parts.
+    tooltip: Option<String>,
 }
 
 impl<'a> Content<'a> {
     fn new(icon: impl Into<Cow<'a, str>>) -> Self {
-        Self { fields: Vec::new(), icon: icon.into(), tone: Tone::Normal }
+        Self { fields: Vec::new(), icon: icon.into(), tone: Tone::Normal, tooltip: None }
     }
 
     fn with(mut self, name: &'static str, value: Value<'a>) -> Self {
@@ -412,6 +455,8 @@ pub struct Widget {
     /// Workspaces: the formats of the focused, populated and empty buttons.
     state_formats: [Option<Template>; 3],
     tooltip: Option<Format>,
+    /// Weather: the query the widget shows (`None` without a place).
+    weather: Option<WeatherQuery>,
     interval: Option<Duration>,
     warning: Option<f32>,
     critical: Option<f32>,
@@ -450,6 +495,7 @@ impl Widget {
             alt_format,
             state_formats,
             tooltip,
+            weather: (kind == WidgetKind::Weather).then(|| sources::weather_query(&config)).flatten(),
             config,
             alt: false,
             view: WidgetView::default(),
@@ -543,7 +589,15 @@ impl Widget {
     }
 
     fn shrinkable(&self) -> bool {
-        matches!(self.kind, WidgetKind::Title | WidgetKind::Media | WidgetKind::Custom | WidgetKind::Text)
+        matches!(
+            self.kind,
+            WidgetKind::Title
+                | WidgetKind::Media
+                | WidgetKind::Custom
+                | WidgetKind::Text
+                | WidgetKind::Wifi
+                | WidgetKind::Bluetooth
+        )
     }
 
     /// The single muted cell of a window manager widget while the daemon is not running.
@@ -620,11 +674,16 @@ impl Widget {
     }
 
     fn default_tooltip(&self, content: &Content<'_>) -> String {
+        if let Some(tooltip) = &content.tooltip {
+            return tooltip.clone();
+        }
         let src = match self.kind {
             WidgetKind::Title => "{title}",
             WidgetKind::Media => "{artist} \u{2013} {title}",
             WidgetKind::Battery => "{percent}% ({status}) {time}",
             WidgetKind::Network => "\u{2193} {down}   \u{2191} {up}",
+            WidgetKind::Brightness => "Brightness {percent}%",
+            WidgetKind::Tray => "Show hidden icons",
             _ => return String::new(),
         };
         let spans = Template::parse(src).render("", |n| content.lookup(n));
@@ -833,7 +892,30 @@ impl Widget {
                 c.tone = Tone::Muted;
                 c
             }
-            WidgetKind::Power => Content::new(static_icon),
+            WidgetKind::Power | WidgetKind::Tray => Content::new(static_icon),
+            WidgetKind::Wifi => wifi_content(v.wifi.as_ref()?),
+            WidgetKind::Bluetooth => bluetooth_content(v.bluetooth.as_ref()?),
+            WidgetKind::Brightness => {
+                let p = Value::Number(f64::from(v.brightness?));
+                Content::new(static_icon).with("percent", p.clone()).with("brightness", p)
+            }
+            WidgetKind::Gpu => {
+                let g = v.gpu?;
+                let memory = g.memory.map_or_else(|| Value::text("?"), Value::Bytes);
+                let mut c = Content::new(static_icon)
+                    .with("percent", Value::Number(f64::from(g.percent)))
+                    .with("memory", memory);
+                c.tone = thresholds(g.percent, false);
+                if let Some(m) = g.memory {
+                    let memory = crate::format::format_bytes(m);
+                    c.tooltip = Some(format!("GPU {:.0}%, {memory} dedicated memory in use", g.percent));
+                }
+                c
+            }
+            WidgetKind::Weather => {
+                let query = self.weather.as_ref()?;
+                weather_content(v.weather.get(query)?, query, self.config.location.as_deref())
+            }
             WidgetKind::Workspaces | WidgetKind::Clock => return None,
         })
     }
@@ -872,6 +954,12 @@ impl Widget {
             BarAction::Refresh => Action::Refresh,
             BarAction::ToggleAlt => Action::None,
         }
+    }
+
+    /// The weather query of a weather widget.
+    #[must_use]
+    pub const fn weather_query(&self) -> Option<&WeatherQuery> {
+        self.weather.as_ref()
     }
 
     /// The action of a configured `on_*` option: consecutive commands are sent together.
@@ -922,11 +1010,17 @@ impl Widget {
                 wm().and_then(|(s, m)| workspaces::layout_cycle_command(s, m, ctx.layout_cycle, Cycle::Previous)),
             ),
             (WidgetKind::Volume | WidgetKind::Microphone, Gesture::Left) => self.bar_action(BarAction::ToggleMute),
-            (WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Clock, Gesture::Right) => {
-                self.bar_action(BarAction::Popup)
+            (
+                WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Brightness | WidgetKind::Clock,
+                Gesture::Right,
+            ) => self.bar_action(BarAction::Popup),
+            (WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Brightness, Gesture::ScrollUp) => {
+                self.bar_action(BarAction::Increase)
             }
-            (WidgetKind::Volume | WidgetKind::Microphone, Gesture::ScrollUp) => self.bar_action(BarAction::Increase),
-            (WidgetKind::Volume | WidgetKind::Microphone, Gesture::ScrollDown) => self.bar_action(BarAction::Decrease),
+            (WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Brightness, Gesture::ScrollDown) => {
+                self.bar_action(BarAction::Decrease)
+            }
+            (WidgetKind::Tray, Gesture::Left | Gesture::Right) => Action::ShowHiddenIcons,
             (WidgetKind::Media, Gesture::Left) => Action::MediaPlayPause,
             (WidgetKind::Media, Gesture::Right) => Action::MediaNext,
             (WidgetKind::Media, Gesture::Middle) => Action::MediaPrevious,
@@ -943,6 +1037,81 @@ impl Widget {
     pub fn needs_seconds(&self) -> bool {
         matches!(self.active_format(), Format::Clock(c) if c.needs_seconds())
     }
+}
+
+/// Placeholders of the Wi-Fi widget.
+fn wifi_content(w: &metrics::WifiInfo) -> Content<'static> {
+    let connected = w.state == WifiState::Connected;
+    let ssid = w.ssid.as_deref().map(|s| text::sanitize_line(s, MAX_EXTERNAL_TEXT)).unwrap_or_default();
+    let signal = w.signal.filter(|_| connected);
+    let mut c = Content::new(wifi_icon(signal))
+        .with("state", Value::text(w.state.label()))
+        .with("signal", signal.map_or_else(|| Value::text("?"), |s| Value::Number(f64::from(s))));
+    c.tooltip = Some(match (w.state, ssid.is_empty(), signal) {
+        (WifiState::Off, ..) => "Wi-Fi is off".to_owned(),
+        (WifiState::Disconnected, ..) => "Wi-Fi: not connected".to_owned(),
+        (WifiState::Connected, true, Some(s)) => format!("Wi-Fi: connected, signal {s}%"),
+        (WifiState::Connected, true, None) => "Wi-Fi: connected".to_owned(),
+        (WifiState::Connected, false, Some(s)) => format!("Wi-Fi: {ssid}, signal {s}%"),
+        (WifiState::Connected, false, None) => format!("Wi-Fi: {ssid}"),
+    });
+    if !connected {
+        c.tone = Tone::Muted;
+    }
+    c.with("ssid", Value::text(ssid))
+}
+
+/// Placeholders of the Bluetooth widget.
+fn bluetooth_content(b: &metrics::BluetoothInfo) -> Content<'static> {
+    let devices: Vec<String> = b.devices.iter().map(|d| text::sanitize_line(d, 64)).filter(|d| !d.is_empty()).collect();
+    let devices = devices.join(", ");
+    let mut c = Content::new(icons::BLUETOOTH)
+        .with("state", Value::text(if b.on { "on" } else { "off" }))
+        .with("connected", Value::Number(f64::from(b.connected)));
+    c.tooltip = Some(match (b.on, b.connected, devices.is_empty()) {
+        (false, ..) => "Bluetooth is off".to_owned(),
+        (true, 0, _) => "Bluetooth: no devices connected".to_owned(),
+        (true, n, true) => format!("Bluetooth: {n} connected"),
+        (true, _, false) => format!("Bluetooth: {devices}"),
+    });
+    if !b.on {
+        c.tone = Tone::Muted;
+    }
+    c.with("devices", Value::text(devices))
+}
+
+/// Placeholders of the weather widget.
+fn weather_content<'a>(w: &'a weather::WeatherInfo, query: &WeatherQuery, location: Option<&str>) -> Content<'a> {
+    let number = |v: Option<f32>| v.map_or_else(|| Value::text("?"), |v| Value::Number(f64::from(v)));
+    let place = match (&w.place, location, weather::coordinates(&query.place)) {
+        (Some(place), ..) => text::sanitize_line(place, MAX_EXTERNAL_TEXT),
+        (None, Some(location), _) => text::sanitize_line(location, MAX_EXTERNAL_TEXT),
+        (None, None, Some((lat, lon))) => format!("{lat:.2}, {lon:.2}"),
+        (None, None, None) => String::new(),
+    };
+    let unit = w.temperature_unit();
+    let mut tooltip = format!("{place}: {}, {:.0}{unit}", weather::condition(w.code), w.temperature);
+    if let (Some(min), Some(max)) = (w.temp_min, w.temp_max) {
+        tooltip.push_str(&format!(" (today {min:.0}\u{2013}{max:.0}{unit})"));
+    }
+    if let Some(h) = w.humidity {
+        tooltip.push_str(&format!(", humidity {h:.0}%"));
+    }
+    if let Some(wind) = w.wind {
+        tooltip.push_str(&format!(", wind {wind:.0} {}", w.wind_unit()));
+    }
+    let mut c = Content::new(weather::icon(w.code, w.is_day))
+        .with("temp", Value::Number(f64::from(w.temperature)))
+        .with("min", number(w.temp_min))
+        .with("max", number(w.temp_max))
+        .with("unit", Value::text(unit))
+        .with("condition", Value::text(weather::condition(w.code)))
+        .with("humidity", number(w.humidity))
+        .with("wind", number(w.wind))
+        .with("wind_unit", Value::text(w.wind_unit()))
+        .with("place", Value::text(place));
+    c.tooltip = Some(tooltip.trim_start_matches([':', ' ']).to_owned());
+    c
 }
 
 #[cfg(test)]
@@ -1058,7 +1227,8 @@ mod tests {
             let mut w = widget(kind, WidgetConfig::default());
             w.refresh(&c);
             let visible = !w.view().is_hidden();
-            let expected = matches!(kind, WidgetKind::Clock | WidgetKind::Separator | WidgetKind::Power);
+            let expected =
+                matches!(kind, WidgetKind::Clock | WidgetKind::Separator | WidgetKind::Power | WidgetKind::Tray);
             assert_eq!(visible, expected, "{kind:?}");
         }
     }
@@ -1326,6 +1496,89 @@ mod tests {
         assert_eq!(m.action(Gesture::Left, None, &c), Action::ToggleMute(Level::Microphone));
         assert_eq!(m.action(Gesture::ScrollDown, None, &c), Action::Step(Level::Microphone, -2));
         assert_eq!(m.action(Gesture::Right, None, &c), Action::Popup(PopupKind::Level(Level::Microphone)));
+    }
+
+    #[test]
+    fn wifi_and_bluetooth_widgets() {
+        let mut values = SystemValues::default();
+        let mut wifi = widget(WidgetKind::Wifi, WidgetConfig::default());
+        values.wifi = Some(metrics::WifiInfo {
+            state: WifiState::Connected,
+            ssid: Some("Home\u{7}Net".into()),
+            signal: Some(60),
+        });
+        wifi.refresh(&ctx(&values, None, ""));
+        assert_eq!(text_of(&wifi), "\u{E874}");
+        assert_eq!(wifi.view().tooltip, "Wi-Fi: HomeNet, signal 60%");
+        assert!(wifi.toggle_alt());
+        wifi.refresh(&ctx(&values, None, ""));
+        assert_eq!(text_of(&wifi), "\u{E874} HomeNet 60%");
+        // Windows 11 24H2 hides the name from apps without location access.
+        values.wifi = Some(metrics::WifiInfo { state: WifiState::Connected, ssid: None, signal: Some(10) });
+        wifi.refresh(&ctx(&values, None, ""));
+        assert_eq!(wifi.view().tooltip, "Wi-Fi: connected, signal 10%");
+        values.wifi = Some(metrics::WifiInfo { state: WifiState::Off, ssid: None, signal: None });
+        wifi.refresh(&ctx(&values, None, ""));
+        assert_eq!(wifi.view().cells[0].tone, Tone::Muted);
+        assert_eq!(wifi.view().tooltip, "Wi-Fi is off");
+        assert_eq!(wifi_icon(Some(0)), icons::WIFI[0]);
+        assert_eq!(wifi_icon(Some(100)), icons::WIFI[3]);
+
+        let mut bt =
+            widget(WidgetKind::Bluetooth, WidgetConfig { format: Some("{connected}".into()), ..Default::default() });
+        values.bluetooth =
+            Some(metrics::BluetoothInfo { on: true, connected: 2, devices: vec!["Buds".into(), "Mouse\n".into()] });
+        bt.refresh(&ctx(&values, None, ""));
+        assert_eq!(text_of(&bt), "2");
+        assert_eq!(bt.view().tooltip, "Bluetooth: Buds, Mouse");
+        values.bluetooth = Some(metrics::BluetoothInfo { on: false, connected: 0, devices: Vec::new() });
+        bt.refresh(&ctx(&values, None, ""));
+        assert_eq!((bt.view().cells[0].tone, bt.view().tooltip.as_str()), (Tone::Muted, "Bluetooth is off"));
+    }
+
+    #[test]
+    fn brightness_gpu_weather_and_tray_widgets() {
+        let mut values = SystemValues { brightness: Some(40), ..SystemValues::default() };
+        let c = ctx(&values, None, "");
+        let mut b = widget(WidgetKind::Brightness, WidgetConfig::default());
+        b.refresh(&c);
+        assert_eq!(text_of(&b), "\u{E706} 40%");
+        assert_eq!(b.action(Gesture::ScrollUp, None, &c), Action::Step(Level::Brightness, 5));
+        assert_eq!(b.action(Gesture::Right, None, &c), Action::Popup(PopupKind::Level(Level::Brightness)));
+        assert_eq!(b.action(Gesture::Left, None, &c), Action::None, "brightness has no mute");
+
+        values.gpu = Some(metrics::GpuInfo { percent: 91.6, memory: Some(2 * 1024 * 1024 * 1024) });
+        let mut g = widget(WidgetKind::Gpu, WidgetConfig { warning: Some(80.0), ..Default::default() });
+        g.refresh(&ctx(&values, None, ""));
+        assert_eq!(text_of(&g), "\u{E7F4} 92%");
+        assert_eq!(g.view().cells[0].tone, Tone::Warning);
+        assert!(g.view().tooltip.starts_with("GPU 92%, 2.0 GB"), "{}", g.view().tooltip);
+
+        let cfg = WidgetConfig { location: Some("Berlin".into()), ..Default::default() };
+        let mut w = widget(WidgetKind::Weather, cfg);
+        let query = w.weather_query().cloned().unwrap();
+        let info = weather::WeatherInfo {
+            temperature: 14.6,
+            temp_min: Some(9.0),
+            temp_max: Some(17.2),
+            code: 61,
+            humidity: Some(80.0),
+            wind: None,
+            is_day: true,
+            imperial: false,
+            place: Some("Berlin, Germany".into()),
+        };
+        values.weather.insert(query, info);
+        w.refresh(&ctx(&values, None, ""));
+        assert_eq!(text_of(&w), "\u{1F327} 15°C");
+        assert_eq!(w.view().tooltip, "Berlin, Germany: rain, 15°C (today 9\u{2013}17°C), humidity 80%");
+        let mut elsewhere =
+            widget(WidgetKind::Weather, WidgetConfig { location: Some("Paris".into()), ..Default::default() });
+        elsewhere.refresh(&ctx(&values, None, ""));
+        assert!(elsewhere.view().is_hidden(), "each widget shows the weather of its own place");
+
+        let tray = widget(WidgetKind::Tray, WidgetConfig::default());
+        assert_eq!(tray.action(Gesture::Left, None, &ctx(&values, None, "")), Action::ShowHiddenIcons);
     }
 
     #[test]

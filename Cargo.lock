@@ -918,6 +918,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
+ "serde_json",
  "tessera-common",
  "tessera-config",
  "tessera-core",

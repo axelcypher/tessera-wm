@@ -119,6 +119,10 @@ fn every_option_is_documented() {
         week_numbers: _,
         step: _,
         menu: _,
+        latitude: _,
+        longitude: _,
+        location: _,
+        units: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -160,6 +164,10 @@ fn every_option_is_documented() {
         "week_numbers",
         "step",
         "menu",
+        "latitude",
+        "longitude",
+        "location",
+        "units",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }
