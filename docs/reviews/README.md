@@ -40,3 +40,8 @@ abgelegt und begründet die vergebene Note.
 - **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
   Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
   Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
+- **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
+  (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
+  die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
+  nachrangig). Offen: genaue Modelle und ob OpenRGB als Zwischenschicht akzeptabel ist oder
+  native Treiber gewünscht sind.
