@@ -1,6 +1,30 @@
 [package]
 name = "tessera-config"
+description = "Configuration schema, loading, validation and komorebi migration for Tessera"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["watch"]
+watch = ["dep:notify"]
 
 [dependencies]
+tessera-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+regex.workspace = true
+notify = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

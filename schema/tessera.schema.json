@@ -1,0 +1,2552 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "The complete `tessera.toml`.",
+  "type": "object",
+  "properties": {
+    "animation": {
+      "$ref": "#/$defs/AnimationSettings",
+      "default": {
+        "duration_ms": 160,
+        "easing": "ease-out-cubic",
+        "enabled": false,
+        "fps": 60
+      }
+    },
+    "bar": {
+      "$ref": "#/$defs/BarConfig",
+      "default": {
+        "accent": "#89b4fa",
+        "backdrop": "none",
+        "background": "#1e1e2eee",
+        "border_color": "#45475a",
+        "border_width": 0.0,
+        "center": [
+          "clock"
+        ],
+        "corner_radius": 0.0,
+        "critical_color": "#f38ba8",
+        "enabled": true,
+        "font_family": "Segoe UI Variable Text",
+        "font_size": 13.0,
+        "foreground": "#cdd6f4",
+        "height": 32,
+        "hide_on_fullscreen": true,
+        "icon_font_family": "Segoe Fluent Icons",
+        "left": [
+          "workspaces",
+          "layout",
+          "title"
+        ],
+        "margin": {
+          "bottom": 0,
+          "left": 0,
+          "right": 0,
+          "top": 0
+        },
+        "monitors": "all",
+        "muted": "#6c7086",
+        "padding": 8.0,
+        "position": "top",
+        "reserve_space": true,
+        "right": [
+          "media",
+          "cpu",
+          "memory",
+          "network",
+          "volume",
+          "battery",
+          "power"
+        ],
+        "warning_color": "#f9e2af",
+        "widget_corner_radius": 6.0,
+        "widget_padding": 8.0,
+        "widget_spacing": 6.0,
+        "widgets": {}
+      }
+    },
+    "border": {
+      "$ref": "#/$defs/BorderSettings",
+      "default": {
+        "colors": {
+          "floating": "#f9e2af",
+          "monocle": "#f38ba8",
+          "single": "#89b4fa",
+          "stack": "#a6e3a1",
+          "unfocused": "#45475a"
+        },
+        "enabled": true,
+        "implementation": "system",
+        "offset": 0,
+        "style": "system",
+        "width": 3
+      }
+    },
+    "daemon": {
+      "$ref": "#/$defs/DaemonSettings",
+      "default": {
+        "log_level": "info",
+        "log_retention_days": 7,
+        "notify_errors": true,
+        "restore_session": true,
+        "start_bar": true,
+        "start_fx": true,
+        "tray_icon": true,
+        "watch_config": true
+      }
+    },
+    "general": {
+      "$ref": "#/$defs/GeneralSettings",
+      "default": {
+        "cross_monitor_move": "insert",
+        "default_workspaces": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5"
+        ],
+        "float_non_resizable": true,
+        "float_override": false,
+        "focus_follows_mouse": false,
+        "follow_activation": true,
+        "global_work_area_offset": {
+          "bottom": 0,
+          "left": 0,
+          "right": 0,
+          "top": 0
+        },
+        "mouse_follows_focus": true,
+        "new_window": "create",
+        "new_window_monitor": "focused",
+        "new_window_position": "end",
+        "resize_delta": 50,
+        "slow_start_delay_ms": 400,
+        "unmanaged_window_operation": "no-op",
+        "window_hiding": "hide",
+        "workspace_back_and_forth": false
+      }
+    },
+    "hotkeys": {
+      "$ref": "#/$defs/HotkeySettings",
+      "default": {
+        "bindings": {},
+        "enabled": true,
+        "modes": {}
+      }
+    },
+    "layout": {
+      "$ref": "#/$defs/LayoutSettings",
+      "default": {
+        "container_padding": 8,
+        "cycle": [
+          "bsp",
+          "columns",
+          "rows",
+          "vertical-stack",
+          "right-main-vertical-stack",
+          "horizontal-stack",
+          "ultrawide-vertical-stack",
+          "grid",
+          "scrolling"
+        ],
+        "default": "bsp",
+        "scale_with_dpi": true,
+        "scrolling_columns": 2,
+        "smart_gaps": false,
+        "workspace_padding": 8
+      }
+    },
+    "layouts": {
+      "description": "Custom column layouts, referenced as `custom:<name>`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/CustomLayout"
+      },
+      "default": {}
+    },
+    "monitors": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/MonitorSettings"
+      }
+    },
+    "rgb": {
+      "$ref": "#/$defs/RgbConfig",
+      "default": {
+        "brightness": 1.0,
+        "devices": [],
+        "effect": "rainbow",
+        "effect_params": {},
+        "enabled": false,
+        "fps": 30,
+        "off_when_idle": true,
+        "openrgb": {
+          "auto_add": true,
+          "enabled": true,
+          "host": "127.0.0.1",
+          "port": 6742
+        },
+        "sample_monitor": 0,
+        "source": "effect",
+        "workspace_colors": []
+      }
+    },
+    "rules": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Rule"
+      }
+    },
+    "scratchpad": {
+      "$ref": "#/$defs/ScratchpadSettings",
+      "default": {
+        "height": "60%",
+        "width": "60%"
+      }
+    },
+    "stackbar": {
+      "$ref": "#/$defs/StackbarSettings",
+      "default": {
+        "focused_background": "#89b4fa",
+        "focused_text": "#1e1e2e",
+        "font_family": "Segoe UI Variable Text",
+        "font_size": 12.0,
+        "height": 28,
+        "mode": "on-stack",
+        "tab_width": 180,
+        "unfocused_background": "#313244",
+        "unfocused_text": "#cdd6f4"
+      }
+    },
+    "transparency": {
+      "$ref": "#/$defs/TransparencySettings",
+      "default": {
+        "alpha": 230,
+        "enabled": false
+      }
+    },
+    "wallpaper": {
+      "$ref": "#/$defs/WallpaperConfig",
+      "default": {
+        "audio": true,
+        "default": "aurora",
+        "directories": [],
+        "enabled": false,
+        "fps": 30,
+        "monitors": [],
+        "params": {},
+        "pause_on_battery": true,
+        "pause_on_fullscreen": true,
+        "pause_on_lock": true,
+        "pause_when_covered": true,
+        "render_scale": 1.0,
+        "span": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Actions": {
+      "description": "One or more commands bound to a hotkey or bar action.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Command"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Command"
+          }
+        }
+      ]
+    },
+    "AnimationSettings": {
+      "description": "Window movement animations.",
+      "type": "object",
+      "properties": {
+        "duration_ms": {
+          "description": "Duration of one animation in milliseconds (default 160).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 160,
+          "minimum": 0
+        },
+        "easing": {
+          "description": "Easing curve (default `ease-out-cubic`).",
+          "$ref": "#/$defs/Easing",
+          "default": "ease-out-cubic"
+        },
+        "enabled": {
+          "description": "Animate window movements (default `false`).",
+          "type": "boolean",
+          "default": false
+        },
+        "fps": {
+          "description": "Frames per second of animations (default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Backdrop": {
+      "description": "System backdrop material behind the bar (Windows 11).",
+      "type": "string",
+      "enum": [
+        "none",
+        "acrylic",
+        "mica"
+      ]
+    },
+    "BarConfig": {
+      "description": "The `[bar]` section.",
+      "type": "object",
+      "properties": {
+        "accent": {
+          "description": "Highlight colour (focused workspace, active elements).",
+          "$ref": "#/$defs/Color",
+          "default": "#89b4fa"
+        },
+        "backdrop": {
+          "$ref": "#/$defs/Backdrop",
+          "default": "none"
+        },
+        "background": {
+          "$ref": "#/$defs/Color",
+          "default": "#1e1e2eee"
+        },
+        "border_color": {
+          "$ref": "#/$defs/Color",
+          "default": "#45475a"
+        },
+        "border_width": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "center": {
+          "type": "array",
+          "default": [
+            "clock"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "corner_radius": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "critical_color": {
+          "$ref": "#/$defs/Color",
+          "default": "#f38ba8"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "font_family": {
+          "type": "string",
+          "default": "Segoe UI Variable Text"
+        },
+        "font_size": {
+          "type": "number",
+          "format": "float",
+          "default": 13.0
+        },
+        "foreground": {
+          "$ref": "#/$defs/Color",
+          "default": "#cdd6f4"
+        },
+        "height": {
+          "description": "Height in logical pixels.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 32,
+          "minimum": 0
+        },
+        "hide_on_fullscreen": {
+          "description": "Hide the bar while a fullscreen application runs on its monitor.",
+          "type": "boolean",
+          "default": true
+        },
+        "icon_font_family": {
+          "description": "Font used for icon glyphs.",
+          "type": "string",
+          "default": "Segoe Fluent Icons"
+        },
+        "left": {
+          "type": "array",
+          "default": [
+            "workspaces",
+            "layout",
+            "title"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "margin": {
+          "description": "Space around the bar (a non-zero margin gives a floating look).",
+          "$ref": "#/$defs/Sides",
+          "default": {
+            "bottom": 0,
+            "left": 0,
+            "right": 0,
+            "top": 0
+          }
+        },
+        "monitors": {
+          "$ref": "#/$defs/BarMonitors",
+          "default": "all"
+        },
+        "muted": {
+          "description": "Colour of de-emphasized content (empty workspaces).",
+          "$ref": "#/$defs/Color",
+          "default": "#6c7086"
+        },
+        "padding": {
+          "description": "Horizontal padding inside the bar.",
+          "type": "number",
+          "format": "float",
+          "default": 8.0
+        },
+        "position": {
+          "$ref": "#/$defs/BarPosition",
+          "default": "top"
+        },
+        "reserve_space": {
+          "description": "Reserve screen space so that windows do not overlap the bar.",
+          "type": "boolean",
+          "default": true
+        },
+        "right": {
+          "type": "array",
+          "default": [
+            "media",
+            "cpu",
+            "memory",
+            "network",
+            "volume",
+            "battery",
+            "power"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "warning_color": {
+          "$ref": "#/$defs/Color",
+          "default": "#f9e2af"
+        },
+        "widget_background": {
+          "description": "Background of widget \"pills\" (none = transparent).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "widget_corner_radius": {
+          "type": "number",
+          "format": "float",
+          "default": 6.0
+        },
+        "widget_padding": {
+          "description": "Horizontal padding of each widget.",
+          "type": "number",
+          "format": "float",
+          "default": 8.0
+        },
+        "widget_spacing": {
+          "type": "number",
+          "format": "float",
+          "default": 6.0
+        },
+        "widgets": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WidgetConfig"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "BarMonitorKeyword": {
+      "type": "string",
+      "enum": [
+        "all",
+        "primary"
+      ]
+    },
+    "BarMonitors": {
+      "description": "Which monitors show a bar.",
+      "anyOf": [
+        {
+          "description": "`\"all\"` or `\"primary\"`.",
+          "$ref": "#/$defs/BarMonitorKeyword"
+        },
+        {
+          "description": "Monitor indices.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        }
+      ]
+    },
+    "BarPosition": {
+      "description": "Edge of the monitor the bar is attached to.",
+      "type": "string",
+      "enum": [
+        "top",
+        "bottom"
+      ]
+    },
+    "BorderColors": {
+      "description": "Border colours per window state.",
+      "type": "object",
+      "properties": {
+        "floating": {
+          "description": "Focused floating window.",
+          "$ref": "#/$defs/Color",
+          "default": "#f9e2af"
+        },
+        "monocle": {
+          "description": "Focused window on a workspace in monocle mode.",
+          "$ref": "#/$defs/Color",
+          "default": "#f38ba8"
+        },
+        "single": {
+          "description": "Focused window that is alone in its container.",
+          "$ref": "#/$defs/Color",
+          "default": "#89b4fa"
+        },
+        "stack": {
+          "description": "Focused window in a stack.",
+          "$ref": "#/$defs/Color",
+          "default": "#a6e3a1"
+        },
+        "unfocused": {
+          "description": "Unfocused windows (system implementation only).",
+          "$ref": "#/$defs/Color",
+          "default": "#45475a"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BorderImplementation": {
+      "description": "How focus borders are drawn.",
+      "oneOf": [
+        {
+          "description": "Windows 11 DWM border colours. Zero overhead, width fixed by the OS.",
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "description": "A transparent overlay window drawn by Tessera (any width, works on Windows 10).",
+          "type": "string",
+          "const": "overlay"
+        }
+      ]
+    },
+    "BorderSettings": {
+      "description": "Focus border settings.",
+      "type": "object",
+      "properties": {
+        "colors": {
+          "description": "Border colours per window state.",
+          "$ref": "#/$defs/BorderColors",
+          "default": {
+            "floating": "#f9e2af",
+            "monocle": "#f38ba8",
+            "single": "#89b4fa",
+            "stack": "#a6e3a1",
+            "unfocused": "#45475a"
+          }
+        },
+        "enabled": {
+          "description": "Draw focus borders (default `true`).",
+          "type": "boolean",
+          "default": true
+        },
+        "implementation": {
+          "description": "How borders are drawn (default `system`).",
+          "$ref": "#/$defs/BorderImplementation",
+          "default": "system"
+        },
+        "offset": {
+          "description": "Distance between the window and the overlay border (negative values overlap the window).",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "style": {
+          "description": "Corner style of overlay borders.",
+          "$ref": "#/$defs/BorderStyle",
+          "default": "system"
+        },
+        "width": {
+          "description": "Width of overlay borders in logical pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "BorderStyle": {
+      "description": "Corner style of overlay borders.",
+      "oneOf": [
+        {
+          "description": "Rounded on Windows 11, square on Windows 10.",
+          "type": "string",
+          "const": "system"
+        },
+        {
+          "description": "Rounded corners.",
+          "type": "string",
+          "const": "rounded"
+        },
+        {
+          "description": "Square corners.",
+          "type": "string",
+          "const": "square"
+        }
+      ]
+    },
+    "Color": {
+      "description": "A colour as hex string (#rgb, #rrggbb, #rrggbbaa) or {r, g, b, a} table",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^#?([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "integer",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "b": {
+              "type": "integer",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "g": {
+              "type": "integer",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "r": {
+              "type": "integer",
+              "maximum": 255,
+              "minimum": 0
+            }
+          },
+          "required": [
+            "r",
+            "g",
+            "b"
+          ]
+        }
+      ]
+    },
+    "ColumnKind": {
+      "description": "The role of a column in a custom layout.",
+      "oneOf": [
+        {
+          "description": "The column that receives the first container (exactly one per layout).",
+          "type": "string",
+          "const": "primary"
+        },
+        {
+          "description": "A column that receives a fixed number of containers (its capacity).",
+          "type": "string",
+          "const": "secondary"
+        },
+        {
+          "description": "The column that receives all remaining containers (at most one per layout).",
+          "type": "string",
+          "const": "tertiary"
+        }
+      ]
+    },
+    "ColumnSplit": {
+      "description": "How the containers inside a column are arranged.",
+      "oneOf": [
+        {
+          "description": "Containers are stacked on top of each other (horizontal dividers).",
+          "type": "string",
+          "const": "horizontal"
+        },
+        {
+          "description": "Containers are placed side by side (vertical dividers).",
+          "type": "string",
+          "const": "vertical"
+        }
+      ]
+    },
+    "Command": {
+      "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
+      "type": "string",
+      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load)(\\s.*)?$"
+    },
+    "CrossMonitorMove": {
+      "description": "What happens when a container is moved past the edge of a monitor.",
+      "oneOf": [
+        {
+          "description": "Insert the container into the neighbouring monitor's focused workspace.",
+          "type": "string",
+          "const": "insert"
+        },
+        {
+          "description": "Swap it with the nearest container on the neighbouring monitor.",
+          "type": "string",
+          "const": "swap"
+        },
+        {
+          "description": "Do nothing.",
+          "type": "string",
+          "const": "no-op"
+        }
+      ]
+    },
+    "CustomColumn": {
+      "description": "One column of a custom layout.",
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "description": "Number of containers a secondary column holds (default 1). Ignored for other kinds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "kind": {
+          "description": "Role of the column.",
+          "$ref": "#/$defs/ColumnKind"
+        },
+        "split": {
+          "description": "How the containers inside the column are arranged.",
+          "$ref": "#/$defs/ColumnSplit",
+          "default": "horizontal"
+        },
+        "width": {
+          "description": "Width in percent of the work area. Columns without a width share the remaining space.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "CustomLayout": {
+      "description": "A user defined column layout.",
+      "type": "object",
+      "properties": {
+        "columns": {
+          "description": "The columns, left to right.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomColumn"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "columns"
+      ]
+    },
+    "DaemonSettings": {
+      "description": "The `[daemon]` section: process level behaviour.",
+      "type": "object",
+      "properties": {
+        "log_level": {
+          "$ref": "#/$defs/LogLevel",
+          "default": "info"
+        },
+        "log_retention_days": {
+          "description": "Number of daily log files to keep.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 7,
+          "minimum": 0
+        },
+        "notify_errors": {
+          "description": "Show desktop notifications for configuration errors.",
+          "type": "boolean",
+          "default": true
+        },
+        "restore_session": {
+          "description": "Restore the window arrangement after a restart.",
+          "type": "boolean",
+          "default": true
+        },
+        "start_bar": {
+          "description": "Start and supervise `tessera-bar` (only if `[bar] enabled = true`).",
+          "type": "boolean",
+          "default": true
+        },
+        "start_fx": {
+          "description": "Start and supervise `tessera-fx` (only if wallpaper or RGB is enabled).",
+          "type": "boolean",
+          "default": true
+        },
+        "tray_icon": {
+          "description": "Show an icon in the notification area.",
+          "type": "boolean",
+          "default": true
+        },
+        "watch_config": {
+          "description": "Reload the configuration automatically when the file changes.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Easing": {
+      "description": "Easing curve of window animations.",
+      "oneOf": [
+        {
+          "description": "Constant speed.",
+          "type": "string",
+          "const": "linear"
+        },
+        {
+          "description": "Cubic ease-out (fast start, slow end).",
+          "type": "string",
+          "const": "ease-out-cubic"
+        },
+        {
+          "description": "Cubic ease-in-out (slow start and end).",
+          "type": "string",
+          "const": "ease-in-out-cubic"
+        },
+        {
+          "description": "Quintic ease-out (stronger deceleration than cubic).",
+          "type": "string",
+          "const": "ease-out-quint"
+        },
+        {
+          "description": "Ease-out that slightly overshoots the target before settling.",
+          "type": "string",
+          "const": "ease-out-back"
+        }
+      ]
+    },
+    "Enforce": {
+      "description": "When a placement rule is applied.",
+      "oneOf": [
+        {
+          "description": "Only when the window is first managed (komorebi `initial_workspace_rules`).",
+          "type": "string",
+          "const": "initial"
+        },
+        {
+          "description": "Whenever the window is shown or its title changes (komorebi `workspace_rules`).",
+          "type": "string",
+          "const": "always"
+        }
+      ]
+    },
+    "Flip": {
+      "description": "Mirroring applied to a layout after it has been computed.",
+      "type": "object",
+      "properties": {
+        "horizontal": {
+          "description": "Mirror left/right.",
+          "type": "boolean",
+          "default": false
+        },
+        "vertical": {
+          "description": "Mirror top/bottom.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneralSettings": {
+      "description": "General behaviour.",
+      "type": "object",
+      "properties": {
+        "cross_monitor_move": {
+          "description": "What moving a container past the edge of a monitor does (default `insert`).",
+          "$ref": "#/$defs/CrossMonitorMove",
+          "default": "insert"
+        },
+        "default_workspaces": {
+          "description": "Workspace names for monitors that have no `[[monitors]]` entry.",
+          "type": "array",
+          "default": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "float_non_resizable": {
+          "description": "Float windows that cannot be resized (dialog-like windows).",
+          "type": "boolean",
+          "default": true
+        },
+        "float_override": {
+          "description": "Float all windows that are not matched by a tile/manage rule.",
+          "type": "boolean",
+          "default": false
+        },
+        "focus_follows_mouse": {
+          "description": "Focus the window under the mouse cursor (default `false`).",
+          "type": "boolean",
+          "default": false
+        },
+        "follow_activation": {
+          "description": "Switch to a window's workspace when it activates itself (e.g. a notification click).",
+          "type": "boolean",
+          "default": true
+        },
+        "global_work_area_offset": {
+          "description": "Offset applied to the work area of every monitor.",
+          "$ref": "#/$defs/Sides",
+          "default": {
+            "bottom": 0,
+            "left": 0,
+            "right": 0,
+            "top": 0
+          }
+        },
+        "mouse_follows_focus": {
+          "description": "Move the mouse cursor to the focused window (default `true`).",
+          "type": "boolean",
+          "default": true
+        },
+        "new_window": {
+          "description": "Whether new windows get their own container or join the focused stack (default `create`).",
+          "$ref": "#/$defs/NewWindowBehaviour",
+          "default": "create"
+        },
+        "new_window_monitor": {
+          "description": "Which monitor a new window without a placement rule is assigned to (default `focused`).",
+          "$ref": "#/$defs/NewWindowMonitor",
+          "default": "focused"
+        },
+        "new_window_position": {
+          "description": "Position of a newly created container in the layout (default `end`).",
+          "$ref": "#/$defs/InsertPosition",
+          "default": "end"
+        },
+        "resize_delta": {
+          "description": "Pixels a `resize-edge` command moves an edge.",
+          "type": "integer",
+          "format": "int32",
+          "default": 50
+        },
+        "slow_start_delay_ms": {
+          "description": "Delay before re-checking windows of applications with the `slow-start` option.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 400,
+          "minimum": 0
+        },
+        "unmanaged_window_operation": {
+          "description": "Behaviour of window commands while an unmanaged window (dialog, popup) has the focus.",
+          "$ref": "#/$defs/UnmanagedWindowOperation",
+          "default": "no-op"
+        },
+        "window_hiding": {
+          "description": "How windows on inactive workspaces are hidden (default `hide`).",
+          "$ref": "#/$defs/HidingBehaviour",
+          "default": "hide"
+        },
+        "workspace_back_and_forth": {
+          "description": "Focusing the already focused workspace switches to the previous one.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Geometry": {
+      "description": "A fixed floating geometry. Missing `x`/`y` centre the window on the work area.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "description": "Window height.",
+          "$ref": "#/$defs/Length"
+        },
+        "width": {
+          "description": "Window width.",
+          "$ref": "#/$defs/Length"
+        },
+        "x": {
+          "description": "Horizontal offset from the left edge of the work area (`None` centres the window).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Length"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "y": {
+          "description": "Vertical offset from the top edge of the work area (`None` centres the window).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Length"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ]
+    },
+    "HidingBehaviour": {
+      "description": "How windows on inactive workspaces are hidden.",
+      "oneOf": [
+        {
+          "description": "`SW_HIDE`: windows disappear from the taskbar while their workspace is inactive.",
+          "type": "string",
+          "const": "hide"
+        },
+        {
+          "description": "Minimize: windows stay in the taskbar; restoring one switches to its workspace.",
+          "type": "string",
+          "const": "minimize"
+        }
+      ]
+    },
+    "HotkeyMode": {
+      "description": "A modal set of bindings (like i3/sway binding modes), e.g. a \"resize\" mode.",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Actions"
+          },
+          "default": {}
+        },
+        "enter": {
+          "description": "Hotkey that enters the mode.",
+          "type": "string"
+        },
+        "exit": {
+          "description": "Hotkeys that leave the mode (default: escape and enter).",
+          "type": "array",
+          "default": [
+            "escape",
+            "enter"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "oneshot": {
+          "description": "Leave the mode after the first command.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "enter"
+      ]
+    },
+    "HotkeySettings": {
+      "description": "The `[hotkeys]` section.",
+      "type": "object",
+      "properties": {
+        "bindings": {
+          "description": "Key combination → command(s), e.g. `\"alt+h\" = \"focus left\"`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Actions"
+          },
+          "default": {}
+        },
+        "enabled": {
+          "description": "Register the built-in hotkeys (disable when using whkd/AutoHotkey).",
+          "type": "boolean",
+          "default": true
+        },
+        "modes": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/HotkeyMode"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "InsertPosition": {
+      "description": "Position of a newly created container in the layout.",
+      "oneOf": [
+        {
+          "description": "After the last container.",
+          "type": "string",
+          "const": "end"
+        },
+        {
+          "description": "Directly after the focused container.",
+          "type": "string",
+          "const": "after-focused"
+        },
+        {
+          "description": "Before the first container (the main position).",
+          "type": "string",
+          "const": "start"
+        }
+      ]
+    },
+    "Layout": {
+      "description": "Layout name: bsp, columns, rows, vertical-stack, right-main-vertical-stack, horizontal-stack, ultrawide-vertical-stack, grid, scrolling or custom:<name>",
+      "type": "string",
+      "anyOf": [
+        {
+          "enum": [
+            "bsp",
+            "columns",
+            "rows",
+            "vertical-stack",
+            "right-main-vertical-stack",
+            "horizontal-stack",
+            "ultrawide-vertical-stack",
+            "grid",
+            "scrolling"
+          ]
+        },
+        {
+          "pattern": "^custom:.+$"
+        }
+      ]
+    },
+    "LayoutRule": {
+      "description": "Switches the layout of a workspace when it holds at least `min_windows` containers.",
+      "type": "object",
+      "properties": {
+        "layout": {
+          "description": "Layout used from that number of containers on.",
+          "$ref": "#/$defs/Layout"
+        },
+        "min_windows": {
+          "description": "Minimum number of containers for the rule to apply.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_windows",
+        "layout"
+      ]
+    },
+    "LayoutSettings": {
+      "description": "Layout defaults.",
+      "type": "object",
+      "properties": {
+        "container_padding": {
+          "description": "Inset applied to every container (the gap between two windows is twice this value).",
+          "type": "integer",
+          "format": "int32",
+          "default": 8
+        },
+        "cycle": {
+          "description": "Layouts used by `cycle-layout`.",
+          "type": "array",
+          "default": [
+            "bsp",
+            "columns",
+            "rows",
+            "vertical-stack",
+            "right-main-vertical-stack",
+            "horizontal-stack",
+            "ultrawide-vertical-stack",
+            "grid",
+            "scrolling"
+          ],
+          "items": {
+            "$ref": "#/$defs/Layout"
+          }
+        },
+        "default": {
+          "description": "Layout of workspaces that do not set one.",
+          "$ref": "#/$defs/Layout",
+          "default": "bsp"
+        },
+        "scale_with_dpi": {
+          "description": "Scale paddings with the monitor's DPI (values are then logical pixels).",
+          "type": "boolean",
+          "default": true
+        },
+        "scrolling_columns": {
+          "description": "Visible columns of the scrolling layout.",
+          "type": "integer",
+          "format": "uint",
+          "default": 2,
+          "minimum": 0
+        },
+        "smart_gaps": {
+          "description": "No padding when a workspace shows a single container.",
+          "type": "boolean",
+          "default": false
+        },
+        "workspace_padding": {
+          "description": "Inset applied to the work area.",
+          "type": "integer",
+          "format": "int32",
+          "default": 8
+        }
+      },
+      "additionalProperties": false
+    },
+    "LedLayout": {
+      "description": "How the LEDs of a device are laid out inside its canvas rectangle.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        {
+          "description": "Use the device's own geometry (matrix zones) or a horizontal line.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.",
+          "type": "string",
+          "const": "ring"
+        }
+      ]
+    },
+    "Length": {
+      "description": "Pixels (integer) or a percentage of the work area (\"50%\")",
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*-?[0-9.]+\\s*(%|px)?\\s*$"
+        }
+      ]
+    },
+    "LogLevel": {
+      "description": "Log verbosity.",
+      "type": "string",
+      "enum": [
+        "error",
+        "warn",
+        "info",
+        "debug",
+        "trace"
+      ]
+    },
+    "Matcher": {
+      "description": "A condition on one window property: a plain string (equals), a [`Pattern`], or a list of\nmatchers that must *all* match.",
+      "anyOf": [
+        {
+          "description": "The value equals the string (case-insensitive).",
+          "type": "string"
+        },
+        {
+          "description": "A condition with an explicit operator.",
+          "$ref": "#/$defs/Pattern"
+        },
+        {
+          "description": "Every matcher of the list must match.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Matcher"
+          }
+        }
+      ]
+    },
+    "MonitorMatch": {
+      "description": "Criteria that identify a physical monitor. All given criteria must match.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Substring of the device id / instance path (stable across reboots).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position index (monitors sorted left to right, then top to bottom).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "name": {
+          "description": "Substring of the monitor's friendly name (e.g. \"DELL U2720Q\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "serial": {
+          "description": "Substring of the monitor serial number.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MonitorRef": {
+      "description": "Reference to a monitor by index (0-based) or by its configured name.",
+      "anyOf": [
+        {
+          "description": "Monitor index (0-based).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        {
+          "description": "Configured monitor name.",
+          "type": "string"
+        }
+      ]
+    },
+    "MonitorSettings": {
+      "description": "Configuration of one monitor.",
+      "type": "object",
+      "properties": {
+        "match": {
+          "description": "Which physical monitor this entry applies to. Empty = the next unassigned monitor.",
+          "$ref": "#/$defs/MonitorMatch"
+        },
+        "name": {
+          "description": "Alias used to reference this monitor in rules (`monitor = \"left\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "work_area_offset": {
+          "description": "Additional insets of this monitor's work area in logical pixels.",
+          "$ref": "#/$defs/Sides",
+          "default": {
+            "bottom": 0,
+            "left": 0,
+            "right": 0,
+            "top": 0
+          }
+        },
+        "workspaces": {
+          "description": "The workspaces of this monitor.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkspaceSettings"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NewWindowBehaviour": {
+      "description": "Where new windows go.",
+      "oneOf": [
+        {
+          "description": "Every new window gets its own container.",
+          "type": "string",
+          "const": "create"
+        },
+        {
+          "description": "New windows are added to the focused container's stack.",
+          "type": "string",
+          "const": "append"
+        }
+      ]
+    },
+    "NewWindowMonitor": {
+      "description": "Which monitor a new window (without a placement rule) is assigned to.",
+      "oneOf": [
+        {
+          "description": "The focused monitor.",
+          "type": "string",
+          "const": "focused"
+        },
+        {
+          "description": "The monitor the window opened on.",
+          "type": "string",
+          "const": "window"
+        }
+      ]
+    },
+    "OpenRgbServer": {
+      "description": "Connection to an OpenRGB SDK server.",
+      "type": "object",
+      "properties": {
+        "auto_add": {
+          "description": "Add every controller of the server automatically (stacked on the canvas).",
+          "type": "boolean",
+          "default": true
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "host": {
+          "type": "string",
+          "default": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 6742,
+          "maximum": 65535,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ParamValue": {
+      "description": "A wallpaper or effect parameter value.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "description": "Colours are written as hex strings (`\"#ff8800\"`).",
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      ]
+    },
+    "Pattern": {
+      "description": "A single string condition.\n\nIn configuration files a plain string means \"equals, case-insensitive\"; a table selects the\noperator, e.g. `{ contains = \"Picture-in-Picture\" }` or `{ regex = \"^Chrome_\" }`.",
+      "type": "object",
+      "properties": {
+        "case_sensitive": {
+          "description": "Compare case-sensitively (default: case-insensitive).",
+          "type": "boolean"
+        },
+        "contains": {
+          "description": "The value contains this string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ends_with": {
+          "description": "The value ends with this string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "equals": {
+          "description": "The value equals this string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "negate": {
+          "description": "Inverts the condition.",
+          "type": "boolean"
+        },
+        "regex": {
+          "description": "The value matches this regular expression.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "starts_with": {
+          "description": "The value starts with this string.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RazerDevice": {
+      "description": "Razer Chroma device categories.",
+      "type": "string",
+      "enum": [
+        "keyboard",
+        "mouse",
+        "mousepad",
+        "headset",
+        "keypad",
+        "chromalink"
+      ]
+    },
+    "RgbBackend": {
+      "description": "RGB device backends.",
+      "oneOf": [
+        {
+          "description": "A device exposed by an OpenRGB SDK server (covers hundreds of devices).",
+          "type": "string",
+          "const": "openrgb"
+        },
+        {
+          "description": "A WLED controller (UDP realtime protocol).",
+          "type": "string",
+          "const": "wled"
+        },
+        {
+          "description": "Razer Chroma via the local Chroma SDK REST service.",
+          "type": "string",
+          "const": "razer"
+        }
+      ]
+    },
+    "RgbConfig": {
+      "description": "The `[rgb]` section.",
+      "type": "object",
+      "properties": {
+        "brightness": {
+          "description": "Global brightness (0.0–1.0).",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "devices": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RgbDevice"
+          }
+        },
+        "effect": {
+          "description": "Effect package used when `source = \"effect\"`.",
+          "type": "string",
+          "default": "rainbow"
+        },
+        "effect_params": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "default": {}
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "fps": {
+          "description": "Update rate of the devices.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "off_when_idle": {
+          "description": "Turn LEDs off while the session is locked or the displays sleep.",
+          "type": "boolean",
+          "default": true
+        },
+        "openrgb": {
+          "$ref": "#/$defs/OpenRgbServer",
+          "default": {
+            "auto_add": true,
+            "enabled": true,
+            "host": "127.0.0.1",
+            "port": 6742
+          }
+        },
+        "sample_monitor": {
+          "description": "Monitor whose wallpaper is sampled when `source = \"wallpaper\"`.",
+          "type": "integer",
+          "format": "uint",
+          "default": 0,
+          "minimum": 0
+        },
+        "source": {
+          "$ref": "#/$defs/RgbSource",
+          "default": "effect"
+        },
+        "workspace_colors": {
+          "description": "Flash this colour per workspace index when switching workspaces (empty = disabled).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Color"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RgbDevice": {
+      "description": "One RGB device placed on the effect canvas.",
+      "type": "object",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/RgbBackend"
+        },
+        "brightness": {
+          "description": "Per-device brightness multiplier.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "gamma": {
+          "description": "Gamma correction exponent.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "height": {
+          "type": "number",
+          "format": "float",
+          "default": 0.10000000149011612
+        },
+        "host": {
+          "description": "Host of a WLED controller or OpenRGB server.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/LedLayout",
+          "default": "auto"
+        },
+        "led_count": {
+          "description": "WLED: number of LEDs (queried from the controller when omitted).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "match": {
+          "description": "OpenRGB: controller name to match (defaults to `name`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name. For OpenRGB devices this is matched (substring, case-insensitive)\nagainst the controller name unless `match` is set.",
+          "type": "string"
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "razer_device": {
+          "description": "Razer: device category.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RazerDevice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reverse": {
+          "type": "boolean",
+          "default": false
+        },
+        "white_point": {
+          "description": "White point calibration: the colour the device shows for pure white is scaled by this.",
+          "$ref": "#/$defs/Color",
+          "default": "#ffffff"
+        },
+        "width": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "x": {
+          "description": "Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper).",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "y": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "zone": {
+          "description": "OpenRGB: restrict to one zone of the controller.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "backend"
+      ]
+    },
+    "RgbSource": {
+      "description": "Where RGB colours come from.",
+      "oneOf": [
+        {
+          "description": "Render the configured effect.",
+          "type": "string",
+          "const": "effect"
+        },
+        {
+          "description": "Sample the live wallpaper (SignalRGB-wallpaper style sync).",
+          "type": "string",
+          "const": "wallpaper"
+        },
+        {
+          "description": "Turn all LEDs off.",
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
+    "Rule": {
+      "description": "A window rule as written in the configuration file.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "How a matching window is managed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "border": {
+          "description": "Draw focus borders for this window.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "class": {
+          "description": "Condition on the window class name.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enforce": {
+          "description": "When the placement (`workspace`/`monitor`) is applied.",
+          "$ref": "#/$defs/Enforce"
+        },
+        "exe": {
+          "description": "Condition on the executable file name, e.g. `firefox.exe`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "follow": {
+          "description": "Switch to the target workspace when the window opens there.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "geometry": {
+          "description": "Fixed geometry for floating windows (implies `action = \"float\"` if no action is set).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Geometry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor": {
+          "description": "Monitor the window is placed on (index or configured monitor name).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonitorRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "Optional human readable name, used in logs and the settings UI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "Compatibility options for applications with unusual window behaviour.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleOption"
+          }
+        },
+        "path": {
+          "description": "Condition on the full executable path.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "description": "Preferred container index within the layout (0 = main position).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "sticky": {
+          "description": "Keep the window visible on every workspace of its monitor (floating).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Condition on the window title.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transparency": {
+          "description": "Allow unfocused-window transparency for this window.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace the window is placed on (name or index on the target monitor).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleAction": {
+      "description": "What to do with a matching window.",
+      "oneOf": [
+        {
+          "description": "Never manage the window.",
+          "type": "string",
+          "const": "ignore"
+        },
+        {
+          "description": "Manage the window even if the default heuristics would not (tiled).",
+          "type": "string",
+          "const": "manage"
+        },
+        {
+          "description": "Manage the window as a tiled window.",
+          "type": "string",
+          "const": "tile"
+        },
+        {
+          "description": "Manage the window as a floating window.",
+          "type": "string",
+          "const": "float"
+        }
+      ]
+    },
+    "RuleOption": {
+      "description": "Compatibility options for applications with unusual window behaviour.\n\nSeveral komorebi options are not needed by Tessera because the behaviour they enable is\nbuilt in for every application; they are accepted so migrated configurations stay valid.",
+      "oneOf": [
+        {
+          "description": "Accepted for komorebi compatibility. Tessera detects applications that hide their window\nto the tray for every application (a hide that Tessera did not cause unmanages the window).",
+          "type": "string",
+          "const": "tray-and-multi-window"
+        },
+        {
+          "description": "Accepted for komorebi compatibility. Tessera re-evaluates every unmanaged window when its\ntitle changes, so applications that only become eligible later are always picked up.",
+          "type": "string",
+          "const": "object-name-change"
+        },
+        {
+          "description": "Manage the window even though it has the `WS_EX_LAYERED` style.",
+          "type": "string",
+          "const": "layered"
+        },
+        {
+          "description": "The application takes long to create its final window: wait `general.slow_start_delay_ms`\nbefore managing it (activation events do not shorten the delay).",
+          "type": "string",
+          "const": "slow-start"
+        },
+        {
+          "description": "Accepted for komorebi compatibility; has no effect.",
+          "type": "string",
+          "const": "border-overflow"
+        }
+      ]
+    },
+    "ScratchpadSettings": {
+      "description": "Scratchpad window size.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "description": "Height of the scratchpad window (pixels or percent of the work area, default 60%).",
+          "$ref": "#/$defs/Length",
+          "default": "60%"
+        },
+        "width": {
+          "description": "Width of the scratchpad window (pixels or percent of the work area, default 60%).",
+          "$ref": "#/$defs/Length",
+          "default": "60%"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Sides": {
+      "description": "Insets or offsets for the four sides of a rectangle.",
+      "type": "object",
+      "properties": {
+        "bottom": {
+          "description": "Bottom side in pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "left": {
+          "description": "Left side in pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "right": {
+          "description": "Right side in pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        },
+        "top": {
+          "description": "Top side in pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "StackbarMode": {
+      "description": "When the stackbar (tabs above stacked containers) is shown.",
+      "oneOf": [
+        {
+          "description": "Never show the stackbar.",
+          "type": "string",
+          "const": "never"
+        },
+        {
+          "description": "Show the stackbar on containers with more than one window.",
+          "type": "string",
+          "const": "on-stack"
+        },
+        {
+          "description": "Show the stackbar on every container.",
+          "type": "string",
+          "const": "always"
+        }
+      ]
+    },
+    "StackbarSettings": {
+      "description": "Stackbar appearance.",
+      "type": "object",
+      "properties": {
+        "focused_background": {
+          "description": "Background colour of the focused window's tab.",
+          "$ref": "#/$defs/Color",
+          "default": "#89b4fa"
+        },
+        "focused_text": {
+          "description": "Text colour of the focused window's tab.",
+          "$ref": "#/$defs/Color",
+          "default": "#1e1e2e"
+        },
+        "font_family": {
+          "description": "Font family of the tab titles.",
+          "type": "string",
+          "default": "Segoe UI Variable Text"
+        },
+        "font_size": {
+          "description": "Font size of the tab titles.",
+          "type": "number",
+          "format": "float",
+          "default": 12.0
+        },
+        "height": {
+          "description": "Height in logical pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 28
+        },
+        "mode": {
+          "description": "When the stackbar is shown (default `on-stack`).",
+          "$ref": "#/$defs/StackbarMode",
+          "default": "on-stack"
+        },
+        "tab_width": {
+          "description": "Width of each tab in logical pixels.",
+          "type": "integer",
+          "format": "int32",
+          "default": 180
+        },
+        "unfocused_background": {
+          "description": "Background colour of the other tabs.",
+          "$ref": "#/$defs/Color",
+          "default": "#313244"
+        },
+        "unfocused_text": {
+          "description": "Text colour of the other tabs.",
+          "$ref": "#/$defs/Color",
+          "default": "#cdd6f4"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TransparencySettings": {
+      "description": "Transparency of unfocused windows.",
+      "type": "object",
+      "properties": {
+        "alpha": {
+          "description": "Opacity of unfocused windows (0-255).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 230,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "enabled": {
+          "description": "Make unfocused windows transparent (default `false`).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "UnmanagedWindowOperation": {
+      "description": "What window commands (close, move, ...) do while an unmanaged window has the focus.",
+      "oneOf": [
+        {
+          "description": "Do nothing (the command fails), so that e.g. `close` cannot hit the window behind a dialog.",
+          "type": "string",
+          "const": "no-op"
+        },
+        {
+          "description": "Operate on the managed window that last had focus (komorebi's default).",
+          "type": "string",
+          "const": "op"
+        }
+      ]
+    },
+    "WallpaperConfig": {
+      "description": "The `[wallpaper]` section.",
+      "type": "object",
+      "properties": {
+        "audio": {
+          "description": "Capture system audio for audio reactive wallpapers.",
+          "type": "boolean",
+          "default": true
+        },
+        "default": {
+          "description": "Wallpaper used for monitors without an explicit assignment.",
+          "type": "string",
+          "default": "aurora"
+        },
+        "directories": {
+          "description": "Additional directories searched for wallpaper packages.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "fps": {
+          "description": "Frames per second (lower = less GPU usage).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "monitors": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WallpaperMonitor"
+          }
+        },
+        "params": {
+          "description": "Parameter overrides per wallpaper name.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/ParamValue"
+            }
+          },
+          "default": {}
+        },
+        "pause_on_battery": {
+          "type": "boolean",
+          "default": true
+        },
+        "pause_on_fullscreen": {
+          "type": "boolean",
+          "default": true
+        },
+        "pause_on_lock": {
+          "type": "boolean",
+          "default": true
+        },
+        "pause_when_covered": {
+          "description": "Pause monitors whose wallpaper is completely covered by windows.",
+          "type": "boolean",
+          "default": true
+        },
+        "render_scale": {
+          "description": "Internal render resolution relative to the monitor (0.1–1.0).",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "span": {
+          "description": "Render one wallpaper spanning all monitors instead of one per monitor.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "WallpaperMonitor": {
+      "description": "Wallpaper assignment for one monitor.",
+      "type": "object",
+      "properties": {
+        "monitor": {
+          "description": "Monitor index (same order as the window manager).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "params": {
+          "description": "Parameter overrides.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          }
+        },
+        "wallpaper": {
+          "description": "Name of the wallpaper package.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "monitor",
+        "wallpaper"
+      ]
+    },
+    "WidgetConfig": {
+      "description": "Configuration of one widget instance (`[bar.widgets.<name>]`).\n\nA widget whose name is a built-in kind (e.g. `clock`) does not need a `type`.",
+      "type": "object",
+      "properties": {
+        "alt_format": {
+          "description": "Alternative format shown while the widget is toggled with a click.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "description": "Command line of `custom` widgets (its first output line is shown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "critical": {
+          "description": "Critical threshold (percent) for cpu/memory/disk/battery.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "format": {
+          "description": "Format string. Placeholders depend on the widget (see docs/bar.md).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hide_empty": {
+          "description": "Workspaces widget: hide empty, unfocused workspaces.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interface": {
+          "description": "Network widget: interface name (default: all interfaces).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interval_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "label": {
+          "description": "Text of `text` widgets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_length": {
+          "description": "Truncate the text after this many characters.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "on_click": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on_middle_click": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on_right_click": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on_scroll_down": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "on_scroll_up": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "path": {
+          "description": "Disk widget: drive or mount path (default `C:\\`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WidgetKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "warning": {
+          "description": "Warning threshold (percent) for cpu/memory/disk/battery.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        }
+      },
+      "additionalProperties": false
+    },
+    "WidgetKind": {
+      "description": "Built-in widget types.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "cpu",
+            "memory",
+            "disk",
+            "network",
+            "battery",
+            "volume",
+            "media",
+            "keyboard-layout",
+            "uptime",
+            "separator"
+          ]
+        },
+        {
+          "description": "Workspace buttons of the monitor (click to focus, scroll to cycle).",
+          "type": "string",
+          "const": "workspaces"
+        },
+        {
+          "description": "Layout of the focused workspace (click to cycle).",
+          "type": "string",
+          "const": "layout"
+        },
+        {
+          "description": "Title of the focused window.",
+          "type": "string",
+          "const": "title"
+        },
+        {
+          "description": "Time/date (`format` uses strftime syntax).",
+          "type": "string",
+          "const": "clock"
+        },
+        {
+          "description": "Output of a periodically executed command.",
+          "type": "string",
+          "const": "custom"
+        },
+        {
+          "description": "Static text.",
+          "type": "string",
+          "const": "text"
+        },
+        {
+          "description": "Lock / sleep / restart / shut down menu.",
+          "type": "string",
+          "const": "power"
+        }
+      ]
+    },
+    "WorkspaceRef": {
+      "description": "Reference to a workspace by index (0-based) or by name.",
+      "anyOf": [
+        {
+          "description": "Workspace index (0-based).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        {
+          "description": "Workspace name.",
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceSettings": {
+      "description": "Configuration of one workspace.",
+      "type": "object",
+      "properties": {
+        "container_padding": {
+          "description": "Container padding in logical pixels (`None` uses `layout.container_padding`).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "flip": {
+          "description": "Mirroring applied to the layout.",
+          "$ref": "#/$defs/Flip",
+          "default": {
+            "horizontal": false,
+            "vertical": false
+          }
+        },
+        "layout": {
+          "description": "Layout of the workspace (`None` uses `layout.default`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Layout"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layout_rules": {
+          "description": "Layouts that apply from a minimum number of containers.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LayoutRule"
+          }
+        },
+        "name": {
+          "description": "Workspace name (unique per monitor).",
+          "type": "string",
+          "default": ""
+        },
+        "tiling": {
+          "description": "Whether windows on this workspace are tiled (default true).",
+          "type": "boolean",
+          "default": true
+        },
+        "workspace_padding": {
+          "description": "Workspace padding in logical pixels (`None` uses `layout.workspace_padding`).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

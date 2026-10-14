@@ -1,6 +1,25 @@
 [package]
 name = "tessera-cli"
+description = "tesserac: command line client for the Tessera window manager"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "tesserac"
+path = "src/main.rs"
 
 [dependencies]
+tessera-core.workspace = true
+tessera-config.workspace = true
+tessera-ipc.workspace = true
+tessera-common.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

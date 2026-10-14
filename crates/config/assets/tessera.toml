@@ -1,0 +1,271 @@
+#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json
+#
+# Tessera configuration
+# =====================
+# Location: %USERPROFILE%\.config\tessera\tessera.toml (override with TESSERA_CONFIG_HOME).
+# Changes are applied automatically when the file is saved (see [daemon] watch_config).
+# Validate with `tesserac check`. Every key is optional; omitted keys use the defaults shown here.
+# Full reference: docs/configuration.md
+
+[daemon]
+log_level = "info"            # error | warn | info | debug | trace
+log_retention_days = 7
+restore_session = true        # keep the window arrangement across restarts and crashes
+watch_config = true
+tray_icon = true
+start_bar = true              # launch the built-in status bar
+start_fx = true               # launch the wallpaper/RGB service if [wallpaper] or [rgb] is enabled
+notify_errors = true
+
+[general]
+window_hiding = "hide"        # hide | minimize   (how windows on inactive workspaces disappear)
+focus_follows_mouse = false
+mouse_follows_focus = true
+cross_monitor_move = "insert" # insert | swap | no-op
+new_window = "create"         # create (own container) | append (stack onto the focused container)
+new_window_position = "end"   # end | after-focused | start
+new_window_monitor = "focused" # focused | window
+follow_activation = true      # switch workspace when a hidden window activates itself
+float_override = false        # float everything that is not matched by a tile/manage rule
+float_non_resizable = true
+resize_delta = 50             # pixels per resize command
+workspace_back_and_forth = false
+default_workspaces = ["1", "2", "3", "4", "5"]
+
+[layout]
+default = "bsp"               # bsp | columns | rows | vertical-stack | right-main-vertical-stack |
+                              # horizontal-stack | ultrawide-vertical-stack | grid | scrolling | custom:<name>
+container_padding = 8         # gap between two windows = 2 x container_padding
+workspace_padding = 8
+smart_gaps = false            # no gaps when a workspace shows a single window
+scale_with_dpi = true
+scrolling_columns = 2
+cycle = ["bsp", "vertical-stack", "horizontal-stack", "columns", "rows", "grid", "ultrawide-vertical-stack", "scrolling"]
+
+# Custom column layouts (komorebi compatible model):
+# [layouts.wide]
+# columns = [
+#   { kind = "secondary", width = 25 },
+#   { kind = "primary", width = 50 },
+#   { kind = "tertiary", split = "horizontal" },
+# ]
+
+[border]
+enabled = true
+implementation = "system"     # system (Windows 11 DWM colours, zero overhead) | overlay (any width)
+width = 3
+offset = 0
+style = "system"              # system | rounded | square
+
+[border.colors]
+single = "#89b4fa"
+stack = "#a6e3a1"
+monocle = "#f38ba8"
+floating = "#f9e2af"
+unfocused = "#45475a"
+
+[transparency]
+enabled = false
+alpha = 230
+
+[animation]
+enabled = false
+duration_ms = 160
+fps = 60
+easing = "ease-out-cubic"     # linear | ease-out-cubic | ease-in-out-cubic | ease-out-quint | ease-out-back
+
+[stackbar]
+mode = "on-stack"             # never | on-stack | always
+
+[scratchpad]
+width = "60%"
+height = "60%"
+
+# Monitors are ordered left to right. Each entry can match a physical monitor by
+# position index, device id, model name or serial number:
+#
+# [[monitors]]
+# name = "main"
+# match = { name = "DELL U3423WE" }
+# workspaces = [
+#   { name = "code", layout = "ultrawide-vertical-stack" },
+#   { name = "web" },
+#   { name = "chat", layout = "rows", layout_rules = [{ min_windows = 4, layout = "grid" }] },
+# ]
+#
+# [[monitors]]
+# name = "side"
+# workspaces = [{ name = "music" }, { name = "misc" }]
+
+# Window rules: give applications a fixed place.
+#
+# [[rules]]
+# name = "Spotify lives on the side monitor"
+# exe = "Spotify.exe"
+# workspace = "music"
+#
+# [[rules]]
+# exe = "firefox.exe"
+# workspace = "web"
+# slot = 0                    # always the main (first) position of the layout
+#
+# [[rules]]
+# title = { contains = "Picture-in-Picture" }
+# sticky = true
+# geometry = { x = "70%", y = "70%", width = "28%", height = "25%" }
+#
+# [[rules]]
+# exe = "Teams.exe"
+# title = { regex = "(?i)meeting" }
+# workspace = "chat"
+# enforce = "always"          # also when the title changes later
+#
+# [[rules]]
+# class = "TaskManagerWindow"
+# action = "float"
+
+[hotkeys]
+enabled = true
+
+[hotkeys.bindings]
+"alt+q" = "close"
+"alt+m" = "minimize"
+
+"alt+h" = "focus left"
+"alt+j" = "focus down"
+"alt+k" = "focus up"
+"alt+l" = "focus right"
+"alt+shift+bracketleft" = "cycle-focus previous"
+"alt+shift+bracketright" = "cycle-focus next"
+
+"alt+shift+h" = "move left"
+"alt+shift+j" = "move down"
+"alt+shift+k" = "move up"
+"alt+shift+l" = "move right"
+"alt+shift+enter" = "promote"
+
+"alt+left" = "stack left"
+"alt+down" = "stack down"
+"alt+up" = "stack up"
+"alt+right" = "stack right"
+"alt+semicolon" = "unstack"
+"alt+bracketleft" = "cycle-stack previous"
+"alt+bracketright" = "cycle-stack next"
+
+"alt+equal" = "resize-axis horizontal increase"
+"alt+minus" = "resize-axis horizontal decrease"
+"alt+shift+equal" = "resize-axis vertical increase"
+"alt+shift+minus" = "resize-axis vertical decrease"
+
+"alt+t" = "toggle-float"
+"alt+shift+f" = "toggle-monocle"
+"alt+shift+s" = "toggle-sticky"
+"alt+grave" = "toggle-scratchpad"
+"alt+shift+grave" = "send-to-scratchpad"
+
+"alt+shift+r" = "retile"
+"alt+p" = "toggle-pause"
+"alt+shift+o" = "reload-configuration"
+
+"alt+x" = "flip-layout horizontal"
+"alt+y" = "flip-layout vertical"
+"alt+shift+space" = "cycle-layout next"
+
+"alt+1" = "focus-workspace 0"
+"alt+2" = "focus-workspace 1"
+"alt+3" = "focus-workspace 2"
+"alt+4" = "focus-workspace 3"
+"alt+5" = "focus-workspace 4"
+"alt+shift+1" = "move-to-workspace 0"
+"alt+shift+2" = "move-to-workspace 1"
+"alt+shift+3" = "move-to-workspace 2"
+"alt+shift+4" = "move-to-workspace 3"
+"alt+shift+5" = "move-to-workspace 4"
+"alt+comma" = "cycle-monitor previous"
+"alt+period" = "cycle-monitor next"
+"alt+shift+comma" = "cycle-move-to-monitor previous"
+"alt+shift+period" = "cycle-move-to-monitor next"
+
+"alt+enter" = "exec wt.exe"
+
+# A modal resize mode: alt+r enters it, escape/enter leave it.
+[hotkeys.modes.resize]
+enter = "alt+r"
+exit = ["escape", "enter"]
+
+[hotkeys.modes.resize.bindings]
+"h" = "resize-edge left increase"
+"l" = "resize-edge right increase"
+"k" = "resize-edge up increase"
+"j" = "resize-edge down increase"
+"shift+h" = "resize-edge left decrease"
+"shift+l" = "resize-edge right decrease"
+"shift+k" = "resize-edge up decrease"
+"shift+j" = "resize-edge down decrease"
+"b" = "balance"
+
+[bar]
+enabled = true
+position = "top"              # top | bottom
+height = 32
+monitors = "all"              # all | primary | [0, 1]
+backdrop = "none"             # none | acrylic | mica  (Windows 11)
+background = "#1e1e2eee"
+foreground = "#cdd6f4"
+accent = "#89b4fa"
+font_family = "Segoe UI Variable Text"
+font_size = 13
+icon_font_family = "Segoe Fluent Icons"
+reserve_space = true
+hide_on_fullscreen = true
+left = ["workspaces", "layout", "title"]
+center = ["clock"]
+right = ["media", "cpu", "memory", "network", "volume", "battery", "power"]
+
+[bar.widgets.clock]
+format = "%a %d.%m.  %H:%M"
+alt_format = "%A, %d. %B %Y  %H:%M:%S"
+
+[bar.widgets.title]
+max_length = 60
+
+# A custom widget showing the output of a command every 5 minutes:
+# [bar.widgets.weather]
+# type = "custom"
+# command = "curl -s wttr.in/?format=%t"
+# interval_ms = 300000
+# on_click = "exec cmd /c start https://wttr.in"
+
+[wallpaper]
+enabled = false               # animated shader wallpapers (see docs/wallpapers.md)
+fps = 30
+render_scale = 1.0
+default = "aurora"
+pause_on_fullscreen = true
+pause_on_battery = true
+pause_when_covered = true
+pause_on_lock = true
+audio = true
+
+[rgb]
+enabled = false               # RGB device control (see docs/rgb.md)
+fps = 30
+brightness = 1.0
+source = "effect"             # effect | wallpaper | off
+effect = "rainbow"
+off_when_idle = true
+
+[rgb.openrgb]
+enabled = true
+host = "127.0.0.1"
+port = 6742
+auto_add = true
+
+# [[rgb.devices]]
+# name = "Desk strip"
+# backend = "wled"
+# host = "192.168.1.50"
+# x = 0.0
+# y = 0.9
+# width = 1.0
+# height = 0.1

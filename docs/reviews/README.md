@@ -1,0 +1,10 @@
+# Review-Protokoll
+
+Jede Projektphase wird von einem unabhängigen Review-Agenten auf einer Skala von 1–10 bewertet.
+Bestanden ist eine Phase ab **8.5**. Liegt die Note darunter, werden die gefundenen Probleme behoben
+und die Phase erneut geprüft (bis zu vier weitere Versuche). Jeder Bericht wird hier unverändert
+abgelegt und begründet die vergebene Note.
+
+| Phase | Versuch | Note | Ergebnis | Bericht |
+|-------|---------|------|----------|---------|
+| 1 – tessera-core | 1 | 7.4 | nicht bestanden | [phase-1-attempt-1.md](phase-1-attempt-1.md) |
