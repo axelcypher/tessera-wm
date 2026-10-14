@@ -28,13 +28,16 @@
 //!
 //! ## Saving
 //!
-//! The editor keeps the *user layer*: exactly the keys written in the file. Saving diffs the
-//! values the file had when it was loaded against the edited values and applies only those
-//! changes to the original document ([`patch`]); the result is re-parsed and compared with the
-//! intended values before anything is written. The daemon's own loader then checks the new text
-//! together with the machine files; only then the file is written atomically (temporary file +
-//! rename) after the previous version was copied to `tessera.toml.bak`. A file that changed on
-//! disk since it was loaded is never overwritten silently.
+//! The editor keeps the *user layer*: exactly the keys written in the file. Saving first takes
+//! unapplied text of the TOML editor along ([`raw_text::plan_save`]), then diffs the values the
+//! file had when it was loaded against the edited values and applies only those changes to the
+//! original document ([`patch`]); the line endings are restored and the result is re-parsed and
+//! compared with the intended values before anything is written. The daemon's own loader then
+//! checks the new text together with the machine files; only then the file is written
+//! ([`storage`]: atomically through a temporary file, following symbolic links, in place for
+//! hard links) after the previous version was kept as `tessera.toml.bak` (five generations). A
+//! file that changed on disk since it was loaded is never overwritten silently, and content the
+//! file already has is not written at all.
 
 pub mod backend;
 pub mod cli;

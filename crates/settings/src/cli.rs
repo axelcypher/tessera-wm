@@ -19,7 +19,7 @@ pub struct Args {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     /// Page to open: general, layout, monitors, rules, hotkeys, appearance, bar, wallpaper, rgb,
-    /// daemon, all, advanced.
+    /// daemon, other, all, advanced.
     #[arg(long, value_name = "PAGE")]
     pub page: Option<String>,
 }

@@ -14,8 +14,12 @@ tessera-settings.exe [--config <file>] [--page <page>]
 | Option | Meaning |
 |---|---|
 | `--config <file>` | Edit this file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. The tray menu passes the file the daemon uses. |
-| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb`, `daemon`, `all`, `advanced`. |
+| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb`, `daemon`, `other`, `all`, `advanced`. |
 | `--help`, `--version` | Print help or the version (to the terminal it was started from). |
+
+The settings window does not stay attached to the terminal it was started from: only `--help`,
+`--version`, errors in the arguments and the "already running" message are printed there.
+Pressing Ctrl+C in that terminal or closing it does not close the window.
 
 Only one settings window runs per user. Starting it again brings the open window to the front
 (also when it is minimized) and the new process exits immediately; its `--config` and `--page`
@@ -23,15 +27,17 @@ arguments are ignored then.
 
 The window follows the Windows light/dark setting, is sharp on every monitor (per-monitor DPI
 aware) and uses no CPU while you do not interact with it: it draws only on input and when a
-background task (talking to Tessera, reading or writing the file) finishes. Closing the window
-ends the program.
+background task (talking to Tessera, reading or writing the file) finishes. Reading and writing
+the file has its own background task, so saving never waits for Tessera to start or stop.
+Closing the window ends the program.
 
 ## The window
 
 * **Toolbar**: the File menu (open the configuration folder, open the log folder,
-  [import from komorebi](#import-from-komorebi), reload from disk, quit), **Save** (Ctrl+S),
-  **Discard changes**, undo (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is
-  running (and its version) with **Start** and **Stop**.
+  [import from komorebi](#import-from-komorebi), reload from disk, quit), **Save** (Ctrl+S, see
+  [Saving](#saving)), **Discard changes** (also drops text typed into the text editor), undo
+  (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is running (and its version) with
+  **Start** and **Stop**.
 * **Sidebar**: the pages. A page with problems shows their number (⛔ errors, ⚠ warnings).
 * **Problems** (bottom): every error and warning of the current values. Click the path of a
   problem to jump to the page of that setting.
@@ -46,7 +52,11 @@ Next to each setting:
 | ↺ | The value is written in your file. Click to remove it from the file; the default (shown in the tooltip) applies again. |
 | 🏢 admin default | Not set in your file; the value comes from the machine defaults of your administrator (`%ProgramData%\Tessera\defaults.toml`). Changing it writes your own value. |
 | 🔒 locked | Set by the administrator policy (`%ProgramData%\Tessera\policy.toml`). It is shown read-only with the policy's value. If your file also sets it, the tooltip says so: that value is ignored. |
+| 🔒 partly locked | The policy sets some values inside (for example the entry of one application in a hotkey binding). The other values can be changed, but the whole cannot be replaced, renamed or removed. |
 | ⛔ / ⚠ | An error or a warning for this value (hover for the message). |
+
+The values shown are the ones Tessera uses: the settings merge the machine defaults, your file
+and the policy with Tessera's own rules (also for hotkeys, see [Hotkeys](#hotkeys)).
 
 Lists the policy adds entries to (`[policy] append`, e.g. mandatory rules) show those entries
 below your own as "added by your administrator"; they are read-only and are never written to
@@ -58,7 +68,7 @@ your file.
 |---|---|
 | **General** | `[general]`: how windows of inactive workspaces are hidden, focus follows mouse, mouse follows focus, moving across monitors, where new windows go, resize step, work area offset. |
 | **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
-| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor. |
+| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
 | **Rules / app placement** | The fixed places of applications, see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
@@ -107,6 +117,12 @@ it application specific.
   as a modifier); tick **Add the Windows key** in the recording window instead. Combinations
   that Tessera or another program has registered are delivered to that program and cannot be
   recorded while it runs; type them instead.
+* Combinations are compared like Tessera does, by the keys and not by the spelling: `Alt + H`
+  in your file and `alt+h` in the machine defaults or the policy are the same binding. The list
+  shows a binding in the spelling of your file, and editing it changes that line of your file.
+* **New binding** (typed or recorded) and changing the combination of a binding refuse a
+  combination that is already bound (in any spelling, also by the machine defaults or the
+  policy); change that binding instead.
 * **Commands** are checked with the same parser as Tessera; an unknown command or wrong
   arguments turn the field red (hover for the reason). **…** opens the list of all commands
   with a search box; click one to insert it. ➕ adds a second command (the binding then runs
@@ -114,7 +130,11 @@ it application specific.
 * **per app** turns a binding into an application specific one: a command for all other
   applications (or *receive the key*: those applications get the key combination) and entries
   per executable that either run other commands or let the application receive the key.
-  **same everywhere** turns it back.
+  **same everywhere** turns it back into the command for all other applications; it is
+  available when the binding has such a command (untick *receive the key* first).
+* A binding of which the policy sets a part (🔒 partly locked, e.g. `apps."WindowsTerminal.exe"`)
+  shows that part read-only; the other parts can be changed, but the binding cannot be removed,
+  renamed or turned into another form.
 * **Modes**: each mode has the combination that enters it, the combinations that leave it, the
   *oneshot* option and its own bindings.
 
@@ -122,9 +142,21 @@ it application specific.
 
 The **Advanced (TOML)** page shows the complete file as it would be saved, with syntax
 colours. You can edit it freely; the text is checked as you type (TOML syntax with line and
-column, then the structure of the configuration). **Apply text** makes it the content of the
-editor (the other pages then show its values); **Revert text** discards the typed text. Saving
-writes the applied text exactly.
+column, then the structure of the configuration): the first line of the message is shown above
+the text, the full message below it. **Apply text** makes it the content of the editor (the
+other pages then show its values); **Revert text** discards the typed text and shows the current
+values again. Saving writes the applied text exactly.
+
+Text you typed and did not apply is never dropped silently (the page is marked with ⏺ in the
+sidebar while there is such text):
+
+* **Save** (Ctrl+S) applies valid text first and saves it. If the text is not valid, nothing
+  is saved; the settings open this page and say why, and the text stays.
+* If you changed values on other pages after you started typing here, applying the text would
+  undo those changes. The page warns about it, and saving asks whether to apply the text or to
+  save without it (it then stays in the text editor).
+* Closing the window asks to save, also when only typed text is unsaved; **Save and close**
+  closes only when everything was saved.
 
 If `tessera.toml` cannot be parsed when the settings open, only this page is available until
 the syntax error is fixed.
@@ -137,33 +169,48 @@ the syntax error is fixed.
 you enter). **Preview** shows the resulting `tessera.toml`, the migration report (what was
 converted, approximated or skipped) and any problem when the result is loaded together with
 the machine files. **Load into editor** replaces the current content of the editor with the
-result; nothing is written until you save, and the previous file is kept as `tessera.toml.bak`.
+result; nothing is written until you save, and the previous file is kept as a
+[backup](#backups).
 
 ## Saving
 
 Saving is blocked while there are errors (the problems list shows them); warnings do not block
-it. When you save:
+it. Text typed into the [text editor](#text-editor) and not applied yet is applied first (or
+you are asked, see there). If the file already has exactly the content that would be saved,
+nothing is written ("Nothing to save"), so pressing Ctrl+S again does not touch the file or its
+backups. Otherwise:
 
 1. Only the values you changed are applied to the text the file had when it was loaded. A
    changed value keeps the comment after it; a removed value disappears with the comment lines
    directly above it; a hotkey that got a new key combination keeps its place; rules that you
-   moved move together with their comments. New values are added to the end of their section,
-   new sections to the end of the file. Values you never touched — including defaults that are
-   not in your file — are not added.
-2. The result is read back and compared with the intended values. If they differ (which would
-   be a bug), nothing is written; you can save a freshly formatted file instead (its comments
-   are lost; the old file is kept as the backup).
+   moved move together with their comments, and so does the comment after an element of a
+   list spread over several lines. New values are added to the end of their section, new
+   sections to the end of the file. Values you never touched — including defaults that are not
+   in your file — are not added. Text with line breaks is written as `"first\nsecond"`.
+2. The line endings of the file are restored (see below), then the result is read back and
+   compared with the intended values. If they differ (which would be a bug), nothing is
+   written; you can save a freshly formatted file instead (its comments are lost; the old file
+   is kept as a backup).
 3. The new text is loaded the way Tessera loads it, together with the machine files. If Tessera
-   would refuse it, nothing is written and the reason is shown.
+   would refuse it, nothing is written and the reasons are shown. One exception: if the machine
+   files themselves cannot be loaded (Tessera then refuses to start whatever your file
+   contains, and only an administrator can fix them) and your file is fine on its own, it is
+   saved and a message says that Tessera will not load the configuration until the machine
+   files are fixed.
 4. If the file was changed by another program since it was loaded, nothing is written; you
-   choose to **merge** (your changes are applied to the new version; values changed on both
-   sides keep your value and are listed), **reload** (drop your changes) or **overwrite**.
-5. The text is written to a temporary file in the same folder and flushed to the disk, the
-   previous version is copied to `tessera.toml.bak`, and the temporary file replaces
+   choose to **merge**, **reload** (drop your changes) or **overwrite**. A merge applies the
+   values you changed (compared with the file as it was loaded, or with the default
+   configuration if there was no file yet) to the new version and keeps everything else of it;
+   values changed on both sides keep your value and are listed.
+5. The previous version is kept as a [backup](#backups). The text is written to a temporary
+   file in the same folder and flushed to the disk, and the temporary file replaces
    `tessera.toml` in one step. Programs reading the file (Tessera's file watcher) see either
-   the old or the new file, never a partial one.
+   the old or the new file, never a partial one. Links are kept, see
+   [Links](#links-dotfiles).
 6. Tessera applies the file automatically when `[daemon] watch_config` is on (the default).
    Otherwise the settings ask the running Tessera to `reload-configuration` and show its answer.
+
+You can go on editing while the file is written; those changes stay unsaved.
 
 Example: changing *Resize delta* to 75 and adding a rule in this file
 
@@ -201,11 +248,37 @@ Other details:
   configuration (as `tesserac init` writes it). When machine defaults exist, a file with only a
   header is created instead, so that the machine defaults keep applying to everything you do
   not change.
-* Line endings (CRLF or LF) and a UTF-8 byte order mark are kept. Files saved as UTF-16 (for
-  example by Windows PowerShell 5) are read and written back as UTF-8 with a byte order mark.
+* Line endings are kept per line: every line that was in the file keeps its line ending (CRLF
+  or LF); new lines get the line ending most lines of the file have (on a tie, that of the
+  first line). Line breaks inside multi-line strings are part of the value and never change.
+  A UTF-8 byte order mark is kept. Files saved as UTF-16 (for example by Windows PowerShell 5)
+  are read and written back as UTF-8 with a byte order mark.
 * When another program changes the file while there are no unsaved changes, the settings reload
-  it silently; with unsaved changes a bar offers reload, merge or keep editing.
+  it and say so; with unsaved changes a bar offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
+
+### Backups
+
+Before the file is replaced, its previous version is kept next to it as `tessera.toml.bak`; the
+four versions before that are kept as `tessera.toml.bak.1` (the newer) to `tessera.toml.bak.4`
+(the oldest). So the file you had before an import is still there after the next saves. A save
+that changes nothing writes no backup.
+
+### Links (dotfiles)
+
+* **Symbolic link** (for example `tessera.toml` linked into a dotfiles repository): the settings
+  write to the file the link points to, in the same safe way (the temporary file is created next
+  to that file), and the link stays. The backups are kept next to the link, not in the linked
+  folder.
+* **Hard link** (the file has several names), or a folder where no temporary file can be
+  created: replacing the file would separate it from its other names, so the new content is
+  written into the file itself and flushed to the disk, after the backup was written. This is
+  not a single step: a program reading the file at that moment can see a partial file (Tessera's
+  file watcher waits for the writes to settle). If writing fails, the previous content is written
+  back.
+* On Windows the new file gets the permissions its folder gives new files; permissions set on
+  the file itself (a custom access list) are not copied. On other systems the permissions of the
+  file are kept.
 
 ## Starting and stopping Tessera
 
@@ -222,6 +295,8 @@ The toolbar shows whether Tessera is running (checked every few seconds). **Star
 | Starting it again does nothing | One instance runs per user; the open window is brought to the front. If it is on another virtual desktop, switch there. |
 | Save is greyed out | There is an error (see the problems list) or nothing changed. |
 | "Not saved: … would not load" | Tessera's own loader refuses the content; the message lists the reasons. |
+| "Not saved: the text in the TOML editor … is not valid" | Text typed into **Advanced (TOML)** has an error; fix it there or press **Revert text**. |
+| "Saved, but Tessera will not load the configuration …" | The machine configuration files of your administrator cannot be loaded; Tessera refuses to start until they are fixed. |
 | A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
 | Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
 | A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
