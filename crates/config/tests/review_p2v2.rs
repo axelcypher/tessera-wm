@@ -6,7 +6,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use tessera_config::hotkey::{BindingAction, FocusedApp};
 use tessera_config::migrate::{MigrationInput, MigrationReport, ReportLevel, migrate};
@@ -276,6 +275,7 @@ fn review2_broken_policy_fails_closed() {
 fn review2_watcher_notices_a_symlinked_config() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     let dir = tmp("symlink");
     let dotfiles = dir.join("dotfiles");
     let config = dir.join("config");
