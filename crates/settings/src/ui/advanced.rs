@@ -1,92 +1,48 @@
-//! The raw TOML editor: the complete file as text, syntax-checked before it is applied.
+//! The raw TOML editor: the complete file as text, syntax-checked before it is applied. The
+//! text and its rules for saving live in [`crate::raw_text`].
 
 use eframe::egui::{self, Color32, FontId, RichText, TextFormat, Ui, text::LayoutJob};
 
-use crate::backend::config as adapter;
+use crate::raw_text::{self, RawText};
 use crate::strings as s;
 
 use super::widgets::{self, Ctx};
 
-/// State of the text editor.
-#[derive(Debug, Default)]
-pub(crate) struct RawEditor {
-    text: String,
-    /// Generation of the document the text was rendered from.
-    generation: u64,
-    /// The user typed into the text since it was rendered.
-    edited: bool,
-    /// Cached check result for `checked`.
-    check: Option<Result<(), String>>,
-    checked: String,
-}
-
-impl RawEditor {
-    /// Drops typed text (e.g. after a reload).
-    pub(crate) fn reset(&mut self) {
-        self.edited = false;
-        self.generation = 0;
-    }
-
-    /// Whether the text has unapplied changes.
-    pub(crate) fn has_unapplied(&self) -> bool {
-        self.edited
-    }
-}
-
-/// Syntax check like the loader: TOML syntax (with line and column), then the structure.
-fn check(text: &str) -> Result<(), String> {
-    if let Err(e) = text.parse::<toml_edit::DocumentMut>() {
-        return Err(e.to_string());
-    }
-    match adapter::text_error(text, "tessera.toml") {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
-}
-
-pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawEditor) {
+pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
     widgets::heading(ui, s::PAGE_ADVANCED, Some(s::RAW_INTRO));
-    if !raw.edited && raw.generation != ctx.doc.generation() {
-        raw.text = match ctx.doc.render() {
-            Ok(t) => t,
-            Err(_) => ctx.doc.base_text().to_owned(),
-        };
-        raw.generation = ctx.doc.generation();
-    }
-    if raw.checked != raw.text || raw.check.is_none() {
-        raw.check = Some(check(&raw.text));
-        raw.checked.clone_from(&raw.text);
-    }
-    let ok = matches!(raw.check, Some(Ok(())));
+    raw.sync(ctx.doc);
+    let check = raw.check();
+    let stale = raw.is_stale(ctx.doc);
+    // The rows above the editor always have the same height, so the editor does not move (and
+    // keeps the keyboard focus) when the text becomes valid or invalid while typing.
     ui.horizontal(|ui| {
-        if ui.add_enabled(raw.edited && ok, egui::Button::new(s::RAW_APPLY)).clicked() {
-            match ctx.doc.replace_text(&raw.text) {
-                Ok(()) => {
-                    raw.edited = false;
-                    raw.generation = ctx.doc.generation();
-                }
-                Err(e) => ctx.error(e),
-            }
+        if ui.add_enabled(raw.has_unapplied() && check.is_ok(), egui::Button::new(s::RAW_APPLY)).clicked()
+            && let Err(e) = raw.apply(ctx.doc)
+        {
+            ctx.error(e);
         }
-        if ui.add_enabled(raw.edited, egui::Button::new(s::RAW_REVERT)).clicked() {
-            raw.reset();
+        if ui.add_enabled(raw.has_unapplied(), egui::Button::new(s::RAW_REVERT)).clicked() {
+            raw.revert();
         }
-        match &raw.check {
-            Some(Ok(())) => {
+        match &check {
+            Ok(()) => {
                 ui.label(RichText::new(s::RAW_SYNTAX_OK).color(widgets::OK));
             }
-            Some(Err(_)) => {
-                ui.label(RichText::new("⛔ Not valid").color(widgets::ERROR));
+            Err(e) => {
+                let summary = RichText::new(format!("⛔ {}", raw_text::summary(e))).color(widgets::ERROR);
+                ui.add(egui::Label::new(summary).truncate()).on_hover_text(RichText::new(e).monospace());
             }
-            None => {}
-        }
-        if raw.edited {
-            ui.label(RichText::new("(not applied yet)").weak());
         }
     });
-    if let Some(Err(e)) = &raw.check {
-        ui.label(RichText::new(e).monospace().color(widgets::ERROR));
-    }
+    ui.horizontal(|ui| {
+        if stale {
+            ui.label(RichText::new(s::RAW_STALE).color(widgets::WARNING));
+        } else if raw.has_unapplied() {
+            ui.label(RichText::new(s::RAW_UNAPPLIED).weak());
+        } else {
+            ui.label(RichText::new(s::RAW_IN_SYNC).weak());
+        }
+    });
     let dark = ui.visuals().dark_mode;
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
         let mut job = highlight(text.as_str(), dark);
@@ -95,16 +51,21 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawEditor) {
     };
     egui::ScrollArea::vertical().id_salt("raw").show(ui, |ui| {
         let resp = ui.add(
-            egui::TextEdit::multiline(&mut raw.text)
+            egui::TextEdit::multiline(raw.text_mut())
+                .id(egui::Id::new("tessera-settings-raw-toml"))
                 .code_editor()
                 .desired_width(f32::INFINITY)
                 .desired_rows(30)
                 .layouter(&mut layouter),
         );
         if resp.changed() {
-            raw.edited = true;
+            raw.mark_edited();
         }
     });
+    // The full message (with the line and a pointer to the column) below the editor.
+    if let Err(e) = &check {
+        ui.label(RichText::new(e).monospace().color(widgets::ERROR));
+    }
 }
 
 /// Colours of the highlighter.
@@ -256,13 +217,5 @@ mod tests {
         assert_eq!(job.text, text);
         let job = highlight(text, false);
         assert_eq!(job.text, text);
-    }
-
-    #[test]
-    fn checks() {
-        assert!(check("[general]\nresize_delta = 3\n").is_ok());
-        let e = check("[general\n").unwrap_err();
-        assert!(e.contains("line 1") || e.contains('1'), "{e}");
-        assert!(check("[general]\nnope = 1\n").is_err());
     }
 }

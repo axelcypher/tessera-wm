@@ -4,12 +4,13 @@
 //! changes of that API only need to be followed here. The rest of the crate works with plain
 //! TOML values ([`toml::Table`]), [`KeyPath`]s and the types defined below.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use tessera_config as cfg;
 use toml::{Table, Value};
 
-use crate::keypath::KeyPath;
+use crate::keypath::{KeyPath, Seg};
 use crate::validation::{Problem, Severity};
 
 /// The default location of the user configuration file.
@@ -70,7 +71,11 @@ pub struct Layers {
     pub machine: Table,
     /// Built-in defaults, machine defaults and the machine policy.
     pub policy: Table,
-    /// Keys set by the policy (read-only for the user).
+    /// The values the policy sets for its locked keys, as the loader merges them on top of the
+    /// user file (only the locked keys; hotkeys in canonical spelling).
+    pub policy_values: Table,
+    /// Keys set by the policy (read-only for the user). Leaf keys, exactly like the loader's
+    /// `locked_keys`, but as unambiguous segments (`apps."WindowsTerminal.exe"`).
     pub locked: Vec<KeyPath>,
     /// Arrays the policy appends entries to (`[policy] append`), with the appended entries. The
     /// user edits only their own entries; the policy's entries are added after them.
@@ -138,12 +143,28 @@ pub fn layers_from(defaults: Option<PathBuf>, policy: Option<PathBuf>, options: 
         &cfg::Sources { machine_defaults: defaults.clone(), user: absent.clone(), policy: None },
         options,
     );
-    let with_policy = cfg::load_from_with(&cfg::Sources { machine_defaults: defaults, user: absent, policy }, options);
+    let with_policy = cfg::load_from_with(
+        &cfg::Sources { machine_defaults: defaults, user: absent, policy: policy.clone() },
+        options,
+    );
     match (base, with_policy) {
         (Ok(base), Ok(with_policy)) => {
             layers.machine = Table::try_from(&base.config).unwrap_or_else(|_| layers.builtin.clone());
             layers.policy = Table::try_from(&with_policy.config).unwrap_or_else(|_| layers.machine.clone());
-            layers.locked = with_policy.locked_keys.iter().map(|k| KeyPath::parse(k)).collect();
+            // The policy file as the loader merged it (only if the loader applied it, i.e. it
+            // passed the trust check): it resolves the dotted lock keys and supplies the values.
+            let raw_policy = policy
+                .as_deref()
+                .filter(|p| with_policy.files.iter().any(|f| f.as_path() == *p))
+                .and_then(policy_table);
+            let trees: Vec<&Table> = raw_policy.iter().chain([&layers.policy]).collect();
+            layers.locked = locked_paths(&with_policy.locked_keys, &trees);
+            layers.policy_values = Table::new();
+            for key in &layers.locked {
+                if let Some(v) = trees.iter().find_map(|t| crate::value::get(t, key)) {
+                    let _ = crate::value::set(&mut layers.policy_values, key, v.clone());
+                }
+            }
             layers.machine_keys =
                 crate::value::diff(&layers.builtin, &layers.machine).into_iter().map(|c| c.path).collect();
             layers.appended = appended_arrays(&layers);
@@ -175,6 +196,131 @@ fn appended_arrays(layers: &Layers) -> Vec<(KeyPath, Vec<Value>)> {
             Some((c.path, all.get(below..).map(<[Value]>::to_vec).unwrap_or_default()))
         })
         .collect()
+}
+
+/// The policy file as the loader merges it: its table without the `[policy]` section, with the
+/// hotkeys in canonical spelling. `None` if it cannot be read (again).
+fn policy_table(path: &Path) -> Option<Table> {
+    let bytes = std::fs::read(path).ok()?;
+    let text = cfg::decode_text(&bytes).ok()?;
+    let mut table: Table = toml::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    table.remove("policy");
+    canonicalize_hotkeys(&mut table);
+    Some(table)
+}
+
+/// The paths of the keys the loader reports as locked.
+///
+/// The loader joins the segments of a locked key with dots without quoting them (a custom layout
+/// or a bar widget named `a.b` gives `layouts.a.b.columns`), so a key containing a dot cannot be
+/// split again by its text alone. The keys are therefore looked up in the trees of policy values
+/// (the first tree that contains a key wins); keys found nowhere are split at every dot.
+fn locked_paths(keys: &[String], trees: &[&Table]) -> Vec<KeyPath> {
+    fn walk(t: &Table, prefix: &KeyPath, joined: &str, wanted: &HashSet<&str>, out: &mut Vec<(String, KeyPath)>) {
+        for (k, v) in t {
+            let path = prefix.key(k.clone());
+            let text = if joined.is_empty() { k.clone() } else { format!("{joined}.{k}") };
+            for candidate in [text.clone(), path.to_string()] {
+                if wanted.contains(candidate.as_str()) {
+                    out.push((candidate, path.clone()));
+                }
+            }
+            if let Value::Table(inner) = v {
+                walk(inner, &path, &text, wanted, out);
+            }
+        }
+    }
+    let mut remaining: HashSet<&str> = keys.iter().map(String::as_str).collect();
+    let mut paths: Vec<KeyPath> = Vec::new();
+    for tree in trees {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut found = Vec::new();
+        walk(tree, &KeyPath::root(), "", &remaining, &mut found);
+        for (key, path) in found {
+            remaining.remove(key.as_str());
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    // Keys that are in no tree (e.g. a value the configuration types do not serialize).
+    for key in keys.iter().filter(|k| remaining.contains(k.as_str())) {
+        let path = KeyPath::parse(key);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The canonical spelling of a key combination (`Alt + H` → `alt+h`), as the loader compares
+/// hotkeys; `None` if `text` is not a valid key combination.
+#[must_use]
+pub fn canonical_hotkey(text: &str) -> Option<String> {
+    parse_hotkey(text).ok()
+}
+
+/// Whether the table at `path` holds hotkey bindings (`hotkeys.bindings` or
+/// `hotkeys.modes.<mode>.bindings`): the loader compares their keys by key combination.
+#[must_use]
+pub fn is_binding_table(path: &KeyPath) -> bool {
+    let key = |s: &Seg, name: &str| matches!(s, Seg::Key(k) if k == name);
+    match path.segments() {
+        [h, b] => key(h, "hotkeys") && key(b, "bindings"),
+        [h, m, Seg::Key(_), b] => key(h, "hotkeys") && key(m, "modes") && key(b, "bindings"),
+        _ => false,
+    }
+}
+
+/// The keys of a binding table as the loader merges them: `(written, merged)` pairs in the
+/// order of the table. The loader rewrites every key into its canonical spelling unless that
+/// spelling is already present (then both stay, and the validation reports the duplicate).
+#[must_use]
+pub fn binding_keys(bindings: &Table) -> Vec<(String, String)> {
+    let mut present: HashSet<String> = bindings.keys().cloned().collect();
+    let mut out = Vec::with_capacity(bindings.len());
+    for key in bindings.keys() {
+        let merged = match canonical_hotkey(key) {
+            Some(canonical) if canonical != *key && !present.contains(&canonical) => {
+                present.remove(key);
+                present.insert(canonical.clone());
+                canonical
+            }
+            _ => key.clone(),
+        };
+        out.push((key.clone(), merged));
+    }
+    out
+}
+
+/// Rewrites the keys of the binding tables of one configuration layer into their canonical
+/// spelling, like the loader does for every layer before merging (see [`binding_keys`]). The
+/// bindings keep their order.
+pub fn canonicalize_hotkeys(table: &mut Table) {
+    fn rewrite(bindings: &mut Table) {
+        for (written, merged) in binding_keys(bindings) {
+            if written != merged {
+                let entries = std::mem::take(bindings);
+                bindings
+                    .extend(entries.into_iter().map(|(k, v)| if k == written { (merged.clone(), v) } else { (k, v) }));
+            }
+        }
+    }
+    let Some(Value::Table(hotkeys)) = table.get_mut("hotkeys") else { return };
+    if let Some(Value::Table(bindings)) = hotkeys.get_mut("bindings") {
+        rewrite(bindings);
+    }
+    if let Some(Value::Table(modes)) = hotkeys.get_mut("modes") {
+        for (_, mode) in modes.iter_mut() {
+            if let Value::Table(mode) = mode
+                && let Some(Value::Table(bindings)) = mode.get_mut("bindings")
+            {
+                rewrite(bindings);
+            }
+        }
+    }
 }
 
 /// Deep-merges `overlay` into `base` with the precedence rules of the configuration loader
@@ -214,28 +360,39 @@ pub fn validate(effective: &Table) -> Vec<Problem> {
 }
 
 /// The authoritative check before writing: loads `text` as if it were the content of
-/// `user_file`, together with the machine files, exactly like the daemon will. Returns the
-/// error messages; problems that only exist because of the machine files do not block saving
-/// (the user cannot fix them).
-pub fn check_before_save(user_file: &Path, text: &str) -> Result<(), Vec<String>> {
-    let standard = cfg::Sources::standard(Some(user_file));
+/// `user_file`, together with the machine files, exactly like the daemon will.
+///
+/// * The daemon loads it: `Ok` without notes.
+/// * The machine files fail on their own (Tessera refuses to start whatever the user file
+///   contains, and only an administrator can fix them) and `text` loads on its own: `Ok` with
+///   the reasons as notes, so that the user can still save their own changes and is told why
+///   Tessera will not load them yet.
+/// * Otherwise: `Err` with the error messages; nothing must be written.
+pub fn check_before_save(user_file: &Path, text: &str) -> Result<Vec<String>, Vec<String>> {
+    check_with_sources(&cfg::Sources::standard(Some(user_file)), text, &cfg::LoadOptions::standard())
+}
+
+fn check_with_sources(
+    sources: &cfg::Sources,
+    text: &str,
+    options: &cfg::LoadOptions,
+) -> Result<Vec<String>, Vec<String>> {
     let messages = |e: cfg::ConfigError| match e {
         cfg::ConfigError::Invalid(diagnostics) => diagnostics.iter().map(ToString::to_string).collect(),
         other => vec![other.to_string()],
     };
-    match cfg::load_from_str(&standard, text, &cfg::LoadOptions::standard()) {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            let alone = cfg::Sources { machine_defaults: None, user: standard.user.clone(), policy: None };
-            match cfg::load_from_str(&alone, text, &cfg::LoadOptions::standard()) {
-                // The file is fine on its own: the machine files are the problem.
-                Ok(_) => {
-                    tracing::warn!("the configuration only fails together with the machine files: {e}");
-                    Ok(())
-                }
-                Err(_) => Err(messages(e)),
-            }
+    let Err(combined) = cfg::load_from_str(sources, text, options) else { return Ok(Vec::new()) };
+    if cfg::load_from_str(sources, "", options).is_ok() {
+        // The machine files load without the user file: the combination is the user's to fix.
+        return Err(messages(combined));
+    }
+    let alone = cfg::Sources { machine_defaults: None, user: sources.user.clone(), policy: None };
+    match cfg::load_from_str(&alone, text, options) {
+        Ok(_) => {
+            tracing::warn!("the machine configuration files do not load: {combined}");
+            Ok(messages(combined))
         }
+        Err(own) => Err(messages(own)),
     }
 }
 
@@ -297,7 +454,7 @@ pub fn watch_file(file: &Path, on_change: impl Fn() + Send + 'static) -> Result<
         .map_err(|e| e.to_string())
 }
 
-/// komorebi files to migrate.
+/// komorebi and yasb files to migrate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KomorebiFiles {
     /// `komorebi.json`.
@@ -310,9 +467,14 @@ pub struct KomorebiFiles {
     pub ahk: Option<PathBuf>,
     /// `komorebi.bar.json`.
     pub bar_json: Option<PathBuf>,
+    /// yasb's `config.yaml`: its bar is migrated instead of `komorebi.bar.json`.
+    pub yasb_config: Option<PathBuf>,
+    /// yasb's `styles.css` (when not given: `styles.css` next to `config.yaml`, if it exists).
+    pub yasb_styles: Option<PathBuf>,
 }
 
-/// Looks for komorebi files in the standard locations.
+/// Looks for komorebi files in the standard locations (yasb's files are only used when given,
+/// like `tesserac migrate --yasb`).
 #[must_use]
 pub fn discover_komorebi() -> KomorebiFiles {
     let d = cfg::migrate::discover();
@@ -322,6 +484,8 @@ pub fn discover_komorebi() -> KomorebiFiles {
         whkdrc: d.whkdrc,
         ahk: d.ahk,
         bar_json: d.bar_json,
+        yasb_config: None,
+        yasb_styles: None,
     }
 }
 
@@ -335,7 +499,19 @@ pub fn discover_near(komorebi_json: &Path) -> KomorebiFiles {
         whkdrc: d.whkdrc,
         ahk: d.ahk,
         bar_json: d.bar_json,
+        yasb_config: None,
+        yasb_styles: None,
     }
+}
+
+/// yasb's stylesheet for `files`: the given one, else `styles.css` next to `config.yaml` (if
+/// it exists), like `tesserac migrate --yasb`.
+#[must_use]
+pub fn yasb_styles_path(files: &KomorebiFiles) -> Option<PathBuf> {
+    files.yasb_styles.clone().or_else(|| {
+        let next_to = files.yasb_config.as_ref()?.with_file_name("styles.css");
+        next_to.is_file().then_some(next_to)
+    })
 }
 
 /// Result of a komorebi migration, before anything is written.
@@ -363,8 +539,8 @@ fn read_optional(path: Option<&Path>) -> Result<Option<String>, String> {
     }
 }
 
-/// Converts the given komorebi files (blocking file IO). `target` is the configuration file the
-/// result is meant for (to check it together with the machine files).
+/// Converts the given komorebi and yasb files (blocking file IO). `target` is the configuration
+/// file the result is meant for (to check it together with the machine files).
 pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<MigrationPreview, String> {
     use cfg::migrate::{MigrationInput, ReportLevel};
     let komorebi_json = read_optional(files.komorebi_json.as_deref())?;
@@ -376,8 +552,13 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         }
         (None, None) => Vec::new(),
     };
-    if komorebi_json.is_none() && files.whkdrc.is_none() && files.ahk.is_none() && application_files.is_empty() {
-        return Err("no komorebi configuration was given".into());
+    if komorebi_json.is_none()
+        && files.whkdrc.is_none()
+        && files.ahk.is_none()
+        && application_files.is_empty()
+        && files.yasb_config.is_none()
+    {
+        return Err("no komorebi or yasb configuration was given".into());
     }
     let custom_layouts = match &komorebi_json {
         Some(text) => cfg::migrate::read_custom_layouts(text, &base),
@@ -397,15 +578,20 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
         whkdrc,
         ahk,
         bar_json: read_optional(files.bar_json.as_deref())?,
-        yasb_config: None,
-        yasb_styles: None,
+        yasb_config: read_optional(files.yasb_config.as_deref())?,
+        yasb_styles: read_optional(yasb_styles_path(files).as_deref())?,
         custom_layouts,
+    };
+    let origin = match (input.yasb_config.is_some(), input.komorebi_json.is_some() || input.whkdrc.is_some()) {
+        (true, true) => "komorebi and yasb",
+        (true, false) => "yasb",
+        (false, _) => "komorebi",
     };
     let (config, report) = cfg::migrate::migrate(&input);
     let body = config.to_minimal_toml().map_err(|e| format!("cannot serialize the result: {e}"))?;
     let toml = format!(
         "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
-         # Migrated from komorebi by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
+         # Migrated from {origin} by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
     );
     if let Some(e) = text_error(&toml, "migrated configuration") {
         return Err(format!("internal error: the migrated configuration does not load: {e}"));
@@ -460,10 +646,109 @@ mod tests {
     #[test]
     fn pre_save_check() {
         let file = std::env::temp_dir().join(format!("tessera-settings-check-{}.toml", std::process::id()));
-        assert!(check_before_save(&file, "[general]\nresize_delta = 30\n").is_ok());
+        assert_eq!(check_before_save(&file, "[general]\nresize_delta = 30\n"), Ok(Vec::new()));
         let errors = check_before_save(&file, "[general]\nresize_delta = 0\n").unwrap_err();
         assert!(errors.iter().any(|e| e.contains("resize_delta")), "{errors:?}");
         assert!(check_before_save(&file, "[general\n").is_err());
+    }
+
+    /// The exception of the pre-save check: only machine files that fail on their own let a
+    /// file through (with a note); a file that fails together with valid machine files is
+    /// refused.
+    #[test]
+    fn pre_save_check_with_machine_files() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-check-machine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let defaults = dir.join("defaults.toml");
+        let sources = cfg::Sources { machine_defaults: Some(defaults.clone()), user: dir.join("u.toml"), policy: None };
+        let options = cfg::LoadOptions::unverified();
+        // Valid machine defaults that bind alt+h and alt+r: a user binding of the same
+        // combination is not a duplicate, but a semantic error of the combination (a mode
+        // entered with a globally bound combination) is the user's to fix.
+        std::fs::write(&defaults, "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n\"alt+r\" = \"retile\"\n").unwrap();
+        assert_eq!(check_with_sources(&sources, "[hotkeys.bindings]\n\"Alt + H\" = \"close\"\n", &options), Ok(vec![]));
+        let mode = "[hotkeys.modes.resize]\nenter = \"alt+r\"\n";
+        let alone = cfg::Sources { machine_defaults: None, ..sources.clone() };
+        assert_eq!(check_with_sources(&alone, mode, &options), Ok(vec![]), "valid on its own");
+        let errors = check_with_sources(&sources, mode, &options).unwrap_err();
+        assert!(errors.iter().any(|e| e.contains("global binding")), "{errors:?}");
+        // Machine defaults that fail on their own: the user's own valid file can be saved, with
+        // a note; an invalid user file is still refused.
+        std::fs::write(&defaults, "[general]\nresize_delta = 0\n").unwrap();
+        let notes = check_with_sources(&sources, "[general]\nfocus_follows_mouse = true\n", &options).unwrap();
+        assert!(notes.iter().any(|n| n.contains("resize_delta")), "{notes:?}");
+        assert!(check_with_sources(&sources, "[general]\nbogus = 1\n", &options).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hotkey_canonicalization_like_the_loader() {
+        let t: Table = toml::from_str(
+            "[hotkeys.bindings]\n\"Alt + H\" = \"focus left\"\n\"x\" = \"close\"\n\"Win+Enter\" = \"retile\"\n\"alt+l\" = \"focus right\"\n\"Alt+L\" = \"close\"\n[hotkeys.modes.resize.bindings]\n\"Shift + H\" = \"retile\"\n",
+        )
+        .unwrap();
+        let bindings = t["hotkeys"]["bindings"].as_table().unwrap();
+        let keys = binding_keys(bindings);
+        assert_eq!(
+            keys,
+            [
+                ("Alt + H".to_owned(), "alt+h".to_owned()),
+                ("x".to_owned(), "x".to_owned()),
+                ("Win+Enter".to_owned(), "win+enter".to_owned()),
+                ("alt+l".to_owned(), "alt+l".to_owned()),
+                ("Alt+L".to_owned(), "Alt+L".to_owned()),
+            ],
+            "a key whose canonical spelling is present stays (the duplicate is reported)"
+        );
+        let mut c = t.clone();
+        canonicalize_hotkeys(&mut c);
+        let order: Vec<&String> = c["hotkeys"]["bindings"].as_table().unwrap().keys().collect();
+        assert_eq!(order, ["alt+h", "x", "win+enter", "alt+l", "Alt+L"], "the order is kept");
+        assert!(c["hotkeys"]["modes"]["resize"]["bindings"].get("shift+h").is_some());
+        // Exactly what the loader merges.
+        let dir = std::env::temp_dir().join(format!("tessera-settings-canon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = cfg::Sources { machine_defaults: None, user: dir.join("u.toml"), policy: None };
+        let text = "[hotkeys.bindings]\n\"Alt + H\" = \"focus left\"\n\"Win+Enter\" = \"retile\"\n";
+        let loaded = cfg::load_from_str(&sources, text, &cfg::LoadOptions::unverified()).unwrap();
+        let mut mine: Table = toml::from_str(text).unwrap();
+        canonicalize_hotkeys(&mut mine);
+        let theirs = Table::try_from(&loaded.config).unwrap();
+        for key in mine["hotkeys"]["bindings"].as_table().unwrap().keys() {
+            assert!(theirs["hotkeys"]["bindings"].get(key).is_some(), "{key}");
+        }
+        assert!(is_binding_table(&KeyPath::parse("hotkeys.bindings")));
+        assert!(is_binding_table(&KeyPath::parse("hotkeys.modes.resize.bindings")));
+        assert!(!is_binding_table(&KeyPath::parse("hotkeys.modes")));
+        assert!(!is_binding_table(&KeyPath::parse("bar.widgets")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_keys_with_dots_are_resolved() {
+        let policy: Table = toml::from_str(
+            "[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"WindowsTerminal.exe\" = \"pass\" }\n",
+        )
+        .unwrap();
+        let keys = vec![
+            "hotkeys.bindings.alt+h.default".to_owned(),
+            "hotkeys.bindings.alt+h.apps.WindowsTerminal.exe".to_owned(),
+            "general.not_serialized".to_owned(),
+        ];
+        let paths: Vec<String> = locked_paths(&keys, &[&policy]).iter().map(ToString::to_string).collect();
+        assert_eq!(
+            paths,
+            [
+                "hotkeys.bindings.\"alt+h\".default",
+                "hotkeys.bindings.\"alt+h\".apps.\"WindowsTerminal.exe\"",
+                "general.not_serialized"
+            ]
+        );
+        // Quoted keys (should the loader quote them one day) are found as well.
+        let quoted = vec!["hotkeys.bindings.\"alt+h\".apps.\"WindowsTerminal.exe\"".to_owned()];
+        assert_eq!(locked_paths(&quoted, &[&policy]).len(), 1);
+        assert_eq!(locked_paths(&quoted, &[&policy])[0].last_key(), Some("WindowsTerminal.exe"));
     }
 
     #[test]
@@ -511,7 +796,13 @@ mod tests {
         assert_eq!(appended[0]["exe"].as_str(), Some("b.exe"));
         assert_eq!(l.defaults_file.as_deref(), Some(defaults.as_path()));
         assert_eq!(l.policy_file.as_deref(), Some(policy.as_path()));
+        // A key this version does not know is a note (a policy may be written for a newer
+        // version); an invalid value is an error.
         std::fs::write(&policy, "[layout]\nbogus = 0\n").unwrap();
+        let l = layers_from(None, Some(policy.clone()), &cfg::LoadOptions::unverified());
+        assert_eq!(l.error, None);
+        assert!(l.notes.iter().any(|n| n.contains("layout.bogus")), "{:?}", l.notes);
+        std::fs::write(&policy, "[layout]\ncontainer_padding = \"x\"\n").unwrap();
         let l = layers_from(None, Some(policy), &cfg::LoadOptions::unverified());
         assert!(l.error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
@@ -536,6 +827,54 @@ mod tests {
         assert!(preview.has_hotkeys);
         assert!(preview.report.contains("migration report"));
         assert!(migrate_komorebi(&KomorebiFiles::default(), &dir.join("tessera.toml")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A yasb bar (config.yaml, with the styles.css next to it unless another one is given) is
+    /// imported like `tesserac migrate --yasb`.
+    #[test]
+    fn migration_from_yasb() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-yasb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let yasb = dir.join("yasb");
+        std::fs::create_dir_all(&yasb).unwrap();
+        let config = yasb.join("config.yaml");
+        std::fs::write(
+            &config,
+            "bars:\n  main:\n    widgets: { left: [\"clock\"], right: [\"cpu\"] }\nwidgets:\n  clock: { type: \"yasb.clock.ClockWidget\", options: { label: \"{%H:%M}\" } }\n  cpu: { type: \"yasb.cpu.CpuWidget\" }\n",
+        )
+        .unwrap();
+        std::fs::write(yasb.join("styles.css"), "* { font-family: \"Cascadia Code\"; font-size: 13px; }\n").unwrap();
+        let other_css = dir.join("other.css");
+        std::fs::write(&other_css, "* { font-family: \"Segoe UI\"; }\n").unwrap();
+        let target = dir.join("tessera.toml");
+
+        let files = KomorebiFiles { yasb_config: Some(config.clone()), ..KomorebiFiles::default() };
+        assert_eq!(yasb_styles_path(&files), Some(yasb.join("styles.css")), "styles.css next to config.yaml");
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        assert!(preview.toml.contains("Migrated from yasb"), "{}", preview.toml);
+        let t: Table = toml::from_str(&preview.toml).unwrap();
+        assert_eq!(t["bar"]["font_family"].as_str(), Some("Cascadia Code"), "{}", preview.toml);
+        assert!(
+            t["bar"]["left"].as_array().is_some_and(|l| l.iter().any(|w| w.as_str() == Some("clock"))),
+            "{}",
+            preview.toml
+        );
+        assert!(!preview.report.contains("no styles.css was given"), "{}", preview.report);
+        assert!(!preview.has_hotkeys);
+
+        // An explicitly given stylesheet wins.
+        let files = KomorebiFiles { yasb_styles: Some(other_css), ..files };
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        let t: Table = toml::from_str(&preview.toml).unwrap();
+        assert_eq!(t["bar"]["font_family"].as_str(), Some("Segoe UI"));
+
+        // Without a stylesheet the report says so.
+        std::fs::remove_file(yasb.join("styles.css")).unwrap();
+        let files = KomorebiFiles { yasb_config: Some(config), ..KomorebiFiles::default() };
+        assert_eq!(yasb_styles_path(&files), None);
+        let preview = migrate_komorebi(&files, &target).unwrap();
+        assert!(preview.report.contains("no styles.css was given"), "{}", preview.report);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

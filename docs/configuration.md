@@ -11,9 +11,14 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   that were loaded and the keys locked by the machine policy. Errors name the file, line and
   column, e.g. `unknown command 'focuss' (did you mean 'focus'?)`.
 * **Hot reload:** with `[daemon] watch_config = true` (the default) the configuration is reloaded
-  when any of its files is saved — also files that did not exist when Tessera started. An
-  invalid configuration is never applied: the running configuration stays active and the error is
-  shown as a notification and logged.
+  when any of its files is saved: the user file and both machine files, also when they did not
+  exist when Tessera started (a policy deployed later applies without a restart), and also when
+  `tessera.toml` is a symbolic link (dotfile managers) — then the file it points to is watched.
+  An invalid configuration is never applied: the running configuration stays active and the
+  error is shown as a notification and logged.
+* **At startup** Tessera never refuses to run because of the configuration, but it applies only
+  what it can, and never more than the machine policy allows: see
+  [When a file cannot be applied](#when-a-file-cannot-be-applied).
 * **Graphical editor:** `tessera-settings.exe` (tray icon → Settings) edits every key, shows
   locked and machine default values and validation problems, and keeps your comments and
   formatting when it saves (see [settings.md](settings.md)).
@@ -23,7 +28,8 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
 * **Encoding:** UTF-8 (with or without byte order mark). Files saved as UTF-16 — the default of
   Windows PowerShell 5 `Out-File` and Notepad's "Unicode" — are decoded as well; other encodings
   are rejected with a message that says how to fix them.
-* Every key is optional. Unknown keys are errors (typos never pass silently).
+* Every key is optional. Unknown keys in your file are errors (typos never pass silently); in the
+  machine files they are warnings, see [Machine defaults and policy](#machine-defaults-and-policy).
 
 ## Contents
 
@@ -56,11 +62,32 @@ then merged:
 * **Every other value — including arrays — is replaced as a whole** by the higher layer
   (`default_workspaces`, `[[monitors]]`, `[[rules]]`, `bar.left`, ...). The policy can switch
   individual arrays to additive merging, see [`[policy] append`](#additive-arrays-policy-append).
+* **A hotkey binding is one value**, also when it is a table with per-application entries:
+  `[hotkeys.bindings."alt+q"]` of a higher layer replaces the binding of a lower layer as a
+  whole, including its `default` and `apps` (a user cannot add application entries to a
+  policy's binding). The same holds for the bindings of a mode.
 * **Hotkeys are compared by key combination, not by spelling.** `"Alt + H"` in the user file and
   `"alt+h"` in the policy are the same binding; the policy's binding wins and `tesserac check`
   reports the override.
 * The merged result is validated once more. Any error makes the whole configuration invalid (the
   previous configuration stays active).
+
+### When a file cannot be applied
+
+`tesserac check` reports every problem as an error. The daemon and the bar start anyway, with
+what can be applied, and show the error as a notification:
+
+| Problem | What Tessera runs with |
+|---|---|
+| The user file cannot be read, parsed or validated | The built-in and machine defaults and the policy; the user file is left out until it is fixed. |
+| `defaults.toml` cannot be read or parsed | Everything else; the machine defaults are left out. |
+| `policy.toml` is protected but cannot be applied: unreadable, larger than 4 MiB, not UTF-8 or UTF-16, invalid values, or a configuration that is invalid with it | **Fail closed:** every key the policy sets is locked and keeps the value below the user file (machine defaults or built-in default); the user file applies to everything else. |
+| `policy.toml` is protected but not even its TOML syntax can be read | **Fail closed:** *all* settings are locked (no runtime command changes a setting) and the user file is left out; the machine and built-in defaults apply. |
+| A machine file is not protected | It is ignored with a warning, whatever it contains (see [below](#the-files-must-be-protected)). |
+
+A policy is never "half applied": either it is valid and applied, or its keys are locked to
+their defaults. The watcher picks up the fixed file; until then the running configuration (and
+its locks) stays active.
 
 ## Machine defaults and policy
 
@@ -68,6 +95,11 @@ Administrators can provide machine wide files in `C:\ProgramData\Tessera`:
 
 * `defaults.toml` — defaults below the user file (same format as `tessera.toml`).
 * `policy.toml` — settings above the user file. Every key set in the policy is **locked**.
+
+Keys that this version of Tessera does not know are **warnings** in the machine files (shown by
+`tesserac check` and the settings application, and logged), not errors: a policy written for a
+newer version still applies to machines with an older one. Check new policies with
+`tesserac check`, which lists such keys, so that a typo does not go unnoticed.
 
 ### Where the files are read from
 
@@ -87,9 +119,16 @@ administrators can have written them:
 * no other user or group may hold a right that changes them: write/append data, delete, change
   permissions or owner — and for the directory also creating or deleting entries.
 
-A file that fails the check is **ignored** and reported as a warning (log, `tesserac check`).
-Note that a folder created below `C:\ProgramData` inherits "Users: create files / folders" by
-default, so the directory must be created with explicit permissions. With PowerShell (elevated):
+The permissions are checked **before** anything is read from a machine file. A file that fails
+the check is **ignored** and reported as a warning (log, `tesserac check`), whatever it is — a
+directory, a huge or a binary file —, so an ordinary user cannot break the configuration of
+other users by placing something there.
+
+The MSI installer creates `C:\ProgramData\Tessera` with these permissions (owner
+`Administrators`; full control for `Administrators` and `SYSTEM`, read for `Users`; no
+inherited entries). A folder created below `C:\ProgramData` by other means inherits
+"Users: create files / folders", so create it with explicit permissions. With PowerShell
+(elevated):
 
 ```powershell
 $dir = "$env:ProgramData\Tessera"
@@ -115,20 +154,48 @@ Every key the policy sets is locked:
   bar and hotkeys alike — with an error such as
   `'focus-follows-mouse enable' was refused: the setting general.focus_follows_mouse is locked by the machine policy`.
 
+A command changes a setting when it changes a value that the configuration file defines:
+
+* global values (`general.*`) count for their key;
+* values of a workspace — its layout, `flip`, `tiling`, paddings, name, the monitor it is on,
+  whether it exists — count for `[[monitors]]` and for the global key that provides their
+  default (`layout.default`, `layout.container_padding`, `layout.workspace_padding`,
+  `general.default_workspaces`); `load` and `quick-load` restore workspace layouts. The
+  session restored after a restart keeps where the windows are, but while these values are
+  locked the workspaces take them from the configuration;
+* rules added at runtime (`float-rule`, `workspace-rule`, ...) are evaluated after the configured
+  rules and would override them, and `toggle-title-bars` switches off their `titlebar = false`:
+  both count for `rules`.
+
+The complete list (generated from the code, which classifies every command):
+
+<!-- locked-commands:begin (generated by crates/config/src/policy.rs) -->
 | Locked key | Refused commands |
 |---|---|
-| `general.focus_follows_mouse` | `focus-follows-mouse`, `toggle-focus-follows-mouse` |
-| `general.mouse_follows_focus` | `mouse-follows-focus`, `toggle-mouse-follows-focus` |
 | `general.cross_monitor_move` | `cross-monitor-move-behaviour`, `toggle-cross-monitor-move-behaviour` |
+| `general.default_workspaces` | `close-workspace`, `cycle-move-workspace-to-monitor`, `move-workspace-to-monitor`, `new-workspace`, `swap-workspaces-with-monitor`, `workspace-name` |
+| `general.float_override` | `toggle-float-override` |
+| `general.focus_follows_mouse` | `focus-follows-mouse`, `toggle-focus-follows-mouse` |
+| `general.global_work_area_offset` | `global-work-area-offset` |
+| `general.mouse_follows_focus` | `mouse-follows-focus`, `toggle-mouse-follows-focus` |
 | `general.new_window` | `toggle-window-container-behaviour` |
 | `general.resize_delta` | `resize-delta` |
-| `layout.container_padding` or `monitors` | `container-padding`, `adjust-container-padding` |
-| `layout.workspace_padding` or `monitors` | `workspace-padding`, `adjust-workspace-padding` |
-| `general.default_workspaces` or `monitors` | `new-workspace`, `close-workspace`, `workspace-name` |
+| `layout.container_padding` | `adjust-container-padding`, `container-padding`, `named-workspace-container-padding` |
+| `layout.default` | `change-layout`, `cycle-layout`, `load`, `named-workspace-layout`, `quick-load`, `workspace-layout` |
+| `layout.workspace_padding` | `adjust-workspace-padding`, `named-workspace-padding`, `workspace-padding` |
+| `monitors` | `adjust-container-padding`, `adjust-workspace-padding`, `change-layout`, `close-workspace`, `container-padding`, `cycle-layout`, `cycle-move-workspace-to-monitor`, `flip-layout`, `load`, `monitor-work-area-offset`, `move-workspace-to-monitor`, `named-workspace-container-padding`, `named-workspace-layout`, `named-workspace-padding`, `named-workspace-tiling`, `new-workspace`, `quick-load`, `swap-workspaces-with-monitor`, `toggle-tiling`, `workspace-layout`, `workspace-name`, `workspace-padding` |
+| `rules` | `float-rule`, `identify-layered-application`, `identify-tray-application`, `ignore-rule`, `initial-named-workspace-rule`, `initial-workspace-rule`, `manage-rule`, `named-workspace-rule`, `toggle-title-bars`, `workspace-rule` |
+<!-- locked-commands:end -->
 
-A locked parent table (e.g. a policy that sets the whole `[general]` table) locks all its keys.
-Commands that only arrange windows (`change-layout`, `move`, `toggle-float`, ...) are never
-refused.
+A locked parent table (e.g. a policy that sets the whole `[general]` or `[layout]` table) locks
+all its keys. Commands that arrange windows or act on a single window — focus, move, stack,
+resize, `toggle-float`, `toggle-monocle`, `manage`, `unmanage`, switching workspaces, the
+scratchpad, `toggle-pause` — and commands that only remove what was added at runtime
+(`clear-workspace-rules`) are never refused. Rules decide how windows are handled when they
+appear; a command for one window still changes how that window is handled.
+
+Arrays the policy appends to (see below) are not locked in the file, but runtime commands that
+change them are refused: a rule added at runtime would override the policy's mandatory rules.
 
 ### Additive arrays: `[policy] append`
 
@@ -156,16 +223,30 @@ focus_follows_mouse = false # locked
 
 Policy rules come last, so they take precedence over the user's rules for every attribute they
 set, and an `ignore` action always wins. Appended arrays are not locked (users keep editing their
-own entries). An entry in `append` that the policy does not set, or that is not an array, is
-reported as a warning.
+own entries in the file), but runtime rule commands (`float-rule`, ...) are refused while the
+policy appends to `rules`. An entry in `append` that the policy does not set, or that is not an
+array, is reported as a warning.
 
 ### Running elevated
 
 When Tessera runs elevated (to manage elevated windows, see [installation.md](installation.md)),
-unelevated processes of the same user can still talk to it. Requests from unelevated clients for
-`exec`, `reload-configuration`, `load` and `save` are refused then; run `tesserac` from an elevated
-terminal for these. The user configuration itself stays user writable — protect it like the
-machine files if that is a concern, or put the settings into the policy.
+its configuration file stays writable for every unelevated process of the user. Tessera therefore
+never runs what the file asks for with its own rights:
+
+* **Programs are started with the user's normal rights:** `exec` (hotkeys, IPC requests), the
+  bar (including its `command` widgets and the `exec` of its click actions, which it runs
+  itself), the wallpaper/RGB service and the settings application are started as children of
+  the user's shell (`explorer.exe`), whose unelevated token they get. If the shell is not
+  running, nothing is started (an error is shown) rather than starting it elevated. To start a
+  program elevated on purpose, use a launcher such as `gsudo` in the command.
+* Unelevated processes of the same user can still talk to Tessera. Requests from unelevated
+  clients for `exec`, `reload-configuration`, `load` and `save` are refused (`load`/`save` read
+  and write files with Tessera's rights); run `tesserac` from an elevated terminal for these.
+  The file watcher still applies a changed configuration.
+
+What remains is window management itself: an unelevated process that changes the file can change
+how Tessera arranges windows, including elevated ones. Put settings that must not change into
+the policy.
 
 ## [daemon]
 
@@ -509,10 +590,23 @@ repeat while the keys are held; all other bindings fire once per press.
 ### Application specific bindings
 
 Like whkd's `keys [ App : command ]` blocks, a binding can depend on the application that has the
-focus. `apps` maps executable names (case-insensitive, `.exe` may be omitted) to commands or to
-`"pass"` (whkd's `"ignore"` is accepted too), which lets the application receive the key
-combination itself. `default` applies to all other applications; without it they receive the
-keys.
+focus. `apps` maps applications to commands, to `"pass"` (whkd's `"ignore"` is accepted too),
+which lets the application receive the key combination itself, or to `[]`, which swallows it
+(nothing runs, the application does not receive it). `default` applies to all other
+applications; without it they receive the keys.
+
+An application is named by
+
+* the **executable** of the focused window: `"code.exe"` or `"code"` (`.exe` may be omitted), or
+* the **file description** of that executable, as Task Manager shows it in the *Processes* tab
+  and whkd matches it: `"Google Chrome"` (`chrome.exe`), `"Visual Studio Code"`, `"Firefox"`.
+  It is read from the version resource of the executable (`FileDescription` of its first
+  language) when a key with application entries is pressed, and cached per executable.
+
+Case does not matter. If one entry names the executable and another matches the description,
+the executable wins. Two entries that name the same application (`"Code"` and `"code.exe"`)
+are an error. Windows of Store (UWP) applications count as the application they show, not as
+`ApplicationFrameHost.exe`.
 
 ```toml
 [hotkeys.bindings."alt+h"]
@@ -521,8 +615,11 @@ apps = { "WindowsTerminal.exe" = "pass", "nvim-qt.exe" = "pass" }
 
 [hotkeys.bindings."alt+q"]
 default = "close"
-apps = { "code.exe" = ["focus left", "close"] }
+apps = { "code.exe" = ["focus left", "close"], "Google Chrome" = [] }
 ```
+
+A binding is one value when the layers are merged: a binding in the policy replaces the user's
+binding of the same keys completely, with all its application entries.
 
 Passing a combination on unregisters the hotkey for a moment and sends the key to the focused
 window while you still hold the modifiers, so the application sees the original combination.
@@ -691,7 +788,7 @@ packages and their parameters.
 | `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
-| `fps` | integer | `30` | Frames per second (lower = less GPU usage). |
+| `fps` | integer | `30` | Frames per second (1–240; lower = less GPU usage). A package's own `fps` can only lower it. |
 | `max_render_height` | integer | `1080` | Upper limit of the internal render height in pixels (240–4320, 0 = no limit); larger monitors render lower and are scaled up. |
 | `monitors` | list of WallpaperMonitor | `[]` | Explicit wallpaper assignments per monitor. |
 | `params` | table of table of ParamValue | `{}` | Parameter overrides per wallpaper name. |
@@ -721,7 +818,7 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 | `interval_minutes` | integer |  | How long each playlist entry is shown, in minutes (1–10080). |
 | `monitor` | integer |  | Monitor index this entry applies to (every monitor when omitted). |
 | `playlist` | list of string | `[]` | Wallpapers shown in turn, each for `interval_minutes` (or use `wallpaper`). |
-| `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor). |
+| `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor; two wallpapers alternate). |
 | `to` | `"HH:MM"` |  | End of the daily time range (exclusive); may be earlier than `from` for a range across midnight. Needs `from`. |
 | `wallpaper` | string |  | The wallpaper to show (or use `playlist`). |
 
@@ -737,7 +834,7 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | `effect` | string | `"rainbow"` | Effect package used when `source = "effect"`. |
 | `effect_params` | table of ParamValue | `{}` | Parameter overrides of the effect. |
 | `enabled` | bool | `false` | Drive RGB devices. |
-| `fps` | integer | `30` | Update rate of the devices. |
+| `fps` | integer | `30` | Update rate of the devices (1–120). |
 | `off_when_idle` | bool | `true` | Turn LEDs off while the session is locked, the displays sleep or the PC suspends. |
 | `openrgb` | OpenRgbServer | (see template) | Connection to an OpenRGB SDK server. |
 | `sample_monitor` | integer | `0` | Monitor whose wallpaper (`source = "wallpaper"`) or picture (`source = "screen"`) is sampled. |
@@ -758,14 +855,14 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `backend` | `"openrgb"` \| `"wled"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
-| `brightness` | number | `1.0` | Per-device brightness multiplier. |
+| `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
-| `gamma` | number | `1.0` | Gamma correction exponent. |
-| `height` | number | `0.1` | Height on the canvas (0.0–1.0). |
+| `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
+| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). |
 | `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
 | `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
-| `led_count` | integer |  | WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre). |
-| `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle. |
+| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
+| `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `match` | string |  | OpenRGB: controller name to match (defaults to `name`). |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
@@ -774,9 +871,9 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). |
 | `token` | string |  | Nanoleaf: the auth token of the local OpenAPI (see [rgb.md](rgb.md#nanoleaf-panels)). |
 | `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
-| `width` | number | `1.0` | Width on the canvas (0.0–1.0). |
-| `x` | number | `0.0` | Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper). |
-| `y` | number | `0.0` | Vertical position on the canvas (0.0–1.0). |
+| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). |
+| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). |
+| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). |
 | `zone` | string |  | OpenRGB: restrict to one zone of the controller. |
 
 ## Value types

@@ -7,6 +7,14 @@
 //! Arrays replace the array of lower layers as a whole (like the loader), so editing an element
 //! of an array that the user file does not contain first copies the effective array into the
 //! user layer.
+//!
+//! The effective configuration is built with the loader's rules: every layer's hotkeys are
+//! compared by key combination (`"Alt + H"` in the file is the binding `alt+h` of the machine
+//! defaults or the policy), and the values the policy sets replace the merged values exactly
+//! like the loader merges the policy file. Paths given to the methods may use either spelling
+//! of a key combination: values are read from and written to the key as the user file spells it
+//! ([`Document::user_path`]), locks and findings use the spelling of the effective
+//! configuration ([`Document::effective_path`]).
 
 use std::sync::Arc;
 
@@ -74,12 +82,19 @@ pub struct Document {
     schema: Arc<Schema>,
     layers: Arc<Layers>,
     disk: DiskState,
+    /// The values of the file on disk when it was last read or written (empty if it is missing).
     disk_values: Table,
+    /// The values the edits started from: the file as it was loaded, or the template. A merge
+    /// with a newer version of the file applies the difference to these values.
+    loaded: Table,
     base_text: String,
     base: Table,
     origin: Origin,
     edited: Table,
     effective: Table,
+    /// Binding keys of the user file that the loader merges under another spelling:
+    /// (binding table, key as written, key as merged).
+    respelled: Vec<(KeyPath, String, String)>,
     syntax_error: Option<String>,
     generation: u64,
     problems: Problems,
@@ -126,11 +141,13 @@ impl Document {
             layers,
             disk,
             disk_values,
+            loaded: base.clone(),
             base_text,
             edited: base.clone(),
             base,
             origin,
             effective: Table::new(),
+            respelled: Vec::new(),
             syntax_error,
             generation: 1,
             problems: Problems::default(),
@@ -213,61 +230,139 @@ impl Document {
     /// The effective value at `path`.
     #[must_use]
     pub fn effective_value(&self, path: &KeyPath) -> Option<&Value> {
-        value::get(&self.effective, path)
+        value::get(&self.effective, &self.effective_path(path))
     }
 
     /// The value the user file sets at `path`.
     #[must_use]
     pub fn user_value(&self, path: &KeyPath) -> Option<&Value> {
-        value::get(&self.edited, path)
+        value::get(&self.edited, &self.user_path(path))
     }
 
     /// The value that applies when the user file does not set `path` (machine or built-in
     /// default).
     #[must_use]
     pub fn inherited_value(&self, path: &KeyPath) -> Option<&Value> {
-        value::get(&self.layers.machine, path)
+        value::get(&self.layers.machine, &self.effective_path(path))
+    }
+
+    /// Maps the key combination of a binding at `path` (if the path leads through a binding
+    /// table) with `map(table, key)`.
+    fn map_binding_key(&self, path: &KeyPath, map: impl Fn(&KeyPath, &str) -> Option<String>) -> KeyPath {
+        if path.section() != Some("hotkeys") {
+            return path.clone();
+        }
+        let segs = path.segments();
+        for (i, seg) in segs.iter().enumerate() {
+            let table = KeyPath::from_segments(&segs[..i]);
+            if let Seg::Key(k) = seg
+                && adapter::is_binding_table(&table)
+            {
+                let Some(mapped) = map(&table, k) else { return path.clone() };
+                let mut out = segs.to_vec();
+                out[i] = Seg::Key(mapped);
+                return KeyPath::from_segments(&out);
+            }
+        }
+        path.clone()
+    }
+
+    /// `path` in the spelling of the effective configuration, the policy locks and the
+    /// findings: a key combination the user file writes as `"Alt + H"` is `alt+h` there, like in
+    /// the loader. A spelling that nobody writes is taken in its canonical form.
+    #[must_use]
+    pub fn effective_path(&self, path: &KeyPath) -> KeyPath {
+        self.map_binding_key(path, |table, key| {
+            if let Some((_, _, merged)) = self.respelled.iter().find(|(t, w, _)| t == table && w == key) {
+                return Some(merged.clone());
+            }
+            let present =
+                value::get(&self.effective, table).and_then(Value::as_table).is_some_and(|t| t.contains_key(key));
+            if present { None } else { adapter::canonical_hotkey(key) }
+        })
+    }
+
+    /// `path` in the spelling of the user file: the binding `alt+h` of the effective
+    /// configuration is the key `"Alt + H"` if the file writes it that way.
+    #[must_use]
+    pub fn user_path(&self, path: &KeyPath) -> KeyPath {
+        let path = self.effective_path(path);
+        self.map_binding_key(&path, |table, key| {
+            self.respelled.iter().find(|(t, _, m)| t == table && m == key).map(|(_, written, _)| written.clone())
+        })
     }
 
     /// The policy key that locks `path` (the path itself or one of its parents).
     #[must_use]
     pub fn locked_by(&self, path: &KeyPath) -> Option<&KeyPath> {
+        let path = self.effective_path(path);
         self.layers.locked.iter().find(|k| path.starts_with(k))
     }
 
-    /// Whether a value inside `path` is locked (compound editors must not replace it).
+    /// The first policy key strictly inside `path`, e.g. the entry of one application in a
+    /// binding (compound editors must not replace or remove `path` as a whole).
+    #[must_use]
+    pub fn lock_inside(&self, path: &KeyPath) -> Option<&KeyPath> {
+        let path = self.effective_path(path);
+        self.layers.locked.iter().find(|k| k.starts_with(&path) && **k != path)
+    }
+
+    /// Whether `path` or a value inside it is locked (compound editors must not replace it).
     #[must_use]
     pub fn has_locks_inside(&self, path: &KeyPath) -> bool {
-        self.layers.locked.iter().any(|k| k.starts_with(path))
+        self.locked_by(path).is_some() || self.lock_inside(path).is_some()
     }
 
     /// Where the effective value of `path` comes from.
     #[must_use]
     pub fn source(&self, path: &KeyPath) -> Source {
-        if self.locked_by(path).is_some() {
+        let effective = self.effective_path(path);
+        if self.locked_by(&effective).is_some() {
             Source::Policy
-        } else if self.user_value(path).is_some() {
+        } else if self.user_value(&effective).is_some() {
             Source::User
-        } else if self.layers.machine_keys.iter().any(|k| k.overlaps(path)) {
+        } else if self.layers.machine_keys.iter().any(|k| k.overlaps(&effective)) {
             Source::Machine
-        } else if value::get(&self.layers.builtin, path).is_some() {
+        } else if value::get(&self.layers.builtin, &effective).is_some() {
             Source::Builtin
         } else {
             Source::Unset
         }
     }
 
+    /// The binding keys of the user layer that the loader merges under another spelling.
+    fn respellings(user: &Table) -> Vec<(KeyPath, String, String)> {
+        let mut tables = vec![KeyPath::from_keys(&["hotkeys", "bindings"])];
+        let modes = KeyPath::from_keys(&["hotkeys", "modes"]);
+        if let Some(Value::Table(m)) = value::get(user, &modes) {
+            tables.extend(m.keys().map(|name| modes.key(name.clone()).key("bindings")));
+        }
+        let mut out = Vec::new();
+        for table in tables {
+            if let Some(Value::Table(bindings)) = value::get(user, &table) {
+                for (written, merged) in adapter::binding_keys(bindings) {
+                    if written != merged {
+                        out.push((table.clone(), written, merged));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Merges the layers like the loader: machine layer, the user layer (hotkeys compared by
+    /// key combination), the values the policy sets, then the entries the policy appends.
     fn recompute_effective(&mut self) {
+        self.respelled = Self::respellings(&self.edited);
+        let mut user = self.edited.clone();
+        adapter::canonicalize_hotkeys(&mut user);
         let mut effective = self.layers.machine.clone();
-        adapter::merge(&mut effective, self.edited.clone());
+        adapter::merge(&mut effective, user);
+        adapter::merge(&mut effective, self.layers.policy_values.clone());
         for key in &self.layers.locked {
-            match value::get(&self.layers.policy, key) {
-                Some(v) => {
-                    let _ = value::set(&mut effective, key, v.clone());
-                }
-                None => {
-                    value::remove(&mut effective, key);
-                }
+            if value::get(&self.layers.policy_values, key).is_none() {
+                // A locked value the configuration types do not write out (its default).
+                value::remove(&mut effective, key);
             }
         }
         // Arrays the policy appends to: its entries follow the user's (or inherited) entries.
@@ -290,14 +385,14 @@ impl Document {
             return a.clone();
         }
         let all = self.effective_value(path).and_then(Value::as_array).cloned().unwrap_or_default();
-        let extra = self.layers.appended_to(path).map_or(0, <[Value]>::len);
+        let extra = self.layers.appended_to(&self.effective_path(path)).map_or(0, <[Value]>::len);
         all[..all.len().saturating_sub(extra)].to_vec()
     }
 
     /// The entries the administrator policy appends to the array at `path` (read-only).
     #[must_use]
     pub fn appended_items(&self, path: &KeyPath) -> &[Value] {
-        self.layers.appended_to(path).unwrap_or(&[])
+        self.layers.appended_to(&self.effective_path(path)).unwrap_or(&[])
     }
 
     fn touch(&mut self) {
@@ -305,10 +400,11 @@ impl Document {
         self.recompute_effective();
     }
 
-    fn snapshot(&mut self, path: Option<&KeyPath>) {
+    /// Records an undo step; returns whether one was added.
+    fn snapshot(&mut self, path: Option<&KeyPath>) -> bool {
         // Consecutive edits of the same value (typing) form one undo step.
         if path.is_some() && path == self.last_edit.as_ref() {
-            return;
+            return false;
         }
         self.undo.push(self.edited.clone());
         if self.undo.len() > HISTORY_LIMIT {
@@ -316,16 +412,29 @@ impl Document {
         }
         self.redo.clear();
         self.last_edit = path.cloned();
+        true
     }
 
+    /// Whether the value at `path` may be replaced or removed: neither it, a parent nor a value
+    /// inside it is locked by the policy (replacing a table would drop or override the locked
+    /// values inside, which the daemon ignores).
     fn check_editable(&self, path: &KeyPath) -> Result<(), EditError> {
         if self.syntax_error.is_some() {
             return Err(EditError::SyntaxError);
         }
-        if let Some(k) = self.locked_by(path) {
+        if let Some(k) = self.locked_by(path).or_else(|| self.lock_inside(path)) {
             return Err(EditError::Locked(k.clone()));
         }
         Ok(())
+    }
+
+    /// Restores the values and the undo history after a failed edit.
+    fn undo_failed(&mut self, before: Table, pushed: bool, last_edit: Option<KeyPath>) {
+        self.edited = before;
+        if pushed {
+            self.undo.pop();
+        }
+        self.last_edit = last_edit;
     }
 
     /// Copies effective arrays into the user layer before an element of them is edited.
@@ -345,14 +454,15 @@ impl Document {
     /// Sets the value at `path` in the user layer.
     pub fn set(&mut self, path: &KeyPath, v: Value) -> Result<(), EditError> {
         self.check_editable(path)?;
-        if self.user_value(path) == Some(&v) {
+        let path = self.user_path(path);
+        if value::get(&self.edited, &path) == Some(&v) {
             return Ok(());
         }
-        let before = self.edited.clone();
-        self.snapshot(Some(path));
-        self.materialize(path);
-        if let Err(e) = value::set(&mut self.edited, path, v) {
-            self.edited = before;
+        let (before, last_edit) = (self.edited.clone(), self.last_edit.clone());
+        let pushed = self.snapshot(Some(&path));
+        self.materialize(&path);
+        if let Err(e) = value::set(&mut self.edited, &path, v) {
+            self.undo_failed(before, pushed, last_edit);
             return Err(e.into());
         }
         self.touch();
@@ -362,17 +472,29 @@ impl Document {
     /// Removes the value at `path` from the user layer (the inherited value applies again).
     pub fn reset(&mut self, path: &KeyPath) -> Result<(), EditError> {
         self.check_editable(path)?;
-        if self.user_value(path).is_none() {
+        let path = self.user_path(path);
+        if value::get(&self.edited, &path).is_none() {
             return Ok(());
         }
         self.snapshot(None);
-        value::remove(&mut self.edited, path);
+        value::remove(&mut self.edited, &path);
         self.touch();
         Ok(())
     }
 
+    /// Adds a binding without a command to the binding table at `table` (`hotkeys.bindings`
+    /// or a mode's bindings). A key combination that is already bound — in any spelling, by the
+    /// user file, the machine defaults or the policy — is refused, so that an existing binding
+    /// is never replaced by accident.
+    pub fn add_binding(&mut self, table: &KeyPath, combo: &str) -> Result<(), EditError> {
+        let path = table.key(combo);
+        if self.effective_value(&path).is_some() {
+            return Err(EditError::Exists(combo.to_owned()));
+        }
+        self.set(&path, Value::String(String::new()))
+    }
+
     fn array_mut(&mut self, array_path: &KeyPath) -> Result<&mut Vec<Value>, EditError> {
-        self.check_editable(array_path)?;
         if value::get(&self.edited, array_path).is_none() {
             let v = Value::Array(self.own_items(array_path));
             self.materialize(array_path);
@@ -384,64 +506,85 @@ impl Document {
         }
     }
 
-    /// Inserts an element into the array at `array_path` (`index` = length appends).
-    pub fn insert_element(&mut self, array_path: &KeyPath, index: usize, v: Value) -> Result<(), EditError> {
+    /// Changes the array at `array_path` with `f` (the inherited array is copied into the user
+    /// layer first).
+    fn edit_array(
+        &mut self,
+        array_path: &KeyPath,
+        f: impl FnOnce(&mut Vec<Value>) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
         self.check_editable(array_path)?;
-        self.snapshot(None);
-        let a = self.array_mut(array_path)?;
-        let index = index.min(a.len());
-        a.insert(index, v);
+        let array_path = self.user_path(array_path);
+        let (before, last_edit) = (self.edited.clone(), self.last_edit.clone());
+        let pushed = self.snapshot(None);
+        if let Err(e) = self.array_mut(&array_path).and_then(f) {
+            self.undo_failed(before, pushed, last_edit);
+            return Err(e);
+        }
         self.touch();
         Ok(())
+    }
+
+    /// Inserts an element into the array at `array_path` (`index` = length appends).
+    pub fn insert_element(&mut self, array_path: &KeyPath, index: usize, v: Value) -> Result<(), EditError> {
+        self.edit_array(array_path, |a| {
+            a.insert(index.min(a.len()), v);
+            Ok(())
+        })
     }
 
     /// Removes an element of the array at `array_path`.
     pub fn remove_element(&mut self, array_path: &KeyPath, index: usize) -> Result<(), EditError> {
-        self.check_editable(array_path)?;
-        self.snapshot(None);
-        let a = self.array_mut(array_path)?;
-        if index >= a.len() {
-            return Err(EditError::Missing(array_path.index(index)));
-        }
-        a.remove(index);
-        self.touch();
-        Ok(())
+        let missing = array_path.index(index);
+        self.edit_array(array_path, |a| {
+            if index >= a.len() {
+                return Err(EditError::Missing(missing));
+            }
+            a.remove(index);
+            Ok(())
+        })
     }
 
     /// Moves an element of the array at `array_path` to another position.
     pub fn move_element(&mut self, array_path: &KeyPath, from: usize, to: usize) -> Result<(), EditError> {
-        self.check_editable(array_path)?;
-        self.snapshot(None);
-        let a = self.array_mut(array_path)?;
-        if from >= a.len() || to >= a.len() {
-            return Err(EditError::Missing(array_path.index(from.max(to))));
-        }
-        let v = a.remove(from);
-        a.insert(to, v);
-        self.touch();
-        Ok(())
+        let missing = array_path.index(from.max(to));
+        self.edit_array(array_path, |a| {
+            if from >= a.len() || to >= a.len() {
+                return Err(EditError::Missing(missing));
+            }
+            let v = a.remove(from);
+            a.insert(to, v);
+            Ok(())
+        })
     }
 
-    /// Renames a key of the table at `table_path` (keeps its position in the file).
+    /// Renames a key of the table at `table_path` (keeps its position in the file). A name
+    /// that already exists in the effective configuration (also only in the machine defaults or
+    /// the policy, and for key combinations in any spelling) is refused.
     pub fn rename_key(&mut self, table_path: &KeyPath, old: &str, new: &str) -> Result<(), EditError> {
-        self.check_editable(&table_path.key(old))?;
-        self.check_editable(&table_path.key(new))?;
+        let (old_path, new_path) = (table_path.key(old), table_path.key(new));
+        self.check_editable(&old_path)?;
+        self.check_editable(&new_path)?;
         if old == new {
             return Ok(());
         }
-        if self.user_value(&table_path.key(new)).is_some() {
+        // Respelling the same key combination (`Alt + H` → `alt+h`) is a rename, too.
+        let same_entry = self.effective_path(&old_path) == self.effective_path(&new_path);
+        if !same_entry && (self.user_value(&new_path).is_some() || self.effective_value(&new_path).is_some()) {
             return Err(EditError::Exists(new.to_owned()));
         }
-        if self.user_value(&table_path.key(old)).is_none() {
+        let user_old = self.user_path(&old_path);
+        let Some(old_key) = user_old.last_key().map(str::to_owned) else {
+            return Err(EditError::Missing(old_path));
+        };
+        if value::get(&self.edited, &user_old).is_none() {
             // An inherited entry: copy it under the new name.
-            let v = self
-                .effective_value(&table_path.key(old))
-                .cloned()
-                .ok_or_else(|| EditError::Missing(table_path.key(old)))?;
-            return self.set(&table_path.key(new), v);
+            let v = self.effective_value(&old_path).cloned().ok_or_else(|| EditError::Missing(old_path.clone()))?;
+            return self.set(&new_path, v);
         }
+        let user_table = self.user_path(table_path);
         self.snapshot(None);
-        value::rename_key(&mut self.edited, table_path, old, new);
+        value::rename_key(&mut self.edited, &user_table, &old_key, new);
         self.touch();
         Ok(())
     }
@@ -517,7 +660,9 @@ impl Document {
                 items.extend(adapter::validate(&self.effective));
             }
         }
-        items.extend(structural);
+        // Findings of the user layer use the file's spelling of key combinations; the pages
+        // show the effective configuration.
+        items.extend(structural.into_iter().map(|p| Problem { path: self.effective_path(&p.path), ..p }));
         self.problems = Problems::new(items);
     }
 
@@ -556,21 +701,23 @@ impl Document {
         None
     }
 
-    /// The text to save: the working text with the edits applied, keeping its formatting.
+    /// The text to save: the working text with the edits applied, keeping its formatting and
+    /// its line endings (verified, see [`patch::render`]).
     pub fn render(&self) -> Result<String, PatchError> {
         if let Some(e) = &self.syntax_error {
             return Err(PatchError::Parse(e.clone()));
         }
         let hint = |p: &KeyPath| self.style_hint(p);
-        let text = patch::render(&self.base_text, &self.edited, &hint)?;
-        Ok(if self.base_text.contains("\r\n") { to_crlf(&text) } else { text })
+        patch::render(&self.base_text, &self.edited, &hint)
     }
 
     /// The edited values as a freshly formatted file (fallback if [`Document::render`] fails;
-    /// comments are lost).
+    /// comments are lost). Uses the line endings of the working text; verified like
+    /// [`Document::render`].
     pub fn render_reformatted(&self) -> Result<String, String> {
         let body = toml::to_string_pretty(&self.edited).map_err(|e| e.to_string())?;
         let text = format!("# Tessera configuration (reformatted by the settings app)\n\n{body}");
+        let text = crate::line_endings::restore(&self.base_text, &text);
         patch::verify(&text, &self.edited).map_err(|e| e.to_string())?;
         Ok(text)
     }
@@ -588,47 +735,53 @@ impl Document {
         Ok(())
     }
 
-    /// Records a successful save of `text`, which is now the content of the file.
+    /// Records a successful save of `text`, which is now the content of the file. Edits made
+    /// while the file was being written (the values differ from those of `text`) are kept on top
+    /// of the saved values and remain unsaved.
     pub fn saved(&mut self, text: &str, disk: DiskState) {
-        self.disk_values = parse(text).unwrap_or_else(|_| self.edited.clone());
+        let saved = parse(text).unwrap_or_else(|_| self.edited.clone());
+        let since = value::diff(&value::normalized(&saved), &value::normalized(&self.edited));
+        let mut edited = saved.clone();
+        value::apply(&mut edited, &since);
+        self.disk_values = saved.clone();
+        self.loaded = saved.clone();
         self.base_text = text.to_owned();
-        self.base = self.disk_values.clone();
-        self.edited = self.disk_values.clone();
+        self.base = saved;
+        self.edited = edited;
         self.disk = disk;
         self.origin = Origin::Disk;
         self.last_edit = None;
         self.touch();
     }
 
-    /// Accepts a new version of the file that was changed by another program, applying the
-    /// edits made here on top of it. Returns the values that were changed both here and
-    /// there (the value from here wins).
+    /// Accepts a new version of the file that was changed by another program and merges the
+    /// edits made here into it (three-way merge): the base is what the edits started from (the
+    /// file as it was loaded, or the template if there was no file), "theirs" is the new version
+    /// and "mine" are the values changed here since the base. Returns the values that were
+    /// changed both here and there (the value from here wins).
     pub fn rebase(&mut self, disk: DiskState) -> Result<Vec<KeyPath>, String> {
         let theirs = if disk.exists() { parse(&disk.text)? } else { Table::new() };
-        let mine = value::diff(&self.disk_values, &self.edited);
-        let their_changes = value::diff(&self.disk_values, &theirs);
+        let (base_text, origin) = if disk.exists() {
+            (disk.text.clone(), Origin::Disk)
+        } else {
+            (new_file_text(&self.layers), Origin::Template)
+        };
+        let base = parse(&base_text)?;
+        let mine = value::diff(&value::normalized(&self.loaded), &value::normalized(&self.edited));
+        let their_changes = value::diff(&value::normalized(&self.disk_values), &value::normalized(&theirs));
         let conflicts: Vec<KeyPath> = mine
             .iter()
             .filter(|m| their_changes.iter().any(|t| t.path.overlaps(&m.path)))
             .map(|m| m.path.clone())
             .collect();
-        let mut merged = theirs.clone();
+        // Without a file the template is the new base; my values go on top of it.
+        let mut merged = base.clone();
         value::apply(&mut merged, &mine);
         self.snapshot(None);
-        if disk.exists() {
-            self.base_text = disk.text.clone();
-            self.origin = Origin::Disk;
-        } else {
-            self.base_text = new_file_text(&self.layers);
-            self.origin = Origin::Template;
-        }
-        self.base = parse(&self.base_text)?;
-        if !disk.exists() {
-            // The template is the new base; keep my values on top of it.
-            let mut on_template = self.base.clone();
-            value::apply(&mut on_template, &mine);
-            merged = on_template;
-        }
+        self.base_text = base_text;
+        self.origin = origin;
+        self.loaded = base.clone();
+        self.base = base;
         self.disk_values = theirs;
         self.edited = merged;
         self.disk = disk;
@@ -673,10 +826,6 @@ impl Document {
     pub fn worst_under(&self, path: &KeyPath) -> Option<Severity> {
         self.problems.worst_under(path)
     }
-}
-
-fn to_crlf(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 #[cfg(test)]
@@ -822,6 +971,7 @@ workspace = "chat"
         l.machine_keys = value::diff(&l.builtin, &machine).into_iter().map(|c| c.path).collect();
         l.machine = machine;
         l.policy = policy;
+        value::set(&mut l.policy_values, &p("layout.container_padding"), Value::Integer(0)).unwrap();
         l.locked = vec![p("layout.container_padding")];
         l.defaults_file = Some("defaults.toml".into());
         l

@@ -26,12 +26,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR,
-    DXGI_ERROR_WAS_STILL_DRAWING, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
-    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIDevice1, IDXGIFactory2, IDXGIOutput,
-    IDXGISwapChain1, IDXGISwapChain2,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAS_STILL_DRAWING,
+    DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_DISCARD,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIDevice1,
+    IDXGIFactory1, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1, IDXGISwapChain2,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::{HRESULT, Interface};
@@ -84,6 +84,36 @@ pub(crate) fn loss_cause(reason: HRESULT) -> LossCause {
 /// PCI vendor and device id of the "Microsoft Basic Render Driver" (WARP behind a hardware
 /// device: no GPU driver is installed).
 const BASIC_RENDER_DRIVER: (u32, u32) = (0x1414, 0x008c);
+
+/// The locally unique id of an adapter (`LUID`: low part, high part). A driver update or
+/// reinstallation gives the adapter a new one.
+pub(crate) type AdapterId = (u32, i32);
+
+/// The ids of the hardware adapters (not WARP, not the Basic Render Driver), sorted, from a
+/// fresh DXGI factory (an existing factory keeps listing the adapters it saw at creation).
+pub(crate) fn hardware_adapters() -> Result<Vec<AdapterId>, String> {
+    // SAFETY: creating a factory has no preconditions.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(|e| format!("CreateDXGIFactory1: {e}"))?;
+    let mut ids = Vec::new();
+    for index in 0.. {
+        // SAFETY: enumerating the factory's adapters; an index past the last one fails with
+        // DXGI_ERROR_NOT_FOUND.
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(e) => return Err(format!("EnumAdapters1: {e}")),
+        };
+        // SAFETY: plain getter on a live adapter.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        let software = desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0
+            || (desc.VendorId, desc.DeviceId) == BASIC_RENDER_DRIVER;
+        if !software {
+            ids.push((desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart));
+        }
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
 
 /// Classifies an API error with context.
 pub(crate) fn gpu_error(what: &str, e: &windows::core::Error) -> GpuError {
@@ -257,6 +287,8 @@ pub(crate) struct Gpu {
     factory: IDXGIFactory2,
     /// Adapter description.
     pub(crate) adapter: String,
+    /// The adapter's id.
+    pub(crate) adapter_id: AdapterId,
     /// WARP (software) is used.
     pub(crate) software: bool,
     vs: ID3D11VertexShader,
@@ -424,6 +456,7 @@ impl Gpu {
             context,
             factory,
             adapter: description,
+            adapter_id: (desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart),
             software,
             vs,
             blit_ps,
@@ -437,6 +470,16 @@ impl Gpu {
     pub(crate) fn removed_reason(&self) -> Option<(String, LossCause)> {
         // SAFETY: plain query on a live device object.
         unsafe { self.device.GetDeviceRemovedReason() }.err().map(|e| (e.to_string(), loss_cause(e.code())))
+    }
+
+    /// Whether the hardware adapter of this device is gone (`Some(true)`: a driver update or
+    /// reinstallation, which gives the adapter a new id, or the adapter was removed). `None`
+    /// for a software device, or when the adapters cannot be listed.
+    pub(crate) fn adapter_gone(&self) -> Option<bool> {
+        if self.software {
+            return None;
+        }
+        hardware_adapters().ok().map(|ids| !ids.contains(&self.adapter_id))
     }
 
     fn query(&self, kind: D3D11_QUERY) -> Result<ID3D11Query, GpuError> {

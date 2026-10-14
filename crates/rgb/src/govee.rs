@@ -13,7 +13,9 @@
 //! session the light is switched on and its own brightness set to 100 %, so the configured
 //! brightness and calibration are the only dimming. Colours are sent at most ten times per
 //! second ([`MIN_INTERVAL`]; the lights drop faster updates) and only when they change.
-//! "All off" switches the light off; shutdown too.
+//! "All off" switches the light off; shutdown too. Switching on and off is sent three times
+//! ([`POWER_REPEATS`] extra copies, [`POWER_REPEAT_INTERVAL`] apart) because UDP may drop a
+//! datagram, and a lost "off" would leave the light on all night.
 //!
 //! The API answers on a fixed UDP port (4002) of the client, which other Govee software on the
 //! same PC may hold, so answers are not awaited: the status shows `connected` once the socket
@@ -41,6 +43,10 @@ pub(crate) const DEFAULT_PORT: u16 = 4003;
 pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(100);
 /// Most sample points of a light.
 pub(crate) const MAX_SAMPLES: u32 = 256;
+/// Extra copies of a `turn` command (UDP may lose one).
+pub(crate) const POWER_REPEATS: u8 = 2;
+/// Gap between the copies of a `turn` command.
+pub(crate) const POWER_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The `turn` command.
 pub(crate) fn turn(on: bool) -> String {
@@ -107,6 +113,9 @@ pub(crate) struct Session {
     socket: UdpSocket,
     /// The light's power as last commanded (`None` = unknown, at the start).
     power: Option<bool>,
+    /// Copies of the last `turn` command still to send, and when the last one was sent.
+    power_repeats: u8,
+    power_sent: Option<Instant>,
     /// The light's own brightness was set to 100 % in this session.
     brightness_set: bool,
     /// The colour the light shows.
@@ -148,8 +157,29 @@ impl Govee {
         if session.power != Some(on) {
             self.send_raw(session, &turn(on))?;
             session.power = Some(on);
+            session.power_repeats = POWER_REPEATS;
+            session.power_sent = Some(Instant::now());
         }
         Ok(())
+    }
+
+    /// When the next copy of the last `turn` command is due.
+    fn power_repeat_due(session: &Session) -> Option<Instant> {
+        if session.power_repeats == 0 {
+            return None;
+        }
+        session.power_sent.map(|t| t + POWER_REPEAT_INTERVAL)
+    }
+
+    /// Sends the next copy of the last `turn` command if it is due.
+    fn repeat_power(&self, session: &mut Session, now: Instant) -> Result<(), WorkerError> {
+        let (Some(on), Some(due)) = (session.power, Self::power_repeat_due(session)) else { return Ok(()) };
+        if now < due {
+            return Ok(());
+        }
+        session.power_repeats -= 1;
+        session.power_sent = Some(now);
+        self.send_raw(session, &turn(on))
     }
 
     /// Sends the pending colour if the rate limit allows it.
@@ -180,7 +210,16 @@ impl Backend for Govee {
         socket.connect(addr).map_err(|e| format!("cannot reach Govee light {}: {e}", self.peer))?;
         socket.set_write_timeout(Some(ctx.timing.io)).map_err(|e| format!("cannot set up the UDP socket: {e}"))?;
         ctx.set_discovered(Discovered::Nothing);
-        Ok(Session { socket, power: None, brightness_set: false, current: None, pending: None, last_color: None })
+        Ok(Session {
+            socket,
+            power: None,
+            power_repeats: 0,
+            power_sent: None,
+            brightness_set: false,
+            current: None,
+            pending: None,
+            last_color: None,
+        })
     }
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
@@ -207,19 +246,28 @@ impl Backend for Govee {
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
-        self.flush(session, Instant::now())
+        let now = Instant::now();
+        self.flush(session, now)?;
+        self.repeat_power(session, now)
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {
-        session.pending?;
-        Some(session.last_color.map_or_else(Instant::now, |t| t + MIN_INTERVAL))
+        let color = session.pending.map(|_| session.last_color.map_or_else(Instant::now, |t| t + MIN_INTERVAL));
+        [color, Self::power_repeat_due(session)].into_iter().flatten().min()
     }
 
     fn close(&mut self, session: Session, _ctx: &mut Ctx) {
-        if session.power.is_some()
-            && let Err(e) = self.send_raw(&session, &turn(false))
-        {
-            debug!("Govee light {}: cannot switch it off: {e}", self.peer);
+        if session.power.is_none() {
+            return;
+        }
+        for copy in 0..=POWER_REPEATS {
+            if copy > 0 {
+                std::thread::sleep(POWER_REPEAT_INTERVAL);
+            }
+            if let Err(e) = self.send_raw(&session, &turn(false)) {
+                debug!("Govee light {}: cannot switch it off: {e}", self.peer);
+                return;
+            }
         }
     }
 }

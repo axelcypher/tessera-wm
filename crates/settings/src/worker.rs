@@ -1,9 +1,16 @@
-//! Background work. IPC requests, file IO, package scans and the komorebi migration run on one
-//! worker thread so the user interface never waits. Results arrive as [`Event`]s; after each
+//! Background work, so the user interface never waits. Results arrive as [`Event`]s; after each
 //! one the worker asks the UI to repaint (the UI does not repaint on its own otherwise).
 //!
-//! While idle, the worker checks every few seconds whether the daemon runs and reports only
-//! changes. Changes of the configuration file are reported by a file watcher (no polling).
+//! Two threads share the work:
+//!
+//! * the *file* thread reads and saves the configuration file and the machine files, in the
+//!   order the jobs were sent. A save therefore never waits for the daemon (starting or stopping
+//!   it can take seconds);
+//! * the *daemon* thread does IPC, starts and stops the daemon, lists packages and runs the
+//!   komorebi migration. While idle it checks every few seconds whether the daemon runs and
+//!   reports only changes.
+//!
+//! Changes of the configuration file are reported by a file watcher (no polling).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,10 +98,10 @@ pub enum Job {
     },
     /// Stop the daemon.
     StopDaemon,
-    /// Convert a komorebi configuration.
+    /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
-        /// The komorebi files.
-        files: KomorebiFiles,
+        /// The komorebi and yasb files (boxed: they are large).
+        files: Box<KomorebiFiles>,
         /// The configuration file the result is meant for.
         target: PathBuf,
     },
@@ -122,6 +129,9 @@ pub enum Event {
         text: String,
         /// The new file state.
         result: Result<DiskState, StorageError>,
+        /// Why Tessera will not load the saved file although it was written (the machine files
+        /// fail on their own, see [`adapter::check_before_save`]).
+        notes: Vec<String>,
     },
     /// Result of [`Job::Read`].
     Read {
@@ -145,9 +155,10 @@ pub enum Event {
 /// Wakes the user interface.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// Handle of the worker thread. Dropping it ends the thread.
+/// Handle of the worker threads. Dropping it ends the threads.
 pub struct Worker {
     jobs: Sender<Job>,
+    file_jobs: Sender<Job>,
     events: Receiver<Event>,
     event_tx: Sender<Event>,
     wake: Waker,
@@ -161,19 +172,27 @@ impl std::fmt::Debug for Worker {
 }
 
 impl Worker {
-    /// Starts the worker thread and the file watcher for `config_path`.
+    /// Starts the worker threads and the file watcher for `config_path`.
     #[must_use]
     pub fn start(config_path: &Path, wake: Waker) -> Self {
         let (jobs, job_rx) = mpsc::channel::<Job>();
+        let (file_jobs, file_rx) = mpsc::channel::<Job>();
         let (event_tx, events) = mpsc::channel::<Event>();
-        let tx = event_tx.clone();
-        let w = Arc::clone(&wake);
-        let spawned =
-            std::thread::Builder::new().name("tessera-settings-worker".into()).spawn(move || run(&job_rx, &tx, &w));
+        let (tx, w) = (event_tx.clone(), Arc::clone(&wake));
+        let spawned = std::thread::Builder::new()
+            .name("tessera-settings-daemon".into())
+            .spawn(move || run(&job_rx, &tx, &w, Some(PING_INTERVAL)));
         if let Err(e) = spawned {
             tracing::error!("cannot start the worker thread: {e}");
         }
-        let mut worker = Self { jobs, events, event_tx, wake, watch: None };
+        let (tx, w) = (event_tx.clone(), Arc::clone(&wake));
+        let spawned = std::thread::Builder::new()
+            .name("tessera-settings-files".into())
+            .spawn(move || run(&file_rx, &tx, &w, None));
+        if let Err(e) = spawned {
+            tracing::error!("cannot start the file thread: {e}");
+        }
+        let mut worker = Self { jobs, file_jobs, events, event_tx, wake, watch: None };
         worker.watch(config_path);
         worker
     }
@@ -201,9 +220,13 @@ impl Worker {
         self.watch.is_some()
     }
 
-    /// Queues a job.
+    /// Queues a job (on the file thread or the daemon thread, see the module documentation).
     pub fn send(&self, job: Job) {
-        if self.jobs.send(job).is_err() {
+        let queue = match job {
+            Job::Save { .. } | Job::Read { .. } | Job::Layers { .. } => &self.file_jobs,
+            _ => &self.jobs,
+        };
+        if queue.send(job).is_err() {
             tracing::error!("the worker thread is gone");
         }
     }
@@ -215,10 +238,16 @@ impl Worker {
     }
 }
 
-fn run(jobs: &Receiver<Job>, events: &Sender<Event>, wake: &Waker) {
+/// Runs the jobs of one thread; with `ping`, the daemon status is checked at that interval
+/// while idle.
+fn run(jobs: &Receiver<Job>, events: &Sender<Event>, wake: &Waker, ping: Option<Duration>) {
     let mut status = DaemonStatus::Unknown;
     loop {
-        let out = match jobs.recv_timeout(PING_INTERVAL) {
+        let next = match ping {
+            Some(interval) => jobs.recv_timeout(interval),
+            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let out = match next {
             Ok(job) => handle(job, &mut status),
             Err(RecvTimeoutError::Timeout) => {
                 let now = ipc::ping();
@@ -263,11 +292,11 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         }
         Job::Save { path, text, bom, expected } => {
             // The authoritative check: the daemon must be able to load the new content.
-            let result = match adapter::check_before_save(&path, &text) {
-                Ok(()) => storage::save(&path, &text, bom, &expected),
-                Err(errors) => Err(StorageError::Invalid(errors)),
+            let (result, notes) = match adapter::check_before_save(&path, &text) {
+                Ok(notes) => (storage::save(&path, &text, bom, &expected), notes),
+                Err(errors) => (Err(StorageError::Invalid(errors)), Vec::new()),
             };
-            vec![Event::Saved { text, result }]
+            vec![Event::Saved { text, result, notes }]
         }
         Job::Read { path, reason } => vec![Event::Read { reason, result: storage::read(&path) }],
         Job::Layers { path } => vec![Event::Layers(Box::new(adapter::machine_layers(&path)))],
@@ -385,7 +414,7 @@ mod tests {
         let Event::Read { result: Ok(state), reason: ReadReason::Reload } = next_event(&worker) else { panic!() };
         assert!(state.exists());
 
-        worker.send(Job::Migrate { files: KomorebiFiles::default(), target: path.clone() });
+        worker.send(Job::Migrate { files: Box::default(), target: path.clone() });
         assert!(matches!(next_event(&worker), Event::Migration(Err(_))));
 
         worker.send(Job::Packages { extra_dirs: Vec::new() });

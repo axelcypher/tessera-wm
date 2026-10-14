@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use tessera_config::hotkey::{Binding, BindingAction};
+use tessera_config::hotkey::{Binding, BindingAction, FocusedApp};
 use tessera_config::{Hotkey, HotkeySettings};
 use tessera_core::Command;
 
@@ -41,8 +41,8 @@ pub struct Press {
 }
 
 /// Resolves a binding for the focused application.
-fn resolve(binding: &Binding, app: Option<&str>, mode_changed: bool) -> Press {
-    match binding.for_app(app) {
+fn resolve(binding: &Binding, app: Option<FocusedApp<'_>>, mode_changed: bool) -> Press {
+    match binding.for_focused(app) {
         BindingAction::Run(commands) => Press { commands: commands.to_vec(), mode_changed, pass_through: false },
         BindingAction::Pass => Press { commands: Vec::new(), mode_changed, pass_through: true },
     }
@@ -174,8 +174,8 @@ impl HotkeyEngine {
         self.base.values().any(per_app) || self.modes.values().any(|m| m.bindings.values().any(per_app))
     }
 
-    /// Handles a key press while a window of `app` (executable name) has the focus.
-    pub fn press(&mut self, key: Hotkey, app: Option<&str>) -> Press {
+    /// Handles a key press while `app` (`None` if unknown) has the focus.
+    pub fn press(&mut self, key: Hotkey, app: Option<FocusedApp<'_>>) -> Press {
         if !self.enabled {
             return Press::default();
         }
@@ -326,14 +326,33 @@ mod tests {
         let (mut e, errors) = HotkeyEngine::new(&s);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(e.has_app_bindings());
-        let p = e.press(key("alt+l"), Some("term.exe"));
+        let p = e.press(key("alt+l"), Some(FocusedApp::exe("term.exe")));
         assert!(p.pass_through && p.commands.is_empty());
-        let p = e.press(key("alt+l"), Some("other.exe"));
+        let p = e.press(key("alt+l"), Some(FocusedApp::exe("other.exe")));
         assert!(!p.pass_through && p.commands.len() == 1);
         let p = e.press(key("alt+l"), None);
         assert_eq!(p.commands.len(), 1, "unknown application: default");
         let reg = e.registrations();
         assert!(reg.iter().find(|b| b.key == key("alt+l")).unwrap().repeat, "focus right and passing repeat");
+    }
+
+    #[test]
+    fn application_bindings_match_the_file_description() {
+        // whkd's application names ("Google Chrome") are file descriptions, not executables.
+        let mut s = settings();
+        s.bindings.insert(
+            "alt+q".into(),
+            serde_json::from_str(r#"{ "default": "close", "apps": { "Google Chrome": "pass", "Firefox": [] } }"#)
+                .unwrap(),
+        );
+        let (mut e, _) = HotkeyEngine::new(&s);
+        let chrome = FocusedApp::exe("chrome.exe").with_description(Some("Google Chrome"));
+        let p = e.press(key("alt+q"), Some(chrome));
+        assert!(p.pass_through && p.commands.is_empty(), "{p:?}");
+        let p = e.press(key("alt+q"), Some(FocusedApp::exe("chrome.exe")));
+        assert_eq!(p.commands, vec![Command::Close], "without the description only the executable name counts");
+        let p = e.press(key("alt+q"), Some(FocusedApp::exe("firefox.exe").with_description(Some("Firefox"))));
+        assert!(!p.pass_through && p.commands.is_empty(), "an empty list swallows the keys: {p:?}");
     }
 
     #[test]

@@ -91,7 +91,7 @@ where
     let fanout = Arc::new(Fanout::new(notifications));
     let name = endpoint(service);
     tracing::info!(endpoint = %name, "IPC server listening");
-    imp::serve_loop(&name, move |stream, peer| {
+    imp::serve_loop(service, &name, move |stream, peer| {
         let handler = Arc::clone(&handler);
         let fanout = Arc::clone(&fanout);
         tokio::spawn(async move {
@@ -340,6 +340,20 @@ async fn retry<T>(what: &str, mut create: impl FnMut() -> io::Result<T>) -> T {
     }
 }
 
+/// Whether the standard pipe name, which the server could not create, is held by a process of
+/// another user, judged by opening it as a client (`probe`): the open is refused (that user's
+/// access control list, or the check that the server runs as the current user) or every
+/// instance stays busy. A pipe of this user (another instance) opens fine.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn taken_by_another_user(probe: &io::Result<()>) -> bool {
+    /// `ERROR_PIPE_BUSY`.
+    const PIPE_BUSY: i32 = 231;
+    match probe {
+        Ok(()) => false,
+        Err(e) => e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(PIPE_BUSY),
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::io;
@@ -347,8 +361,9 @@ mod imp {
 
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
-    use super::retry;
+    use super::{retry, taken_by_another_user};
     use crate::Peer;
     use crate::security::{PipeSecurity, client_peer};
 
@@ -363,12 +378,68 @@ mod imp {
         unsafe { options.create_with_security_attributes_raw(name, security.as_ptr()) }
     }
 
-    pub(super) async fn serve_loop(name: &str, mut on_client: impl FnMut(NamedPipeServer, Peer)) -> io::Result<()> {
+    /// Random bytes from the system's preferred generator.
+    fn random_bytes() -> io::Result<[u8; 16]> {
+        let mut bytes = [0u8; 16];
+        // SAFETY: the buffer is a valid, writable slice; no algorithm handle is needed with
+        // BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+        let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status.is_ok() { Ok(bytes) } else { Err(io::Error::other(format!("BCryptGenRandom failed ({status:?})"))) }
+    }
+
+    /// Publishes the private name in the user's data directory (written to a temporary file
+    /// first, so that clients never read half a name).
+    fn publish(service: &str, name: &str) -> io::Result<()> {
+        let file = crate::private_name_file(service);
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let temporary = file.with_extension("pipe.tmp");
+        std::fs::write(&temporary, format!("{name}\n"))?;
+        std::fs::rename(&temporary, &file)
+    }
+
+    /// Creates the first instance: under the standard name, or — when a process of another user
+    /// holds that name (pipe name squatting) — under a private name that is published for the
+    /// clients of this user. `first_pipe_instance` makes the creation fail when any other process
+    /// owns the name, so the daemon never joins a pipe created by someone else; clients verify
+    /// that the server runs as their user.
+    fn first_instance(
+        service: &str,
+        standard: &str,
+        security: &mut PipeSecurity,
+    ) -> io::Result<(String, NamedPipeServer)> {
+        let error = match create(standard, true, security) {
+            Ok(server) => {
+                // A private name of an earlier run is obsolete.
+                let _ = std::fs::remove_file(crate::private_name_file(service));
+                return Ok((standard.to_owned(), server));
+            }
+            Err(e) => e,
+        };
+        if !taken_by_another_user(&crate::client::probe(standard)) {
+            // Another instance of this user, or a problem that a private name does not solve.
+            return Err(error);
+        }
+        let name = crate::private_name(standard, random_bytes()?);
+        let server = create(&name, true, security)?;
+        publish(service, &name)?;
+        tracing::warn!(
+            standard,
+            "the pipe name is held by a process of another user; serving under a private name published in {}",
+            crate::private_name_file(service).display()
+        );
+        Ok((name, server))
+    }
+
+    pub(super) async fn serve_loop(
+        service: &str,
+        standard: &str,
+        mut on_client: impl FnMut(NamedPipeServer, Peer),
+    ) -> io::Result<()> {
         let mut security = PipeSecurity::current_user()?;
-        // `first_pipe_instance` makes this fail if another process already owns the name, so the
-        // daemon never joins a pipe created by someone else. (Clients additionally verify that the
-        // server runs as their user, which protects them if the name was taken first.)
-        let mut server = create(name, true, &mut security)?;
+        let (name, mut server) = first_instance(service, standard, &mut security)?;
+        let name = name.as_str();
         loop {
             match server.connect().await {
                 Ok(()) => {
@@ -412,7 +483,11 @@ mod imp {
         }
     }
 
-    pub(super) async fn serve_loop(name: &str, mut on_client: impl FnMut(UnixStream, Peer)) -> io::Result<()> {
+    pub(super) async fn serve_loop(
+        _service: &str,
+        name: &str,
+        mut on_client: impl FnMut(UnixStream, Peer),
+    ) -> io::Result<()> {
         if std::path::Path::new(name).exists() {
             // A stale socket from a crashed process; a live server would accept connections.
             if std::os::unix::net::UnixStream::connect(name).is_ok() {
@@ -446,6 +521,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn a_squatted_pipe_name_is_recognized() {
+        // N13 (phase 2, attempt 2): another user created the daemon's pipe name first.
+        assert!(!taken_by_another_user(&Ok(())), "another instance of this user");
+        assert!(taken_by_another_user(&Err(io::Error::new(io::ErrorKind::PermissionDenied, "served by S-1-5-21-..."))));
+        assert!(taken_by_another_user(&Err(io::Error::from_raw_os_error(231))), "every instance stays busy");
+        assert!(!taken_by_another_user(&Err(io::Error::new(io::ErrorKind::NotFound, "gone"))));
+    }
 
     #[tokio::test]
     async fn oversized_requests_are_drained_and_reported() {

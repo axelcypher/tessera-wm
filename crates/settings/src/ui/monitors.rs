@@ -100,13 +100,21 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             });
         });
     }
+    // Names of all configured monitors (also those the policy adds): new entries get other names.
+    let mut taken: Vec<String> = ctx
+        .value(&path)
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| m.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
             if ui.button(format!("{} monitor", s::ADD)).clicked() {
                 let mut ws = Table::new();
                 ws.insert("name".into(), Value::String(format!("{}", len * 10 + 1)));
                 let mut t = Table::new();
-                t.insert("name".into(), Value::String(format!("monitor-{}", len + 1)));
+                t.insert("name".into(), Value::String(unique_name(&format!("monitor-{}", len + 1), &taken)));
                 t.insert("workspaces".into(), Value::Array(vec![Value::Table(ws)]));
                 ctx.insert(&path, len, Value::Table(t));
             }
@@ -134,8 +142,11 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                     .clicked()
             {
                 for (n, (id, label)) in unmatched.iter().enumerate() {
+                    // Identical models get distinct names (`dell-u2720q`, `dell-u2720q-2`).
+                    let name = unique_name(&slug(label, len + n), &taken);
+                    taken.push(name.clone());
                     let mut t = Table::new();
-                    t.insert("name".into(), Value::String(slug(label, len + n)));
+                    t.insert("name".into(), Value::String(name));
                     let mut m = Table::new();
                     m.insert("id".into(), Value::String(id.clone()));
                     t.insert("match".into(), Value::Table(m));
@@ -172,6 +183,16 @@ fn slug(label: &str, index: usize) -> String {
         .collect::<Vec<_>>()
         .join("-");
     if s.is_empty() { format!("monitor-{}", index + 1) } else { s }
+}
+
+/// `base`, or `base-2`, `base-3`, ... if that name is taken (monitor names are compared without
+/// regard to case, like the validation does).
+fn unique_name(base: &str, taken: &[String]) -> String {
+    let free = |name: &str| !taken.iter().any(|t| t.eq_ignore_ascii_case(name));
+    if free(base) {
+        return base.to_owned();
+    }
+    (2..).map(|n| format!("{base}-{n}")).find(|name| free(name)).unwrap_or_else(|| base.to_owned())
 }
 
 fn monitor_entry(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
@@ -304,5 +325,16 @@ mod tests {
             "id X"
         );
         assert_eq!(match_summary(&Value::Table(Table::new())), "matched by position");
+    }
+
+    /// P6-N7: two monitors of the same model get different names.
+    #[test]
+    fn unique_names() {
+        let mut taken = vec!["Main".to_owned()];
+        for label in ["DELL U2720Q", "DELL U2720Q", "DELL U2720Q", "main"] {
+            let name = unique_name(&slug(label, taken.len()), &taken);
+            taken.push(name);
+        }
+        assert_eq!(taken, ["Main", "dell-u2720q", "dell-u2720q-2", "dell-u2720q-3", "main-2"]);
     }
 }

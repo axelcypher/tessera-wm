@@ -134,7 +134,7 @@ monitor, reduced on that GPU (an 8 × 8 tap filter into a 512 × 256 image, then
 filter into the 128 × 64 canvas) and read back without waiting for the GPU. Capture runs at
 most at `[rgb] fps`, only when the picture changed, and not at all while the session is locked
 or the displays are off. It works without wallpapers (`[wallpaper] enabled = false`) and needs no
-package shaders, so it also works after the GPU was disabled for repeated device losses.
+package shaders, so it also works while GPU work is paused after repeated device losses.
 
 * Rotated monitors are handled (the canvas is the picture as you see it).
 * HDR desktops are converted to 8-bit sRGB by Windows (`DuplicateOutput1`; on versions without
@@ -143,9 +143,11 @@ package shaders, so it also works after the GPU was disabled for repeated device
   `protected_content: true`.
 * UAC prompts, the lock screen, display mode changes and exclusive fullscreen games interrupt
   the duplication; the capture shows `waiting` in `tesserac fx status` (`rgb.capture`) and
-  retries. The same happens while too many programs capture the monitor at once (screen
-  recorders, other ambient light software). While interrupted, the devices keep the last
-  picture.
+  retries, first after 0.1 s and then with growing delays (up to a few seconds; the delays only
+  start short again after the capture ran for 10 seconds, so a duplication that is lost right
+  after every start is not recreated ten times a second). The same happens while too many
+  programs capture the monitor at once (screen recorders, other ambient light software). While
+  interrupted, the devices keep the last picture.
 
 `rgb.capture` in `tesserac fx status` shows the state (`capturing`, `paused`, `waiting`,
 `failed`), the captured output, the captured frames per second and the last error.
@@ -171,7 +173,7 @@ flash. Requires the window manager to be running; an empty list disables the fla
   again. Before the PC suspends, the service waits up to 0.4 s for the black to be sent, so
   the LEDs do not stay lit through the night. A service started while the session is locked
   starts with the LEDs off.
-* After repeated GPU device losses (see
+* While GPU work is paused after repeated GPU device losses (10 minutes or more, see
   [wallpapers.md](wallpapers.md#protection-against-hanging-shaders)), unless
   `source = "screen"`.
 
@@ -201,9 +203,12 @@ Sources: `crates/fx/assets/effects/`.
 
 Effects always render with Direct3D 11. On a machine without a usable GPU (a VM, a broken
 driver) Direct3D's WARP software rasterizer is used instead; a 128 × 64 canvas costs it
-practically nothing, so there is no separate CPU implementation. The status reports the adapter
-and `software: true` in that case. WARP has no GPU timeout, so only the built-in effects run on
-it; an installed effect package shows the reason under `rgb.effect_error` (see
+little, so there is no separate CPU implementation. On WARP the canvas renders at most
+15 frames per second (a covered wallpaper rendered for the LEDs at most 256 pixels on its
+longer side), and
+the service switches back to the GPU as soon as one is available again. The status reports the
+adapter and `software: true` in that case. WARP has no GPU timeout, so only the built-in effects
+run on it; an installed effect package shows the reason under `rgb.effect_error` (see
 [wallpapers.md](wallpapers.md#protection-against-hanging-shaders)). When neither wallpapers nor
 RGB need it, no Direct3D device exists at all (`source = "screen"` uses its own device on the
 monitor's GPU).
@@ -214,6 +219,8 @@ monitor's GPU).
 tesserac fx effects            installed effects with origin, parameters and errors
 tesserac fx effect <name>      switch the effect (runtime only, not saved)
 tesserac fx devices            devices with connection state and LED count
+tesserac fx devices --leds     a text drawing of where every LED sits on the canvas
+tesserac fx devices --positions   the device list with the canvas position of every LED
 tesserac fx status             includes rgb: source, effective source, effect, errors, fps,
                                canvas GPU time, screen capture state, devices
 ```

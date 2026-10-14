@@ -375,16 +375,17 @@ pub struct RgbDevice {
     /// Razer: device category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub razer_device: Option<RazerDevice>,
-    /// Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper).
+    /// Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,
+    /// which covers the wallpaper).
     #[serde(default)]
     pub x: f32,
-    /// Vertical position on the canvas (0.0–1.0).
+    /// Vertical position of the top edge on the canvas (−1.0–2.0).
     #[serde(default)]
     pub y: f32,
-    /// Width on the canvas (0.0–1.0).
+    /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas).
     #[serde(default = "one")]
     pub width: f32,
-    /// Height on the canvas (0.0–1.0).
+    /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas).
     #[serde(default = "tenth")]
     pub height: f32,
     /// How the LEDs are laid out within the rectangle.

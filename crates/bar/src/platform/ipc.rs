@@ -155,6 +155,13 @@ fn send_loop(rx: &Receiver<Vec<Command>>) {
         let mut commands = batch.into_iter();
         while let Some(command) = commands.next() {
             let text = command.to_string();
+            // `exec` runs in the bar itself: the bar has the user's normal rights, which are the
+            // rights an elevated daemon would start the program with as well — and an elevated
+            // daemon refuses `exec` from clients that are not elevated.
+            if matches!(command, Command::Exec(_)) {
+                run_without_daemon(&command, &text);
+                continue;
+            }
             let Some(c) = client.as_mut() else {
                 run_without_daemon(&command, &text);
                 continue;
@@ -177,7 +184,8 @@ fn send_loop(rx: &Receiver<Vec<Command>>) {
     }
 }
 
-/// Fallback when the daemon is not reachable: `exec` runs locally, anything else is logged.
+/// Runs `exec` in the bar (always, see `send_loop`); other commands only reach this when the
+/// daemon is not reachable, and are logged.
 fn run_without_daemon(command: &Command, text: &str) {
     match command {
         Command::Exec(line) => {

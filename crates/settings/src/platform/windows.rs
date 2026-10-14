@@ -1,9 +1,12 @@
-//! Win32 helpers: console attachment and activating the window of a running instance.
+//! Win32 helpers: console attachment, hard link counts and activating the window of a running
+//! instance.
 
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
-use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, FreeConsole, GetConsoleWindow};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
@@ -20,9 +23,33 @@ pub(super) fn message_box(title: &str, text: &str) {
     unsafe { MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR) };
 }
 
-pub(super) fn attach_parent_console() -> bool {
-    // SAFETY: no preconditions; fails harmlessly when the parent has no console.
-    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+pub(super) fn with_parent_console<T>(f: impl FnOnce() -> T) -> T {
+    // SAFETY: no preconditions; fails harmlessly when the parent has no console or this process
+    // already has one (debug builds), in which case nothing is detached below.
+    let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok();
+    let result = f();
+    if attached {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        // SAFETY: detaches the console attached above; no handle of it is used afterwards.
+        let _ = unsafe { FreeConsole() };
+    }
+    result
+}
+
+pub(super) fn has_console() -> bool {
+    // SAFETY: no preconditions; returns a null handle without a console.
+    !unsafe { GetConsoleWindow() }.is_invalid()
+}
+
+pub(super) fn link_count(path: &Path) -> Option<u64> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle belongs to `file`, which outlives the call; `info` is a valid output
+    // location.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info) }.ok()?;
+    Some(u64::from(info.nNumberOfLinks))
 }
 
 /// Search state passed through `EnumWindows`.

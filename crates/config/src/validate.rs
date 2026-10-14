@@ -13,7 +13,7 @@ use tessera_core::rules::{MonitorRef, RuleSet, WorkspaceRef};
 use crate::Config;
 use crate::bar::WidgetKind;
 use crate::fx::RgbBackend;
-use crate::hotkey::Hotkey;
+use crate::hotkey::{Binding, Hotkey, app_key};
 
 /// Severity of a finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -240,8 +240,31 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     c.range_f("stackbar.font_size", f64::from(cfg.stackbar.font_size), 4.0, 72.0);
 }
 
+/// Entries of a per-application binding that name the same application (`"Code"` and
+/// `"code.exe"`): which one applies would depend on their order.
+fn app_entries(c: &mut Checker, path: &str, binding: &Binding) {
+    let Binding::PerApp(per_app) = binding else { return };
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for name in per_app.apps.keys() {
+        let key = app_key(name);
+        if key.is_empty() {
+            c.error(format!("{path}.apps"), "an application name is empty");
+        } else if let Some(first) = seen.insert(key, name) {
+            c.error(format!("{path}.apps"), format!("\"{first}\" and \"{name}\" name the same application"));
+        }
+    }
+}
+
 fn hotkeys(c: &mut Checker, cfg: &Config) {
     let hk = &cfg.hotkeys;
+    for (key, binding) in &hk.bindings {
+        app_entries(c, &format!("hotkeys.bindings.\"{key}\""), binding);
+    }
+    for (name, mode) in &hk.modes {
+        for (key, binding) in &mode.bindings {
+            app_entries(c, &format!("hotkeys.modes.{name}.bindings.\"{key}\""), binding);
+        }
+    }
     let mut global: BTreeMap<Hotkey, String> = BTreeMap::new();
     for key in hk.bindings.keys() {
         match key.parse::<Hotkey>() {
@@ -722,6 +745,25 @@ mod tests {
         );
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].contains("hotkeys.modes.resize.enter") && e[0].contains("mode 'move'"), "{e:?}");
+    }
+
+    #[test]
+    fn application_entries_naming_the_same_application() {
+        // N3 (phase 2, attempt 2): which entry applies would depend on the sort order.
+        let e = errors("[hotkeys.bindings.\"alt+h\"]\napps = { \"Code\" = \"pass\", \"code.exe\" = \"focus left\" }\n");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].contains("hotkeys.bindings.\"alt+h\".apps") && e[0].contains("\"Code\" and \"code.exe\""),
+            "{e:?}"
+        );
+        let e = errors(
+            "[hotkeys.modes.m]\nenter = \"alt+m\"\n[hotkeys.modes.m.bindings.h]\napps = { \"Google Chrome\" = \"pass\", \" google chrome\" = \"retile\", \"\" = \"pass\" }\n",
+        );
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().all(|e| e.contains("hotkeys.modes.m.bindings.\"h\".apps")), "{e:?}");
+        assert!(
+            errors("[hotkeys.bindings.\"alt+h\"]\napps = { \"Code\" = \"pass\", \"Codex\" = \"retile\" }\n").is_empty()
+        );
     }
 
     #[test]
