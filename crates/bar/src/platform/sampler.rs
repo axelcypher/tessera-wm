@@ -1,10 +1,10 @@
 //! The sampler thread: runs every polling source at its interval and ticks the clock.
 //!
 //! The schedule (deadlines, plan changes, clock alignment, pausing, de-duplication) is the
-//! platform independent [`Scheduler`](crate::schedule::Scheduler); this module only takes the
-//! readings. The thread blocks on its control channel until the next deadline
-//! (`recv_deadline`), so it never busy-waits and costs nothing between samples; while the
-//! session is locked or the display is off it is paused and waits for messages only. Sources
+//! platform independent [`Scheduler`]; this module only takes the readings. The thread blocks
+//! on its control channel until the next deadline (`recv_deadline`), so it never busy-waits and
+//! costs nothing between samples; while the session is locked or the display is off (also when
+//! it starts then) it is paused and waits for messages only. Sources
 //! that can block for a long time (disk space of a network drive, custom commands) run on
 //! short-lived worker threads with at most one run in flight per source, so they can never
 //! delay the clock or the other sources.
