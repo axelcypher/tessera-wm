@@ -1,0 +1,516 @@
+//! Building blocks of the pages: the shared page context, labelled field rows with their status
+//! icons (policy lock, machine default, reset, problems) and editors for single values.
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, RichText, TextEdit, Ui};
+use tessera_core::StateSnapshot;
+use toml::Value;
+
+use crate::backend::ipc::DaemonStatus;
+use crate::document::{Document, Source};
+use crate::keypath::KeyPath;
+use crate::packages::Packages;
+use crate::rules::OpenWindow;
+use crate::strings as s;
+use crate::validation::Severity;
+use crate::value;
+use crate::worker::Job;
+
+/// Colour of errors.
+pub(crate) const ERROR: Color32 = Color32::from_rgb(0xe0, 0x4f, 0x5f);
+/// Colour of warnings.
+pub(crate) const WARNING: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x20);
+/// Colour of success messages.
+pub(crate) const OK: Color32 = Color32::from_rgb(0x3f, 0xa3, 0x5b);
+
+/// Kind of a notice shown above the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    Info,
+    Success,
+    Error,
+}
+
+/// Something a page asks the application to do after the frame.
+#[derive(Debug, Clone)]
+pub(crate) enum Action {
+    /// Run a background job.
+    Job(Job),
+    /// Show a message.
+    Notice(NoticeKind, String),
+    /// Open the komorebi import dialog.
+    OpenImport,
+    /// Open a folder or file.
+    OpenPath(std::path::PathBuf),
+}
+
+/// What is known about the running system.
+#[derive(Debug, Default)]
+pub(crate) struct Live {
+    pub status: Option<DaemonStatus>,
+    pub snapshot: Option<StateSnapshot>,
+    pub snapshot_error: Option<String>,
+    pub snapshot_pending: bool,
+    pub windows: Vec<OpenWindow>,
+    pub packages: Packages,
+    pub packages_pending: bool,
+}
+
+impl Live {
+    pub(crate) fn running(&self) -> bool {
+        self.status.as_ref().is_some_and(DaemonStatus::is_running)
+    }
+}
+
+/// A hotkey field that is waiting for a key press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Capture {
+    /// The binding table (`hotkeys.bindings` or a mode's bindings), or the exact value to set.
+    pub target: CaptureTarget,
+    /// Add the Windows key.
+    pub win: bool,
+}
+
+/// Where a captured key combination goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CaptureTarget {
+    /// Rename the key `old` of the binding table at the path.
+    BindingKey(KeyPath, String),
+    /// Add a new binding to the table at the path.
+    NewBinding(KeyPath),
+    /// Set a string value (a mode's `enter` or an `exit` entry).
+    Value(KeyPath),
+}
+
+/// Temporary state of the widgets (not part of the configuration).
+#[derive(Debug, Default)]
+pub(crate) struct UiState {
+    /// Text of fields that are being typed into and may be invalid in between.
+    pub buffers: HashMap<KeyPath, String>,
+    /// Names typed for new map entries.
+    pub new_keys: HashMap<KeyPath, String>,
+    /// Hotkey capture in progress.
+    pub capture: Option<Capture>,
+    /// The command field the command list inserts into.
+    pub palette: Option<KeyPath>,
+    pub palette_query: String,
+    pub hotkey_filter: String,
+    /// Field to scroll to (from the problems list).
+    pub highlight: Option<KeyPath>,
+    /// Selected open window of the rule builder.
+    pub rule_window: Option<usize>,
+    pub rule_draft: Option<crate::rules::RuleDraft>,
+    pub rule_filter: String,
+    /// Selected bar widget.
+    pub bar_widget: Option<String>,
+    pub actions: Vec<Action>,
+}
+
+/// Everything a page needs.
+pub(crate) struct Ctx<'a> {
+    pub doc: &'a mut Document,
+    pub state: &'a mut UiState,
+    pub live: &'a Live,
+}
+
+impl Ctx<'_> {
+    pub(crate) fn act(&mut self, a: Action) {
+        self.state.actions.push(a);
+    }
+
+    pub(crate) fn error(&mut self, text: impl Into<String>) {
+        self.act(Action::Notice(NoticeKind::Error, text.into()));
+    }
+
+    /// Stores a value; failures become notices.
+    pub(crate) fn set(&mut self, path: &KeyPath, v: Value) {
+        if let Err(e) = self.doc.set(path, v) {
+            self.error(e.to_string());
+        }
+    }
+
+    pub(crate) fn reset(&mut self, path: &KeyPath) {
+        if let Err(e) = self.doc.reset(path) {
+            self.error(e.to_string());
+        }
+    }
+
+    pub(crate) fn insert(&mut self, array: &KeyPath, index: usize, v: Value) {
+        if let Err(e) = self.doc.insert_element(array, index, v) {
+            self.error(e.to_string());
+        }
+    }
+
+    pub(crate) fn remove(&mut self, array: &KeyPath, index: usize) {
+        if let Err(e) = self.doc.remove_element(array, index) {
+            self.error(e.to_string());
+        }
+    }
+
+    pub(crate) fn move_element(&mut self, array: &KeyPath, from: usize, to: usize) {
+        if let Err(e) = self.doc.move_element(array, from, to) {
+            self.error(e.to_string());
+        }
+    }
+
+    pub(crate) fn rename(&mut self, table: &KeyPath, old: &str, new: &str) {
+        if let Err(e) = self.doc.rename_key(table, old, new) {
+            self.error(e.to_string());
+        }
+    }
+
+    /// The effective value (cloned).
+    pub(crate) fn value(&self, path: &KeyPath) -> Option<Value> {
+        self.doc.effective_value(path).cloned()
+    }
+
+    pub(crate) fn locked(&self, path: &KeyPath) -> bool {
+        self.doc.locked_by(path).is_some()
+    }
+}
+
+/// The label of a field, coloured by its worst finding, with the documentation as tooltip.
+pub(crate) fn label(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, text: &str, description: Option<&str>) {
+    let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
+    let mut rich = RichText::new(text);
+    match worst {
+        Some(Severity::Error) => rich = rich.color(ERROR),
+        Some(Severity::Warning) => rich = rich.color(WARNING),
+        None => {}
+    }
+    let resp = ui.label(rich);
+    let resp = resp.on_hover_ui(|ui| {
+        ui.set_max_width(420.0);
+        if let Some(d) = description {
+            ui.label(d);
+            ui.add_space(4.0);
+        }
+        ui.label(RichText::new(path.to_string()).monospace().weak());
+    });
+    if ctx.state.highlight.as_ref() == Some(path) {
+        resp.scroll_to_me(Some(egui::Align::Center));
+        resp.highlight();
+        ctx.state.highlight = None;
+    }
+}
+
+/// The icons after a field: policy lock, machine default, reset and problems.
+pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
+    ui.horizontal(|ui| {
+        match ctx.doc.source(path) {
+            Source::Policy => {
+                let file = ctx.doc.layers().policy_file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                let mut hint = format!("{}.\nThe value is set in {file} and cannot be changed here.", s::LOCKED_HINT);
+                if let Some(v) = ctx.doc.user_value(path) {
+                    hint.push_str(&format!("\nYour file sets {}, which is ignored.", value::display_short(v)));
+                }
+                ui.label(s::LOCKED).on_hover_text(hint);
+            }
+            Source::Machine => {
+                let file = ctx.doc.layers().defaults_file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                ui.label(RichText::new(s::MACHINE).weak()).on_hover_text(format!("{} ({file}).", s::MACHINE_HINT));
+            }
+            _ => {}
+        }
+        if ctx.doc.source(path) == Source::User && !ctx.locked(path) {
+            let inherited = ctx
+                .doc
+                .inherited_value(path)
+                .map_or_else(|| s::NOT_SET.to_owned(), |v| format!("default: {}", value::display_short(v)));
+            if ui.small_button(s::RESET).on_hover_text(format!("{} ({inherited})", s::RESET_HINT)).clicked() {
+                ctx.reset(path);
+            }
+        }
+        problem_icon(ui, ctx, path);
+    });
+}
+
+/// An icon summarising the findings for exactly this value.
+pub(crate) fn problem_icon(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath) {
+    let problems: Vec<String> = ctx.doc.problems().at(path).map(|p| p.message.clone()).collect();
+    if problems.is_empty() {
+        return;
+    }
+    let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
+    let (icon, color) = if worst == Some(Severity::Error) { ("⛔", ERROR) } else { ("⚠", WARNING) };
+    ui.label(RichText::new(icon).color(color)).on_hover_text(problems.join("\n"));
+}
+
+/// One labelled row of a [`egui::Grid`] with three columns.
+pub(crate) fn row(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    description: Option<&str>,
+    editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) {
+    label(ui, ctx, path, text, description);
+    let locked = ctx.locked(path);
+    ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
+    status(ui, ctx, path);
+    ui.end_row();
+}
+
+/// A grid for field rows.
+pub(crate) fn grid(ui: &mut Ui, id: impl std::hash::Hash, body: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id).num_columns(3).spacing([14.0, 6.0]).min_col_width(170.0).show(ui, body);
+}
+
+/// A section heading with an optional explanation.
+pub(crate) fn heading(ui: &mut Ui, title: &str, intro: Option<&str>) {
+    ui.add_space(6.0);
+    ui.heading(title);
+    if let Some(t) = intro {
+        ui.label(RichText::new(t).weak());
+    }
+    ui.add_space(4.0);
+}
+
+/// Text that is shown as a hint/explanation.
+pub(crate) fn hint(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).weak().italics());
+}
+
+pub(crate) fn edit_bool(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool) {
+    let mut v = current;
+    if ui.checkbox(&mut v, "").changed() {
+        ctx.set(path, Value::Boolean(v));
+    }
+}
+
+/// Three states for optional booleans: not set, on, off.
+pub(crate) fn edit_tristate(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<bool>) {
+    let text = |v: Option<bool>| match v {
+        None => s::DEFAULT_SUFFIX.trim_matches(['(', ')']).to_owned(),
+        Some(true) => "yes".to_owned(),
+        Some(false) => "no".to_owned(),
+    };
+    egui::ComboBox::from_id_salt(path).selected_text(text(current)).show_ui(ui, |ui| {
+        for choice in [None, Some(true), Some(false)] {
+            if ui.selectable_label(current == choice, text(choice)).clicked() && current != choice {
+                match choice {
+                    None => ctx.reset(path),
+                    Some(b) => ctx.set(path, Value::Boolean(b)),
+                }
+            }
+        }
+    });
+}
+
+pub(crate) fn edit_int(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: i64,
+    min: Option<i64>,
+    max: Option<i64>,
+) {
+    let mut v = current;
+    let lo = min.unwrap_or(i64::MIN);
+    let hi = max.unwrap_or(i64::MAX);
+    let speed = if hi.saturating_sub(lo) <= 300 { 0.1 } else { 1.0 };
+    if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed)).changed() {
+        ctx.set(path, Value::Integer(v));
+    }
+    if ui.ctx().memory(|m| m.focused().is_none()) {
+        ctx.doc.end_edit();
+    }
+}
+
+pub(crate) fn edit_float(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) {
+    let mut v = current;
+    let lo = min.unwrap_or(f64::MIN);
+    let hi = max.unwrap_or(f64::MAX);
+    let speed = if hi - lo <= 2.0 { 0.01 } else { 0.1 };
+    if ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed).max_decimals(3)).changed() {
+        ctx.set(path, Value::Float(v));
+    }
+}
+
+pub(crate) fn edit_string(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, hint_text: &str) {
+    let mut v = current.to_owned();
+    let resp = ui.add(TextEdit::singleline(&mut v).hint_text(hint_text).desired_width(260.0));
+    if resp.changed() {
+        ctx.set(path, Value::String(v));
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+}
+
+/// A combo box of fixed values with their documentation as tooltips.
+pub(crate) fn edit_enum(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: &str,
+    options: &[(String, Option<String>)],
+) {
+    egui::ComboBox::from_id_salt(path).selected_text(current).width(220.0).show_ui(ui, |ui| {
+        for (value, description) in options {
+            let resp = ui.selectable_label(current == value, value);
+            let resp = match description {
+                Some(d) => resp.on_hover_text(d),
+                None => resp,
+            };
+            if resp.clicked() && current != value {
+                ctx.set(path, Value::String(value.clone()));
+            }
+        }
+    });
+}
+
+fn to_color32(c: tessera_core::Color) -> Color32 {
+    let [r, g, b, a] = [c.r, c.g, c.b, c.a];
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// A colour button with a picker (including alpha) and the hex value.
+pub(crate) fn edit_color(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let parsed: Option<tessera_core::Color> = current.and_then(|v| v.clone().try_into::<tessera_core::Color>().ok());
+    let mut c = parsed.map_or(Color32::WHITE, to_color32);
+    if egui::color_picker::color_edit_button_srgba(ui, &mut c, egui::color_picker::Alpha::OnlyBlend).changed() {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        ctx.set(path, Value::String(tessera_core::Color::rgba(r, g, b, a).to_hex()));
+    }
+    let display = parsed.map(|c| c.to_hex()).unwrap_or_default();
+    buffered_text(ui, ctx, path, display, 100.0, |t| {
+        t.trim()
+            .parse::<tessera_core::Color>()
+            .map(|c| Value::String(c.to_hex()))
+            .map_err(|_| "expected #rgb, #rrggbb or #rrggbbaa".to_owned())
+    });
+}
+
+/// Pixels or a percentage (`400`, `"60%"`).
+pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let display = current.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
+    buffered_text(ui, ctx, path, display, 100.0, |t| {
+        let length: tessera_core::rules::Length = t.parse().map_err(|e: String| e)?;
+        Ok(match length {
+            tessera_core::rules::Length::Px(px) => Value::Integer(i64::from(px)),
+            tessera_core::rules::Length::Percent(_) => Value::String(t.trim().to_owned()),
+        })
+    });
+    ui.label(RichText::new("px or %").weak());
+}
+
+/// A text field whose content is only stored when it parses. While it has the focus the typed
+/// text is kept (even when invalid) and the error is shown next to it.
+pub(crate) fn buffered_text(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    display: String,
+    width: f32,
+    parse: impl Fn(&str) -> Result<Value, String>,
+) {
+    let mut text = ctx.state.buffers.get(path).cloned().unwrap_or(display);
+    let resp = ui.add(TextEdit::singleline(&mut text).desired_width(width));
+    let parsed = parse(&text);
+    if resp.changed()
+        && let Ok(v) = &parsed
+    {
+        ctx.set(path, v.clone());
+    }
+    if resp.has_focus() {
+        if let Err(e) = &parsed {
+            ui.label(RichText::new("⚠").color(WARNING)).on_hover_text(e);
+        }
+        ctx.state.buffers.insert(path.clone(), text);
+    } else {
+        ctx.state.buffers.remove(path);
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+}
+
+/// A command line field, validated with the daemon's parser, with a button that opens the
+/// searchable command list.
+pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, width: f32) {
+    let mut v = current.to_owned();
+    let check = crate::hotkeys::check_command(&v);
+    let mut edit =
+        TextEdit::singleline(&mut v).desired_width(width).font(egui::TextStyle::Monospace).hint_text("command");
+    if check.is_err() {
+        edit = edit.text_color(ERROR);
+    }
+    let resp = ui.add(edit);
+    let resp = match &check {
+        Err(e) => resp.on_hover_text(e),
+        Ok(()) => resp,
+    };
+    if resp.changed() {
+        ctx.set(path, Value::String(v));
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+    if ui.small_button("…").on_hover_text("Choose a command").clicked() {
+        ctx.state.palette = Some(path.clone());
+        ctx.state.palette_query.clear();
+    }
+}
+
+/// Any value as inline TOML text (the universal fallback editor).
+pub(crate) fn edit_inline_toml(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let display = current.map(value::to_inline).unwrap_or_default();
+    buffered_text(ui, ctx, path, display, 320.0, value::parse_inline);
+    ui.label(RichText::new("TOML").weak())
+        .on_hover_text("Edited as a TOML value, e.g. \"text\", 42, [1, 2] or { a = 1 }");
+}
+
+/// Up/down/remove buttons of a list element; returns what was clicked.
+pub(crate) fn element_buttons(ui: &mut Ui, index: usize, len: usize) -> Option<ElementOp> {
+    let mut op = None;
+    if ui.add_enabled(index > 0, egui::Button::new("⬆").small()).on_hover_text(s::MOVE_UP_HINT).clicked() {
+        op = Some(ElementOp::Up);
+    }
+    if ui.add_enabled(index + 1 < len, egui::Button::new("⬇").small()).on_hover_text(s::MOVE_DOWN_HINT).clicked() {
+        op = Some(ElementOp::Down);
+    }
+    if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
+        op = Some(ElementOp::Remove);
+    }
+    op
+}
+
+/// An operation on a list element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementOp {
+    Up,
+    Down,
+    Remove,
+}
+
+/// Applies an [`ElementOp`] to the array at `array`.
+pub(crate) fn apply_element_op(ctx: &mut Ctx<'_>, array: &KeyPath, index: usize, op: ElementOp) {
+    match op {
+        ElementOp::Up => ctx.move_element(array, index, index - 1),
+        ElementOp::Down => ctx.move_element(array, index, index + 1),
+        ElementOp::Remove => ctx.remove(array, index),
+    }
+}
+
+/// Read-only list of entries the administrator policy adds to an array.
+pub(crate) fn appended_note(ui: &mut Ui, ctx: &Ctx<'_>, array: &KeyPath, describe: impl Fn(&Value) -> String) {
+    let extra = ctx.doc.appended_items(array);
+    if extra.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("{} Added by your administrator (read-only):", s::LOCKED)).strong());
+    for v in extra {
+        ui.label(format!("  • {}", describe(v)));
+    }
+}

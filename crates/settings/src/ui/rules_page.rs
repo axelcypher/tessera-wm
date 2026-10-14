@@ -1,0 +1,300 @@
+//! Rules / app placement: create rules from the windows that are open right now, edit, reorder
+//! and test them against the open windows.
+
+use eframe::egui::{self, RichText, Ui};
+use toml::{Table, Value};
+
+use crate::keypath::KeyPath;
+use crate::rules::{self, MatchBy, MatchOp, RuleDraft, SimpleMatcher};
+use crate::strings as s;
+use crate::value;
+use crate::worker::Job;
+
+use super::generic;
+use super::widgets::{self, Action, Ctx, NoticeKind};
+
+fn rules_path() -> KeyPath {
+    KeyPath::parse("rules")
+}
+
+pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::heading(
+        ui,
+        s::PAGE_RULES,
+        Some(
+            "Rules give applications a fixed place (monitor, workspace, position) or change how they are managed. \
+             All matching rules apply in order: later rules override earlier ones, except that \"ignore\" always wins.",
+        ),
+    );
+    builder(ui, ctx);
+    ui.separator();
+    list(ui, ctx);
+}
+
+fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    egui::CollapsingHeader::new(RichText::new("Create a rule from an open window").strong())
+        .id_salt("rule-builder")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(s::REFRESH).on_hover_text("Ask Tessera for the open windows").clicked() {
+                    ctx.act(Action::Job(Job::FetchState));
+                }
+                if ctx.live.snapshot_pending {
+                    ui.spinner();
+                }
+                ui.add(egui::TextEdit::singleline(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
+            });
+            if ctx.live.windows.is_empty() {
+                widgets::hint(ui, ctx.live.snapshot_error.as_deref().unwrap_or(s::NEEDS_DAEMON));
+                return;
+            }
+            let filter = ctx.state.rule_filter.to_lowercase();
+            egui::ScrollArea::vertical().id_salt("windows").max_height(170.0).show(ui, |ui| {
+                egui::Grid::new("windows-grid").striped(true).num_columns(4).spacing([12.0, 2.0]).show(ui, |ui| {
+                    for h in ["Executable", "Class", "Title", "Where"] {
+                        ui.label(RichText::new(h).weak());
+                    }
+                    ui.end_row();
+                    for (i, w) in ctx.live.windows.iter().enumerate() {
+                        let text = format!("{} {} {}", w.exe, w.class, w.title).to_lowercase();
+                        if !filter.is_empty() && !text.contains(&filter) {
+                            continue;
+                        }
+                        let selected = ctx.state.rule_window == Some(i);
+                        if ui.selectable_label(selected, &w.exe).clicked() {
+                            ctx.state.rule_window = Some(i);
+                            ctx.state.rule_draft = Some(RuleDraft::for_window(w));
+                        }
+                        ui.label(RichText::new(&w.class).monospace().small());
+                        let title: String = w.title.chars().take(60).collect();
+                        ui.label(title);
+                        ui.label(RichText::new(&w.location).weak());
+                        ui.end_row();
+                    }
+                });
+            });
+            let Some(index) = ctx.state.rule_window else {
+                widgets::hint(ui, "Select a window to create a rule for it.");
+                return;
+            };
+            let Some(window) = ctx.live.windows.get(index).cloned() else { return };
+            let Some(mut draft) = ctx.state.rule_draft.clone() else { return };
+            draft_form(ui, ctx, &window, &mut draft);
+            let table = draft.to_table(&window);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(value::to_inline(&Value::Table(table.clone()))).monospace());
+            });
+            match rules::matching_windows(&table, &ctx.live.windows) {
+                Ok(m) => widgets::hint(ui, &format!("Matches {} of the open windows.", m.len())),
+                Err(e) => {
+                    ui.label(RichText::new(e).color(widgets::ERROR));
+                }
+            }
+            if ui.button(format!("{} rule", s::ADD)).clicked() {
+                let len = ctx.doc.own_items(&rules_path()).len();
+                ctx.insert(&rules_path(), len, Value::Table(table));
+                ctx.act(Action::Notice(
+                    NoticeKind::Success,
+                    format!("Rule for {} added at the end of the list.", window.exe),
+                ));
+                ctx.state.rule_window = None;
+                ctx.state.rule_draft = None;
+                return;
+            }
+            ctx.state.rule_draft = Some(draft);
+        });
+}
+
+fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft: &mut RuleDraft) {
+    let workspaces = rules::workspace_names(ctx.doc.effective(), ctx.live.snapshot.as_ref());
+    let monitors = rules::monitor_choices(ctx.doc.effective(), ctx.live.snapshot.as_ref());
+    let schema = ctx.doc.schema_arc();
+    let actions: Vec<String> = schema
+        .node_at(&KeyPath::parse("rules[0].action"), None)
+        .map(|n| generic::enum_options(ctx, n).into_iter().map(|(v, _)| v).collect())
+        .unwrap_or_default();
+    egui::Grid::new("rule-draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        ui.label("Match");
+        egui::ComboBox::from_id_salt("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
+            for m in MatchBy::ALL {
+                ui.selectable_value(&mut draft.match_by, m, m.label());
+            }
+        });
+        ui.end_row();
+        if draft.match_by == MatchBy::ExeAndTitle {
+            ui.label("Title contains");
+            ui.text_edit_singleline(&mut draft.title);
+            ui.end_row();
+        }
+        ui.label("Action");
+        let shown = draft.action.clone().unwrap_or_else(|| s::DEFAULT_SUFFIX.to_owned());
+        egui::ComboBox::from_id_salt("draft-action").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut draft.action, None, s::DEFAULT_SUFFIX);
+            for a in &actions {
+                ui.selectable_value(&mut draft.action, Some(a.clone()), a);
+            }
+        });
+        ui.end_row();
+        ui.label("Monitor");
+        let shown = draft
+            .monitor
+            .as_ref()
+            .and_then(|m| monitors.iter().find(|(v, _)| v == m).map(|(_, l)| l.clone()))
+            .unwrap_or_else(|| "any".to_owned());
+        egui::ComboBox::from_id_salt("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut draft.monitor, None, "any");
+            for (v, label) in &monitors {
+                ui.selectable_value(&mut draft.monitor, Some(v.clone()), label);
+            }
+        });
+        ui.end_row();
+        ui.label("Workspace");
+        let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
+        egui::ComboBox::from_id_salt("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
+            ui.selectable_value(&mut draft.workspace, None, "any");
+            for name in &workspaces {
+                let here = window.workspace.as_deref() == Some(name.as_str());
+                let label = if here { format!("{name} (where it is now)") } else { name.clone() };
+                ui.selectable_value(&mut draft.workspace, Some(Value::String(name.clone())), label);
+            }
+        });
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut draft.enforce_always, "Move it back whenever it shows up elsewhere (enforce = \"always\")");
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut draft.follow, "Switch to the workspace when the window opens (follow)");
+        ui.end_row();
+        ui.label("Name (optional)");
+        ui.text_edit_singleline(&mut draft.name);
+        ui.end_row();
+    });
+}
+
+fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let path = rules_path();
+    let own = ctx.doc.own_items(&path);
+    let len = own.len();
+    let locked = ctx.locked(&path);
+    ui.horizontal(|ui| {
+        ui.strong(format!("Rules ({len})"));
+        widgets::status(ui, ctx, &path);
+    });
+    for (i, rule) in own.iter().enumerate() {
+        let p = path.index(i);
+        let summary = rule.as_table().map(rules::summary).unwrap_or_default();
+        let mut title = RichText::new(format!("{}. {summary}", i + 1));
+        if let Some(sev) = ctx.doc.worst_under(&p) {
+            title =
+                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                    widgets::apply_element_op(ctx, &path, i, op);
+                }
+                if ui.small_button("⧉").on_hover_text("Duplicate").clicked() {
+                    ctx.insert(&path, i + 1, rule.clone());
+                }
+            });
+            egui::CollapsingHeader::new(title).id_salt(&p).show(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| rule_editor(ui, ctx, &p));
+            });
+        });
+    }
+    ui.add_enabled_ui(!locked, |ui| {
+        if ui.button(format!("{} empty rule", s::ADD)).clicked() {
+            let mut t = Table::new();
+            t.insert("exe".into(), Value::String("app.exe".into()));
+            ctx.insert(&path, len, Value::Table(t));
+        }
+    });
+    widgets::appended_note(ui, ctx, &path, |v| v.as_table().map(rules::summary).unwrap_or_default());
+}
+
+fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
+    widgets::problem_icon(ui, ctx, p);
+    generic::fields(ui, ctx, p, &["name"]);
+    widgets::grid(ui, (p, "matchers"), |ui| {
+        for (key, text) in
+            [("exe", "Executable"), ("class", "Window class"), ("title", "Title"), ("path", "Executable path")]
+        {
+            let kp = p.key(key);
+            let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
+            widgets::row(ui, ctx, &kp, text, description.as_deref(), |ui, ctx| {
+                let current = ctx.value(&kp);
+                matcher_editor(ui, ctx, &kp, current.as_ref());
+            });
+        }
+    });
+    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path"]);
+    if let Some(rule) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() {
+        match rules::matching_windows(&rule, &ctx.live.windows) {
+            Ok(m) if ctx.live.windows.is_empty() => {
+                let _ = m;
+                widgets::hint(ui, "Refresh the window list above to see which open windows this rule matches.");
+            }
+            Ok(m) => {
+                let names: Vec<String> = m
+                    .iter()
+                    .filter_map(|i| ctx.live.windows.get(*i))
+                    .map(|w| format!("{} \"{}\"", w.exe, w.title))
+                    .collect();
+                let text = if names.is_empty() {
+                    "Matches none of the open windows.".to_owned()
+                } else {
+                    format!("Matches {} open window(s): {}", names.len(), names.join(", "))
+                };
+                widgets::hint(ui, &text);
+            }
+            Err(e) => {
+                ui.label(RichText::new(e).color(widgets::ERROR));
+            }
+        }
+    }
+}
+
+/// Editor of a window condition: operator, text, "not" and case sensitivity. Lists of
+/// conditions are edited as TOML text.
+pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let simple = current.map(rules::simple_matcher);
+    if let Some(None) = simple {
+        widgets::edit_inline_toml(ui, ctx, path, current);
+        return;
+    }
+    let m = simple.flatten();
+    let shown = m.as_ref().map_or("any", |m| m.op.label());
+    let mut chosen: Option<Option<MatchOp>> = None;
+    egui::ComboBox::from_id_salt((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+        if ui.selectable_label(m.is_none(), "any").clicked() {
+            chosen = Some(None);
+        }
+        for op in MatchOp::ALL {
+            if ui.selectable_label(m.as_ref().is_some_and(|m| m.op == op), op.label()).clicked() {
+                chosen = Some(Some(op));
+            }
+        }
+    });
+    match chosen {
+        Some(None) => ctx.reset(path),
+        Some(Some(op)) => {
+            let mut new =
+                m.clone().unwrap_or(SimpleMatcher { op, text: String::new(), negate: false, case_sensitive: false });
+            new.op = op;
+            ctx.set(path, rules::matcher_value(&new));
+        }
+        None => {}
+    }
+    let Some(mut m) = m else { return };
+    let before = m.clone();
+    let resp = ui.add(egui::TextEdit::singleline(&mut m.text).desired_width(200.0));
+    ui.toggle_value(&mut m.negate, "not").on_hover_text("Invert the condition");
+    ui.toggle_value(&mut m.case_sensitive, "Aa").on_hover_text("Case-sensitive");
+    if m != before {
+        ctx.set(path, rules::matcher_value(&m));
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+}
