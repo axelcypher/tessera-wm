@@ -192,6 +192,7 @@ A whkdrc replaces Tessera's default bindings completely.
 | `!h::` + a `{ ... }` block (v2), or lines up to `return` (v1) | all komorebic calls of the block, in order |
 | komorebic's AutoHotkey library: `!1::FocusWorkspace(0)`, `!+r::ResizeAxis("horizontal", "increase")` | `"alt+1" = "focus-workspace 0"`, `"alt+shift+r" = "resize-axis horizontal increase"` (CamelCase → kebab-case) |
 | Modifiers `!` alt, `^` ctrl, `+` shift, `#` win; `<`, `>`, `*`, `~`, `$` are ignored | |
+| A character that needs Shift: `!+_::`, `!?::` | `"alt+shift+minus"`, `"alt+shift+slash"`: the key that produces it on a US keyboard layout, with shift (approximated and reported: check it with another layout) |
 | Combinations with `&`, hotstrings, hotkeys without komorebic calls | Skipped and reported with the line number |
 
 ## komorebi.bar.json
