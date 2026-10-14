@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 
 use tessera_config::Hotkey;
+use tessera_core::settings::HidingBehaviour;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
 
 use crate::hotkeys::KeyBinding;
@@ -110,6 +111,9 @@ pub trait Platform {
     fn quit(&mut self);
     /// A window was destroyed: drop everything remembered about it (handles are reused).
     fn forget_window(&mut self, _window: WindowId) {}
+    /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
+    /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.
+    fn adopt_hidden(&mut self, _window: WindowId, _how: HidingBehaviour) {}
     /// Removes the transparency a previous instance of Tessera left on a window (it crashed or
     /// was killed). The caller verified the window's identity. Must not touch windows that use
     /// layering for their own purposes (colour keys).

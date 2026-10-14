@@ -9,7 +9,7 @@ mod tray;
 pub mod ui;
 mod worker;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Mutex, OnceLock, TryLockError};
@@ -18,6 +18,7 @@ use crossbeam_channel::Sender;
 use tessera_common::instance::InstanceError;
 use tessera_common::logging::{LogOptions, init as init_logging};
 use tessera_core::WindowId;
+use tessera_core::settings::HidingBehaviour;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
@@ -116,15 +117,15 @@ impl Drop for QuitOnDrop {
     }
 }
 
-/// Shows the windows Tessera hid (used by the panic hook).
-fn restore_hidden(mirror: &Mutex<BTreeSet<WindowId>>) {
+/// Shows the windows Tessera hid (used by the panic hook), the way they were hidden.
+fn restore_hidden(mirror: &Mutex<BTreeMap<WindowId, HidingBehaviour>>) {
     let hidden = match mirror.try_lock() {
-        Ok(set) => set.clone(),
+        Ok(map) => map.clone(),
         Err(TryLockError::Poisoned(p)) => p.into_inner().clone(),
         Err(TryLockError::WouldBlock) => return,
     };
-    for w in hidden {
-        platform::show_window(info::hwnd(w));
+    for (w, how) in hidden {
+        platform::undo_hide(info::hwnd(w), how);
     }
 }
 

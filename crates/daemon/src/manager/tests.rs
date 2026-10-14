@@ -1,13 +1,14 @@
 //! Tests of the manager against a simulated desktop.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tessera_config::{Config, Hotkey, LoadedConfig};
+use tessera_core::settings::HidingBehaviour;
 use tessera_core::{Effect, MonitorInfo, Point, Rect, WindowFlags, WindowId, WindowInfo, WmSettings};
 use tessera_ipc::{Request, Response};
 
@@ -47,6 +48,11 @@ struct Desktop {
     explode: Arc<AtomicBool>,
     /// The daemon runs elevated.
     elevated: bool,
+    /// Windows whose application does not process requests yet (Windows executes them
+    /// asynchronously): effects for them are recorded but do not change them.
+    stalled: BTreeSet<WindowId>,
+    /// `Platform::adopt_hidden` calls.
+    adopted: Vec<(WindowId, HidingBehaviour)>,
 }
 
 struct FakeChild(Arc<Mutex<Option<i32>>>);
@@ -142,6 +148,14 @@ impl Platform for Desktop {
     fn configure(&mut self, _settings: &WmSettings) {}
     fn apply(&mut self, effect: &Effect) {
         self.applied.push(effect.clone());
+        let target = match *effect {
+            Effect::Show(w) | Effect::Hide(w) | Effect::Minimize(w) => Some(w),
+            Effect::Position { window, .. } => Some(window),
+            _ => None,
+        };
+        if target.is_some_and(|w| self.stalled.contains(&w)) {
+            return;
+        }
         match *effect {
             Effect::Show(w) => {
                 if let Some(o) = self.windows.get_mut(&w) {
@@ -204,6 +218,9 @@ impl Platform for Desktop {
     }
     fn quit(&mut self) {
         self.quit = true;
+    }
+    fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
+        self.adopted.push((window, how));
     }
 }
 
@@ -341,7 +358,7 @@ fn workspace_switch_hides_and_persists_hidden_windows_immediately() {
     let saved = recovery(&m);
     assert_eq!(ids(&saved.hidden), vec![a], "the crash recovery list is written without delay");
     assert_eq!(saved.hidden[0], SessionWindow::of(&m.platform.info(a).unwrap()), "with the window's identity");
-    assert!(m.options.hidden_mirror.lock().unwrap().contains(&a));
+    assert!(m.options.hidden_mirror.lock().unwrap().contains_key(&a));
 
     m.handle(Msg::Hotkey("alt+1".parse().unwrap()));
     m.flush();
@@ -390,6 +407,7 @@ fn reused_handles_from_a_crashed_instance_are_left_alone() {
         hidden: vec![old.clone(), same_exe_new_process],
         transparent: vec![old.clone()],
         captionless: vec![old.clone()],
+        ..RecoveryState::default()
     };
     store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
     // The session file of the crashed instance names the same handle as a hidden window.
@@ -1530,4 +1548,192 @@ fn application_specific_hotkeys_pass_keys_to_the_application() {
     m.handle(Msg::Hotkey("alt+h".parse().unwrap()));
     m.flush();
     assert_eq!(m.platform.passed.len(), 1);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Regression tests for the findings of the asynchronous desktop simulation (`sim.rs`). Windows
+// executes requests asynchronously; `Desktop::stalled` holds them back like a busy application.
+// ------------------------------------------------------------------------------------------------
+
+/// Windows hidden while Tessera starts (a rule, the inactive workspaces of the session) stay on
+/// the crash recovery list although their applications have not processed the request yet: the
+/// start used to drop them again because they still looked visible.
+#[test]
+fn sim_windows_hidden_during_start_are_kept_for_crash_recovery() {
+    let env = Env::new("sim-start-hidden");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"b.exe\"\nworkspace = \"2\"\n"));
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    d.stalled.insert(b);
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.platform.applied.contains(&Effect::Hide(b)));
+    assert!(m.platform.visible(b), "the application has not processed the request yet");
+    assert_eq!(ids(&recovery(&m).hidden), vec![b], "a crash now would leave b hidden for good");
+    assert!(m.options.hidden_mirror.lock().unwrap().contains_key(&b));
+}
+
+/// A window Tessera hid, that showed itself and then closed to the notification area, is its
+/// application's: it must not be shown at a stop (nor by the panic hook or after a crash). The
+/// recovery list used to keep it.
+#[test]
+fn sim_window_hidden_by_its_application_later_is_not_shown_at_stop() {
+    let env = Env::new("sim-tracked");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    command(&mut m, "send-to-workspace 1");
+    raw(&mut m, RawKind::Hidden, a);
+    assert!(m.hidden().contains(&a));
+    // The application shows itself (Tessera follows it), then closes to the tray.
+    m.platform.windows.get_mut(&a).unwrap().info.flags.visible = true;
+    raw(&mut m, RawKind::Shown, a);
+    assert!(m.wm().is_managed(a));
+    m.platform.windows.get_mut(&a).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, a);
+    assert!(!m.wm().is_managed(a));
+    assert!(m.hidden().is_empty() && recovery(&m).hidden.is_empty(), "still listed as hidden by Tessera");
+    assert!(m.options.hidden_mirror.lock().unwrap().is_empty());
+    let mark = m.platform.applied.len();
+    m.shutdown();
+    assert!(!m.platform.applied[mark..].contains(&Effect::Show(a)), "the tray window was shown");
+}
+
+/// The session file is written lazily, the recovery file at once. A window the session lists as
+/// hidden that the recovery file no longer lists was shown since; here the user minimized it
+/// afterwards, and the next instance must leave it minimized.
+#[test]
+fn sim_recovery_file_overrides_the_hidden_windows_of_an_older_session() {
+    let env = Env::new("sim-stale-session");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    command(&mut m, "send-to-workspace 1");
+    raw(&mut m, RawKind::Hidden, b);
+    m.save_session();
+    command(&mut m, "focus-workspace 1");
+    raw(&mut m, RawKind::Shown, b);
+    assert!(m.platform.visible(b));
+    assert!(!ids(&recovery(&m).hidden).contains(&b), "shown again: no longer on the recovery list");
+    // The user minimizes b, and the process dies before the session is saved again.
+    let Manager { platform: mut desktop, .. } = m;
+    desktop.windows.get_mut(&b).unwrap().info.flags.minimized = true;
+    let mut m = env.manager(desktop);
+    m.start();
+    m.shutdown();
+    assert!(m.platform.windows[&b].info.flags.minimized, "the user's minimize was undone");
+}
+
+/// After an internal error the state machine restarts with what the process knows: the state
+/// files (written by a background thread, maybe not yet) are not read again. A stale recovery
+/// file used to make the restart show windows again.
+#[test]
+fn sim_panic_recovery_does_not_reread_the_state_files() {
+    let env = Env::new("sim-panic-files");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let tray = d.add(2, "tray.exe");
+    d.windows.get_mut(&tray).unwrap().info.flags.visible = false;
+    d.foreground = Some(a);
+    let explode = Arc::clone(&d.explode);
+    let mut m = env.manager(d);
+    m.start();
+    // An outdated recovery file lists the window its application has hidden by now.
+    let stale = RecoveryState {
+        version: RecoveryState::VERSION,
+        hidden: vec![SessionWindow::of(&m.platform.info(tray).unwrap())],
+        ..RecoveryState::default()
+    };
+    assert!(m.writer.flush(Duration::from_secs(10)));
+    store::save_json(&env.dir.join("recovery.json"), &stale).unwrap();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    explode.store(true, Ordering::SeqCst);
+    let result = catch_unwind(AssertUnwindSafe(|| m.handle(Msg::Raw(RawEvent { kind: RawKind::Shown, window: a }))));
+    std::panic::set_hook(previous);
+    assert!(result.is_err());
+    m.recover_from_panic();
+    assert!(!m.platform.applied.contains(&Effect::Show(tray)), "a window its application hid was shown");
+}
+
+/// The recovery file records how windows were hidden and the next instance tells its executor:
+/// a window hidden by minimizing is restored even if the next instance hides with `SW_HIDE`
+/// (`window_hiding` changed, or the configuration is broken and the default applies).
+#[test]
+fn sim_recovery_file_records_how_windows_were_hidden() {
+    let env = Env::new("sim-hidden-how");
+    env.write_config(&format!("[general]\nwindow_hiding = \"minimize\"\n{BASE_CONFIG}"));
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    command(&mut m, "send-to-workspace 1");
+    let saved = recovery(&m);
+    assert_eq!((ids(&saved.hidden), saved.minimized), (vec![b], vec![b]));
+    // Minimize-hiding: b is minimized, not invisible. Tessera crashes; hide-hiding next time.
+    let Manager { platform: mut desktop, .. } = m;
+    let f = &mut desktop.windows.get_mut(&b).unwrap().info.flags;
+    f.visible = true;
+    f.minimized = true;
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(desktop);
+    m.start();
+    assert_eq!(m.platform.adopted, vec![(b, HidingBehaviour::Minimize)]);
+}
+
+/// The hidden-window mirror of the panic hook follows the recovery list once the start has dealt
+/// with the windows a previous instance hid (a hide during the start mirrored them already).
+#[test]
+fn sim_panic_hook_mirror_drops_windows_recovered_at_start() {
+    let env = Env::new("sim-mirror");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"b.exe\"\nworkspace = \"2\"\n"));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    // The crashed instance hid a; it is visible again by now.
+    let state = RecoveryState {
+        version: RecoveryState::VERSION,
+        hidden: vec![SessionWindow::of(&d.info(a).unwrap())],
+        ..RecoveryState::default()
+    };
+    store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(m.hidden(), BTreeSet::from([b]));
+    let mirrored: BTreeSet<WindowId> = m.options.hidden_mirror.lock().unwrap().keys().copied().collect();
+    assert_eq!(mirrored, BTreeSet::from([b]), "the panic hook would show a");
+}
+
+/// The shell cloaks and uncloaks a window (a virtual desktop switch there and back) while
+/// Tessera's hide request is still queued. The stale cloak notification used to consume the
+/// expectation of the hide, the uncloak looked like the window showing itself, and Tessera's own
+/// hide then looked like the application's: the window was lost.
+#[test]
+fn sim_stale_cloak_notification_is_not_the_echo_of_tesseras_hide() {
+    let env = Env::new("sim-cloak");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    m.platform.stalled.insert(a);
+    command(&mut m, "focus-workspace 1");
+    assert!(m.platform.applied.contains(&Effect::Hide(a)) && m.platform.visible(a));
+    raw(&mut m, RawKind::Cloaked, a);
+    raw(&mut m, RawKind::Uncloaked, a);
+    // The application processes the hide now.
+    m.platform.stalled.clear();
+    m.platform.windows.get_mut(&a).unwrap().info.flags.visible = false;
+    raw(&mut m, RawKind::Hidden, a);
+    assert!(m.wm().is_managed(a), "a is hidden by Tessera but no longer managed");
+    assert!(m.wm().hidden_windows().any(|w| w == a));
+    assert_eq!(m.wm().monitors()[0].focused_workspace, 1);
 }

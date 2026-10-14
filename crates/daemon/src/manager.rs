@@ -12,7 +12,7 @@
 //! check once a minute (windows that vanished without a notification, lost companion exit
 //! notifications).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
+use tessera_core::settings::HidingBehaviour;
 use tessera_core::snapshot::{SessionState, SessionWindow};
 use tessera_core::wm::WorkspaceLayoutState;
 use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
@@ -77,8 +78,8 @@ pub struct Options {
     pub restore_session: bool,
     /// Start the bar and the FX service.
     pub companions: bool,
-    /// Windows hidden by Tessera, shared with the panic hook.
-    pub hidden_mirror: Arc<Mutex<BTreeSet<WindowId>>>,
+    /// Windows hidden by Tessera and how, shared with the panic hook.
+    pub hidden_mirror: Arc<Mutex<BTreeMap<WindowId, HidingBehaviour>>>,
     /// Stop requests that overtake queued messages (session end).
     pub stop: StopSignal,
 }
@@ -157,6 +158,9 @@ pub struct Manager<P: Platform> {
     /// The recovery state last handed to the writer.
     tracked_saved: RecoveryState,
     tracked_dirty: bool,
+    /// `start` has dealt with the windows a previous instance hid: from now on `tracked.hidden`
+    /// lists exactly the windows the core keeps hidden.
+    recovered: bool,
     writer: store::Writer,
     /// Hotkeys whose registration failure was already reported.
     reported_hotkey_errors: BTreeSet<Hotkey>,
@@ -215,6 +219,7 @@ impl<P: Platform> Manager<P> {
             tracked: Tracked::default(),
             tracked_saved: RecoveryState::default(),
             tracked_dirty: false,
+            recovered: false,
             writer: store::Writer::spawn(),
             reported_hotkey_errors: BTreeSet::new(),
             monitors: Vec::new(),
@@ -262,15 +267,29 @@ impl<P: Platform> Manager<P> {
     /// undoes what a crashed instance left behind (hidden or transparent windows), registers
     /// hotkeys and starts the companions.
     pub fn start(&mut self) {
+        self.take_over(true);
+    }
+
+    /// See [`Self::start`]. `inherit`: read what a previous instance left behind (the state
+    /// files). A restart after an internal error does not: this process knows better (the
+    /// files may not even be written yet).
+    fn take_over(&mut self, inherit: bool) {
+        self.recovered = false;
         self.wm.set_elevated(self.platform.elevated());
         self.platform.configure(self.wm.settings());
 
         // What a previous instance that did not stop cleanly left behind. Transparency is reset
         // before anything else so that it cannot override the opacity applied from now on.
-        match store::load_json::<RecoveryState>(&self.options.recovery_file) {
-            Ok(Some(state)) => self.tracked.merge(state),
-            Ok(None) => {}
-            Err(e) => tracing::warn!(error = %e, "ignoring unreadable recovery file"),
+        let mut recovery_file = false;
+        if inherit {
+            match store::load_json::<RecoveryState>(&self.options.recovery_file) {
+                Ok(Some(state)) => {
+                    recovery_file = state.version == RecoveryState::VERSION;
+                    self.tracked.merge(state);
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(error = %e, "ignoring unreadable recovery file"),
+            }
         }
         let transparent: Vec<SessionWindow> = self.tracked.transparent.values().cloned().collect();
         for identity in transparent {
@@ -289,6 +308,15 @@ impl<P: Platform> Manager<P> {
             }
             self.tracked_dirty = true;
         }
+        if recovery_file {
+            // Windows the previous instance hid are shown the way it hid them.
+            let hidden: Vec<SessionWindow> = self.tracked.hidden.values().cloned().collect();
+            for identity in hidden {
+                if self.platform.window_info(identity.id).is_some_and(|info| identity.matches(&info)) {
+                    self.platform.adopt_hidden(identity.id, self.tracked.hiding(identity.id));
+                }
+            }
+        }
 
         self.monitors = self.platform.monitors();
         let now = self.now();
@@ -296,18 +324,28 @@ impl<P: Platform> Manager<P> {
         self.flush();
 
         let previous: Option<SessionState> = match store::load_json(&self.options.session_file) {
-            Ok(s) => s,
+            Ok(s) if inherit => s,
+            Ok(_) => None,
             Err(e) => {
                 tracing::warn!(error = %e, "ignoring unreadable session file");
                 None
             }
         };
-        if let Some(session) = &previous {
-            // Windows the session hid count as hidden by Tessera if they are still the same
-            // windows (the recovery file may be older than the session after a power loss).
-            for w in &session.hidden {
-                if let Some(identity) = session.identity(*w) {
-                    self.tracked.hidden.entry(*w).or_insert_with(|| identity.clone());
+        if let Some(mut session) = previous {
+            if recovery_file {
+                // The recovery file is written as soon as the hidden windows change, the
+                // session file only every few seconds (and at a stop before the windows are
+                // shown): the recovery file knows what the previous instance hid. A window the
+                // session lists may have been shown since (and minimized by the user, or hidden
+                // by its application).
+                session.hidden.retain(|w| self.tracked.hidden.contains_key(w));
+            } else {
+                // No recovery file (deleted, unreadable): windows the session hid count as
+                // hidden by Tessera if they are still the same windows.
+                for w in &session.hidden {
+                    if let Some(identity) = session.identity(*w) {
+                        self.tracked.hidden.entry(*w).or_insert_with(|| identity.clone());
+                    }
                 }
             }
             if self.options.restore_session && self.config.daemon.restore_session {
@@ -318,7 +356,7 @@ impl<P: Platform> Manager<P> {
                     .chain(session.hidden.iter().copied())
                     .filter_map(|w| self.platform.window_info(w).map(|i| (w, i)))
                     .collect();
-                let orphans = self.wm.restore_session(session, &alive);
+                let orphans = self.wm.restore_session(&session, &alive);
                 self.flush();
                 tracing::info!(
                     restored = self.wm.managed_windows().count(),
@@ -351,6 +389,7 @@ impl<P: Platform> Manager<P> {
         // matches are touched: a handle can belong to an unrelated window by now (after a reboot
         // almost certainly), which must stay as it is.
         let entries: Vec<SessionWindow> = self.tracked.hidden.values().cloned().collect();
+        let kept_hidden: BTreeSet<WindowId> = self.wm.hidden_windows().collect();
         let mut recovered = 0;
         for identity in entries {
             let w = identity.id;
@@ -358,7 +397,11 @@ impl<P: Platform> Manager<P> {
                 Some(info) if identity.matches(&info) => {
                     let hidden = !info.flags.visible || info.flags.minimized;
                     if self.wm.is_managed(w) {
-                        hidden
+                        // Listed while this instance keeps it hidden. Its current state says
+                        // nothing: the list also contains the windows this start just hid (rules,
+                        // the session's inactive workspaces), whose hide requests have not been
+                        // processed by their applications yet.
+                        kept_hidden.contains(&w)
                     } else {
                         if hidden {
                             self.platform.apply(&Effect::Show(w));
@@ -374,10 +417,14 @@ impl<P: Platform> Manager<P> {
                 None => false,
             };
             if !keep {
-                self.tracked.hidden.remove(&w);
+                self.tracked.unhide(w);
                 self.tracked_dirty = true;
             }
         }
+        self.recovered = true;
+        // The panic hook shows what the mirror lists: not the entries dropped above (a hide
+        // during the start may have mirrored them already).
+        self.mirror_hidden();
         if recovered > 0 {
             tracing::warn!(recovered, "showed windows left hidden by a previous instance");
         }
@@ -425,6 +472,7 @@ impl<P: Platform> Manager<P> {
         for e in &effects {
             self.platform.apply(e);
         }
+        self.tracked.minimized.clear();
         for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
             if !effects.contains(&Effect::Show(w)) {
                 self.platform.apply(&Effect::Show(w));
@@ -504,6 +552,7 @@ impl<P: Platform> Manager<P> {
         }
         if catch_unwind(AssertUnwindSafe(|| self.shutdown())).is_err() {
             tracing::error!("internal error while stopping; showing hidden windows");
+            self.tracked.minimized.clear();
             for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
                 self.platform.apply(&Effect::Show(w));
             }
@@ -605,15 +654,17 @@ impl<P: Platform> Manager<P> {
                 Effect::StateChanged(r) => reason = Some(*r),
                 Effect::Hide(w) => {
                     // Recorded before the window is hidden: a crash in between must not lose it.
-                    if !self.tracked.hidden.contains_key(w) {
+                    // How it is hidden too: the next instance may hide windows differently.
+                    let how = self.wm.settings().general.window_hiding;
+                    if !self.tracked.hidden.contains_key(w) || self.tracked.hiding(*w) != how {
                         let identity = self.identity(*w);
-                        self.tracked.hidden.insert(*w, identity);
+                        self.tracked.hide(identity, how);
                         hidden_changed = true;
                     }
                     self.platform.apply(e);
                 }
                 Effect::Show(w) => {
-                    hidden_changed |= self.tracked.hidden.remove(w).is_some();
+                    hidden_changed |= self.tracked.unhide(*w);
                     self.platform.apply(e);
                 }
                 Effect::SetAlpha { window, alpha: Some(_) } => {
@@ -636,6 +687,18 @@ impl<P: Platform> Manager<P> {
                 }
                 _ => self.platform.apply(e),
             }
+        }
+        // Windows the core no longer keeps hidden leave the list: they showed themselves, or the
+        // core gave them up because their application hid them (closed to the tray). Showing
+        // them at shutdown, from the panic hook or after a crash would bring back a window its
+        // application hid. (Until `start` has dealt with the windows a previous instance hid,
+        // the list also holds those.)
+        if self.recovered && !self.tracked.hidden.is_empty() {
+            let kept: BTreeSet<WindowId> = self.wm.hidden_windows().collect();
+            let before = self.tracked.hidden.len();
+            self.tracked.hidden.retain(|w, _| kept.contains(w));
+            self.tracked.minimized.retain(|w| kept.contains(w));
+            hidden_changed |= self.tracked.hidden.len() != before;
         }
         if hidden_changed {
             self.prune_tracked();
@@ -660,9 +723,13 @@ impl<P: Platform> Manager<P> {
         let event = match raw.kind {
             RawKind::Shown | RawKind::Uncloaked => self.platform.window_info(w).map(Event::WindowShown),
             RawKind::MinimizeEnd => self.platform.window_info(w).map(Event::WindowRestored),
-            RawKind::Hidden | RawKind::Cloaked if managed => {
-                Some(self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::WindowHidden))
-            }
+            RawKind::Hidden | RawKind::Cloaked if managed => match self.platform.window_info(w) {
+                None => Some(Event::WindowDestroyed(w)),
+                // Uncloaked again (an uncloak notification follows): a hide notification of a
+                // visible window would be taken for the late echo of a hide of Tessera's.
+                Some(info) if raw.kind == RawKind::Cloaked && !info.flags.cloaked => None,
+                Some(info) => Some(Event::WindowHidden(info)),
+            },
             RawKind::Destroyed => {
                 if self.moving == Some(w) {
                     self.moving = None;
@@ -1124,7 +1191,7 @@ impl<P: Platform> Manager<P> {
 
     fn mirror_hidden(&self) {
         if let Ok(mut m) = self.options.hidden_mirror.lock() {
-            *m = self.tracked.hidden.keys().copied().collect();
+            *m = self.tracked.hidden.keys().map(|w| (*w, self.tracked.hiding(*w))).collect();
         }
     }
 
@@ -1223,7 +1290,7 @@ impl<P: Platform> Manager<P> {
                 self.moving = None;
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;
-                let result = catch_unwind(AssertUnwindSafe(|| self.start()));
+                let result = catch_unwind(AssertUnwindSafe(|| self.take_over(false)));
                 if result.is_err() {
                     self.stopping = Some(Exit::Failed("window manager could not be restarted".into()));
                 }
@@ -1237,5 +1304,7 @@ impl<P: Platform> Manager<P> {
     }
 }
 
+#[cfg(test)]
+mod sim;
 #[cfg(test)]
 mod tests;
