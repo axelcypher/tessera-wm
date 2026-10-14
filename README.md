@@ -59,6 +59,7 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | [docs/daemon.md](docs/daemon.md) | Running Tessera: what it does to windows, crash recovery, monitors, files, limits |
 | [docs/configuration.md](docs/configuration.md) | Every section and key, layering, machine defaults and policy |
 | [docs/commands.md](docs/commands.md) | Every command for `tesserac`, hotkeys, bar actions and scripts |
+| [docs/settings.md](docs/settings.md) | The settings application: pages, saving (comments are kept), policy locks |
 | [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
 | [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
 | [docs/bar.md](docs/bar.md) | The status bar and its widgets |

@@ -1,0 +1,150 @@
+//! Adapter for `tessera_ipc`.
+//!
+//! **Every** use of the `tessera_ipc` API in this crate goes through this module. All functions
+//! block (they are only called from the worker thread) but never longer than their timeout.
+
+use std::time::Duration;
+
+use tessera_core::StateSnapshot;
+use tessera_ipc::{Client, ClientError, DEFAULT_IO_TIMEOUT, FxRequest, Request, Response, SERVICE_DAEMON, SERVICE_FX};
+
+/// Time to wait for a connection while the pipe is busy.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+/// Time to wait for the answer to a ping (the daemon answers immediately).
+const PING_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the daemon runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonStatus {
+    /// Not known yet (first check pending).
+    Unknown,
+    /// The daemon answered a ping.
+    Running {
+        /// Its version.
+        version: String,
+    },
+    /// No daemon listens in this session.
+    NotRunning,
+    /// Something listens but did not answer properly.
+    Unreachable(String),
+}
+
+impl DaemonStatus {
+    /// Whether the daemon answered.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+/// Error text of a failed request.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IpcError {
+    /// The service is not running.
+    #[error("{0} is not running")]
+    NotRunning(&'static str),
+    /// The service did not answer in time.
+    #[error("{0} did not answer in time")]
+    Timeout(&'static str),
+    /// The service answered with an error.
+    #[error("{0}")]
+    Remote(String),
+    /// Transport or protocol failure.
+    #[error("{0}")]
+    Other(String),
+}
+
+fn label(service: &str) -> &'static str {
+    if service == SERVICE_FX { "tessera-fx" } else { "Tessera" }
+}
+
+/// Sends one request and waits at most `timeout` for the answer.
+fn request<Q: serde::Serialize>(service: &'static str, request: &Q, timeout: Duration) -> Result<Response, IpcError> {
+    let map = |e: ClientError| match e {
+        ClientError::NotRunning { .. } => IpcError::NotRunning(label(service)),
+        ClientError::Timeout { .. } => IpcError::Timeout(label(service)),
+        other => IpcError::Other(other.to_string()),
+    };
+    let mut client = Client::connect(service, CONNECT_TIMEOUT).map_err(map)?;
+    client.set_timeout(Some(timeout)).map_err(map)?;
+    client.request(request).map_err(map)
+}
+
+/// Checks whether the daemon runs.
+#[must_use]
+pub fn ping() -> DaemonStatus {
+    match request(SERVICE_DAEMON, &Request::Ping, PING_TIMEOUT) {
+        Ok(Response::Pong { version, .. }) => DaemonStatus::Running { version },
+        Ok(other) => DaemonStatus::Unreachable(format!("unexpected answer {other:?}")),
+        Err(IpcError::NotRunning(_)) => DaemonStatus::NotRunning,
+        Err(e) => DaemonStatus::Unreachable(e.to_string()),
+    }
+}
+
+/// The current window manager state (monitors, workspaces, windows).
+pub fn state() -> Result<StateSnapshot, IpcError> {
+    match request(SERVICE_DAEMON, &Request::State, DEFAULT_IO_TIMEOUT)? {
+        Response::State { state } => Ok(*state),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
+fn into_text(response: Response) -> Result<Option<String>, IpcError> {
+    match response {
+        Response::Ok { message } => Ok(message),
+        Response::Text { text } => Ok(Some(text)),
+        Response::Json { value } => Ok(Some(value.to_string())),
+        Response::Pong { version, .. } => Ok(Some(format!("Tessera {version}"))),
+        Response::State { .. } => Ok(None),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+    }
+}
+
+/// Runs a window manager command such as `reload-configuration` or `stop`.
+pub fn command(command: &str) -> Result<Option<String>, IpcError> {
+    into_text(request(SERVICE_DAEMON, &Request::Command { command: command.to_owned() }, DEFAULT_IO_TIMEOUT)?)
+}
+
+/// Which package list to ask the FX service for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageKind {
+    /// Wallpaper packages.
+    Wallpapers,
+    /// RGB effect packages.
+    Effects,
+}
+
+/// The installed packages as reported by the FX service (a JSON array).
+pub fn fx_packages(kind: PackageKind) -> Result<serde_json::Value, IpcError> {
+    let req = match kind {
+        PackageKind::Wallpapers => FxRequest::ListWallpapers,
+        PackageKind::Effects => FxRequest::ListEffects,
+    };
+    match request(SERVICE_FX, &req, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => Ok(value),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_running_is_detected_quickly() {
+        // No daemon runs in the test environment (the endpoint is per user, so a developer's
+        // running daemon would answer instead; both outcomes are valid states).
+        let status = ping();
+        assert!(matches!(status, DaemonStatus::NotRunning | DaemonStatus::Running { .. }), "{status:?}");
+        assert!(!DaemonStatus::NotRunning.is_running());
+    }
+
+    #[test]
+    fn responses_to_text() {
+        assert_eq!(into_text(Response::ok()), Ok(None));
+        assert_eq!(into_text(Response::Text { text: "x".into() }), Ok(Some("x".into())));
+        assert_eq!(into_text(Response::error("bad")), Err(IpcError::Remote("bad".into())));
+    }
+}

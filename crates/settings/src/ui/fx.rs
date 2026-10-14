@@ -1,0 +1,265 @@
+//! Animated wallpapers and RGB lighting: package selection (per monitor) and the parameters
+//! the packages declare.
+
+use eframe::egui::{self, RichText, Ui};
+use toml::{Table, Value};
+
+use crate::keypath::KeyPath;
+use crate::packages::{Package, ParamSpec, ParamType};
+use crate::strings as s;
+use crate::value;
+use crate::worker::Job;
+
+use super::generic;
+use super::widgets::{self, Action, Ctx};
+
+/// Asks for the package lists (once per visit of the page).
+fn request_packages(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    ui.horizontal(|ui| {
+        let source = if ctx.live.packages.from_service {
+            "Packages as reported by the running FX service."
+        } else {
+            "Packages found in the package folders (start Tessera with wallpapers or RGB enabled for full details)."
+        };
+        widgets::hint(ui, source);
+        if ui.small_button(s::REFRESH).clicked() {
+            let extra = directories(ctx);
+            ctx.act(Action::Job(Job::Packages { extra_dirs: extra }));
+        }
+        if ctx.live.packages_pending {
+            ui.spinner();
+        }
+    });
+}
+
+pub(crate) fn directories(ctx: &Ctx<'_>) -> Vec<std::path::PathBuf> {
+    ctx.doc
+        .effective_value(&KeyPath::parse("wallpaper.directories"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(std::path::PathBuf::from).collect())
+        .unwrap_or_default()
+}
+
+/// A combo box of package names.
+fn package_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, packages: &[Package]) {
+    let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    egui::ComboBox::from_id_salt(path).selected_text(&current).width(200.0).show_ui(ui, |ui| {
+        for p in packages {
+            let mut text = RichText::new(&p.name);
+            if p.error.is_some() {
+                text = text.color(widgets::ERROR);
+            }
+            let resp = ui.selectable_label(p.name == current, text);
+            let hover = p.error.clone().unwrap_or_else(|| p.description.clone());
+            let resp = if hover.is_empty() { resp } else { resp.on_hover_text(hover) };
+            if resp.clicked() && p.name != current {
+                ctx.set(path, Value::String(p.name.clone()));
+            }
+        }
+    });
+    if !current.is_empty() && !packages.iter().any(|p| p.name == current) {
+        ui.label(RichText::new("⚠ not installed").color(widgets::WARNING));
+    }
+}
+
+/// Editors for the parameters of a package, stored in the table at `table`.
+fn params(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath, package: Option<&Package>) {
+    let specs: Vec<ParamSpec> = package.map(|p| p.params.clone()).unwrap_or_default();
+    let overrides: Vec<String> = ctx
+        .doc
+        .effective_value(table)
+        .and_then(Value::as_table)
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default();
+    if specs.is_empty() && overrides.is_empty() {
+        widgets::hint(ui, "This package declares no parameters (or its manifest is not known).");
+        return;
+    }
+    widgets::grid(ui, (table, "params"), |ui| {
+        for spec in &specs {
+            let p = table.key(spec.id.clone());
+            let label = if spec.label.is_empty() { s::humanize(&spec.id) } else { spec.label.clone() };
+            let description = (!spec.description.is_empty()).then(|| spec.description.clone());
+            widgets::row(ui, ctx, &p, &label, description.as_deref(), |ui, ctx| param_editor(ui, ctx, &p, spec));
+        }
+        // Overrides of parameters the package does not declare (typos, other versions).
+        for key in overrides.iter().filter(|k| !specs.iter().any(|s| s.id == **k)) {
+            let p = table.key(key.clone());
+            widgets::row(ui, ctx, &p, key, Some("Not declared by the package; it is ignored."), |ui, ctx| {
+                let current = ctx.value(&p);
+                widgets::edit_inline_toml(ui, ctx, &p, current.as_ref());
+            });
+        }
+    });
+}
+
+fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec) {
+    let current = ctx.value(path).or_else(|| spec.default.clone());
+    match spec.ty {
+        ParamType::Float => {
+            let mut v = current.as_ref().and_then(value::as_f64).unwrap_or(0.0);
+            let mut drag = egui::DragValue::new(&mut v).speed(spec.step.unwrap_or(0.01)).max_decimals(3);
+            if let (Some(lo), Some(hi)) = (spec.min, spec.max) {
+                drag = drag.range(lo..=hi);
+            }
+            if ui.add(drag).changed() {
+                ctx.set(path, Value::Float(v));
+            }
+        }
+        ParamType::Int => {
+            let mut v = current.as_ref().and_then(value::as_f64).unwrap_or(0.0).round() as i64;
+            let mut drag = egui::DragValue::new(&mut v).speed(spec.step.unwrap_or(0.1));
+            if let (Some(lo), Some(hi)) = (spec.min, spec.max) {
+                drag = drag.range(lo.round() as i64..=hi.round() as i64);
+            }
+            if ui.add(drag).changed() {
+                ctx.set(path, Value::Integer(v));
+            }
+        }
+        ParamType::Bool => {
+            let mut b = current.as_ref().and_then(Value::as_bool).unwrap_or(false);
+            if ui.checkbox(&mut b, "").changed() {
+                ctx.set(path, Value::Boolean(b));
+            }
+        }
+        ParamType::Color if current.as_ref().is_none_or(Value::is_str) => {
+            widgets::edit_color(ui, ctx, path, current.as_ref());
+        }
+        ParamType::Color | ParamType::Vector(_) => {
+            let n = match spec.ty {
+                ParamType::Vector(n) => n,
+                _ => current.as_ref().and_then(Value::as_array).map_or(4, Vec::len),
+            };
+            let mut values: Vec<f64> = current
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(value::as_f64).collect())
+                .unwrap_or_default();
+            values.resize(n, 0.0);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                for v in &mut values {
+                    changed |=
+                        ui.add(egui::DragValue::new(v).speed(spec.step.unwrap_or(0.01)).max_decimals(3)).changed();
+                }
+            });
+            if changed {
+                ctx.set(path, Value::Array(values.into_iter().map(Value::Float).collect()));
+            }
+        }
+    }
+}
+
+pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::heading(ui, s::PAGE_WALLPAPER, Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."));
+    request_packages(ui, ctx);
+    let wp = KeyPath::parse("wallpaper");
+    let packages = ctx.live.packages.wallpapers.clone();
+    generic::fields(ui, ctx, &wp, &["enabled"]);
+    widgets::grid(ui, "wallpaper-default", |ui| {
+        let p = wp.key("default");
+        widgets::row(ui, ctx, &p, "Wallpaper", Some("Used on monitors without an assignment below."), |ui, ctx| {
+            package_combo(ui, ctx, &p, &packages);
+        });
+    });
+    generic::section(ui, ctx, &wp, &["enabled", "default", "monitors", "params", "directories"]);
+    ui.separator();
+    widgets::heading(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
+    let list = wp.key("monitors");
+    let own = ctx.doc.own_items(&list);
+    let len = own.len();
+    let monitor_names: Vec<String> = ctx
+        .live
+        .snapshot
+        .as_ref()
+        .map(|s| s.monitors.iter().map(|m| format!("{}: {}", m.index, m.alias.as_deref().unwrap_or(&m.name))).collect())
+        .unwrap_or_default();
+    ui.add_enabled_ui(!ctx.locked(&list), |ui| {
+        for i in 0..len {
+            let p = list.index(i);
+            ui.horizontal(|ui| {
+                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                    widgets::apply_element_op(ctx, &list, i, op);
+                }
+                ui.label("Monitor");
+                let m = ctx.value(&p.key("monitor")).and_then(|v| v.as_integer()).unwrap_or(0);
+                widgets::edit_int(ui, ctx, &p.key("monitor"), m, Some(0), Some(31));
+                if let Some(name) = usize::try_from(m).ok().and_then(|m| monitor_names.get(m)) {
+                    ui.label(RichText::new(name).weak());
+                }
+                ui.label("shows");
+                package_combo(ui, ctx, &p.key("wallpaper"), &packages);
+                widgets::problem_icon(ui, ctx, &p);
+            });
+            let name = ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            egui::CollapsingHeader::new(format!("Parameters on this monitor ({name})")).id_salt((&p, "params")).show(
+                ui,
+                |ui| {
+                    params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == name));
+                },
+            );
+        }
+        if ui.button(format!("{} monitor assignment", s::ADD)).clicked() {
+            let mut t = Table::new();
+            t.insert("monitor".into(), Value::Integer(i64::try_from(len).unwrap_or(0)));
+            let default = ctx.value(&wp.key("default")).unwrap_or(Value::String("aurora".into()));
+            t.insert("wallpaper".into(), default);
+            ctx.insert(&list, len, Value::Table(t));
+        }
+    });
+    ui.separator();
+    widgets::heading(ui, "Parameters", Some("Parameter overrides per wallpaper, for every monitor that shows it."));
+    let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let mut shown: Vec<String> = vec![default];
+    for v in &own {
+        if let Some(n) = v.get("wallpaper").and_then(Value::as_str)
+            && !shown.iter().any(|x| x == n)
+        {
+            shown.push(n.to_owned());
+        }
+    }
+    for (name, _) in ctx.doc.effective_value(&wp.key("params")).and_then(Value::as_table).cloned().unwrap_or_default() {
+        if !shown.contains(&name) {
+            shown.push(name);
+        }
+    }
+    for name in shown.iter().filter(|n| !n.is_empty()) {
+        let table = wp.key("params").key(name.clone());
+        egui::CollapsingHeader::new(RichText::new(name).strong()).id_salt(&table).default_open(true).show(ui, |ui| {
+            ui.add_enabled_ui(!ctx.locked(&table), |ui| {
+                params(ui, ctx, &table, packages.iter().find(|p| p.name == *name))
+            });
+        });
+    }
+    ui.separator();
+    generic::fields(ui, ctx, &wp, &["directories"]);
+}
+
+pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    widgets::heading(
+        ui,
+        s::PAGE_RGB,
+        Some("RGB devices (OpenRGB, WLED, Razer Chroma) and their effect. See docs/rgb.md."),
+    );
+    request_packages(ui, ctx);
+    let rgb = KeyPath::parse("rgb");
+    let effects = ctx.live.packages.effects.clone();
+    generic::fields(ui, ctx, &rgb, &["enabled", "source"]);
+    widgets::grid(ui, "rgb-effect", |ui| {
+        let p = rgb.key("effect");
+        widgets::row(ui, ctx, &p, "Effect", Some("Effect package used when the source is \"effect\"."), |ui, ctx| {
+            package_combo(ui, ctx, &p, &effects);
+        });
+    });
+    let effect = ctx.value(&rgb.key("effect")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    egui::CollapsingHeader::new(format!("Effect parameters ({effect})"))
+        .id_salt("rgb-effect-params")
+        .default_open(true)
+        .show(ui, |ui| {
+            let table = rgb.key("effect_params");
+            ui.add_enabled_ui(!ctx.locked(&table), |ui| {
+                params(ui, ctx, &table, effects.iter().find(|p| p.name == effect))
+            });
+        });
+    generic::section(ui, ctx, &rgb, &["enabled", "source", "effect", "effect_params"]);
+}

@@ -1,1 +1,133 @@
+//! # tessera-settings
+//!
+//! The graphical settings application of the Tessera window manager (`tessera-settings.exe`,
+//! opened from the tray menu). It edits `tessera.toml` in a structured way and saves it without
+//! losing the user's comments or formatting. User documentation: `docs/settings.md`.
+//!
+//! ## Architecture
+//!
+//! The logic lives in plain modules that are unit tested on every platform; the egui code in
+//! [`ui`] only renders them.
+//!
+//! | Module | Responsibility |
+//! |---|---|
+//! | [`keypath`] | Paths like `monitors[0].workspaces[2].layout` (the format of diagnostics and policy locks). |
+//! | [`value`] | Access, diff and conversion of TOML value trees. |
+//! | [`schema`] | Field descriptors from the JSON schema; structural check with exact paths. |
+//! | [`document`] | The model: user layer, machine defaults, policy locks, effective values, validation, undo. |
+//! | [`patch`] | Applies the edits to the original `toml_edit` document (format preserving, verified). |
+//! | [`storage`] | Fingerprints, atomic save with backup, conflict detection. |
+//! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
+//! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
+//! | [`packages`] | Wallpaper/effect packages and their parameters. |
+//! | [`worker`] | Background thread for IPC and file IO; wakes the UI only when a result arrives. |
+//! | [`backend`] | The **only** modules that call `tessera_config` and `tessera_ipc`. |
+//! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
+//!
+//! ## Saving
+//!
+//! The editor keeps the *user layer*: exactly the keys written in the file. Saving diffs the
+//! values the file had when it was loaded against the edited values and applies only those
+//! changes to the original document ([`patch`]); the result is re-parsed and compared with the
+//! intended values before anything is written. The daemon's own loader then checks the new text
+//! together with the machine files; only then the file is written atomically (temporary file +
+//! rename) after the previous version was copied to `tessera.toml.bak`. A file that changed on
+//! disk since it was loaded is never overwritten silently.
 
+pub mod backend;
+pub mod cli;
+pub mod document;
+pub mod hotkeys;
+pub mod icon;
+pub mod keypath;
+pub mod packages;
+pub mod patch;
+pub mod platform;
+pub mod rules;
+pub mod schema;
+pub mod storage;
+pub mod strings;
+pub mod ui;
+pub mod validation;
+pub mod value;
+pub mod worker;
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::Parser;
+
+use crate::backend::config as adapter;
+use crate::document::Document;
+use crate::schema::Schema;
+use crate::storage::{DiskState, Fingerprint};
+
+/// Name of the single instance lock.
+const INSTANCE: &str = "tessera-settings";
+
+/// Runs the application (the `main` of `tessera-settings`).
+#[must_use]
+pub fn run() -> ExitCode {
+    let console = platform::attach_parent_console();
+    let args = match cli::Args::try_parse() {
+        Ok(a) => a,
+        Err(e) => {
+            // Help and version are printed to the console of the parent (if any).
+            let _ = e.print();
+            return if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS };
+        }
+    };
+    let _instance = match tessera_common::instance::acquire(INSTANCE) {
+        Ok(guard) => Some(guard),
+        Err(tessera_common::instance::InstanceError::AlreadyRunning(_)) => {
+            // Bring the open window to the front instead of starting a second editor.
+            if !platform::activate_existing_window(strings::APP_TITLE) {
+                write_stderr("tessera-settings is already running");
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            write_stderr(&format!("warning: {e}; continuing without the single instance check"));
+            None
+        }
+    };
+
+    let path = args.config.clone().unwrap_or_else(adapter::default_config_path);
+    let layers = Arc::new(adapter::machine_layers(&path));
+    let schema = Arc::new(Schema::new(adapter::schema_json()));
+    let (disk, load_error) = match storage::read(&path) {
+        Ok(d) => (d, None),
+        Err(e) => (
+            DiskState { path: path.clone(), text: String::new(), bom: false, fingerprint: Fingerprint::missing() },
+            Some(e.to_string()),
+        ),
+    };
+    let document = Document::open(disk, schema, layers);
+    let _log = adapter::init_logging(document.effective(), console && cfg!(debug_assertions));
+    // Panics are written to the log file (release builds have no console).
+    tessera_common::install_panic_hook(|| {});
+    tracing::info!(version = %tessera_common::version(), file = %path.display(), "tessera-settings starting");
+    if let Some(e) = &load_error {
+        tracing::error!("cannot read the configuration: {e}");
+    }
+    let startup = ui::Startup { path, config_arg: args.config, document, load_error, page: args.page };
+    match ui::run(startup) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("the window could not be opened: {e}");
+            platform::show_error(
+                strings::APP_TITLE,
+                &format!(
+                    "The settings window could not be opened:\n{e}\n\nAn OpenGL 2.0 capable graphics driver is \
+                     required. You can edit tessera.toml with a text editor meanwhile (see docs/settings.md)."
+                ),
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn write_stderr(text: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{text}");
+}

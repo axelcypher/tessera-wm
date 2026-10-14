@@ -1,0 +1,231 @@
+# The settings application
+
+`tessera-settings.exe` edits `tessera.toml` with a graphical interface. It changes only the
+values you edit and keeps everything else of the file exactly as it was: comments, blank lines,
+the order of the keys, quoting and number formats. You can switch between the settings
+application and a text editor at any time.
+
+Open it with a double click on the tray icon, from the tray menu (**Settings**), or directly:
+
+```text
+tessera-settings.exe [--config <file>] [--page <page>]
+```
+
+| Option | Meaning |
+|---|---|
+| `--config <file>` | Edit this file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. The tray menu passes the file the daemon uses. |
+| `--page <page>` | Open a page: `general`, `layout`, `monitors`, `rules`, `hotkeys`, `appearance`, `bar`, `wallpaper`, `rgb`, `daemon`, `all`, `advanced`. |
+| `--help`, `--version` | Print help or the version (to the terminal it was started from). |
+
+Only one settings window runs per user. Starting it again brings the open window to the front
+(also when it is minimized) and the new process exits immediately; its `--config` and `--page`
+arguments are ignored then.
+
+The window follows the Windows light/dark setting, is sharp on every monitor (per-monitor DPI
+aware) and uses no CPU while you do not interact with it: it draws only on input and when a
+background task (talking to Tessera, reading or writing the file) finishes. Closing the window
+ends the program.
+
+## The window
+
+* **Toolbar**: the File menu (open the configuration folder, open the log folder,
+  [import from komorebi](#import-from-komorebi), reload from disk, quit), **Save** (Ctrl+S),
+  **Discard changes**, undo (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is
+  running (and its version) with **Start** and **Stop**.
+* **Sidebar**: the pages. A page with problems shows their number (⛔ errors, ⚠ warnings).
+* **Problems** (bottom): every error and warning of the current values. Click the path of a
+  problem to jump to the page of that setting.
+
+Hover the name of a setting for its description (the same text as in the configuration
+reference) and its key in the file, e.g. `general.resize_delta`.
+
+Next to each setting:
+
+| Sign | Meaning |
+|---|---|
+| ↺ | The value is written in your file. Click to remove it from the file; the default (shown in the tooltip) applies again. |
+| 🏢 admin default | Not set in your file; the value comes from the machine defaults of your administrator (`%ProgramData%\Tessera\defaults.toml`). Changing it writes your own value. |
+| 🔒 locked | Set by the administrator policy (`%ProgramData%\Tessera\policy.toml`). It is shown read-only with the policy's value. If your file also sets it, the tooltip says so: that value is ignored. |
+| ⛔ / ⚠ | An error or a warning for this value (hover for the message). |
+
+Lists the policy adds entries to (`[policy] append`, e.g. mandatory rules) show those entries
+below your own as "added by your administrator"; they are read-only and are never written to
+your file.
+
+## Pages
+
+| Page | What it edits |
+|---|---|
+| **General** | `[general]`: how windows of inactive workspaces are hidden, focus follows mouse, mouse follows focus, moving across monitors, where new windows go, resize step, work area offset. |
+| **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
+| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor. |
+| **Rules / app placement** | The fixed places of applications, see [Rules](#rules). |
+| **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
+| **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
+| **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
+| **Wallpaper** | Animated wallpapers: on/off, frame rate and pause conditions, the wallpaper (chosen from the installed packages), a different wallpaper per monitor, the parameters of each wallpaper (sliders, colours, switches as declared by the package) and additional package folders. |
+| **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
+| **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
+| **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
+| **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
+| **Advanced (TOML)** | The complete file as text, see [Text editor](#text-editor). |
+
+The package lists of the Wallpaper and RGB pages come from the running wallpaper/RGB service
+(`tessera-fx`), which also knows the parameters of the built-in packages. When it does not run,
+the package folders are scanned instead; built-in packages are then listed by name only.
+
+### Rules
+
+Rules give applications a fixed place (monitor, workspace, position in the layout) or change
+how they are managed (`float`, `tile`, `manage`, `ignore`). All matching rules apply in order:
+a later rule overrides what an earlier one set, except that `ignore` always wins. Use ⬆ ⬇ to
+change the order.
+
+**Create a rule from an open window**: press **Refresh** to get the windows Tessera manages
+right now (Tessera must be running), select one, choose what to match (the executable, the
+window class, both, or the executable and a part of the title), the action, the monitor and the
+workspace (the workspace the window is on now is preselected), whether the window is moved back
+whenever it shows up elsewhere (`enforce = "always"`) and whether Tessera switches to the
+workspace when the window opens (`follow`). The form shows the resulting rule and how many of
+the open windows it matches. **Add rule** appends it to the list.
+
+Each rule of the list opens into an editor: name, the conditions (an operator — is, contains,
+starts with, ends with, matches regex — the text, *not* and case sensitivity), and all other
+options of the rule. Below, the editor lists the open windows the rule matches (refresh the
+window list first). Conditions that combine several matchers are edited as TOML text.
+
+Windows that Tessera does not manage (for example because a rule ignores them) are not in the
+window list; type their executable or class instead.
+
+### Hotkeys
+
+Each binding has a key combination, the command(s) it runs and buttons to remove it or to make
+it application specific.
+
+* **Key combinations** can be typed (`alt+shift+h`, `win+enter`) or recorded with ⏺: press the
+  combination. The Windows key cannot be recorded (Windows does not report it to applications
+  as a modifier); tick **Add the Windows key** in the recording window instead. Combinations
+  that Tessera or another program has registered are delivered to that program and cannot be
+  recorded while it runs; type them instead.
+* **Commands** are checked with the same parser as Tessera; an unknown command or wrong
+  arguments turn the field red (hover for the reason). **…** opens the list of all commands
+  with a search box; click one to insert it. ➕ adds a second command (the binding then runs
+  them in order).
+* **per app** turns a binding into an application specific one: a command for all other
+  applications (or *receive the key*: those applications get the key combination) and entries
+  per executable that either run other commands or let the application receive the key.
+  **same everywhere** turns it back.
+* **Modes**: each mode has the combination that enters it, the combinations that leave it, the
+  *oneshot* option and its own bindings.
+
+### Text editor
+
+The **Advanced (TOML)** page shows the complete file as it would be saved, with syntax
+colours. You can edit it freely; the text is checked as you type (TOML syntax with line and
+column, then the structure of the configuration). **Apply text** makes it the content of the
+editor (the other pages then show its values); **Revert text** discards the typed text. Saving
+writes the applied text exactly.
+
+If `tessera.toml` cannot be parsed when the settings open, only this page is available until
+the syntax error is fixed.
+
+### Import from komorebi
+
+**File → Import from komorebi…** converts a komorebi configuration with the same migration as
+`tesserac migrate`. The dialog finds `komorebi.json`, `applications.json`, `whkdrc` or
+`komorebi.ahk` and `komorebi.bar.json` in their usual locations (or next to a `komorebi.json`
+you enter). **Preview** shows the resulting `tessera.toml`, the migration report (what was
+converted, approximated or skipped) and any problem when the result is loaded together with
+the machine files. **Load into editor** replaces the current content of the editor with the
+result; nothing is written until you save, and the previous file is kept as `tessera.toml.bak`.
+
+## Saving
+
+Saving is blocked while there are errors (the problems list shows them); warnings do not block
+it. When you save:
+
+1. Only the values you changed are applied to the text the file had when it was loaded. A
+   changed value keeps the comment after it; a removed value disappears with the comment lines
+   directly above it; a hotkey that got a new key combination keeps its place; rules that you
+   moved move together with their comments. New values are added to the end of their section,
+   new sections to the end of the file. Values you never touched — including defaults that are
+   not in your file — are not added.
+2. The result is read back and compared with the intended values. If they differ (which would
+   be a bug), nothing is written; you can save a freshly formatted file instead (its comments
+   are lost; the old file is kept as the backup).
+3. The new text is loaded the way Tessera loads it, together with the machine files. If Tessera
+   would refuse it, nothing is written and the reason is shown.
+4. If the file was changed by another program since it was loaded, nothing is written; you
+   choose to **merge** (your changes are applied to the new version; values changed on both
+   sides keep your value and are listed), **reload** (drop your changes) or **overwrite**.
+5. The text is written to a temporary file in the same folder and flushed to the disk, the
+   previous version is copied to `tessera.toml.bak`, and the temporary file replaces
+   `tessera.toml` in one step. Programs reading the file (Tessera's file watcher) see either
+   the old or the new file, never a partial one.
+6. Tessera applies the file automatically when `[daemon] watch_config` is on (the default).
+   Otherwise the settings ask the running Tessera to `reload-configuration` and show its answer.
+
+Example: changing *Resize delta* to 75 and adding a rule in this file
+
+```toml
+[general]
+# bigger steps for my 4k screen
+resize_delta = 50   # px
+
+# chat apps
+[[rules]]
+exe = "Discord.exe"
+workspace = "chat"
+```
+
+saves as
+
+```toml
+[general]
+# bigger steps for my 4k screen
+resize_delta = 75   # px
+
+# chat apps
+[[rules]]
+exe = "Discord.exe"
+workspace = "chat"
+
+[[rules]]
+exe = "Spotify.exe"
+workspace = "music"
+```
+
+Other details:
+
+* If the file does not exist yet, it is created on the first save from the commented default
+  configuration (as `tesserac init` writes it). When machine defaults exist, a file with only a
+  header is created instead, so that the machine defaults keep applying to everything you do
+  not change.
+* Line endings (CRLF or LF) and a UTF-8 byte order mark are kept. Files saved as UTF-16 (for
+  example by Windows PowerShell 5) are read and written back as UTF-8 with a byte order mark.
+* When another program changes the file while there are no unsaved changes, the settings reload
+  it silently; with unsaved changes a bar offers reload, merge or keep editing.
+* Closing the window with unsaved changes asks whether to save them.
+
+## Starting and stopping Tessera
+
+The toolbar shows whether Tessera is running (checked every few seconds). **Start** runs
+`tessera.exe` from the folder of the settings application in the background, with the same
+`--config` as the settings; **Stop** asks Tessera to stop (all windows are restored), like
+`tesserac start` and `tesserac stop`.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| The window does not open; the log says that no OpenGL context could be created | The settings application draws with OpenGL 2.0 or newer, which every Windows 10/11 graphics driver provides. Virtual machines and remote sessions without a GPU driver may lack it: install the graphics driver of the VM, or place a software OpenGL `opengl32.dll` (Mesa llvmpipe) next to `tessera-settings.exe`. Edit `tessera.toml` with a text editor meanwhile. |
+| Starting it again does nothing | One instance runs per user; the open window is brought to the front. If it is on another virtual desktop, switch there. |
+| Save is greyed out | There is an error (see the problems list) or nothing changed. |
+| "Not saved: … would not load" | Tessera's own loader refuses the content; the message lists the reasons. |
+| A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
+| Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
+| A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
+| The wallpaper/effect list shows only names | The FX service is not running; enable wallpapers or RGB, save, and press **Refresh** once it started. |
+
+The settings application logs to the Tessera log folder (`tessera-settings.<date>.log`; File →
+Open logs) with the level of `[daemon] log_level`.

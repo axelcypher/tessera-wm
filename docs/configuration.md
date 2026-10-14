@@ -14,6 +14,9 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   when any of its files is saved — also files that did not exist when Tessera started. An
   invalid configuration is never applied: the running configuration stays active and the error is
   shown as a notification and logged.
+* **Graphical editor:** `tessera-settings.exe` (tray icon → Settings) edits every key, shows
+  locked and machine default values and validation problems, and keeps your comments and
+  formatting when it saves (see [settings.md](settings.md)).
 * **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json`
   enables completion and validation in editors with a TOML language server (Even Better TOML,
   taplo). `tesserac schema` prints the same JSON schema.

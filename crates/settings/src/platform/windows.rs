@@ -1,0 +1,89 @@
+//! Win32 helpers: console attachment and activating the window of a running instance.
+
+use std::path::Path;
+
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
+    SetForegroundWindow, ShowWindow,
+};
+use windows::core::{BOOL, HSTRING, PWSTR};
+
+pub(super) fn message_box(title: &str, text: &str) {
+    let title = HSTRING::from(title);
+    let text = HSTRING::from(text);
+    // SAFETY: both strings are NUL terminated and outlive the (modal, blocking) call.
+    unsafe { MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR) };
+}
+
+pub(super) fn attach_parent_console() -> bool {
+    // SAFETY: no preconditions; fails harmlessly when the parent has no console.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+}
+
+/// Search state passed through `EnumWindows`.
+struct Search {
+    title: Vec<u16>,
+    exe: String,
+    found: Option<HWND>,
+}
+
+fn process_exe_name(pid: u32) -> Option<String> {
+    // SAFETY: plain query; the handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = vec![0u16; 1024];
+    let mut len = u32::try_from(buf.len()).unwrap_or(0);
+    // SAFETY: `buf` provides `len` writable UTF-16 units; `len` receives the used length.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut len) };
+    // SAFETY: `handle` was returned by OpenProcess and is closed exactly once.
+    let _ = unsafe { CloseHandle(handle) };
+    ok.ok()?;
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the `&mut Search` passed to EnumWindows by `activate_window`, which
+    // outlives the enumeration.
+    let search = unsafe { &mut *(data.0 as *mut Search) };
+    let mut buf = [0u16; 256];
+    // SAFETY: `buf` is a valid output buffer for the duration of the call.
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    let len = usize::try_from(len).unwrap_or(0);
+    if buf[..len.min(buf.len())] != search.title[..] {
+        return true.into();
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid output location.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
+    if pid == std::process::id() {
+        return true.into();
+    }
+    match process_exe_name(pid) {
+        Some(name) if name.eq_ignore_ascii_case(&search.exe) => {
+            search.found = Some(hwnd);
+            false.into()
+        }
+        _ => true.into(),
+    }
+}
+
+pub(super) fn activate_window(title: &str, exe: &str) -> bool {
+    let mut search = Search { title: title.encode_utf16().collect(), exe: exe.to_owned(), found: None };
+    // SAFETY: the callback only accesses `search`, which outlives the call. EnumWindows reports
+    // an error when the callback stops early, which is expected.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+    let Some(hwnd) = search.found else { return false };
+    // SAFETY: `hwnd` was just enumerated; the calls fail harmlessly if it is gone by now.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}

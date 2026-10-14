@@ -1,0 +1,398 @@
+//! Background work. IPC requests, file IO, package scans and the komorebi migration run on one
+//! worker thread so the user interface never waits. Results arrive as [`Event`]s; after each
+//! one the worker asks the UI to repaint (the UI does not repaint on its own otherwise).
+//!
+//! While idle, the worker checks every few seconds whether the daemon runs and reports only
+//! changes. Changes of the configuration file are reported by a file watcher (no polling).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use tessera_core::StateSnapshot;
+
+use crate::backend::config::{self as adapter, FileWatch, KomorebiFiles, Layers, MigrationPreview};
+use crate::backend::ipc::{self, DaemonStatus, PackageKind};
+use crate::packages::{self, Packages};
+use crate::storage::{self, DiskState, Fingerprint, StorageError};
+
+/// How often the daemon status is checked while idle.
+const PING_INTERVAL: Duration = Duration::from_secs(4);
+/// How long to wait for the daemon after starting or stopping it.
+const START_STOP_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Why a command is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandReason {
+    /// Reload after saving.
+    Reload,
+    /// Requested by the user.
+    User,
+}
+
+/// Why the file is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadReason {
+    /// The watcher reported a change.
+    Changed,
+    /// The user asked to reload.
+    Reload,
+    /// The save was refused because of a conflict; resolve it.
+    Conflict,
+}
+
+/// Work for the background thread.
+#[derive(Debug, Clone)]
+pub enum Job {
+    /// Check whether the daemon runs (always reports).
+    Ping,
+    /// Fetch the window manager state.
+    FetchState,
+    /// Run a daemon command.
+    Command {
+        /// The command line.
+        command: String,
+        /// Why.
+        reason: CommandReason,
+    },
+    /// Save the configuration.
+    Save {
+        /// The file.
+        path: PathBuf,
+        /// The new content.
+        text: String,
+        /// Write a byte order mark.
+        bom: bool,
+        /// The version the edit is based on.
+        expected: Fingerprint,
+    },
+    /// Read the configuration file.
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        reason: ReadReason,
+    },
+    /// Re-read the machine defaults and policy.
+    Layers {
+        /// The user file they apply to.
+        path: PathBuf,
+    },
+    /// List wallpaper and effect packages.
+    Packages {
+        /// Additional wallpaper directories from the configuration.
+        extra_dirs: Vec<PathBuf>,
+    },
+    /// Start the daemon.
+    StartDaemon {
+        /// `--config` argument.
+        config: Option<PathBuf>,
+    },
+    /// Stop the daemon.
+    StopDaemon,
+    /// Convert a komorebi configuration.
+    Migrate {
+        /// The komorebi files.
+        files: KomorebiFiles,
+        /// The configuration file the result is meant for.
+        target: PathBuf,
+    },
+}
+
+/// Results of the background thread.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// The daemon status (sent on change and after [`Job::Ping`]).
+    Status(DaemonStatus),
+    /// Result of [`Job::FetchState`].
+    State(Result<Box<StateSnapshot>, String>),
+    /// Result of [`Job::Command`].
+    Command {
+        /// The command line.
+        command: String,
+        /// Why it was sent.
+        reason: CommandReason,
+        /// The daemon's answer.
+        result: Result<Option<String>, String>,
+    },
+    /// Result of [`Job::Save`].
+    Saved {
+        /// The text that was saved.
+        text: String,
+        /// The new file state.
+        result: Result<DiskState, StorageError>,
+    },
+    /// Result of [`Job::Read`].
+    Read {
+        /// Why it was read.
+        reason: ReadReason,
+        /// The file state.
+        result: Result<DiskState, StorageError>,
+    },
+    /// Result of [`Job::Layers`].
+    Layers(Box<Layers>),
+    /// The configuration file changed on disk.
+    FileChanged,
+    /// Result of [`Job::Packages`].
+    Packages(Packages),
+    /// Result of [`Job::StartDaemon`] / [`Job::StopDaemon`]: a message for the user.
+    StartStop(Result<String, String>),
+    /// Result of [`Job::Migrate`].
+    Migration(Result<Box<MigrationPreview>, String>),
+}
+
+/// Wakes the user interface.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Handle of the worker thread. Dropping it ends the thread.
+pub struct Worker {
+    jobs: Sender<Job>,
+    events: Receiver<Event>,
+    event_tx: Sender<Event>,
+    wake: Waker,
+    watch: Option<FileWatch>,
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker").field("watching", &self.watch.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl Worker {
+    /// Starts the worker thread and the file watcher for `config_path`.
+    #[must_use]
+    pub fn start(config_path: &Path, wake: Waker) -> Self {
+        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let (event_tx, events) = mpsc::channel::<Event>();
+        let tx = event_tx.clone();
+        let w = Arc::clone(&wake);
+        let spawned =
+            std::thread::Builder::new().name("tessera-settings-worker".into()).spawn(move || run(&job_rx, &tx, &w));
+        if let Err(e) = spawned {
+            tracing::error!("cannot start the worker thread: {e}");
+        }
+        let mut worker = Self { jobs, events, event_tx, wake, watch: None };
+        worker.watch(config_path);
+        worker
+    }
+
+    /// (Re)starts watching `path` (e.g. after its directory was created).
+    pub fn watch(&mut self, path: &Path) {
+        let tx = self.event_tx.clone();
+        let wake = Arc::clone(&self.wake);
+        match adapter::watch_file(path, move || {
+            if tx.send(Event::FileChanged).is_ok() {
+                wake();
+            }
+        }) {
+            Ok(w) => self.watch = Some(w),
+            Err(e) => {
+                tracing::debug!(path = %path.display(), "not watching the configuration file: {e}");
+                self.watch = None;
+            }
+        }
+    }
+
+    /// Whether the file watcher runs.
+    #[must_use]
+    pub const fn is_watching(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Queues a job.
+    pub fn send(&self, job: Job) {
+        if self.jobs.send(job).is_err() {
+            tracing::error!("the worker thread is gone");
+        }
+    }
+
+    /// All results that arrived since the last call.
+    #[must_use]
+    pub fn poll(&self) -> Vec<Event> {
+        self.events.try_iter().collect()
+    }
+}
+
+fn run(jobs: &Receiver<Job>, events: &Sender<Event>, wake: &Waker) {
+    let mut status = DaemonStatus::Unknown;
+    loop {
+        let out = match jobs.recv_timeout(PING_INTERVAL) {
+            Ok(job) => handle(job, &mut status),
+            Err(RecvTimeoutError::Timeout) => {
+                let now = ipc::ping();
+                if now == status {
+                    continue;
+                }
+                status = now.clone();
+                vec![Event::Status(now)]
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        for e in out {
+            if events.send(e).is_err() {
+                return;
+            }
+        }
+        wake();
+    }
+}
+
+fn wait_for(running: bool) -> DaemonStatus {
+    let deadline = Instant::now() + START_STOP_TIMEOUT;
+    loop {
+        let s = ipc::ping();
+        if s.is_running() == running || Instant::now() >= deadline {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
+    match job {
+        Job::Ping => {
+            *status = ipc::ping();
+            vec![Event::Status(status.clone())]
+        }
+        Job::FetchState => vec![Event::State(ipc::state().map(Box::new).map_err(|e| e.to_string()))],
+        Job::Command { command, reason } => {
+            let result = ipc::command(&command).map_err(|e| e.to_string());
+            vec![Event::Command { command, reason, result }]
+        }
+        Job::Save { path, text, bom, expected } => {
+            // The authoritative check: the daemon must be able to load the new content.
+            let result = match adapter::check_before_save(&path, &text) {
+                Ok(()) => storage::save(&path, &text, bom, &expected),
+                Err(errors) => Err(StorageError::Invalid(errors)),
+            };
+            vec![Event::Saved { text, result }]
+        }
+        Job::Read { path, reason } => vec![Event::Read { reason, result: storage::read(&path) }],
+        Job::Layers { path } => vec![Event::Layers(Box::new(adapter::machine_layers(&path)))],
+        Job::Packages { extra_dirs } => vec![Event::Packages(list_packages(&extra_dirs))],
+        Job::StartDaemon { config } => {
+            let result = start_daemon(config.as_deref());
+            *status = ipc::ping();
+            vec![Event::StartStop(result), Event::Status(status.clone())]
+        }
+        Job::StopDaemon => {
+            let result = match ipc::command("stop") {
+                Ok(_) => match wait_for(false) {
+                    s if !s.is_running() => Ok("Tessera stopped".to_owned()),
+                    _ => Err("Tessera did not stop in time".to_owned()),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            *status = ipc::ping();
+            vec![Event::StartStop(result), Event::Status(status.clone())]
+        }
+        Job::Migrate { files, target } => {
+            vec![Event::Migration(adapter::migrate_komorebi(&files, &target).map(Box::new))]
+        }
+    }
+}
+
+fn start_daemon(config: Option<&Path>) -> Result<String, String> {
+    if ipc::ping().is_running() {
+        return Ok("Tessera is already running".into());
+    }
+    let exe = tessera_common::process::companion_path("tessera");
+    let config_arg = config.map(|c| c.display().to_string());
+    let mut args: Vec<&str> = Vec::new();
+    if let Some(c) = &config_arg {
+        args.push("--config");
+        args.push(c);
+    }
+    tessera_common::process::spawn_companion(&exe, &args)
+        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+    match wait_for(true) {
+        DaemonStatus::Running { version } => Ok(format!("Tessera {version} started")),
+        _ => Err("Tessera did not respond after starting; see the log files".into()),
+    }
+}
+
+fn list_packages(extra_dirs: &[PathBuf]) -> Packages {
+    let service = (ipc::fx_packages(PackageKind::Wallpapers), ipc::fx_packages(PackageKind::Effects));
+    if let (Ok(w), Ok(e)) = service {
+        return Packages {
+            wallpapers: packages::from_service_json(&w),
+            effects: packages::from_service_json(&e),
+            from_service: true,
+        };
+    }
+    Packages {
+        wallpapers: packages::scan(
+            &adapter::package_dirs("wallpapers", extra_dirs),
+            "wallpaper.toml",
+            packages::BUILTIN_WALLPAPERS,
+        ),
+        effects: packages::scan(&adapter::package_dirs("effects", &[]), "effect.toml", packages::BUILTIN_EFFECTS),
+        from_service: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn next_event(w: &Worker) -> Event {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(e) = w.poll().into_iter().find(|e| !matches!(e, Event::Status(_) | Event::FileChanged)) {
+                return e;
+            }
+            assert!(Instant::now() < deadline, "no event");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn jobs_produce_events_and_wake_the_ui() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-worker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tessera.toml");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        let worker = Worker::start(
+            &path,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        let text = "[general]\nresize_delta = 30\n";
+        worker.send(Job::Save {
+            path: path.clone(),
+            text: "[general]\nbogus = 1\n".into(),
+            bom: false,
+            expected: Fingerprint::missing(),
+        });
+        let Event::Saved { result: Err(StorageError::Invalid(errors)), .. } = next_event(&worker) else {
+            panic!("invalid content was saved")
+        };
+        assert!(errors.iter().any(|e| e.contains("bogus")), "{errors:?}");
+        assert!(!path.exists());
+        worker.send(Job::Save { path: path.clone(), text: text.into(), bom: false, expected: Fingerprint::missing() });
+        let Event::Saved { result: Ok(state), .. } = next_event(&worker) else { panic!("save failed") };
+        assert_eq!(state.text, text);
+
+        worker.send(Job::Read { path: path.clone(), reason: ReadReason::Reload });
+        let Event::Read { result: Ok(state), reason: ReadReason::Reload } = next_event(&worker) else { panic!() };
+        assert!(state.exists());
+
+        worker.send(Job::Migrate { files: KomorebiFiles::default(), target: path.clone() });
+        assert!(matches!(next_event(&worker), Event::Migration(Err(_))));
+
+        worker.send(Job::Packages { extra_dirs: Vec::new() });
+        let Event::Packages(p) = next_event(&worker) else { panic!() };
+        assert!(p.wallpaper("aurora").is_some());
+
+        assert!(wakes.load(Ordering::SeqCst) >= 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

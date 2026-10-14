@@ -39,9 +39,11 @@ saved, all within the few seconds Windows allows.
 
 ### The tray icon
 
-Double-clicking the icon opens the settings. The context menu offers: pause, reload
-the configuration, open the configuration file (a commented default is created if there is
-none), open the settings, open the log folder, restart the bar and the FX service, and quit.
+Double-clicking the icon opens the settings application (`tessera-settings.exe`, see
+[settings.md](settings.md)); when Tessera runs with `--config`, the settings edit that file. The
+context menu offers: pause, reload the configuration, open the configuration file (a commented
+default is created if there is none), open the settings, open the log folder, restart the bar
+and the FX service, and quit.
 The tooltip shows the version, whether Tessera is paused and the active hotkey mode. The icon
 comes back on its own when Explorer restarts.
 
