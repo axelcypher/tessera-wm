@@ -824,8 +824,12 @@ impl<P: Platform> Manager<P> {
                 }
             }
             TrayCommand::RestartCompanions => {
-                self.bar.kill();
-                self.fx.kill();
+                // Companions that can be asked to exit shut down cleanly first (tessera-fx
+                // switches the LEDs off and repaints the desktop); they start again once they
+                // exited.
+                let now = self.now();
+                self.bar.restart(now);
+                self.fx.restart(now);
                 self.update_companions();
             }
             TrayCommand::Quit => self.stopping = Some(Exit::Stopped("tray menu")),

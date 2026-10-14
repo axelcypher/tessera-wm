@@ -12,6 +12,9 @@ const INITIAL_BACKOFF_MS: u64 = 1_000;
 const MAX_BACKOFF_MS: u64 = 60_000;
 /// A companion that ran at least this long is considered healthy again.
 const HEALTHY_AFTER_MS: u64 = 60_000;
+/// How long a companion that was asked to exit (for a restart) may take before it is
+/// terminated.
+const STOP_TIMEOUT_MS: u64 = 5_000;
 
 /// Lifecycle of one companion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +29,11 @@ pub enum State {
     /// Crashed; restart at the given time.
     Backoff {
         /// Restart time in milliseconds.
+        until_ms: u64,
+    },
+    /// Asked to exit for a restart; terminated if it still runs at the given time.
+    Stopping {
+        /// Deadline in milliseconds.
         until_ms: u64,
     },
 }
@@ -100,7 +108,7 @@ impl Supervised {
             }
             State::Running { .. } => Action::None,
             State::Backoff { until_ms } if until_ms <= now_ms => Action::Start,
-            State::Backoff { until_ms } => Action::RetryAt(until_ms),
+            State::Backoff { until_ms } | State::Stopping { until_ms } => Action::RetryAt(until_ms),
         }
     }
 
@@ -148,7 +156,42 @@ impl Supervised {
             }
             State::Backoff { until_ms } if self.wanted && until_ms <= now_ms => Action::Start,
             State::Backoff { until_ms } if self.wanted => Action::RetryAt(until_ms),
+            State::Stopping { until_ms } => {
+                let exited = match self.child.as_mut().map(|c| c.try_wait()) {
+                    Some(Ok(code)) => code.is_some(),
+                    Some(Err(e)) => {
+                        tracing::warn!(companion = self.name, error = %e, "cannot query companion process");
+                        false
+                    }
+                    None => true,
+                };
+                if !exited && now_ms < until_ms {
+                    return Action::RetryAt(until_ms);
+                }
+                if let Some(mut c) = self.child.take()
+                    && !exited
+                {
+                    tracing::warn!(companion = self.name, "companion did not exit in time; terminating it");
+                    c.kill();
+                }
+                self.state = State::Stopped;
+                if self.wanted { Action::Start } else { Action::None }
+            }
             _ => Action::None,
+        }
+    }
+
+    /// Restarts the companion ("restart companions"): asks it to exit so that it can shut down
+    /// cleanly, or terminates it if it cannot be asked. The caller then declares it wanted
+    /// again ([`Self::set_wanted`]); a companion that was asked starts again once it exited
+    /// ([`Self::poll`]), after at most a few seconds.
+    pub fn restart(&mut self, now_ms: u64) {
+        self.failures = 0;
+        if self.child.as_mut().is_some_and(|c| c.request_close()) {
+            tracing::info!(companion = self.name, "asking companion to exit");
+            self.state = State::Stopping { until_ms: now_ms + STOP_TIMEOUT_MS };
+        } else {
+            self.kill();
         }
     }
 
@@ -191,6 +234,74 @@ mod tests {
         fn id(&self) -> u32 {
             42
         }
+    }
+
+    /// A companion that can be asked to exit (records the request).
+    #[derive(Clone, Default)]
+    struct Polite(Fake, Arc<Mutex<bool>>);
+
+    impl Companion for Polite {
+        fn try_wait(&mut self) -> io::Result<Option<i32>> {
+            self.0.try_wait()
+        }
+        fn kill(&mut self) {
+            self.0.kill();
+        }
+        fn id(&self) -> u32 {
+            43
+        }
+        fn request_close(&mut self) -> bool {
+            *self.1.lock().unwrap() = true;
+            true
+        }
+    }
+
+    #[test]
+    fn restart_asks_first_and_starts_again_after_the_exit() {
+        let mut s = Supervised::new("tessera-fx");
+        assert_eq!(s.set_wanted(true, 0), Action::Start);
+        let child = Polite::default();
+        s.started(Box::new(child.clone()), 0);
+        s.restart(1_000);
+        assert!(*child.1.lock().unwrap(), "asked to exit");
+        assert_eq!(s.state(), State::Stopping { until_ms: 1_000 + STOP_TIMEOUT_MS });
+        assert_eq!(s.set_wanted(true, 1_000), Action::RetryAt(1_000 + STOP_TIMEOUT_MS), "not started twice");
+        assert_eq!(s.poll(2_000), Action::RetryAt(1_000 + STOP_TIMEOUT_MS), "still shutting down");
+        // It exits cleanly: start the new one right away.
+        *child.0.0.lock().unwrap() = Some(0);
+        assert_eq!(s.poll(2_500), Action::Start);
+        assert_eq!(s.state(), State::Stopped);
+        assert_eq!(*child.0.0.lock().unwrap(), Some(0), "not killed");
+    }
+
+    #[test]
+    fn restart_terminates_a_companion_that_does_not_exit() {
+        let mut s = Supervised::new("tessera-fx");
+        s.set_wanted(true, 0);
+        let child = Polite::default();
+        s.started(Box::new(child.clone()), 0);
+        s.restart(0);
+        assert_eq!(s.poll(STOP_TIMEOUT_MS), Action::Start);
+        assert_eq!(*child.0.0.lock().unwrap(), Some(-1), "terminated after the timeout");
+        // Companions that cannot be asked are terminated at once.
+        let mut s = Supervised::new("tessera-bar");
+        s.set_wanted(true, 0);
+        let plain = Fake::default();
+        s.started(Box::new(plain.clone()), 0);
+        s.restart(0);
+        assert_eq!(*plain.0.lock().unwrap(), Some(-1));
+        assert_eq!(s.state(), State::Stopped);
+        assert_eq!(s.set_wanted(true, 0), Action::Start);
+        // A companion asked to exit while it is no longer wanted is not started again.
+        let mut s = Supervised::new("tessera-fx");
+        s.set_wanted(true, 0);
+        let child = Polite::default();
+        s.started(Box::new(child.clone()), 0);
+        s.restart(0);
+        assert_eq!(s.set_wanted(false, 10), Action::None);
+        *child.0.0.lock().unwrap() = Some(0);
+        assert_eq!(s.poll(20), Action::None);
+        assert_eq!(s.state(), State::Stopped);
     }
 
     #[test]

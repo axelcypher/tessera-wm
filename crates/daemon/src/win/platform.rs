@@ -24,10 +24,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetShellWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-    WM_CLOSE,
+    FindWindowExW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA,
+    SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
 };
 
 use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
@@ -576,7 +576,7 @@ impl Platform for WinPlatform {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let child = tessera_common::process::spawn_companion(&path, &args)?;
         watch_exit(child.id(), self.msg_tx.clone());
-        Ok(Box::new(child))
+        Ok(Box::new(CompanionProcess { child, fx: name == "tessera-fx" }))
     }
 
     fn reset_alpha(&mut self, window: WindowId) {
@@ -603,6 +603,49 @@ impl Platform for WinPlatform {
         if self.animation.enabled {
             self.mover.send(MoveCmd::Cancel(raw));
         }
+    }
+}
+
+/// A companion process. `tessera-fx` can be asked to exit through its control window, so a
+/// restart lets it switch the LEDs off, end its sessions and repaint the desktop.
+struct CompanionProcess {
+    child: std::process::Child,
+    fx: bool,
+}
+
+impl Companion for CompanionProcess {
+    fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        Companion::try_wait(&mut self.child)
+    }
+
+    fn kill(&mut self) {
+        Companion::kill(&mut self.child);
+    }
+
+    fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn request_close(&mut self) -> bool {
+        if !self.fx {
+            return false;
+        }
+        let pid = self.child.id();
+        let mut asked = false;
+        let mut after = None;
+        // SAFETY: plain lookups of top-level windows of the class; each found handle is only
+        // used for queries and a posted message, which fail harmlessly for a stale handle.
+        while let Ok(window) = unsafe { FindWindowExW(None, after, windows::core::w!("TesseraFxControl"), None) } {
+            let mut owner = 0u32;
+            // SAFETY: as above; `owner` outlives the call.
+            unsafe { GetWindowThreadProcessId(window, Some(&raw mut owner)) };
+            if owner == pid {
+                // SAFETY: as above.
+                asked |= unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok();
+            }
+            after = Some(window);
+        }
+        asked
     }
 }
 
