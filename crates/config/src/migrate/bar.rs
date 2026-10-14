@@ -1,11 +1,18 @@
 //! `komorebi.bar.json` → `[bar]`.
+//!
+//! The migrated bar shows exactly the widgets of the file: the three sections start empty (a
+//! section missing in the file stays empty instead of keeping Tessera's default widgets), and a
+//! kind used more than once (e.g. a `Time` widget on both sides) becomes independent widgets
+//! with unique names (`clock`, `clock-2`).
+
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 
 use super::komorebi::parse_color;
 use super::{MigrationReport, Obj, theme};
 use crate::Config;
-use crate::bar::{BarMonitors, WidgetConfig, WidgetKind};
+use crate::bar::{BarMonitors, BarPosition, WidgetConfig, WidgetKind};
 
 const SRC: &str = "komorebi.bar.json";
 
@@ -58,9 +65,83 @@ fn date_format(body: &Value, ctx: &str, fallback: &str, report: &mut MigrationRe
 }
 
 /// Keys of a widget body that are converted (everything else is reported).
-const WIDGET_KEYS: &[&str] = &["enable", "format", "workspaces", "layout", "focused_window"];
+const WIDGET_KEYS: &[&str] = &[
+    "enable",
+    "format",
+    "data_refresh_interval",
+    "label_prefix",
+    "workspaces",
+    "layout",
+    "focused_window",
+    "focused_container",
+];
 
-fn convert_widgets(list: &Value, cfg: &mut Config, report: &mut MigrationReport, section: &str) -> Vec<String> {
+/// Keys of the `Komorebi` widget's `workspaces` object that are converted.
+const WORKSPACES_KEYS: &[&str] = &["enable", "hide_empty_workspaces"];
+
+/// Names given to the widgets of one migration.
+#[derive(Default)]
+struct Names(BTreeSet<String>);
+
+impl Names {
+    /// `base` if it is still free, else `base-2`, `base-3`, ...
+    fn unique(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.0.contains(&name) {
+            name = format!("{base}-{n}");
+            n += 1;
+        }
+        self.0.insert(name.clone());
+        name
+    }
+}
+
+/// The options every widget body may have: `data_refresh_interval` (seconds) and
+/// `label_prefix`.
+fn common_options(body: &Value, ctx: &str, kind: WidgetKind, report: &mut MigrationReport) -> WidgetConfig {
+    let mut w = WidgetConfig::default();
+    if let Some(secs) = body.get("data_refresh_interval").and_then(Value::as_f64) {
+        if secs.is_finite() && secs > 0.0 {
+            let min = if kind == WidgetKind::Custom { 1_000.0 } else { 100.0 };
+            // Clamped to the valid range first; the cast cannot truncate.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let ms = (secs * 1000.0).round().clamp(min, 86_400_000.0) as u64;
+            w.interval_ms = Some(ms);
+            report.migrated(SRC, format!("{ctx}: data_refresh_interval = {secs} s → interval_ms = {ms}"));
+        } else {
+            report.skipped(SRC, format!("{ctx}: invalid data_refresh_interval {secs}"));
+        }
+    }
+    match body.get("label_prefix").and_then(Value::as_str) {
+        Some("None") => {
+            w.icon = Some(String::new());
+            report.migrated(SRC, format!("{ctx}: label_prefix = \"None\" → icon = \"\" (no icon)"));
+        }
+        Some("Text") => report.approximated(
+            SRC,
+            format!("{ctx}: label_prefix = \"Text\" is shown as an icon (write the text into `format` instead)"),
+        ),
+        Some("Icon" | "IconAndText") | None => {}
+        Some(other) => report.skipped(SRC, format!("{ctx}: unknown label_prefix '{other}'")),
+    }
+    w
+}
+
+/// The keys of an object that are not in `known`.
+fn unknown_keys<'a>(v: &'a Value, known: &[&str]) -> Vec<&'a str> {
+    v.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).filter(|k| !known.contains(k)).collect()
+}
+
+/// Converts one section. Every widget gets a unique name; a widget whose name is not its kind
+/// (`clock-2`) names its `type`.
+fn convert_widgets(
+    list: &Value,
+    cfg: &mut Config,
+    names: &mut Names,
+    report: &mut MigrationReport,
+    section: &str,
+) -> Vec<String> {
     let mut out = Vec::new();
     let Some(items) = list.as_array() else {
         report.skipped(SRC, format!("{section}: expected an array of widgets"));
@@ -75,55 +156,135 @@ fn convert_widgets(list: &Value, cfg: &mut Config, report: &mut MigrationReport,
         if !enabled(body) {
             continue;
         }
-        let ignored: Vec<&str> = body
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, _)| k.as_str())
-            .filter(|k| !WIDGET_KEYS.contains(k))
-            .collect();
+        let ignored = unknown_keys(body, WIDGET_KEYS);
         if !ignored.is_empty() {
             report.skipped(SRC, format!("{ctx} {kind}: option(s) {} not migrated", ignored.join(", ")));
         }
-        let mut push = |name: &str, widget: Option<WidgetConfig>| {
-            if let Some(widget) = widget {
-                cfg.bar.widgets.insert(name.to_owned(), widget);
+        let mut push = |base: &str, kind: WidgetKind, mut widget: WidgetConfig| {
+            let name = names.unique(base);
+            if WidgetKind::from_name(&name) != Some(kind) {
+                widget.kind = Some(kind);
             }
-            out.push(name.to_owned());
+            if widget != WidgetConfig::default() {
+                cfg.bar.widgets.insert(name.clone(), widget);
+            }
+            out.push(name);
         };
+        let options = |k: WidgetKind, report: &mut MigrationReport| common_options(body, &ctx, k, report);
         match kind.as_str() {
             "Komorebi" => {
-                if body.get("workspaces").is_none_or(enabled) {
-                    let hide =
-                        body.get("workspaces").and_then(|w| w.get("hide_empty_workspaces")).and_then(Value::as_bool);
-                    push("workspaces", hide.map(|h| WidgetConfig { hide_empty: Some(h), ..WidgetConfig::default() }));
+                match body.get("workspaces") {
+                    Some(ws) if enabled(ws) => {
+                        let unknown = unknown_keys(ws, WORKSPACES_KEYS);
+                        if !unknown.is_empty() {
+                            report.skipped(
+                                SRC,
+                                format!("{ctx} Komorebi.workspaces: option(s) {} not migrated", unknown.join(", ")),
+                            );
+                        }
+                        let hide = ws.get("hide_empty_workspaces").and_then(Value::as_bool);
+                        let widget = WidgetConfig { hide_empty: hide, ..WidgetConfig::default() };
+                        push("workspaces", WidgetKind::Workspaces, widget);
+                    }
+                    Some(_) => {}
+                    None => push("workspaces", WidgetKind::Workspaces, WidgetConfig::default()),
                 }
                 if body.get("layout").is_some_and(enabled) {
-                    push("layout", None);
+                    push("layout", WidgetKind::Layout, WidgetConfig::default());
                 }
-                if body.get("focused_window").is_some_and(enabled) {
-                    push("title", None);
+                // `focused_container` is the current name of the widget, `focused_window` the
+                // name used by older komorebi-bar versions.
+                let focused = ["focused_container", "focused_window"].into_iter().find_map(|k| body.get(k));
+                if focused.is_some_and(enabled) {
+                    push("title", WidgetKind::Title, WidgetConfig::default());
                 }
             }
-            "Media" => push("media", None),
-            "Storage" => push("disk", None),
-            "Memory" => push("memory", None),
-            "Cpu" => push("cpu", None),
-            "Network" => push("network", None),
-            "Battery" => push("battery", None),
-            "Keyboard" => push("keyboard-layout", None),
+            "Media" => push("media", WidgetKind::Media, options(WidgetKind::Media, report)),
+            "Storage" => {
+                report.approximated(
+                    SRC,
+                    format!(
+                        "{ctx} Storage: komorebi-bar lists every drive, Tessera's disk widget shows one \
+                         (C:\\ unless `path` is set); add a disk widget per drive"
+                    ),
+                );
+                push("disk", WidgetKind::Disk, options(WidgetKind::Disk, report));
+            }
+            "Memory" => push("memory", WidgetKind::Memory, options(WidgetKind::Memory, report)),
+            "Cpu" => push("cpu", WidgetKind::Cpu, options(WidgetKind::Cpu, report)),
+            "Network" => push("network", WidgetKind::Network, options(WidgetKind::Network, report)),
+            "Battery" => push("battery", WidgetKind::Battery, options(WidgetKind::Battery, report)),
+            "Keyboard" => {
+                push("keyboard-layout", WidgetKind::KeyboardLayout, options(WidgetKind::KeyboardLayout, report));
+            }
             "Date" => {
-                let format = date_format(body, &ctx, "%d.%m.%Y", report).or_else(|| Some("%d.%m.%Y".into()));
-                push("date", Some(WidgetConfig { kind: Some(WidgetKind::Clock), format, ..WidgetConfig::default() }));
+                let mut widget = options(WidgetKind::Clock, report);
+                widget.format = date_format(body, &ctx, "%d.%m.%Y", report).or_else(|| Some("%d.%m.%Y".into()));
+                push("date", WidgetKind::Clock, widget);
             }
             "Time" => {
-                let format = date_format(body, &ctx, "%H:%M:%S", report);
-                push("clock", Some(WidgetConfig { format, ..WidgetConfig::default() }));
+                let mut widget = options(WidgetKind::Clock, report);
+                widget.format = date_format(body, &ctx, "%H:%M:%S", report);
+                push("clock", WidgetKind::Clock, widget);
             }
             other => report.skipped(SRC, format!("{ctx}: widget '{other}' has no Tessera equivalent")),
         }
     }
     out
+}
+
+/// An `{ "x": .., "y": .. }` pair.
+fn point(v: Option<&Value>) -> Option<(f64, f64)> {
+    let v = v?;
+    Some((v.get("x")?.as_f64()?, v.get("y")?.as_f64()?))
+}
+
+/// Converts `position` (`start`: the top left corner of the bar, `end`: its size, both in
+/// pixels). Tessera bars are attached to the top or the bottom edge of their monitor, so the
+/// position is approximated: a bar that starts far below the top edge goes to the bottom, a
+/// small offset from the top left corner becomes a margin.
+fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationReport) {
+    let Some((x, y)) = point(value.get("start")) else {
+        report.skipped(SRC, format!("option 'position' has an unsupported value {value} (expected start {{x, y}}); the bar stays at the top edge"));
+        return;
+    };
+    let size = point(value.get("end"));
+    let height = size.map_or(f64::from(cfg.bar.height), |(_, h)| h);
+    // Clamped to the margin range first; the cast cannot truncate.
+    #[allow(clippy::cast_possible_truncation)]
+    let px = |v: f64| v.round().clamp(0.0, 2_000.0) as i32;
+    if y > (2.0 * height).max(100.0) {
+        cfg.bar.position = BarPosition::Bottom;
+        report.approximated(
+            SRC,
+            format!(
+                "position: the bar starts at y = {y} px, near the bottom of its monitor → position = \"bottom\" \
+                 (Tessera bars are attached to the top or the bottom edge)"
+            ),
+        );
+    } else {
+        cfg.bar.position = BarPosition::Top;
+        if y > 0.0 {
+            cfg.bar.margin.top = px(y);
+        }
+        report.approximated(
+            SRC,
+            format!("position: the bar starts at y = {y} px → position = \"top\", margin.top = {}", px(y)),
+        );
+    }
+    if x > 0.0 {
+        cfg.bar.margin.left = px(x);
+        report.approximated(SRC, format!("position: start.x = {x} px → margin.left = {}", px(x)));
+    }
+    if let Some((w, _)) = size {
+        report.approximated(
+            SRC,
+            format!(
+                "position: the width ({w} px) is not converted; the bar spans its monitor \
+                 (set margin.right to make it narrower)"
+            ),
+        );
+    }
 }
 
 /// Converts `komorebi.bar.json`. Returns whether a bar configuration was migrated.
@@ -142,6 +303,9 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
     let mut top = Obj::new(&root, "");
     top.take("$schema");
     cfg.bar.enabled = true;
+    cfg.bar.left.clear();
+    cfg.bar.center.clear();
+    cfg.bar.right.clear();
     if let Some(m) = top.get("monitor") {
         let index = m.get("index").or(Some(m)).and_then(Value::as_u64);
         match index {
@@ -173,6 +337,9 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         cfg.bar.height = u32::try_from(h).unwrap_or(u32::MAX).clamp(16, 200);
         report.migrated(SRC, format!("height = {h}"));
     }
+    if let Some(p) = top.get("position") {
+        convert_position(p, cfg, report);
+    }
     if let Some(s) = top.float("widget_spacing") {
         cfg.bar.widget_spacing = (s as f32).clamp(0.0, 100.0);
         report.migrated(SRC, format!("widget_spacing = {s}"));
@@ -189,17 +356,15 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         cfg.bar.background = cfg.bar.background.with_alpha(u8::try_from(a).unwrap_or(u8::MAX));
         report.migrated(SRC, format!("transparency_alpha = {a}"));
     }
-    let left = top.get("left_widgets").map(|l| convert_widgets(l, cfg, report, "left_widgets"));
-    let center = top.get("center_widgets").map(|l| convert_widgets(l, cfg, report, "center_widgets"));
-    let right = top.get("right_widgets").map(|l| convert_widgets(l, cfg, report, "right_widgets"));
-    if let Some(l) = left {
-        cfg.bar.left = l;
-    }
-    if let Some(c) = center {
-        cfg.bar.center = c;
-    }
-    if let Some(r) = right {
-        cfg.bar.right = r;
+    let mut names = Names::default();
+    for key in ["left_widgets", "center_widgets", "right_widgets"] {
+        let Some(list) = top.get(key) else { continue };
+        let widgets = convert_widgets(list, cfg, &mut names, report, key);
+        match key {
+            "left_widgets" => cfg.bar.left = widgets,
+            "center_widgets" => cfg.bar.center = widgets,
+            _ => cfg.bar.right = widgets,
+        }
     }
     report.migrated(
         SRC,
@@ -238,12 +403,10 @@ mod tests {
 
     #[test]
     fn bar_unknown_keys_are_reported() {
-        let (_, report) = run(
-            r#"{"position": {"start": {"x": 0, "y": 0}}, "frame": {"inner_margin": {"x": 1, "y": 1}}, "grouping": "None",
-                "max_label_width": 400, "right_widgets": [{"Date": {"enable": true, "format": "BinaryCircle", "label_prefix": "Icon"}}]}"#,
-        );
+        let (_, report) = run(r#"{"frame": {"inner_margin": {"x": 1, "y": 1}}, "grouping": "None",
+                "max_label_width": 400, "right_widgets": [{"Date": {"enable": true, "format": "BinaryCircle", "label_suffix": "x"}}]}"#);
         let md = report.to_markdown();
-        for key in ["position", "frame", "grouping", "max_label_width", "label_prefix", "BinaryCircle"] {
+        for key in ["frame", "grouping", "max_label_width", "label_suffix", "BinaryCircle"] {
             assert!(md.contains(key), "{key} is reported: {md}");
         }
     }
@@ -253,5 +416,51 @@ mod tests {
         let (cfg, report) = run(r#"{"right_widgets": [{"Time": {"enable": true, "format": "BinaryRectangle"}}]}"#);
         assert_eq!(cfg.bar.widgets["clock"].format.as_deref(), Some("%H:%M:%S"));
         assert!(report.to_markdown().contains("BinaryRectangle"));
+    }
+
+    #[test]
+    fn repeated_kinds_get_unique_names() {
+        let (cfg, _) = run(
+            r#"{"left_widgets": [{"Time": {"enable": true, "format": "TwentyFourHour"}}, {"Cpu": {"enable": true}}],
+                "right_widgets": [{"Time": {"enable": true, "format": "TwelveHour"}}, {"Cpu": {"enable": true}}]}"#,
+        );
+        assert_eq!(cfg.bar.left, ["clock", "cpu"]);
+        assert_eq!(cfg.bar.right, ["clock-2", "cpu-2"]);
+        assert!(cfg.bar.center.is_empty());
+        assert_eq!(cfg.bar.widgets["clock"].format.as_deref(), Some("%H:%M:%S"));
+        let second = &cfg.bar.widgets["clock-2"];
+        assert_eq!((second.kind, second.format.as_deref()), (Some(WidgetKind::Clock), Some("%I:%M:%S %p")));
+        assert_eq!(cfg.bar.widgets["cpu-2"].kind, Some(WidgetKind::Cpu));
+        assert!(!cfg.bar.widgets.contains_key("cpu"), "a widget named after its kind needs no table");
+        // The result is a valid configuration.
+        let errors: Vec<_> =
+            crate::validate(&cfg).into_iter().filter(|d| d.severity == crate::Severity::Error).collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn refresh_intervals_and_label_prefixes() {
+        let (cfg, report) =
+            run(r#"{"right_widgets": [{"Cpu": {"enable": true, "data_refresh_interval": 5, "label_prefix": "None"}},
+                                  {"Memory": {"enable": true, "label_prefix": "Text"}}]}"#);
+        let cpu = &cfg.bar.widgets["cpu"];
+        assert_eq!((cpu.interval_ms, cpu.icon.as_deref()), (Some(5_000), Some("")));
+        assert!(!cfg.bar.widgets.contains_key("memory"));
+        assert!(report.to_markdown().contains("label_prefix = \"Text\""));
+    }
+
+    #[test]
+    fn positions_are_approximated() {
+        let (cfg, report) =
+            run(r#"{"height": 30, "position": {"start": {"x": 8, "y": 6}, "end": {"x": 1904, "y": 30}}}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Top);
+        assert_eq!((cfg.bar.margin.top, cfg.bar.margin.left), (6, 8));
+        let md = report.to_markdown();
+        assert!(md.contains("margin.top = 6") && md.contains("width (1904 px) is not converted"), "{md}");
+        let (cfg, _) = run(r#"{"position": {"start": {"x": 0, "y": 2120}}}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Bottom);
+        let (cfg, report) = run(r#"{"position": "somewhere"}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Top);
+        assert!(report.to_markdown().contains("option 'position' has an unsupported value"));
     }
 }

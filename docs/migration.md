@@ -194,15 +194,18 @@ A whkdrc replaces Tessera's default bindings completely.
 | (the file exists) | `bar.enabled = true` | |
 | `monitor` / `monitor.index` | `bar.monitors = [index]` | Approximated: add more indices to show it elsewhere. `monitor.work_area_offset` is not needed (Tessera's bar reserves its own space). |
 | `font_family`, `font_size`, `height`, `widget_spacing` | same keys | |
+| `position` (`start` = top left corner, `end` = size) | `bar.position`, `bar.margin` | Approximated: a bar starting more than twice its height (at least 100 px) below the top edge → `position = "bottom"`; otherwise `"top"` with `start.y` as `margin.top`; `start.x` → `margin.left`. The width is reported, not converted. |
 | `background`, `transparency_alpha` | `bar.background` (alpha from `transparency_alpha`, in any order) | |
-| `theme` (Catppuccin) | `bar.accent`, `background`, `foreground`, `muted`, `border_color`, `warning_color`, `critical_color` | Base16 is reported. |
-| `left_widgets`, `center_widgets`, `right_widgets` | `bar.left`, `bar.center`, `bar.right` | Disabled widgets are left out. |
-| `Komorebi` widget | `workspaces` (`hide_empty_workspaces` → `hide_empty`), `layout`, `title` | |
-| `Media`, `Storage`, `Memory`, `Cpu`, `Network`, `Battery`, `Keyboard` | `media`, `disk`, `memory`, `cpu`, `network`, `battery`, `keyboard-layout` | |
+| `theme` (Catppuccin) | `bar.accent`, `background`, `foreground`, `muted`, `border_color`, `warning_color`, `critical_color` | Base16 is reported. No other colour is converted. |
+| `left_widgets`, `center_widgets`, `right_widgets` | `bar.left`, `bar.center`, `bar.right` | All three start empty: a missing section stays empty. Disabled widgets are left out. A kind used more than once gets numbered names (`clock`, `clock-2`, with `type = "clock"`). |
+| `Komorebi` widget | `workspaces` (`hide_empty_workspaces` → `hide_empty`), `layout`, `title` (from `focused_container`, or `focused_window` of older versions) | Other parts (`workspace_layer`, `locked_container`, `configuration_switcher`, `workspaces.display`, ...) are reported. |
+| `Media`, `Storage`, `Memory`, `Cpu`, `Network`, `Battery`, `Keyboard` | `media`, `disk`, `memory`, `cpu`, `network`, `battery`, `keyboard-layout` | `Storage` is approximated: Tessera's disk widget shows one drive. |
 | `Date` | a `date` widget of type `clock` | `MonthDateYear`, `YearMonthDate`, `DateMonthYear`, `DayDateMonthYear`, `{ "Custom": "..." }` → strftime formats. |
 | `Time` | `clock` | `TwelveHour(WithoutSeconds)`, `TwentyFourHour(WithoutSeconds)`, `Custom`. Graphical clocks (`BinaryCircle`, ...) → `%H:%M:%S` (approximated). |
-| widget options other than `enable`/`format` (`label_prefix`, `data_refresh_interval`, ...) | — | Skipped and reported per widget. |
-| other widgets (`Update`, `Applications`, ...) and keys (`position`, `frame`, `grouping`, `max_label_width`, ...) | — | Skipped and reported. |
+| `data_refresh_interval` (seconds) | `interval_ms` | |
+| `label_prefix` | `"None"` → `icon = ""` | `"Text"` is approximated (an icon is shown). |
+| other widget options (`label_suffix`, `show_icon`, ...) | — | Skipped and reported per widget. |
+| other widgets (`Update`, `Applications`, ...) and keys (`frame`, `grouping`, `max_label_width`, ...) | — | Skipped and reported. |
 
 ### Bar and work area offsets
 

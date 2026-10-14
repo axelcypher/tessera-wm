@@ -423,9 +423,21 @@ format = "{output} processes"
 ## Migrating from komorebi-bar
 
 `tesserac migrate --bar path\to\komorebi.bar.json` converts a komorebi-bar configuration
-(together with `komorebi.json` and your hotkeys) into `tessera.toml`. Widgets, colours, the
-position and the monitor are converted; everything that could only be approximated is listed in
-the migration report.
+(together with `komorebi.json` and your hotkeys) into `tessera.toml`:
+
+- The widgets of `left_widgets`, `center_widgets` and `right_widgets` become `left`, `center`
+  and `right`. A section the file does not have stays empty (Tessera's default widgets are not
+  added), and a kind used more than once gets numbered names (`clock`, `clock-2`).
+- `monitor`, `height`, `font_family`, `font_size`, `widget_spacing`, `background`,
+  `transparency_alpha` and the widgets' `data_refresh_interval` are converted. Of the colours,
+  only `background` and a **Catppuccin** `theme` (accent, background, text, muted, border,
+  warning and critical colours) are converted; a Base16 theme is reported, not converted.
+- `position` is approximated: Tessera bars are attached to the top or the bottom edge, so a bar
+  that starts far below the top edge of its monitor goes to the bottom and a small offset from
+  the top left corner becomes a margin. The width is not converted.
+- Everything else (graphical clocks, `label_prefix = "Text"`, `frame`, `grouping`, widgets
+  without an equivalent, ...) is listed in the migration report, see
+  [migration.md](migration.md#komorebibarjson) for the complete mapping.
 
 ## Command line and exit codes
 
