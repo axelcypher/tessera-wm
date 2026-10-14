@@ -36,6 +36,20 @@ pub fn activate_existing_window(title: &str) -> bool {
     }
 }
 
+/// Shows an error message to the user even without a console (a message box on Windows; stderr
+/// elsewhere).
+pub fn show_error(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        windows::message_box(title, text);
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{title}: {text}");
+    }
+}
+
 /// Opens a folder or file with the system file manager / default application.
 pub fn open_path(path: &Path) -> io::Result<()> {
     let program = if cfg!(windows) {

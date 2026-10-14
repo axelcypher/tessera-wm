@@ -364,7 +364,8 @@ pub(crate) fn edit_enum(
     current: &str,
     options: &[(String, Option<String>)],
 ) {
-    egui::ComboBox::from_id_salt(path).selected_text(current).width(220.0).show_ui(ui, |ui| {
+    let shown = if current.is_empty() { s::DEFAULT_SUFFIX } else { current };
+    egui::ComboBox::from_id_salt(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
         for (value, description) in options {
             let resp = ui.selectable_label(current == value, value);
             let resp = match description {

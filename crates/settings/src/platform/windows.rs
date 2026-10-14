@@ -8,9 +8,17 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE,
+    SetForegroundWindow, ShowWindow,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, HSTRING, PWSTR};
+
+pub(super) fn message_box(title: &str, text: &str) {
+    let title = HSTRING::from(title);
+    let text = HSTRING::from(text);
+    // SAFETY: both strings are NUL terminated and outlive the (modal, blocking) call.
+    unsafe { MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR) };
+}
 
 pub(super) fn attach_parent_console() -> bool {
     // SAFETY: no preconditions; fails harmlessly when the parent has no console.

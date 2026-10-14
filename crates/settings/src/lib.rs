@@ -104,6 +104,8 @@ pub fn run() -> ExitCode {
     };
     let document = Document::open(disk, schema, layers);
     let _log = adapter::init_logging(document.effective(), console && cfg!(debug_assertions));
+    // Panics are written to the log file (release builds have no console).
+    tessera_common::install_panic_hook(|| {});
     tracing::info!(version = %tessera_common::version(), file = %path.display(), "tessera-settings starting");
     if let Some(e) = &load_error {
         tracing::error!("cannot read the configuration: {e}");
@@ -113,9 +115,13 @@ pub fn run() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("the window could not be opened: {e}");
-            write_stderr(&format!(
-                "tessera-settings: the window could not be opened ({e}). An OpenGL 2.0 capable graphics driver is required."
-            ));
+            platform::show_error(
+                strings::APP_TITLE,
+                &format!(
+                    "The settings window could not be opened:\n{e}\n\nAn OpenGL 2.0 capable graphics driver is \
+                     required. You can edit tessera.toml with a text editor meanwhile (see docs/settings.md)."
+                ),
+            );
             ExitCode::FAILURE
         }
     }

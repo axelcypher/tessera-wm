@@ -128,7 +128,9 @@ pub(crate) fn enum_options(ctx: &Ctx<'_>, node: Node<'_>) -> Vec<(String, Option
 
 /// The editor of a simple value (one grid cell).
 pub(crate) fn simple_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
-    let current = ctx.value(path);
+    // Values inside list elements (e.g. a rule's `enforce`) have no layer below them: an unset
+    // value shows the schema default (nothing is written until it is changed).
+    let current = ctx.value(path).or_else(|| node.default().and_then(value::from_json));
     ui.horizontal(|ui| match node.type_name() {
         Some("Color") => widgets::edit_color(ui, ctx, path, current.as_ref()),
         Some("Length") => widgets::edit_length(ui, ctx, path, current.as_ref()),
