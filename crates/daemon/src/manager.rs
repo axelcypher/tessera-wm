@@ -20,7 +20,7 @@ use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
 use tessera_core::snapshot::SessionState;
 use tessera_core::wm::WorkspaceLayoutState;
 use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager};
-use tessera_ipc::{Notification, Request, Response};
+use tessera_ipc::{Notification, Peer, Request, Response};
 use tokio::sync::broadcast;
 
 use crate::hotkeys::HotkeyEngine;
@@ -134,6 +134,8 @@ pub struct Manager<P: Platform> {
     wm: WindowManager,
     config: Config,
     config_files: Vec<PathBuf>,
+    /// Keys set by the machine policy; commands that would change them are refused.
+    locked_keys: Vec<String>,
     options: Options,
     hotkeys: HotkeyEngine,
     timers: TimerQueue<TimerKey>,
@@ -184,6 +186,7 @@ impl<P: Platform> Manager<P> {
             wm,
             config: loaded.config,
             config_files: files,
+            locked_keys: loaded.locked_keys,
             options,
             hotkeys,
             timers: TimerQueue::default(),
@@ -614,7 +617,7 @@ impl<P: Platform> Manager<P> {
                 Err(e) => Response::error(e.to_string()),
             },
             Request::Command { command } => match Command::parse(&command) {
-                Ok(c) => match self.run_command(&c) {
+                Ok(c) => match self.authorize(&c, &call.peer).and_then(|()| self.run_command(&c)) {
                     Ok(message) => Response::Ok { message },
                     Err(e) => Response::error(e),
                 },
@@ -707,8 +710,40 @@ impl<P: Platform> Manager<P> {
     // Commands
     // ----------------------------------------------------------------------------------------
 
+    /// Checks whether an IPC client may run `command`.
+    ///
+    /// While the daemon runs elevated, unelevated processes of the same user can still reach its
+    /// pipe (it carries a medium integrity label so that `tesserac` and the bar work). Commands that
+    /// would let such a process act with the daemon's elevation are therefore refused unless the
+    /// client is elevated as well: `exec` (starts a program), `reload-configuration` (applies a
+    /// user writable file that can contain `exec` bindings), `load` and `save` (read and write
+    /// arbitrary paths).
+    pub fn authorize(&self, command: &Command, peer: &Peer) -> Result<(), String> {
+        if !self.platform.elevated() || peer.is_elevated() {
+            return Ok(());
+        }
+        let name = match command {
+            Command::Exec(_) => "exec",
+            Command::ReloadConfiguration => "reload-configuration",
+            Command::Load(_) => "load",
+            Command::Save(_) => "save",
+            _ => return Ok(()),
+        };
+        tracing::warn!(pid = ?peer.pid, command = name, "refused a privileged command from an unelevated client");
+        Err(format!(
+            "'{name}' was refused: Tessera runs elevated and the request comes from a process that is not elevated \
+             (run tesserac from an elevated terminal, or use the tray menu)"
+        ))
+    }
+
     /// Executes a command (window manager or daemon level). Returns an optional message.
+    ///
+    /// Commands that would change a setting locked by the machine policy are refused (see
+    /// [`tessera_config::locked_setting_for`]); this covers IPC requests and hotkeys alike.
     pub fn run_command(&mut self, command: &Command) -> Result<Option<String>, String> {
+        if let Some(key) = tessera_config::locked_setting_for(command, &self.locked_keys) {
+            return Err(format!("'{command}' was refused: the setting {key} is locked by the machine policy"));
+        }
         let now = self.now();
         let result = match command {
             Command::ReloadConfiguration => self.reload().map(|()| Some("configuration reloaded".to_owned())),
@@ -788,6 +823,7 @@ impl<P: Platform> Manager<P> {
         let rewatch =
             files != self.config_files || loaded.config.daemon.watch_config != self.config.daemon.watch_config;
         self.config_files = files;
+        self.locked_keys = loaded.locked_keys;
         self.config = loaded.config;
         if rewatch {
             self.watch_config();
