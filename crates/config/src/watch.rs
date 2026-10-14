@@ -4,7 +4,8 @@
 //! by renaming. A directory that does not exist yet — e.g. `~/.config/tessera` before
 //! `tesserac init`, or `C:\ProgramData\Tessera` before a policy is deployed — is handled by
 //! watching its nearest existing ancestor; when the missing directories appear, the watch moves
-//! down to them, so files created later are picked up without a restart.
+//! down to them, so files created later are picked up without a restart. A file that is a
+//! symbolic link (dotfile managers) is also watched where the link points to.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,23 @@ fn watch_dirs(targets: &[PathBuf]) -> BTreeSet<PathBuf> {
     targets.iter().filter_map(|t| watch_dir(t)).collect()
 }
 
+/// The files to look for: every target and, when a target is a symbolic link (dotfile managers
+/// link `tessera.toml`), the file it finally points to. An editor saving through the link
+/// changes that file, in another directory. Resolved again after every change, because the link
+/// can be pointed elsewhere.
+fn resolve(targets: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = targets.to_vec();
+    for target in targets {
+        if std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink())
+            && let Ok(real) = std::fs::canonicalize(target)
+            && !out.contains(&real)
+        {
+            out.push(real);
+        }
+    }
+    out
+}
+
 fn forward(res: notify::Result<notify::Event>, tx: &mpsc::Sender<Signal>) {
     let Ok(event) = res else { return };
     if matches!(event.kind, EventKind::Access(_)) {
@@ -74,7 +92,7 @@ pub fn watch_files(files: &[PathBuf], on_change: impl Fn() + Send + 'static) -> 
         let _owned_by_this_watcher = &stop;
         forward(res, &main_tx);
     })?;
-    let initial = watch_dirs(&targets);
+    let initial = watch_dirs(&resolve(&targets));
     for dir in &initial {
         watcher.watch(dir, RecursiveMode::NonRecursive)?;
     }
@@ -97,15 +115,16 @@ fn watch_loop(
     // it returns).
     let mut _extra: Option<RecommendedWatcher> = None;
     let mut watched = initial;
+    let mut resolved = resolve(targets);
     let mut exists: Vec<bool> = targets.iter().map(|t| t.exists()).collect();
     loop {
         let mut target_changed = false;
         let mut ancestor_changed = false;
         let mut classify = |paths: &[PathBuf]| {
             for p in paths {
-                if targets.iter().any(|t| same_file(p, t)) {
+                if resolved.iter().any(|t| same_file(p, t)) {
                     target_changed = true;
-                } else if targets.iter().any(|t| t.starts_with(p)) {
+                } else if resolved.iter().any(|t| t.starts_with(p)) {
                     ancestor_changed = true;
                 }
             }
@@ -132,7 +151,8 @@ fn watch_loop(
         if !target_changed && !ancestor_changed {
             continue;
         }
-        let wanted = watch_dirs(targets);
+        resolved = resolve(targets);
+        let wanted = watch_dirs(&resolved);
         if wanted != watched {
             _extra = watch_extra(&wanted, tx);
             watched = wanted;
@@ -265,6 +285,42 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "").unwrap();
         assert_eq!(wait_for(&count, 1, Duration::from_secs(5)), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changes_of_a_linked_file_are_noticed() {
+        // N10 (phase 2, attempt 2): `tessera.toml` is a symbolic link into a dotfiles directory.
+        let root = tmp("symlink");
+        let dotfiles = root.join("dotfiles");
+        let other = root.join("other");
+        let config = root.join("config");
+        for dir in [&dotfiles, &other, &config] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(dotfiles.join("tessera.toml"), "").unwrap();
+        std::fs::write(other.join("tessera.toml"), "").unwrap();
+        let link = config.join("tessera.toml");
+        std::os::unix::fs::symlink(dotfiles.join("tessera.toml"), &link).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = Arc::clone(&count);
+        let _watcher = watch_files(std::slice::from_ref(&link), move || {
+            c.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        // An editor saving through the link writes the file in the dotfiles directory.
+        std::fs::write(&link, "[general]\nresize_delta = 10\n").unwrap();
+        assert_eq!(wait_for(&count, 1, Duration::from_secs(5)), 1, "the change through the link is noticed");
+        std::thread::sleep(DEBOUNCE * 2);
+        // The link is pointed elsewhere; changes of the new target are noticed from then on.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(other.join("tessera.toml"), &link).unwrap();
+        assert_eq!(wait_for(&count, 2, Duration::from_secs(5)), 2, "relinking is a change");
+        std::thread::sleep(DEBOUNCE * 2);
+        std::fs::write(other.join("tessera.toml"), "[general]\nresize_delta = 20\n").unwrap();
+        assert_eq!(wait_for(&count, 3, Duration::from_secs(5)), 3, "the new target is watched");
         let _ = std::fs::remove_dir_all(&root);
     }
 
