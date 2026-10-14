@@ -511,7 +511,13 @@ mod tests {
         assert_eq!(appended[0]["exe"].as_str(), Some("b.exe"));
         assert_eq!(l.defaults_file.as_deref(), Some(defaults.as_path()));
         assert_eq!(l.policy_file.as_deref(), Some(policy.as_path()));
+        // A key this version does not know is a note (a policy may be written for a newer
+        // version); an invalid value is an error.
         std::fs::write(&policy, "[layout]\nbogus = 0\n").unwrap();
+        let l = layers_from(None, Some(policy.clone()), &cfg::LoadOptions::unverified());
+        assert_eq!(l.error, None);
+        assert!(l.notes.iter().any(|n| n.contains("layout.bogus")), "{:?}", l.notes);
+        std::fs::write(&policy, "[layout]\ncontainer_padding = \"x\"\n").unwrap();
         let l = layers_from(None, Some(policy), &cfg::LoadOptions::unverified());
         assert!(l.error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
