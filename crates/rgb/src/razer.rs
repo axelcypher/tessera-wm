@@ -199,7 +199,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
         let (_, shape) = effect(device);
         out.targets.push(Target {
             name: spec.name.clone(),
-            placement: spec.placement,
+            placement: spec.placement.clone(),
             calibration: spec.calibration,
             led_count: shape.leds(),
             geometry: Arc::new(shape.geometry()),

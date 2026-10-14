@@ -16,6 +16,7 @@ fn main() -> ExitCode {
 
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(args)) => tessera_fx::win::run(&args),
+        Ok(Command::CompileShader { target }) => tessera_fx::win::compile_child(&target),
         Ok(Command::Help) => {
             tessera_fx::win::attach_console();
             println!("{}", cli::USAGE);

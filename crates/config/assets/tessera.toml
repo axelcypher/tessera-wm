@@ -240,6 +240,7 @@ max_length = 60
 enabled = false               # animated shader wallpapers (see docs/wallpapers.md)
 fps = 30
 render_scale = 1.0
+max_render_height = 1080      # render larger monitors at this height and upscale (0 = native)
 default = "aurora"
 pause_on_fullscreen = true
 pause_on_battery = true
@@ -247,11 +248,17 @@ pause_when_covered = true
 pause_on_lock = true
 audio = true
 
+# [[wallpaper.schedule]]       # by time of day, or a rotating playlist
+# from = "20:00"
+# to = "07:00"
+# playlist = ["starfield", "nebula"]
+# interval_minutes = 60
+
 [rgb]
 enabled = false               # RGB device control (see docs/rgb.md)
 fps = 30
 brightness = 1.0
-source = "effect"             # effect | wallpaper | off
+source = "effect"             # effect | wallpaper | screen | off
 effect = "rainbow"
 off_when_idle = true
 

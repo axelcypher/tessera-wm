@@ -2,6 +2,8 @@ name = "aurora"
 description = "Flowing aurora borealis curtains over a starry sky and a mountain ridge"
 author = "Tessera"
 version = "1.0.0"
+# The default wallpaper: slow curtains look smooth at 20 fps and cost a third less than 30.
+fps = 20
 
 [params.speed]
 type = "float"

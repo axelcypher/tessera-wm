@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW,
-    WS_CAPTION, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_CAPTION, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, w};
 
@@ -45,6 +45,8 @@ pub(crate) struct Host {
     pub(crate) below: Option<HWND>,
     /// How the host was chosen.
     pub(crate) choice: HostChoice,
+    /// The layout is final (otherwise it is checked again, see [`crate::host::recheck_delay`]).
+    pub(crate) settled: bool,
 }
 
 /// The class name of a window.
@@ -59,6 +61,11 @@ fn class_name(hwnd: HWND) -> String {
 fn defview_child(parent: HWND) -> Option<HWND> {
     // SAFETY: plain window lookup; a missing child is reported as an error.
     unsafe { FindWindowExW(Some(parent), None, w!("SHELLDLL_DefView"), None) }.ok()
+}
+
+fn worker_child(parent: HWND) -> Option<HWND> {
+    // SAFETY: plain window lookup; a missing child is reported as an error.
+    unsafe { FindWindowExW(Some(parent), None, w!("WorkerW"), None) }.ok()
 }
 
 /// Collects all top-level windows in z-order.
@@ -97,13 +104,19 @@ pub(crate) fn acquire_host() -> Result<Host, String> {
             Some(&raw mut result),
         )
     };
-    if sent.0 == 0 {
+    let answered = sent.0 != 0;
+    if !answered {
         tracing::debug!("Progman did not answer 0x052C in time; using the current desktop layout");
     }
     let defview_in_progman = defview_child(progman);
+    // SAFETY: plain style query; a stale handle yields 0.
+    let progman_style = unsafe { GetWindowLongPtrW(progman, GWL_EXSTYLE) } as u32;
     let windows = top_level_windows();
     let layout = ShellLayout {
+        answered,
         defview_in_progman: defview_in_progman.is_some(),
+        worker_in_progman: worker_child(progman).is_some(),
+        progman_no_redirection: progman_style & WS_EX_NOREDIRECTIONBITMAP.0 != 0,
         top_level: windows
             .iter()
             .map(|&hwnd| {
@@ -112,15 +125,23 @@ pub(crate) fn acquire_host() -> Result<Host, String> {
             })
             .collect(),
     };
-    let choice = choose_host(&layout);
+    let decision = choose_host(&layout);
+    let (choice, settled) = (decision.choice, decision.settled);
     let host = match choice {
-        HostChoice::Progman => Host { parent: progman, below: defview_in_progman, choice },
+        HostChoice::Progman => Host { parent: progman, below: defview_in_progman, choice, settled },
         HostChoice::Worker(i) => {
             let parent = windows.get(i).copied().ok_or("the desktop window list changed while it was read")?;
-            Host { parent, below: None, choice }
+            Host { parent, below: None, choice, settled }
         }
-        HostChoice::ProgmanFallback => Host { parent: progman, below: None, choice },
+        HostChoice::ProgmanFallback => Host { parent: progman, below: None, choice, settled },
     };
+    tracing::debug!(
+        answered = layout.answered,
+        worker_in_progman = layout.worker_in_progman,
+        no_redirection = layout.progman_no_redirection,
+        settled,
+        "desktop layout"
+    );
     Ok(host)
 }
 

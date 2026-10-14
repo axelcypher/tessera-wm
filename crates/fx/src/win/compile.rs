@@ -6,14 +6,26 @@
 //! source, the target profile, the entry point, the compiler flags and the cache format
 //! version, so every edit of a package (and every preamble change) gets a new entry. Entries are
 //! written atomically (temporary file + rename) and pruned to the newest ones.
+//!
+//! Shaders of user and machine packages are compiled in a child process (`tessera-fx
+//! --compile-shader <target>`, source on stdin, result on stdout) inside a job object that
+//! limits its memory to [`ISOLATED_MEMORY`] and is terminated after [`ISOLATED_TIME`]: an
+//! `[unroll]` over tens of thousands of iterations can keep the compiler busy for minutes and
+//! gigabytes, which must neither block the worker for long nor grow the service. Built-in
+//! shaders (known, small) compile in-process.
 
 use std::ffi::CString;
+use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
-use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Foundation::{GENERIC_READ, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
 };
@@ -23,12 +35,19 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{HSTRING, PCSTR};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, WaitForSingleObject};
+use windows::core::{HSTRING, PCSTR, PCWSTR};
 
 use super::render::{RenderCommand, RenderSender};
-use super::util::ComGuard;
-use crate::package::files::{MAX_TEXTURE_SIZE, read_limited};
-use crate::package::{PackageKind, Program};
+use super::util::{ComGuard, OwnedHandle};
+use crate::cli::COMPILE_FLAG;
+use crate::package::files::{MAX_SHADER_SIZE, MAX_TEXTURE_SIZE, read_limited};
+use crate::package::{Origin, PackageKind, Program};
 use crate::shader::{
     AssembledSource, CacheEntry, ENTRY_POINT, PIXEL_TARGET, PREAMBLE_SOURCE_NAME, cache_file_name, cache_key,
     files_to_prune, rewrite_compile_errors,
@@ -43,6 +62,14 @@ const CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BYTECODE: u64 = 4 * 1024 * 1024;
 /// Largest texture edge (keeps a texture below 64 MiB plus mips).
 pub(crate) const MAX_TEXTURE_EDGE: u32 = 4096;
+/// An isolated compilation is stopped after this long.
+pub(crate) const ISOLATED_TIME: Duration = Duration::from_secs(30);
+/// Memory limit of the compiler process.
+pub(crate) const ISOLATED_MEMORY: usize = 1 << 30;
+/// Largest accepted source (the package limit plus the generated preamble).
+const MAX_COMPILE_INPUT: u64 = MAX_SHADER_SIZE + 64 * 1024;
+/// Largest accepted output of the compiler process (bytecode or messages).
+const MAX_COMPILE_OUTPUT: u64 = 16 * 1024 * 1024;
 
 /// Why a shader cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,12 +124,14 @@ fn blob_text(blob: &ID3DBlob) -> String {
 
 impl ShaderCache {
     /// Compiles `source` for `target` (`ps_5_0`, `vs_5_0`) with entry point `main`, using the
-    /// cache. `assembled` maps error positions back to the author's file.
+    /// cache. `assembled` maps error positions back to the author's file; `isolated` compiles
+    /// in a child process with a time and memory limit.
     pub(crate) fn compile(
         &self,
         source: &str,
         target: &str,
         assembled: Option<&AssembledSource>,
+        isolated: bool,
     ) -> Result<Compiled, CompileError> {
         let key = cache_key(source, target, ENTRY_POINT, COMPILE_FLAGS);
         let path = self.dir.join(cache_file_name(key));
@@ -111,7 +140,7 @@ impl ShaderCache {
         {
             return Ok(Compiled { bytecode: bytes, from_cache: Some(path) });
         }
-        let bytecode = d3d_compile(source, target, assembled)?;
+        let bytecode = compile_with(source, target, assembled, isolated)?;
         self.store(&path, &bytecode);
         Ok(Compiled { bytecode, from_cache: None })
     }
@@ -203,6 +232,171 @@ fn d3d_compile(source: &str, target: &str, assembled: Option<&AssembledSource>) 
     }
 }
 
+fn compile_with(
+    source: &str,
+    target: &str,
+    assembled: Option<&AssembledSource>,
+    isolated: bool,
+) -> Result<Vec<u8>, CompileError> {
+    if !isolated {
+        return d3d_compile(source, target, assembled);
+    }
+    match compile_isolated(source, target, assembled) {
+        Err(Isolation::Unavailable(e)) => {
+            tracing::warn!("cannot compile in a separate process ({e}); compiling without limits");
+            d3d_compile(source, target, assembled)
+        }
+        Err(Isolation::Failed(e)) => Err(e),
+        Ok(bytecode) => Ok(bytecode),
+    }
+}
+
+/// Why an isolated compilation did not produce bytecode.
+enum Isolation {
+    /// The child process could not be used (fall back to compiling in-process).
+    Unavailable(String),
+    /// The compiler rejected the source, ran out of time or memory.
+    Failed(CompileError),
+}
+
+/// A job object that kills its processes when closed (and limits their memory).
+struct Job(OwnedHandle);
+
+impl Job {
+    fn new(memory: usize) -> Result<Self, String> {
+        // SAFETY: an anonymous job object with default security; the handle is owned below.
+        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|e| format!("CreateJobObjectW: {e}"))?;
+        let job = OwnedHandle::new(handle).map(Self).ok_or("CreateJobObjectW returned no handle")?;
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        limits.ProcessMemoryLimit = memory;
+        // SAFETY: `limits` is a fully initialized JOBOBJECT_EXTENDED_LIMIT_INFORMATION of the
+        // size passed, valid during the call.
+        unsafe {
+            SetInformationJobObject(
+                job.0.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0),
+            )
+        }
+        .map_err(|e| format!("SetInformationJobObject: {e}"))?;
+        Ok(job)
+    }
+
+    fn assign(&self, process: HANDLE) -> Result<(), String> {
+        // SAFETY: both handles are valid: the job is owned by `self`, the process handle by the
+        // caller's `Child`.
+        unsafe { AssignProcessToJobObject(self.0.raw(), process) }.map_err(|e| format!("AssignProcessToJobObject: {e}"))
+    }
+
+    fn terminate(&self) {
+        // SAFETY: the job handle is owned by `self`.
+        if let Err(e) = unsafe { TerminateJobObject(self.0.raw(), 1) } {
+            tracing::debug!("TerminateJobObject: {e}");
+        }
+    }
+}
+
+/// Status bytes of the compiler process' output.
+const OUT_BYTECODE: u8 = b'O';
+const OUT_SHADER_ERROR: u8 = b'E';
+const OUT_FAILURE: u8 = b'F';
+
+/// Compiles in a child process inside a job object (see the module documentation).
+fn compile_isolated(source: &str, target: &str, assembled: Option<&AssembledSource>) -> Result<Vec<u8>, Isolation> {
+    let unavailable = Isolation::Unavailable;
+    let exe = std::env::current_exe().map_err(|e| unavailable(format!("current_exe: {e}")))?;
+    let job = Job::new(ISOLATED_MEMORY).map_err(unavailable)?;
+    let mut child = std::process::Command::new(exe)
+        .arg(COMPILE_FLAG)
+        .arg(target)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .map_err(|e| unavailable(format!("cannot start the compiler process: {e}")))?;
+    // The child waits for its input, so it is inside the job before it compiles anything.
+    let process = HANDLE(child.as_raw_handle());
+    if let Err(e) = job.assign(process) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(unavailable(e));
+    }
+    let input = child.stdin.take();
+    let output = child.stdout.take();
+    // Read the output on another thread so a full pipe cannot block the child.
+    let reader = std::thread::Builder::new().name("fx-compile-out".into()).spawn(move || {
+        let mut data = Vec::new();
+        if let Some(out) = output {
+            let _ = out.take(MAX_COMPILE_OUTPUT).read_to_end(&mut data);
+        }
+        data
+    });
+    let written = input.map(|mut stdin| stdin.write_all(source.as_bytes()));
+    let ms = u32::try_from(ISOLATED_TIME.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: waiting on the child's process handle, which `child` keeps open.
+    let finished = unsafe { WaitForSingleObject(process, ms) } == WAIT_OBJECT_0;
+    if !finished {
+        job.terminate();
+    }
+    let status = child.wait();
+    let data = match reader {
+        Ok(handle) => handle.join().unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    if !finished {
+        return Err(Isolation::Failed(CompileError::Shader(format!(
+            "compiling the shader took longer than {} s and was stopped (an [unroll] with very many iterations?)",
+            ISOLATED_TIME.as_secs()
+        ))));
+    }
+    if let Some(Err(e)) = written {
+        tracing::debug!("writing the source to the compiler process: {e}");
+    }
+    match data.split_first() {
+        Some((&OUT_BYTECODE, bytecode)) if !bytecode.is_empty() => Ok(bytecode.to_vec()),
+        Some((&OUT_SHADER_ERROR, messages)) => {
+            let raw = String::from_utf8_lossy(messages);
+            Err(Isolation::Failed(CompileError::Shader(match assembled {
+                Some(a) => rewrite_compile_errors(&raw, a),
+                None => raw.trim().to_owned(),
+            })))
+        }
+        Some((&OUT_FAILURE, message)) => {
+            Err(Isolation::Failed(CompileError::Other(String::from_utf8_lossy(message).into_owned())))
+        }
+        _ => Err(Isolation::Failed(CompileError::Shader(format!(
+            "the shader compiler stopped without a result ({}); it most likely needed more than {} MiB of memory",
+            status.map_or_else(|e| e.to_string(), |s| s.to_string()),
+            ISOLATED_MEMORY >> 20
+        )))),
+    }
+}
+
+/// The compiler process (`tessera-fx --compile-shader <target>`): compiles the source on stdin
+/// and writes a status byte and the bytecode or the compiler messages to stdout.
+pub(crate) fn compile_child(target: &str) -> ExitCode {
+    let mut source = Vec::new();
+    if std::io::stdin().lock().take(MAX_COMPILE_INPUT).read_to_end(&mut source).is_err() {
+        return ExitCode::FAILURE;
+    }
+    let source = String::from_utf8_lossy(&source);
+    let (status, payload) = match d3d_compile(&source, target, None) {
+        Ok(bytecode) => (OUT_BYTECODE, bytecode),
+        Err(CompileError::Shader(m)) => (OUT_SHADER_ERROR, m.into_bytes()),
+        Err(CompileError::Other(m)) => (OUT_FAILURE, m.into_bytes()),
+    };
+    let mut out = std::io::stdout().lock();
+    if out.write_all(&[status]).and_then(|()| out.write_all(&payload)).and_then(|()| out.flush()).is_err() {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 /// An RGBA8 image.
 #[derive(Debug, Clone)]
 pub(crate) struct DecodedImage {
@@ -282,14 +476,16 @@ pub(crate) struct Prepared {
 fn prepare(job: &PrepareJob, cache: &ShaderCache, wic: Option<&IWICImagingFactory>) -> Result<PreparedProgram, String> {
     let program = &job.program;
     let source = program.source.as_ref().map_err(Clone::clone)?;
+    // Only built-in packages are known to compile quickly.
+    let isolated = program.origin != Some(Origin::Builtin);
     let compiled = if job.skip_cache {
-        d3d_compile(&source.text, PIXEL_TARGET, Some(source)).map(|b| {
+        compile_with(&source.text, PIXEL_TARGET, Some(source), isolated).map(|b| {
             let key = cache_key(&source.text, PIXEL_TARGET, ENTRY_POINT, COMPILE_FLAGS);
             cache.store(&cache.dir.join(cache_file_name(key)), &b);
             Compiled { bytecode: b, from_cache: None }
         })
     } else {
-        cache.compile(&source.text, PIXEL_TARGET, Some(source))
+        cache.compile(&source.text, PIXEL_TARGET, Some(source), isolated)
     }
     .map_err(|e| e.message().to_owned())?;
     let mut textures = Vec::with_capacity(program.textures.len());
@@ -336,6 +532,46 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
             if !render.send(RenderCommand::Prepared(Box::new(prepared))) {
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::Package;
+    use crate::package::builtin::{EFFECTS, WALLPAPERS};
+    use crate::shader::{BLIT_PS, CAPTURE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, VERTEX_TARGET};
+
+    /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
+    /// (the targets used at runtime); DXC (shader model 6) is checked outside the test suite
+    /// (`TESSERA_FX_DUMP_SHADERS`, see `package::builtin`).
+    #[test]
+    fn builtin_and_internal_shaders_compile_for_shader_model_5() {
+        for b in WALLPAPERS.iter().chain(EFFECTS) {
+            let program = Package::load_builtin(b).program();
+            let source = program.source.unwrap();
+            let bytecode = d3d_compile(&source.text, PIXEL_TARGET, Some(&source));
+            assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{} {}: {bytecode:?}", b.kind.as_str(), b.name);
+        }
+        for (name, source, target) in [
+            ("fullscreen", FULLSCREEN_VS, VERTEX_TARGET),
+            ("blit", BLIT_PS, PIXEL_TARGET),
+            ("downsample", DOWNSAMPLE_PS, PIXEL_TARGET),
+            ("capture", CAPTURE_PS, PIXEL_TARGET),
+        ] {
+            let bytecode = d3d_compile(source, target, None);
+            assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{name}: {bytecode:?}");
+        }
+    }
+
+    #[test]
+    fn compile_errors_name_the_identifier() {
+        let text = "float4 main(float4 pos : SV_Position) : SV_Target\n{\n    return colour;\n}\n";
+        let source = AssembledSource { text: text.into(), preamble_lines: 0, file_name: "shader.hlsl".into() };
+        match d3d_compile(&source.text, PIXEL_TARGET, Some(&source)) {
+            Err(CompileError::Shader(message)) => assert!(message.contains("colour"), "{message}"),
+            other => panic!("{other:?}"),
         }
     }
 }

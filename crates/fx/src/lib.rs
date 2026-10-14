@@ -67,13 +67,16 @@
 
 pub mod audio;
 pub mod canvas;
+pub mod capture;
 pub mod cli;
 pub mod control;
+pub mod gpu_guard;
 pub mod host;
 pub mod monitors;
 pub mod package;
 pub mod pause;
 pub mod plan;
+pub mod playlist;
 pub mod schedule;
 pub mod service;
 pub mod shader;

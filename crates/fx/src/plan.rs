@@ -10,12 +10,36 @@ use std::time::Instant;
 
 use serde::Serialize;
 use tessera_config::RgbConfig;
-use tessera_core::MonitorInfo;
+use tessera_core::{MonitorInfo, Rect};
 use tessera_rgb::DeviceStatus;
 
 use crate::package::params::PackedParams;
 use crate::package::{PackageKind, Program};
 use crate::pause::{NotificationState, PauseReason};
+use crate::shader::WORKSPACE_CHANGED_NEVER;
+
+/// The workspace inputs of a shader (`workspace_index`, `workspace_count`,
+/// `workspace_changed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkspaceInputs {
+    /// The workspace shown on the monitor.
+    pub index: u32,
+    /// Number of workspaces of the monitor (0 = unknown: no window manager).
+    pub count: u32,
+    /// When the shown workspace last changed (`None` = no switch seen yet).
+    pub changed: Option<Instant>,
+}
+
+impl WorkspaceInputs {
+    /// `workspace_changed` at `now`: seconds since the switch, at most
+    /// [`WORKSPACE_CHANGED_NEVER`].
+    #[must_use]
+    pub fn seconds_since_change(&self, now: Instant) -> f32 {
+        self.changed.map_or(WORKSPACE_CHANGED_NEVER, |t| {
+            now.saturating_duration_since(t).as_secs_f32().min(WORKSPACE_CHANGED_NEVER)
+        })
+    }
+}
 
 /// Identifies a wallpaper surface (one window).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -44,6 +68,31 @@ pub struct SurfacePlan {
     pub paused: bool,
     /// The RGB canvas samples this surface (keep a readable copy of each frame).
     pub rgb_sample: bool,
+    /// Workspace inputs of the shader.
+    pub workspace: WorkspaceInputs,
+}
+
+/// A wallpaper program rendered straight into the RGB canvas (at a few thousand pixels),
+/// used while the wallpaper's own surface is paused (covered, fullscreen, manual pause), so
+/// that LEDs synchronized with the wallpaper keep animating.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProxyPlan {
+    /// The paused surface whose wallpaper this is (its animation continues from there).
+    pub key: SurfaceKey,
+    /// The wallpaper program.
+    pub program: Arc<Program>,
+    /// Parameter values.
+    pub params: PackedParams,
+    /// Render rate (`min(rgb.fps, wallpaper rate)`).
+    pub fps: u32,
+    /// `monitor_index` passed to the shader.
+    pub monitor_index: u32,
+    /// Size of the surface in pixels (gives the shader the surface's aspect ratio).
+    pub surface: [u32; 2],
+    /// The sampled part of the surface (see [`CanvasSource::Wallpaper`]).
+    pub region: [f32; 4],
+    /// Workspace inputs of the shader.
+    pub workspace: WorkspaceInputs,
 }
 
 /// What the RGB canvas shows.
@@ -57,8 +106,10 @@ pub enum CanvasSource {
         params: Box<PackedParams>,
         /// Render rate of the effect (`min(rgb.fps, package fps)`).
         fps: u32,
+        /// Workspace inputs of the shader (the focused monitor's).
+        workspace: WorkspaceInputs,
     },
-    /// The live (or, while paused, the last) frame of a wallpaper surface.
+    /// The live frames of a wallpaper surface that is rendering.
     Wallpaper {
         /// The sampled surface.
         key: SurfaceKey,
@@ -66,6 +117,18 @@ pub enum CanvasSource {
         /// surface coordinates. The whole surface for per-monitor windows; the area of
         /// `rgb.sample_monitor` inside a spanned wallpaper.
         region: [f32; 4],
+    },
+    /// The wallpaper of a paused surface, rendered into the canvas itself.
+    Proxy(Box<ProxyPlan>),
+    /// What a monitor shows (DXGI desktop duplication, scaled down on the GPU).
+    Screen {
+        /// The monitor (id).
+        monitor: String,
+        /// Its area in screen coordinates.
+        rect: Rect,
+        /// `false` while nothing can be captured (session locked, displays off, suspended):
+        /// the last picture stays and the duplication is released.
+        active: bool,
     },
 }
 
@@ -99,24 +162,67 @@ pub struct RgbPlan {
 pub struct RenderPlan {
     /// Internal resolution relative to the window size (0.1–1.0).
     pub render_scale: f32,
+    /// Upper limit of the internal render height (0 = none).
+    pub max_render_height: u32,
     /// Wallpaper surfaces.
     pub surfaces: Vec<SurfacePlan>,
     /// `None` when RGB is disabled.
     pub rgb: Option<RgbPlan>,
+    /// Incremented when the user asks to try the GPU again (`tesserac fx resume`): the render
+    /// thread lifts its GPU lockout and quarantine ([`crate::gpu_guard::GpuGuard::reset`]).
+    pub gpu_epoch: u64,
 }
 
 impl Default for RenderPlan {
     fn default() -> Self {
-        Self { render_scale: 1.0, surfaces: Vec::new(), rgb: None }
+        Self { render_scale: 1.0, max_render_height: 0, surfaces: Vec::new(), rgb: None, gpu_epoch: 0 }
     }
 }
 
 impl RenderPlan {
-    /// Whether a GPU device is needed (anything to render at all).
+    /// Whether the render device is needed (anything to render with it at all). Screen
+    /// capture has its own device.
     #[must_use]
     pub fn needs_gpu(&self) -> bool {
-        !self.surfaces.is_empty() || self.rgb.as_ref().is_some_and(|r| r.canvas.is_some())
+        !self.surfaces.is_empty()
+            || self
+                .rgb
+                .as_ref()
+                .is_some_and(|r| r.canvas.as_ref().is_some_and(|c| !matches!(c, CanvasSource::Screen { .. })))
     }
+
+    /// The canvas source, if the RGB canvas shows anything.
+    #[must_use]
+    pub fn canvas(&self) -> Option<&CanvasSource> {
+        self.rgb.as_ref().and_then(|r| r.canvas.as_ref())
+    }
+}
+
+/// Size of the offscreen target a [`ProxyPlan`] renders into: the surface's aspect ratio,
+/// scaled so that the sampled region covers at least `canvas` pixels (a few thousand pixels
+/// for a monitor, more for one monitor of a wide span), at most `max` per side (keeping the
+/// aspect ratio).
+#[must_use]
+pub fn proxy_size(surface: [u32; 2], region: [f32; 4], canvas: (u32, u32), max: u32) -> (u32, u32) {
+    let w = surface[0].max(1) as f32;
+    let h = surface[1].max(1) as f32;
+    let rw = if region[2].is_finite() && region[2] > 0.0 { region[2] } else { 1.0 };
+    let rh = if region[3].is_finite() && region[3] > 0.0 { region[3] } else { 1.0 };
+    let max = max.max(1) as f32;
+    let scale = (canvas.0 as f32 / (w * rw)).max(canvas.1 as f32 / (h * rh)).min(max / w).min(max / h);
+    let side = |v: f32| (v * scale).ceil().clamp(1.0, max) as u32;
+    (side(w), side(h))
+}
+
+/// The internal render scale of a surface `height` pixels high: `render_scale`, lowered so
+/// that the render height stays at most `max_height` (0 = no limit).
+#[must_use]
+pub fn effective_scale(render_scale: f32, max_height: u32, height: u32) -> f32 {
+    let scale = if render_scale.is_finite() { render_scale.clamp(0.1, 1.0) } else { 1.0 };
+    if max_height == 0 || height == 0 {
+        return scale;
+    }
+    scale.min(max_height as f32 / height as f32).clamp(0.1, 1.0)
 }
 
 /// Window related configuration for the UI thread.
@@ -144,6 +250,13 @@ pub struct DesktopState {
     pub fullscreen: Vec<String>,
     /// Monitors whose work area is covered by windows (only with `poll_coverage`).
     pub covered: Vec<String>,
+}
+
+/// What the render thread reports about the GPU besides program statuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpuNotice {
+    /// Repeated device losses: GPU work is disabled until `tesserac fx resume` (the reason).
+    Disabled(String),
 }
 
 /// A change of machine state reported by the UI thread.
@@ -181,6 +294,10 @@ pub struct Telemetry {
     pub surfaces: Vec<SurfaceTelemetry>,
     /// RGB device update rate.
     pub rgb_fps: f32,
+    /// A shader rendered into the RGB canvas (effect or wallpaper proxy).
+    pub canvas: Option<CanvasTelemetry>,
+    /// Screen capture for `source = "screen"`.
+    pub capture: Option<CaptureTelemetry>,
     /// RGB devices (from `DeviceManager::devices`, refreshed about once per second while RGB
     /// is active and whenever the render thread handles a command).
     pub devices: Vec<DeviceStatus>,
@@ -197,6 +314,38 @@ pub struct GpuTelemetry {
     pub active: bool,
     /// The last device error.
     pub error: Option<String>,
+    /// Device losses since the service started.
+    pub device_losses: u32,
+    /// GPU work is disabled after repeated device losses (the reason).
+    pub disabled: Option<String>,
+    /// Programs stopped for a GPU timeout (`kind/name`).
+    pub quarantined: Vec<String>,
+}
+
+/// Measurements of the canvas shader.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CanvasTelemetry {
+    /// Measured frames per second.
+    pub fps: f32,
+    /// Average GPU time per frame in milliseconds (timestamp queries; includes time the GPU
+    /// spent on other applications in between).
+    pub gpu_ms: Option<f32>,
+}
+
+/// State of the screen capture.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CaptureTelemetry {
+    /// `capturing`, `paused` (nothing visible to capture), `waiting` (desktop switch, secure
+    /// desktop, another program holds the duplication: retried) or `failed`.
+    pub state: String,
+    /// The adapter output being captured.
+    pub output: Option<String>,
+    /// Captured frames per second (only frames that changed are counted).
+    pub fps: f32,
+    /// The last frame contained protected content, which Windows blacks out.
+    pub protected_content: bool,
+    /// Why capture is not running.
+    pub error: Option<String>,
 }
 
 /// Measurements of one surface.
@@ -204,7 +353,7 @@ pub struct GpuTelemetry {
 pub struct SurfaceTelemetry {
     /// The surface.
     pub key: SurfaceKey,
-    /// Render target size in pixels (after `render_scale`).
+    /// Render target size in pixels (after `render_scale` and `max_render_height`).
     pub width: u32,
     /// See `width`.
     pub height: u32,
@@ -212,8 +361,50 @@ pub struct SurfaceTelemetry {
     pub fps: f32,
     /// Average CPU time per frame in milliseconds.
     pub frame_ms: f32,
+    /// Average GPU time per frame in milliseconds (timestamp queries; includes time the GPU
+    /// spent on other applications in between). `None` until measured.
+    pub gpu_ms: Option<f32>,
     /// Frames rendered since the surface was created.
     pub frames: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_height_is_capped() {
+        assert_eq!(effective_scale(1.0, 1080, 2160), 0.5, "4K renders at 1080p");
+        assert_eq!(effective_scale(1.0, 1080, 1080), 1.0);
+        assert_eq!(effective_scale(0.5, 1080, 1440), 0.5, "render_scale is lower");
+        assert_eq!(effective_scale(1.0, 0, 4320), 1.0, "0 = no limit");
+        assert_eq!(effective_scale(1.0, 240, 100_000), 0.1, "never below 0.1");
+        assert_eq!(effective_scale(f32::NAN, 1080, 1080), 1.0);
+    }
+
+    #[test]
+    fn proxies_render_a_few_thousand_pixels_in_the_surface_aspect() {
+        // A 16:9 monitor: 128 x 72 (the canvas width is the limit).
+        assert_eq!(proxy_size([1920, 1080], [0.0, 0.0, 1.0, 1.0], (128, 64), 1024), (128, 72));
+        // A portrait monitor: the canvas height is the limit.
+        assert_eq!(proxy_size([1080, 1920], [0.0, 0.0, 1.0, 1.0], (128, 64), 1024), (128, 228));
+        // One of two monitors of a span: the sampled half still gets the canvas resolution.
+        assert_eq!(proxy_size([3840, 1080], [0.5, 0.0, 0.5, 1.0], (128, 64), 1024), (256, 72));
+        // Tiny regions are capped; nonsense regions count as the whole surface.
+        assert_eq!(proxy_size([3840, 1080], [0.0, 0.0, 0.01, 1.0], (128, 64), 1024), (1024, 288));
+        assert_eq!(proxy_size([1920, 1080], [0.0, 0.0, f32::NAN, 0.0], (128, 64), 1024), (128, 72));
+        assert_eq!(proxy_size([0, 0], FULL_REGION, (128, 64), 1024), (128, 128));
+    }
+
+    #[test]
+    fn workspace_changes_count_from_the_switch() {
+        let t0 = Instant::now();
+        let ws = WorkspaceInputs { index: 2, count: 4, changed: Some(t0) };
+        assert!((ws.seconds_since_change(t0 + std::time::Duration::from_millis(1500)) - 1.5).abs() < 1e-4);
+        assert_eq!(WorkspaceInputs::default().seconds_since_change(t0), WORKSPACE_CHANGED_NEVER);
+        let long = t0 + std::time::Duration::from_secs(200_000);
+        assert_eq!(ws.seconds_since_change(long), WORKSPACE_CHANGED_NEVER);
+    }
 }
 
 /// Telemetry shared between the render thread (writer) and the controller (reader).

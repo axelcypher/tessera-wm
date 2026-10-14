@@ -126,13 +126,64 @@ fn all_off_keeps_the_strip_black_until_the_next_render() {
         udp.recv(Duration::from_millis(5))
     });
     m.all_off();
-    let black = [vec![2, 2], vec![0; 6]].concat();
-    wait_for("black", T, || udp.recv(Duration::from_millis(5)).filter(|p| *p == black));
-    // Keepalives repeat black while off.
-    udp.drain();
-    assert_eq!(udp.recv(T), Some(black));
+    assert!(m.wait_off(T), "the black was delivered");
+    // Black with "no timeout", sent three times in case UDP drops one, then nothing: the
+    // keepalive (every 150 ms in the tests) does not run while off.
+    let black = [vec![2, 255], vec![0; 6]].concat();
+    let mut copies = 0;
+    while let Some(p) = udp.recv(Duration::from_millis(600)) {
+        if p == black {
+            copies += 1;
+        } else {
+            assert_eq!(p[1], 2, "only frames from before the off request may precede it: {p:?}");
+        }
+    }
+    assert_eq!(copies, 3, "one packet and two redundant copies");
     wait_for("white again", T, || {
         m.render(&|_, _| [1.0, 1.0, 1.0], 1.0);
         udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [255; 6])
     });
+    // Back to the active timeout, with keepalives.
+    udp.drain();
+    assert_eq!(udp.recv(T).map(|p| p[1]), Some(2));
+}
+
+#[test]
+fn an_idle_worker_does_not_wake_up_while_off() {
+    let udp = UdpMock::new();
+    let mut m = manager(&wled_config(udp.port(), json!({ "led_count": 2 })));
+    wait_for("a frame", T, || {
+        m.render(&|_, _| [1.0, 0.0, 0.0], 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    m.all_off();
+    assert!(m.wait_off(T));
+    // Let the redundant copies go out.
+    std::thread::sleep(Duration::from_millis(400));
+    udp.drain();
+    let shared = m.shared_states();
+    let before: u64 = shared.iter().map(|s| s.loops()).sum();
+    // The housekeeping tick is 20 ms in the tests: an awake worker would loop ~25 times.
+    std::thread::sleep(Duration::from_millis(500));
+    let after: u64 = shared.iter().map(|s| s.loops()).sum();
+    assert_eq!(after, before, "the worker slept while the LEDs were off");
+    assert!(udp.recv(Duration::from_millis(10)).is_none());
+}
+
+/// REVIEW P5-M3: `all_off` (session locked, displays off, PC suspending with
+/// `off_when_idle = true`) sends black with the active 2 s realtime timeout and relies on
+/// keepalives. When the PC suspends, the keepalives stop and WLED returns to its own effect
+/// after 2 s, i.e. the strip lights up while the PC sleeps. WLED's timeout byte 255 keeps
+/// realtime mode (black) without further packets.
+#[test]
+fn review_all_off_keeps_wled_dark_without_keepalives() {
+    let udp = UdpMock::new();
+    let mut m = manager(&wled_config(udp.port(), json!({ "led_count": 2 })));
+    wait_for("a frame", T, || {
+        m.render(&|_, _| [1.0, 1.0, 1.0], 1.0);
+        udp.recv(Duration::from_millis(5))
+    });
+    m.all_off();
+    let black = wait_for("black", T, || udp.recv(Duration::from_millis(5)).filter(|p| p[2..] == [0; 6]));
+    assert_eq!(black[1], 255, "black is only held for {} s after the last packet", black[1]);
 }

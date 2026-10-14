@@ -1,12 +1,23 @@
-//! Frame pacing and shader clocks (pure; the render thread supplies the current time).
+//! Frame pacing, shader clocks and the render thread's scheduling decisions (pure; the render
+//! thread supplies the current time and its observations).
+//!
+//! * [`Pacer`] — when the next frame of one consumer is due (a fixed grid at its frame rate).
+//! * [`ShaderClock`] — the `time`, `delta` and `frame` inputs of one shader instance.
+//! * [`SurfaceFrame`] — whether a wallpaper surface renders now and when it next needs the
+//!   thread; [`frame_slot`] — the swap chain's frame latency slot; [`next_deadline`] — when the
+//!   render thread wakes up next (`None` = only for a command).
+//! * [`FrameStats`] — measured frame rate, CPU and GPU frame times.
 
 use std::time::{Duration, Instant};
 
 use crate::shader::TIME_WRAP_SECONDS;
 
-/// Largest `delta` reported to shaders. Longer gaps (pauses, hitches, a suspended machine) are
-/// clamped so that animations continue smoothly instead of jumping.
+/// Smallest bound for the gap between two frames that counts as real time (see
+/// [`ShaderClock::set_interval`]).
 pub const MAX_DELTA: Duration = Duration::from_millis(100);
+
+/// Bound of a clock whose frame interval is unknown: twice the longest frame interval (1 fps).
+pub const DEFAULT_MAX_GAP: Duration = Duration::from_secs(2);
 
 /// Decides when the next frame of one consumer (a monitor surface or the RGB canvas) is due.
 ///
@@ -30,7 +41,8 @@ impl Pacer {
         Duration::from_nanos(1_000_000_000 / u64::from(fps.clamp(1, 240)))
     }
 
-    /// Changes the rate; the next frame keeps its deadline unless it would now be too late.
+    /// Changes the rate. A different rate takes effect immediately: the schedule is reset, so
+    /// the next frame is due right away and the grid restarts from it.
     pub fn set_fps(&mut self, fps: u32) {
         let interval = Self::interval_for(fps);
         if interval != self.interval {
@@ -70,13 +82,26 @@ impl Pacer {
     }
 }
 
-/// The `time`, `delta` and `frame` inputs of one shader instance. Time only advances while
-/// frames are rendered, so a paused wallpaper resumes where it stopped.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// The `time`, `delta` and `frame` inputs of one shader instance.
+///
+/// Time follows the wall clock while frames are rendered, at any frame rate. It only advances
+/// while frames are rendered, so a paused wallpaper resumes where it stopped
+/// ([`Self::pause`]). A gap between two frames that is much longer than the frame interval (a
+/// hitch, the render thread waiting for a device reset) is not animation time: it counts as at
+/// most `max(MAX_DELTA, 2 × interval)` (see [`Self::set_interval`]; [`DEFAULT_MAX_GAP`] until the
+/// interval is known), so animations continue smoothly instead of jumping.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShaderClock {
     seconds: f64,
     frame: u32,
     last: Option<Instant>,
+    max_gap: Duration,
+}
+
+impl Default for ShaderClock {
+    fn default() -> Self {
+        Self { seconds: 0.0, frame: 0, last: None, max_gap: DEFAULT_MAX_GAP }
+    }
 }
 
 /// Values for one frame.
@@ -84,16 +109,29 @@ pub struct ShaderClock {
 pub struct Tick {
     /// Seconds since start, wrapped to [`TIME_WRAP_SECONDS`].
     pub time: f32,
-    /// Seconds since the previous frame (at most [`MAX_DELTA`]).
+    /// Seconds since the previous frame (real time; gaps are bounded as described at
+    /// [`ShaderClock`]).
     pub delta: f32,
     /// Frame counter.
     pub frame: u32,
 }
 
 impl ShaderClock {
+    /// Tells the clock the frame interval of its consumer: gaps up to
+    /// `max(MAX_DELTA, 2 × interval)` count in full.
+    pub fn set_interval(&mut self, interval: Duration) {
+        self.max_gap = MAX_DELTA.max(interval.saturating_mul(2));
+    }
+
+    /// The largest gap between two frames that counts in full.
+    #[must_use]
+    pub const fn max_gap(&self) -> Duration {
+        self.max_gap
+    }
+
     /// Advances the clock to `now` and returns the frame inputs.
     pub fn tick(&mut self, now: Instant) -> Tick {
-        let delta = self.last.map_or(Duration::ZERO, |l| now.saturating_duration_since(l)).min(MAX_DELTA);
+        let delta = self.last.map_or(Duration::ZERO, |l| now.saturating_duration_since(l)).min(self.max_gap);
         self.last = Some(now);
         self.seconds = (self.seconds + delta.as_secs_f64()) % TIME_WRAP_SECONDS;
         let tick = Tick { time: self.seconds as f32, delta: delta.as_secs_f32(), frame: self.frame };
@@ -106,22 +144,186 @@ impl ShaderClock {
         self.last = None;
     }
 
-    /// Restarts from zero (used when a different package is shown).
+    /// Restarts from zero (used when a different package is shown); keeps the interval.
     pub fn restart(&mut self) {
-        *self = Self::default();
+        *self = Self { max_gap: self.max_gap, ..Self::default() };
+    }
+
+    /// Continues the animation of another clock (time and frame counter) from its last frame;
+    /// keeps the own interval. Used when another consumer takes over the same animation, e.g.
+    /// the RGB canvas from a wallpaper that became covered, and back.
+    pub fn continue_from(&mut self, other: &Self) {
+        self.seconds = other.seconds;
+        self.frame = other.frame;
+        self.last = None;
     }
 }
 
-/// Measured frame rate and CPU frame time, smoothed over about a second.
+/// What a consumer currently shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Showing {
+    /// Nothing yet (its first program is still being prepared).
+    Nothing,
+    /// A program.
+    Program,
+    /// The fallback colour (the program cannot run).
+    Fallback,
+}
+
+/// The scheduling state of one wallpaper surface, as observed by the render thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct SurfaceFrame {
+    /// What the surface shows.
+    pub showing: Showing,
+    /// The plan pauses the surface (it keeps its last frame).
+    pub paused: bool,
+    /// One frame must be produced even while paused or static (new or resized swap chain, a
+    /// new program, the switch to the fallback colour).
+    pub needs_frame: bool,
+    /// The swap chain exists.
+    pub has_swap_chain: bool,
+    /// When a failed swap chain creation is retried.
+    pub swap_retry: Option<Instant>,
+    /// The pacer's next deadline (`None` = due now).
+    pub deadline: Option<Instant>,
+}
+
+impl SurfaceFrame {
+    /// Whether the surface should produce a frame at `now`. A program renders at its frame
+    /// rate while not paused; the fallback colour is static and is drawn once (only when
+    /// `needs_frame`), so a broken package costs nothing per frame; nothing is drawn before the
+    /// first program is ready.
+    #[must_use]
+    pub fn due(&self, now: Instant) -> bool {
+        match self.showing {
+            Showing::Nothing => false,
+            Showing::Fallback => self.needs_frame,
+            Showing::Program => self.needs_frame || (!self.paused && self.deadline.is_none_or(|d| now >= d)),
+        }
+    }
+
+    /// When the surface next needs the render thread (`None` = not until something changes).
+    #[must_use]
+    pub fn next_due(&self, now: Instant) -> Option<Instant> {
+        let animating = self.showing == Showing::Program && !self.paused;
+        if self.showing == Showing::Nothing || !(self.needs_frame || animating) {
+            return None;
+        }
+        if !self.has_swap_chain {
+            return Some(self.swap_retry.unwrap_or(now));
+        }
+        // A frame skipped for back pressure reschedules the pacer, so a pending `needs_frame`
+        // waits for the next slot instead of spinning.
+        Some(self.deadline.unwrap_or(now))
+    }
+}
+
+/// The outcome of [`frame_slot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// Render and present now (the present uses the slot up).
+    Render,
+    /// The swap chain has no free frame yet: skip this frame (the pacer moves on).
+    Skip {
+        /// Since when the swap chain has not been ready.
+        since: Instant,
+    },
+    /// The swap chain has not been ready for longer than the limit: recreate it.
+    Recreate,
+}
+
+/// The frame latency decision of a flip model swap chain, which must never queue more than one
+/// frame. `holding` is a slot taken earlier but not used yet (waited for, not presented);
+/// `ready` whether the latency waitable object is signalled now; `not_ready_since` when the
+/// swap chain was first seen not ready (consecutively).
+#[must_use]
+pub fn frame_slot(holding: bool, ready: bool, not_ready_since: Option<Instant>, now: Instant, limit: Duration) -> Slot {
+    if holding || ready {
+        return Slot::Render;
+    }
+    let since = not_ready_since.unwrap_or(now);
+    if now.saturating_duration_since(since) > limit { Slot::Recreate } else { Slot::Skip { since } }
+}
+
+/// The GPU device as far as scheduling is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceState {
+    /// A device exists.
+    Ready,
+    /// No device; one is (re)created at the given time (`None` = not planned: nothing needs
+    /// it, or GPU work is disabled).
+    Missing(Option<Instant>),
+}
+
+/// Everything [`next_deadline`] considers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wakeups {
+    /// The render device.
+    pub device: DeviceState,
+    /// Wallpaper surfaces.
+    pub surfaces: Vec<SurfaceFrame>,
+    /// A shader rendered into the RGB canvas (an effect, or a wallpaper while its surface is
+    /// paused): its pacer deadline (`Some(None)` = due now).
+    pub canvas: Option<Option<Instant>>,
+    /// Programs on probation (see [`crate::gpu_guard`]): when their test frame is checked
+    /// next.
+    pub probes: Option<Instant>,
+    /// Screen capture for the RGB canvas (it uses its own device): its pacer deadline.
+    pub capture: Option<Option<Instant>>,
+    /// RGB device updates: their pacer deadline.
+    pub devices: Option<Option<Instant>>,
+}
+
+/// When the render thread must wake up next (`None` = sleep until a command arrives). Consumers
+/// of the render device count only while it exists; without it, only its re-creation does.
+#[must_use]
+pub fn next_deadline(w: &Wakeups, now: Instant) -> Option<Instant> {
+    let mut next: Option<Instant> = None;
+    let mut consider = |t: Instant| next = Some(next.map_or(t, |n: Instant| n.min(t)));
+    match w.device {
+        DeviceState::Missing(retry) => {
+            if let Some(t) = retry {
+                consider(t);
+            }
+        }
+        DeviceState::Ready => {
+            for s in &w.surfaces {
+                if let Some(t) = s.next_due(now) {
+                    consider(t);
+                }
+            }
+            if let Some(d) = w.canvas {
+                consider(d.unwrap_or(now));
+            }
+            if let Some(t) = w.probes {
+                consider(t);
+            }
+        }
+    }
+    if let Some(d) = w.capture {
+        consider(d.unwrap_or(now));
+    }
+    if let Some(d) = w.devices {
+        consider(d.unwrap_or(now));
+    }
+    next
+}
+
+/// Measured frame rate, CPU and GPU frame time, averaged over about a second.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FrameStats {
     window_start: Option<Instant>,
     frames_in_window: u32,
     busy_in_window: Duration,
+    gpu_sum: f64,
+    gpu_samples: u32,
     /// Frames per second over the last full window.
     pub fps: f32,
     /// Average CPU time to record and present a frame, in milliseconds.
     pub frame_ms: f32,
+    /// Average GPU time of a frame in milliseconds (from timestamp queries), if measured.
+    pub gpu_ms: Option<f32>,
     /// Total frames rendered.
     pub frames: u64,
 }
@@ -142,18 +344,33 @@ impl FrameStats {
         if elapsed >= Duration::from_secs(1) {
             self.fps = self.frames_in_window as f32 / elapsed.as_secs_f32();
             self.frame_ms = self.busy_in_window.as_secs_f32() * 1000.0 / self.frames_in_window as f32;
+            if self.gpu_samples > 0 {
+                self.gpu_ms = Some((self.gpu_sum / f64::from(self.gpu_samples)) as f32);
+            }
             self.window_start = Some(now);
             self.frames_in_window = 0;
             self.busy_in_window = Duration::ZERO;
+            self.gpu_sum = 0.0;
+            self.gpu_samples = 0;
         }
     }
 
-    /// Marks the consumer as idle (fps 0) without losing the last frame time.
+    /// Records the GPU time of a frame (measurements arrive a few frames late).
+    pub fn record_gpu(&mut self, ms: f64) {
+        if ms.is_finite() && ms >= 0.0 {
+            self.gpu_sum += ms;
+            self.gpu_samples += 1;
+        }
+    }
+
+    /// Marks the consumer as idle (fps 0) without losing the last frame times.
     pub fn idle(&mut self) {
         self.fps = 0.0;
         self.window_start = None;
         self.frames_in_window = 0;
         self.busy_in_window = Duration::ZERO;
+        self.gpu_sum = 0.0;
+        self.gpu_samples = 0;
     }
 }
 
@@ -161,22 +378,23 @@ impl FrameStats {
 mod tests {
     use super::*;
 
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
     #[test]
     fn pacer_keeps_a_fixed_grid() {
         let t0 = Instant::now();
-        let ms = Duration::from_millis;
         let mut p = Pacer::new(10);
         assert!(p.is_due(t0));
         p.frame_done(t0);
-        assert_eq!(p.deadline(), Some(t0 + ms(100)));
-        assert!(!p.is_due(t0 + ms(99)));
-        assert!(p.is_due(t0 + ms(100)));
+        assert_eq!(p.deadline(), Some(t0 + MS(100)));
+        assert!(!p.is_due(t0 + MS(99)));
+        assert!(p.is_due(t0 + MS(100)));
         // Waking up 5 ms late does not shift the grid.
-        p.frame_done(t0 + ms(105));
-        assert_eq!(p.deadline(), Some(t0 + ms(200)));
+        p.frame_done(t0 + MS(105));
+        assert_eq!(p.deadline(), Some(t0 + MS(200)));
         // A long stall restarts the grid instead of bursting.
-        p.frame_done(t0 + ms(1000));
-        assert_eq!(p.deadline(), Some(t0 + ms(1100)));
+        p.frame_done(t0 + MS(1000));
+        assert_eq!(p.deadline(), Some(t0 + MS(1100)));
         p.reset();
         assert!(p.is_due(t0));
     }
@@ -195,14 +413,16 @@ mod tests {
     }
 
     #[test]
-    fn clock_freezes_while_paused_and_clamps_gaps() {
+    fn clock_freezes_while_paused_and_bounds_hitches() {
         let t0 = Instant::now();
         let mut c = ShaderClock::default();
+        c.set_interval(Pacer::new(30).interval());
+        assert_eq!(c.max_gap(), MAX_DELTA, "two frames at 30 fps are less than the minimum bound");
         let a = c.tick(t0);
         assert_eq!((a.time, a.delta, a.frame), (0.0, 0.0, 0));
-        let b = c.tick(t0 + Duration::from_millis(50));
+        let b = c.tick(t0 + MS(50));
         assert!((b.time - 0.05).abs() < 1e-6 && (b.delta - 0.05).abs() < 1e-6 && b.frame == 1);
-        // A 10 s hitch counts as at most MAX_DELTA.
+        // A 10 s hitch counts as at most the bound.
         let d = c.tick(t0 + Duration::from_secs(10));
         assert!((d.delta - 0.1).abs() < 1e-6);
         c.pause();
@@ -211,16 +431,159 @@ mod tests {
         assert!((e.time - 0.15).abs() < 1e-5);
         c.restart();
         assert_eq!(c.tick(t0).frame, 0);
+        assert_eq!(c.max_gap(), MAX_DELTA, "a restart keeps the interval");
     }
 
     #[test]
-    fn clock_wraps() {
-        let mut c = ShaderClock { seconds: TIME_WRAP_SECONDS - 0.05, frame: u32::MAX, last: None };
+    fn low_frame_rates_count_every_frame_gap_in_full() {
+        for fps in [1, 2, 5, 10, 30, 60] {
+            let mut pacer = Pacer::new(fps);
+            let mut clock = ShaderClock::default();
+            clock.set_interval(pacer.interval());
+            let t0 = Instant::now();
+            clock.tick(t0);
+            pacer.frame_done(t0);
+            let mut last = None;
+            // Ten seconds of frames, one of them 20 % late.
+            for i in 0..fps * 10 {
+                let mut at = pacer.deadline().unwrap();
+                if i == 3 {
+                    at += pacer.interval() / 5;
+                }
+                last = Some(clock.tick(at));
+                pacer.frame_done(at);
+            }
+            let t = last.unwrap().time;
+            assert!((t - 10.0).abs() < 0.25, "{fps} fps: time = {t} after 10 s");
+        }
+        // Without a known interval, gaps of up to two seconds count.
+        let mut c = ShaderClock::default();
         let t0 = Instant::now();
         c.tick(t0);
-        let t = c.tick(t0 + Duration::from_millis(100));
+        assert!((c.tick(t0 + Duration::from_secs(1)).delta - 1.0).abs() < 1e-6);
+        assert!((c.tick(t0 + Duration::from_secs(9)).delta - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clock_wraps_and_continues_from_another_clock() {
+        let mut c = ShaderClock { seconds: TIME_WRAP_SECONDS - 0.05, frame: u32::MAX, ..ShaderClock::default() };
+        let t0 = Instant::now();
+        c.tick(t0);
+        let t = c.tick(t0 + MS(100));
         assert!(t.time < 0.06, "{}", t.time);
         assert_eq!(t.frame, 0, "frame counter wraps");
+
+        let mut source = ShaderClock::default();
+        source.tick(t0);
+        source.tick(t0 + MS(1500));
+        let mut follower = ShaderClock::default();
+        follower.set_interval(MS(500));
+        follower.tick(t0);
+        follower.continue_from(&source);
+        // The gap until the follower's next frame is not counted: it continues at 1.5 s.
+        let f = follower.tick(t0 + Duration::from_secs(60));
+        assert!((f.time - 1.5).abs() < 1e-5 && f.delta == 0.0 && f.frame == 2, "{f:?}");
+        assert_eq!(follower.max_gap(), Duration::from_secs(1), "keeps its own interval");
+    }
+
+    fn surface(showing: Showing, paused: bool, needs_frame: bool) -> SurfaceFrame {
+        SurfaceFrame { showing, paused, needs_frame, has_swap_chain: true, swap_retry: None, deadline: None }
+    }
+
+    #[test]
+    fn surfaces_render_at_their_rate_and_the_fallback_once() {
+        let t0 = Instant::now();
+        let later = t0 + MS(33);
+        let mut s = surface(Showing::Program, false, false);
+        s.deadline = Some(later);
+        assert!(!s.due(t0));
+        assert!(s.due(later));
+        assert_eq!(s.next_due(t0), Some(later));
+
+        // Paused: nothing to do, unless a frame is needed (e.g. a resized swap chain).
+        s.paused = true;
+        assert!(!s.due(later));
+        assert_eq!(s.next_due(t0), None, "a paused surface sleeps");
+        s.needs_frame = true;
+        assert!(s.due(t0));
+        assert_eq!(s.next_due(t0), Some(later), "the needed frame waits for its slot");
+
+        // The fallback colour is drawn once and then costs nothing (P5-N2).
+        let mut f = surface(Showing::Fallback, false, true);
+        assert!(f.due(t0));
+        assert_eq!(f.next_due(t0), Some(t0));
+        f.needs_frame = false;
+        f.deadline = Some(later);
+        assert!(!f.due(later + MS(1000)), "no frames at the package's rate");
+        assert_eq!(f.next_due(t0), None);
+
+        // Nothing to show yet: wait for the program (its arrival wakes the thread).
+        let n = surface(Showing::Nothing, false, true);
+        assert!(!n.due(t0));
+        assert_eq!(n.next_due(t0), None);
+
+        // Without a swap chain the retry time counts.
+        let mut r = surface(Showing::Program, false, false);
+        r.has_swap_chain = false;
+        r.swap_retry = Some(t0 + MS(2000));
+        assert_eq!(r.next_due(t0), Some(t0 + MS(2000)));
+        r.swap_retry = None;
+        assert_eq!(r.next_due(t0), Some(t0));
+    }
+
+    #[test]
+    fn frame_slots_never_queue_more_than_one_frame() {
+        let t0 = Instant::now();
+        let limit = Duration::from_secs(3);
+        assert_eq!(frame_slot(true, false, None, t0, limit), Slot::Render, "a held slot is used");
+        assert_eq!(frame_slot(false, true, Some(t0), t0 + MS(10), limit), Slot::Render);
+        assert_eq!(frame_slot(false, false, None, t0, limit), Slot::Skip { since: t0 });
+        assert_eq!(frame_slot(false, false, Some(t0), t0 + MS(2999), limit), Slot::Skip { since: t0 });
+        assert_eq!(frame_slot(false, false, Some(t0), t0 + MS(3001), limit), Slot::Recreate);
+    }
+
+    #[test]
+    fn next_deadline_takes_the_earliest_consumer() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + MS(ms);
+        let mut s = surface(Showing::Program, false, false);
+        s.deadline = Some(at(33));
+        let mut w = Wakeups {
+            device: DeviceState::Ready,
+            surfaces: vec![s, surface(Showing::Program, true, false)],
+            canvas: Some(Some(at(20))),
+            probes: None,
+            capture: None,
+            devices: Some(Some(at(50))),
+        };
+        assert_eq!(next_deadline(&w, t0), Some(at(20)));
+        w.canvas = Some(None);
+        assert_eq!(next_deadline(&w, t0), Some(t0), "a canvas frame is due now");
+        w.canvas = None;
+        w.probes = Some(at(5));
+        assert_eq!(next_deadline(&w, t0), Some(at(5)), "a probe is checked soon");
+
+        // Without a device only its re-creation (and the device-free consumers) count.
+        w.device = DeviceState::Missing(Some(at(1000)));
+        assert_eq!(next_deadline(&w, t0), Some(at(50)));
+        w.devices = None;
+        assert_eq!(next_deadline(&w, t0), Some(at(1000)));
+        w.capture = Some(Some(at(100)));
+        assert_eq!(next_deadline(&w, t0), Some(at(100)), "capture has its own device");
+        w.capture = None;
+        w.device = DeviceState::Missing(None);
+        assert_eq!(next_deadline(&w, t0), None, "nothing to do: sleep until a command arrives");
+
+        // Everything paused: no timer at all.
+        let idle = Wakeups {
+            device: DeviceState::Ready,
+            surfaces: vec![surface(Showing::Program, true, false), surface(Showing::Fallback, false, false)],
+            canvas: None,
+            probes: None,
+            capture: None,
+            devices: None,
+        };
+        assert_eq!(next_deadline(&idle, t0), None);
     }
 
     #[test]
@@ -229,11 +592,40 @@ mod tests {
         let mut s = FrameStats::default();
         for i in 0..=30 {
             s.record(t0 + Duration::from_millis(i * 1000 / 30), Duration::from_millis(2));
+            if i > 0 {
+                s.record_gpu(if i % 2 == 0 { 3.0 } else { 5.0 });
+            }
         }
         assert!((s.fps - 30.0).abs() < 0.01, "{}", s.fps);
         assert!((s.frame_ms - 2.0).abs() < 0.01);
+        assert!((s.gpu_ms.unwrap() - 4.0).abs() < 0.2, "{:?}", s.gpu_ms);
         assert_eq!(s.frames, 31);
+        s.record_gpu(f64::NAN);
         s.idle();
         assert_eq!(s.fps, 0.0);
+        assert!(s.gpu_ms.is_some(), "the last measurement is kept");
+    }
+}
+
+#[cfg(test)]
+mod review_p5 {
+    use super::*;
+
+    /// REVIEW P5-M1: a package with `fps = 5` (or `[wallpaper] fps = 5`, `[rgb] fps = 5`)
+    /// renders every 200 ms, but `ShaderClock::tick` clamps every delta to MAX_DELTA (100 ms),
+    /// so `time` advances at half the wall clock speed (at 1 fps: a tenth).
+    #[test]
+    fn review_low_frame_rates_keep_real_time() {
+        let t0 = Instant::now();
+        let mut pacer = Pacer::new(5);
+        let mut clock = ShaderClock::default();
+        let mut last = clock.tick(t0);
+        pacer.frame_done(t0);
+        for _ in 0..10 {
+            let now = pacer.deadline().unwrap();
+            last = clock.tick(now);
+            pacer.frame_done(now);
+        }
+        assert!((last.time - 2.0).abs() < 0.01, "time = {} after 2 s of rendering at 5 fps", last.time);
     }
 }

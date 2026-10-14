@@ -52,7 +52,7 @@ makes the bar translucent.
 | `enabled` | `true` | Run the bar. When it is set to `false` while the bar runs, the bar exits. |
 | `position` | `"top"` | `"top"` or `"bottom"` edge of the monitor. |
 | `height` | `32` | Height of the bar (16–200). |
-| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices, see [Multiple monitors](#multiple-monitors). |
+| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices and names, see [Multiple monitors](#multiple-monitors). |
 | `margin` | all `0` | Space around the bar, `{ top = 4, left = 8, right = 8, bottom = 0 }`. A margin gives a floating look; the reserved space includes the top and bottom margin. |
 | `padding` | `8` | Space between the bar's edges and the first and last widget (0–200). |
 | `corner_radius` | `0` | Corner radius of the bar background (0–100). |
@@ -64,7 +64,7 @@ makes the bar translucent.
 | `muted` | `"#6c7086"` | De-emphasised content: empty workspaces, muted volume, paused media, separators. |
 | `warning_color` | `"#f9e2af"` | Text of widgets above their `warning` threshold. |
 | `critical_color` | `"#f38ba8"` | Text of widgets above their `critical` threshold. |
-| `backdrop` | `"none"` | `"none"`, `"acrylic"` or `"mica"`: Windows 11 (22H2 or newer) system backdrop behind a translucent `background`. Ignored on older systems. |
+| `backdrop` | `"none"` | Material behind a translucent `background`: `"blur"` (Windows 10 and 11), `"acrylic"` (blur with noise, Windows 10 1803 or newer; blur on older systems) or `"mica"` (Windows 11 22H2 or newer). See [Backdrops](#backdrops). |
 | `font_family` | `"Segoe UI Variable Text"` | Text font. Falls back to Segoe UI when it is not installed (Windows 10). |
 | `font_size` | `13` | Text size (4–72). |
 | `icon_font_family` | `"Segoe Fluent Icons"` | Font of the widget icons. Falls back to Segoe MDL2 Assets (Windows 10), then to the text font. Any icon font works, e.g. a Nerd Font, together with your own `icon` glyphs. |
@@ -74,8 +74,21 @@ makes the bar translucent.
 | `widget_padding` | `8` | Horizontal padding inside each widget cell (0–100). |
 | `widget_background` | none | Background "pill" behind every widget, e.g. `"#313244"`. |
 | `widget_corner_radius` | `6` | Corner radius of the pills and of the focused-workspace highlight. |
+| `widget_hover_background` | none | Background of a widget while the mouse is over it, e.g. `"#45475a"`. |
 | `left`, `center`, `right` | see above | The widgets of the three sections, by name. |
 | `widgets` | empty | Per-widget settings, `[bar.widgets.<name>]`. |
+| `overrides` | none | Settings for some monitors, `[[bar.overrides]]`, see [Different bars per monitor](#different-bars-per-monitor). |
+
+### Backdrops
+
+`blur` and `acrylic` blur what is behind the bar, also while other windows are active; the
+bar's `background` colour is drawn on top, so give it an alpha below `ff` (e.g.
+`"#1e1e2e99"`). `mica` is the Windows 11 system material. Windows shows mica's *inactive*
+appearance (a plain, wallpaper-tinted colour without transparency) for windows that are not
+active, and the bar is never activated (it must not take the focus from your windows), so
+mica always looks like that; use `blur` or `acrylic` for a see-through bar. On Windows 11 the
+corners of a bar with `corner_radius > 0` are rounded by Windows (with its own radius), so that
+the blur does not show outside the rounded background.
 
 ### How the sections are arranged
 
@@ -106,10 +119,10 @@ Options of every widget (`[bar.widgets.<name>]`):
 
 | Option | Description |
 |--------|-------------|
-| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `battery`, `volume`, `media`, `keyboard-layout`, `uptime`, `custom`, `text`, `separator`, `power`). Optional when the name is a kind. |
+| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`). Optional when the name is a kind. |
 | `format` | What the widget shows, see [Format strings](#format-strings). |
 | `alt_format` | Shown instead of `format` after a left click (click again to switch back). |
-| `interval_ms` | Refresh interval of polled widgets (at least 100 ms, 1000 ms for `custom`). |
+| `interval_ms` | Refresh interval of polled widgets (at least 100 ms; 1000 ms for `custom`, `wifi`, `bluetooth` and `brightness`; 600000 ms = 10 minutes for `weather`). |
 | `icon` | Icon glyph, drawn with `icon_font_family`. `icon = ""` removes the default icon. |
 | `label` | Text of `text` and `separator` widgets. |
 | `command` | Command line of a `custom` widget. |
@@ -117,11 +130,49 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `foreground` | Text colour of this widget. Warning, critical and muted states still use the bar's colours. |
 | `background` | Pill colour of this widget (overrides `widget_background`). |
 | `tooltip` | Tooltip format (same placeholders as `format`; a strftime format for clocks). |
-| `on_click`, `on_right_click`, `on_middle_click`, `on_scroll_up`, `on_scroll_down` | Tessera command(s) to run instead of the built-in behaviour, e.g. `"cycle-layout next"` or `["focus-workspace 0", "retile"]`. Any `tesserac` command works, including `exec <program>`. |
-| `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk` (reached when the value is at or above) and `battery` (reached at or below). |
+| `on_click`, `on_right_click`, `on_middle_click`, `on_scroll_up`, `on_scroll_down` | Action(s) instead of the built-in behaviour: a [bar action](#bar-actions) such as `"popup"` or any `tesserac` command, e.g. `"cycle-layout next"`, `"exec calc.exe"` or `["toggle-alt", "retile"]`. `[]` disables the button. |
+| `step` | `volume`, `microphone`, `brightness`: percentage points per scroll step (default 2, brightness 5). |
+| `menu` | `power`: the entries of the menu, see [`power`](#power). |
+| `week_start`, `week_numbers` | `clock`: first day of the week in the calendar popup (`"monday"`, `"sunday"` or `"saturday"`) and whether it shows ISO week numbers. |
+| `warning`, `critical` | Thresholds in percent for `cpu`, `memory`, `disk`, `gpu` (reached when the value is at or above) and `battery` (reached at or below). |
 | `hide_empty` | `workspaces`: hide empty workspaces (the focused one stays visible). |
 | `path` | `disk`: the drive or folder to report (default `C:\`). |
 | `interface` | `network`: the interface alias or description (e.g. `"Wi-Fi"`, `"Ethernet"`); default: all physical interfaces that are connected. |
+| `active_format`, `populated_format`, `empty_format` | `workspaces`: the format of the focused workspace, of workspaces with windows and of empty workspaces (default: `format`). |
+| `icons` | A table of icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `icons = { bsp = "\uE80A", monocle = "\uE740" }`. |
+| `offline_label` | `workspaces`, `layout`, `title`: text shown while the window manager is not running (default `"Tessera offline"` for `workspaces`, nothing for the others; `""` hides the widget). |
+| `location` | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`, `"Springfield, US"` finds the first match). |
+| `latitude`, `longitude` | `weather`: the place in degrees instead of `location` (e.g. `52.52` and `13.41`). |
+| `units` | `weather`: `"metric"` (°C, km/h, the default) or `"imperial"` (°F, mph). |
+
+Styling options of every widget (each one falls back to the bar's setting):
+
+| Option | Description |
+|--------|-------------|
+| `font_family` | Text font of the widget (icons keep `icon_font_family`). A font that is not installed falls back to the bar's font. |
+| `font_size` | Size of the widget's text and icons (4–72). |
+| `font_weight` | `100`–`900` (`400` normal, `700` bold) or `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, ... |
+| `padding` | Horizontal space inside each cell (default `widget_padding`, 0–100). |
+| `margin` | Extra space on both sides of the widget, outside its background (0–100). |
+| `corner_radius` | Corner radius of the widget's background, border and highlight (default `widget_corner_radius`). |
+| `border_width`, `border_color` | A border around the widget's background (default: none; colour `border_color`). |
+| `hover_background` | Background while the mouse is over the widget (default `widget_hover_background`). |
+
+```toml
+[bar]
+widget_hover_background = "#313244"
+
+[bar.widgets.clock]
+font_family = "JetBrainsMono Nerd Font"
+font_weight = "bold"
+font_size = 14
+background = "#1e1e2e"
+border_width = 1
+border_color = "#cba6f7"
+corner_radius = 12
+padding = 12
+margin = 4
+```
 
 A widget that has nothing to show is hidden: the battery on a desktop, media when nothing plays,
 the workspaces before the window manager is connected, a custom widget whose command failed.
@@ -154,10 +205,23 @@ One button per workspace of the bar's monitor. The focused workspace uses the ac
 occupied workspaces the foreground colour and empty ones the muted colour.
 
 - Placeholders: `{name}` (the workspace name, or its number when it has none), `{index}`
-  (1-based), `{windows}` (number of windows), `{icon}`.
-- Default format: `{name}`. Option: `hide_empty`.
+  (1-based), `{windows}` (number of windows), `{icon}` (from `icons` by workspace name, else
+  `icon`).
+- Default format: `{name}`. Options: `hide_empty`, `active_format`, `populated_format`,
+  `empty_format`, `icons`, `offline_label`.
 - Left click: `focus-monitor-workspace <monitor> <workspace>`. Scrolling: the previous / next
   workspace of the monitor (`cycle-workspace previous|next` on the focused monitor).
+- While the window manager is not running, the widget shows `offline_label` in the muted colour.
+
+Dots for empty workspaces, the name for occupied ones and a marked focused one:
+
+```toml
+[bar.widgets.workspaces]
+format = "{name}"
+active_format = "[{name}]"
+empty_format = "·"
+icons = { web = "\uE774", chat = "\uE8BD" }
+```
 
 ### `layout`
 
@@ -167,6 +231,16 @@ The layout of the visible workspace: `bsp`, `columns`, `rows`, `vertical-stack`,
 `paused` while Tessera is paused.
 
 - Placeholders: `{layout}`, `{workspace}` (workspace name), `{icon}`. Default format: `{layout}`.
+- `icons` maps layout names (the values of `{layout}` above; `custom` stands for every custom
+  layout) to the icon shown by `{icon}`, e.g. a layout that shows only an icon:
+
+  ```toml
+  [bar.widgets.layout]
+  format = "{icon}"
+  icons = { bsp = "\uF0E2", columns = "\uE8C0", rows = "\uE8BF", grid = "\uF0E2", monocle = "\uE740", floating = "\uE8A7", paused = "\uE769" }
+  ```
+
+  A layout without an entry shows the widget's `icon` (none by default).
 - Left click and scroll down: `cycle-layout next`; right click and scroll up: the previous
   layout. On a monitor that is not focused, the next layout of the `[layout] cycle` list is set
   on that monitor's workspace with `workspace-layout`.
@@ -180,11 +254,14 @@ workspace. The desktop and the taskbar have no title.
 - Placeholders: `{title}`, `{exe}`, `{class}`, `{icon}`. Default format: `{title}`; the
   tooltip shows the full title. The text is truncated first when space runs out; set
   `max_length` to limit it in general.
+- Like `layout`, it is hidden while the window manager is not running unless `offline_label`
+  is set.
 
 ### `clock` (every second or minute)
 
 - `format`: strftime, default `%H:%M`. `alt_format`, default `%A, %d %B %Y  %H:%M`.
-- Left click toggles between `format` and `alt_format`. The `tooltip` is a strftime format too.
+- Left click toggles between `format` and `alt_format`; right click opens the calendar popup
+  (options `week_start`, `week_numbers`). The `tooltip` is a strftime format too.
 - The clock ticks exactly on the full minute, or on the full second while the visible format
   shows seconds (`%S`, `%T`, `%c`, …).
 
@@ -227,8 +304,116 @@ workspace. The desktop and the taskbar have no title.
 - Placeholders: `{volume}` / `{percent}`, `{muted}` (`muted` or empty), `{icon}` (changes with
   the level and when muted). Default format `{icon} {volume}%`; muted volume uses the muted
   colour.
-- Left click toggles mute, scrolling changes the volume by 2 %. Follows changes from every
-  application and the default output device.
+- Left click toggles mute, right click opens the volume slider, scrolling changes the volume by
+  `step` (2 %). Follows changes from every application and the default output device.
+
+### `microphone` (event driven)
+
+The input level of the default recording device (the one set in *Sound settings → Input*).
+
+- Placeholders: `{volume}` / `{percent}`, `{muted}`, `{icon}` (microphone, crossed out when
+  muted). Default format `{icon} {volume}%`; a muted microphone uses the muted colour.
+- Left click toggles mute, right click opens the slider, scrolling changes the level by `step`
+  (2 %). Hidden without a recording device; follows changes of the default device.
+
+### `brightness` (5 s)
+
+The brightness of the built-in display of a laptop or tablet (read and set with WMI, the
+interface laptop panels implement). External monitors are not supported (they would need
+DDC/CI); on a computer without a built-in display the widget stays hidden.
+
+- Placeholders: `{percent}` / `{brightness}`, `{icon}`. Default format `{icon} {percent}%`.
+- Scrolling changes the brightness by `step` (5 %), right click opens the slider. Changes made
+  elsewhere (the keyboard's brightness keys, Quick Settings) appear at the next reading.
+
+### `wifi` (10 s)
+
+The connection of the wireless adapter (the connected one, if there are several).
+
+- Placeholders: `{ssid}` (network name), `{signal}` (signal quality in percent, `?` when
+  unknown), `{state}` (`connected`, `disconnected`, `off`), `{icon}` (one to four bars by
+  signal). Default format `{icon}`; the tooltip names the network and the signal; a
+  disconnected or switched off adapter uses the muted colour.
+- Left click toggles the alternative format `{icon} {ssid} {signal}%`.
+- **Windows 11 24H2 and newer** tell the network name only to apps with location access
+  (*Settings → Privacy & security → Location → Let desktop apps access your location*).
+  Without it the widget shows the connection without a name and signal.
+- Hidden on computers without a wireless adapter.
+
+### `bluetooth` (10 s)
+
+The Bluetooth radio and the connected devices (Classic and Low Energy; a device connected over
+both is listed once).
+
+- Placeholders: `{state}` (`on`, `off`), `{connected}` (number of connected devices),
+  `{devices}` (their names, comma separated), `{icon}`. Default format `{icon}`; the tooltip
+  lists the devices; a switched off radio uses the muted colour.
+- Left click toggles the alternative format `{icon} {devices}`.
+- Hidden on computers without Bluetooth.
+
+### `gpu` (5 s)
+
+The utilisation of the GPU the way Task Manager shows it: the load of the busiest engine (3D,
+video decode, copy, …) summed over all processes, read from the performance counters
+`GPU Engine` and `GPU Adapter Memory`.
+
+- Placeholders: `{percent}`, `{memory}` (dedicated video memory in use; with a unit like
+  `{memory:GB}`), `{icon}`. Default format `{icon} {percent}%`; left click toggles the
+  alternative format `{icon} {memory}`. `warning` / `critical` thresholds as for `cpu`.
+- With several GPUs the busiest engine of all of them counts; the memory is that of the
+  adapter with the most memory in use.
+- Collecting the engine counters costs noticeably more than the other readings (there is one
+  counter per process and engine), hence the 5 s default. `--stats` shows what it costs on
+  your computer. Hidden when the driver provides no GPU counters.
+
+### `weather` (30 min)
+
+The current weather from [Open-Meteo](https://open-meteo.com) (free, no API key, no account).
+**Opt-in:** nothing is requested unless a `weather` widget is placed on a bar, and it needs a
+place:
+
+```toml
+[bar]
+right = ["weather", "clock"]
+
+[bar.widgets.weather]
+location = "Berlin"          # or: latitude = 52.52 and longitude = 13.41
+units = "metric"             # or "imperial"
+```
+
+- Placeholders: `{temp}`, `{min}`, `{max}` (today's range), `{unit}` (`°C` / `°F`),
+  `{condition}` (`clear`, `partly cloudy`, `rain`, `snow`, `thunderstorm`, …), `{humidity}`
+  (percent), `{wind}`, `{wind_unit}` (`km/h` / `mph`), `{place}`, `{icon}` (a weather symbol,
+  drawn with the system's symbol font). Numbers take decimals like `{temp:.1}`. Default format
+  `{icon} {temp}{unit}`; left click toggles `{icon} {condition} {min}–{max}{unit}`; the tooltip
+  has everything.
+- Requests go to `api.open-meteo.com` (and once to `geocoding-api.open-meteo.com` for a
+  `location`) over HTTPS with the system's proxy settings. The place is sent to Open-Meteo;
+  nothing else is.
+- `interval_ms` is at least 10 minutes (default 30). Requests run on a thread of their own with
+  timeouts, so a slow network never delays the bar. After a failure the widget keeps the last
+  forecast and retries after 2, 4, 8, … minutes; when nothing succeeded for two hours it hides.
+  Refreshes (waking the display, the `refresh` action) request again only when the last forecast
+  is older than five minutes.
+
+### `tray`
+
+A button that opens the overflow of the taskbar's notification area ("show hidden icons"), so
+that the tray icons stay reachable when the taskbar is hidden behind the bar or auto-hidden.
+
+- Placeholders: `{icon}` (a chevron). Default format `{icon}`; left or right click opens the
+  overflow.
+- It works like the keyboard does: Win+B moves the focus to the notification area, then Enter
+  opens the overflow; Enter is only sent once the taskbar has the focus. It needs Explorer's
+  taskbar (auto-hide is fine), and it does nothing when Win+B is bound in `[keys]`. With
+  *Hidden icon menu* turned off in the taskbar settings there is no overflow button and Enter
+  opens the first tray icon instead.
+
+Tessera does **not** draw the tray icons itself. Replacing the notification area means taking
+over `Shell_TrayWnd` from Explorer: the icons of every running application are lost whenever
+the bar restarts, and Windows features that talk to the real taskbar (Quick Settings, the
+notification center, icon pinning) stop working or fight with it. The button above keeps
+Explorer in charge.
 
 ### `media` (event driven)
 
@@ -243,7 +428,9 @@ The session shown by Windows' own media overlay (Spotify, browsers, most players
 ### `keyboard-layout` (1 s)
 
 - Placeholders: `{lang}` (`EN`, `DE`, …), `{name}` (`en-US`), `{icon}`. Default `{icon} {lang}`.
-  Reports the input language of the foreground window.
+  Reports the input language of the window you type in: the window with the keyboard focus in
+  the foreground application, for apps from the Store the app's content window (not its frame,
+  which belongs to another process), for classic console windows the console host's language.
 
 ### `uptime` (30 s)
 
@@ -258,6 +445,9 @@ Runs `command` and shows the first non-blank line of its output.
 - The command line is split like `exec` (Windows quoting rules) and started directly, without a
   shell and without a console window; write `cmd /c …` or `powershell -NoProfile -Command …`
   for shell features. It runs in your home folder.
+- A program without a path is searched in Tessera's own folder, the system folder, the Windows
+  folder and then `PATH` (not in the current folder); `.exe` is added to a name without an
+  extension. Batch files (`.bat`, `.cmd`) must be started with `cmd /c`.
 - Output is decoded as UTF-8, or in the console's OEM code page when it is not valid UTF-8;
   control characters and escape sequences are removed and the line is limited to 256
   characters.
@@ -275,14 +465,40 @@ Runs `command` and shows the first non-blank line of its output.
 An icon that opens a menu with **Lock**, **Sleep**, **Sign out**, **Restart…** and
 **Shut down…** on left or right click. Restart and shut down ask for confirmation first.
 
+- **Sleep** uses classic sleep where the computer has it. Computers with *Modern Standby*
+  (most current laptops) have no classic sleep; on them the bar turns the display off, which is
+  how Windows enters Modern Standby. An entry the computer cannot do is shown disabled.
+- When an action fails (for example because a policy forbids it), a message box says why.
+- `menu` replaces the entries. An entry is a built-in action — `lock`, `sleep`, `hibernate`,
+  `sign-out`, `restart`, `shut-down`, `display-off` or `separator` — or a table with a `label`
+  and either an `action` or a `command` (any `tesserac` command, e.g. `exec`), and optionally
+  `confirm = true/false` to ask first (or not):
+
+```toml
+[bar.widgets.power]
+menu = [
+  { action = "lock", label = "Sperren" },
+  { action = "sleep", label = "Energie sparen" },
+  "hibernate",
+  "separator",
+  { action = "restart", label = "Neu starten…" },
+  { action = "shut-down", label = "Herunterfahren…" },
+  { label = "Firmware-Einstellungen", command = "exec shutdown /r /fw /t 0", confirm = true },
+]
+```
+
 ## Mouse actions
 
 | Widget | Left | Right | Middle | Wheel |
 |--------|------|-------|--------|-------|
 | `workspaces` | focus the workspace | – | – | previous / next workspace |
 | `layout` | next layout | previous layout | – | previous / next layout |
-| `clock`, `memory`, `disk` | toggle `alt_format` | – | – | – |
-| `volume` | toggle mute | – | – | ±2 % |
+| `clock` | toggle `alt_format` | calendar | – | – |
+| `memory`, `disk` | toggle `alt_format` | – | – | – |
+| `volume`, `microphone` | toggle mute | slider | – | ± `step` |
+| `brightness` | – | slider | – | ± `step` |
+| `wifi`, `bluetooth`, `gpu`, `weather` | toggle `alt_format` | – | – | – |
+| `tray` | hidden icons | hidden icons | – | – |
 | `media` | play / pause | next track | previous track | – |
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
@@ -291,6 +507,44 @@ A configured `on_*` action replaces the built-in behaviour of that button. Comma
 to the daemon; when it is not running, `exec` commands are run by the bar itself. A click counts
 when the button is pressed and released over the same widget (for workspaces: the same button).
 The bar never takes the keyboard focus.
+
+### Bar actions
+
+Besides `tesserac` commands, the `on_*` options accept these actions of the bar itself (in a
+list they can be mixed with commands and run in order):
+
+| Action | Meaning |
+|--------|---------|
+| `toggle-alt` | Switch between `format` and `alt_format`. |
+| `popup` | Open or close the widget's popup: the calendar of a `clock`, the slider of `volume` (and `microphone`, `brightness`), the menu of `power`. |
+| `toggle-mute` | Mute or unmute (`volume`, `microphone`). |
+| `increase`, `decrease` | Change the level by `step` (`volume`, `microphone`, `brightness`). |
+| `play-pause`, `next-track`, `previous-track` | Control the media session (from any widget). |
+| `refresh` | Sample the polled sources now (e.g. run custom commands again; the weather only when its last forecast is older than five minutes). |
+
+An action that means nothing for a widget (e.g. `toggle-mute` on a clock) does nothing.
+
+```toml
+[bar.widgets.clock]
+on_click = "popup"
+on_right_click = "toggle-alt"
+week_numbers = true
+
+[bar.widgets.volume]
+step = 5
+on_middle_click = "exec cmd /c start ms-settings:sound"
+```
+
+### Popups
+
+Popups open next to their widget (below a top bar, above a bottom bar) in the bar's colours and
+font size. They close with Escape, when you click elsewhere, or when their widget's button is
+pressed again.
+
+- **Calendar** (`clock`): the month with today highlighted; the arrows (or the mouse wheel)
+  change the month, a click on the title returns to today. Month and weekday names are English.
+- **Slider** (`volume`, `microphone`, `brightness`): drag or click the track, scroll over it,
+  or click the speaker / microphone button to mute. The value follows changes made elsewhere.
 
 ## Multiple monitors
 
@@ -303,14 +557,49 @@ monitors = [0, 2]
 ```
 
 - `"all"` – every monitor; `"primary"` – the primary monitor only; a list – the monitors with
-  these indices.
+  these indices or names, e.g. `[0, "DELL U2720Q"]`.
 - Indices are the window manager's monitor indices, as shown by `tesserac state` and used in
   commands such as `focus-monitor`. The bar matches its monitors to the window manager's by
   their device id, so the numbering is always the window manager's. While the daemon is not
   running, monitors are numbered from left to right (then top to bottom), which is also the
   window manager's default order.
+- A name matches a monitor whose `[[monitors]]` entry has this `name`, whose model name (see
+  `tesserac monitor-information`) contains it, or whose device id is it; case does not matter.
+  Names keep working when the numbering changes, e.g. when a laptop is docked.
 - Bars appear and disappear as monitors are connected, disconnected or rearranged, and follow
   resolution and scaling changes (changes are applied 300 ms after the last display event).
+
+### Different bars per monitor
+
+`[[bar.overrides]]` entries change the bar on some monitors. Every option an entry gives
+replaces the `[bar]` option on the monitors its `monitors` selects (same syntax as
+`bar.monitors`; default: every monitor); when several entries select a monitor, later entries
+win. Everything else (colours, fonts, the widget settings) is shared.
+
+| Option | Description |
+|--------|-------------|
+| `monitors` | The monitors the entry applies to. |
+| `position`, `height`, `margin`, `padding` | As in `[bar]`. |
+| `left`, `center`, `right` | The widgets of the sections on these monitors. |
+
+A full bar on the main monitor and a slim bar at the bottom of a portrait monitor:
+
+```toml
+[bar]
+left = ["workspaces", "layout", "title"]
+center = ["clock"]
+right = ["media", "cpu", "memory", "volume", "power"]
+
+[[bar.overrides]]
+monitors = ["DELL P2419H"]
+position = "bottom"
+height = 26
+left = ["workspaces", "title"]
+center = []
+right = ["clock"]
+```
+
+Only the data sources of widgets that are placed on a bar of a connected monitor run.
 
 ## Examples
 
@@ -423,14 +712,35 @@ format = "{output} processes"
 ## Migrating from komorebi-bar
 
 `tesserac migrate --bar path\to\komorebi.bar.json` converts a komorebi-bar configuration
-(together with `komorebi.json` and your hotkeys) into `tessera.toml`. Widgets, colours, the
-position and the monitor are converted; everything that could only be approximated is listed in
-the migration report.
+(together with `komorebi.json` and your hotkeys) into `tessera.toml`:
+
+- The widgets of `left_widgets`, `center_widgets` and `right_widgets` become `left`, `center`
+  and `right`. A section the file does not have stays empty (Tessera's default widgets are not
+  added), and a kind used more than once gets numbered names (`clock`, `clock-2`).
+- `monitor`, `height`, `font_family`, `font_size`, `widget_spacing`, `background`,
+  `transparency_alpha` and the widgets' `data_refresh_interval` are converted. Of the colours,
+  only `background` and a **Catppuccin** `theme` (accent, background, text, muted, border,
+  warning and critical colours) are converted; a Base16 theme is reported, not converted.
+- `position` is approximated: Tessera bars are attached to the top or the bottom edge, so a bar
+  that starts far below the top edge of its monitor goes to the bottom and a small offset from
+  the top left corner becomes a margin. The width is not converted.
+- Everything else (graphical clocks, `label_prefix = "Text"`, `frame`, `grouping`, widgets
+  without an equivalent, ...) is listed in the migration report, see
+  [migration.md](migration.md#komorebibarjson) for the complete mapping.
+
+## Migrating from yasb
+
+`tesserac migrate --yasb path\to\config.yaml` converts a yasb bar: the bars and their screens,
+the placed widgets with their labels (placeholders translated, HTML markup removed), callbacks,
+intervals and the widget options Tessera has, and from `styles.css` (next to `config.yaml`, or
+`--yasb-styles`) the fonts, colours, paddings, margins, corner radii and borders of the bar, the
+widgets and the workspace buttons. Everything that is not converted is listed in the report;
+see [migration.md](migration.md#yasb) for the complete mapping.
 
 ## Command line and exit codes
 
 ```text
-tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>]
+tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>] [--stats <seconds>]
 ```
 
 | Option | Meaning |
@@ -438,6 +748,7 @@ tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>]
 | `--config <path>` | Configuration file instead of the standard `tessera.toml`. |
 | `--parent-pid <pid>` | Exit when this process ends (the daemon passes its own id). |
 | `--log-level <level>` | `error`, `warn`, `info`, `debug` or `trace` (default: `[daemon] log_level`). `TESSERA_LOG` overrides both. |
+| `--stats <seconds>` | Log the bar's own resource use every `<seconds>` seconds (at least 10), see [Performance](#performance). |
 
 Only one bar runs per user session; a second instance exits with "tessera-bar is already
 running". Logs are written to `%LOCALAPPDATA%\Tessera\logs\tessera-bar.*.log`. The log level is
@@ -466,11 +777,31 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
 - Rendering uses the GPU through Direct2D and DirectComposition (the WARP software renderer
   when no GPU is available); nothing is drawn while the bar is hidden.
 - Slow work (disk queries, custom commands, the daemon connection, media) runs on worker threads
-  and never blocks the bar.
+  and never blocks the bar. Wi-Fi, Bluetooth, brightness, GPU and weather each have a thread of
+  their own, started only while such a widget is placed, so a slow reading delays only its own
+  widget.
+- Polling pauses while the session is locked or the display is off, and everything is sampled
+  again at once when the bar becomes visible.
+- Repeated identical problems (for example a daemon connection that keeps failing the same way)
+  are logged once, not every few seconds.
 
 Short intervals cost CPU: `interval_ms = 100` on a `cpu` widget wakes the bar ten times per
-second. Custom commands start a process every interval, which is far more expensive than any
+second. The `gpu` widget's counters are the most expensive built-in reading (one counter per
+process and GPU engine); check its cost with `--stats` before shortening its interval. Custom commands start a process every interval, which is far more expensive than any
 built-in widget; prefer intervals of a minute or more for them.
+
+To check the targets on your system, set `[daemon] start_bar = false` (so that the daemon does
+not start its own bar) and run `tessera-bar --stats 60` from a terminal. Every minute the log
+gets a line of this form:
+
+```text
+working set <n> MB, private <n> MB, peak working set <n> MB, CPU <p> % (<ms> ms in <s> s), handles <n>, GDI <n>, USER <n>
+```
+
+CPU is measured like Task Manager does (a share of all logical processors). When the bar exits,
+a summary with the average CPU use and the highest memory use is logged. The working set
+includes the graphics driver's mappings, which depend on the GPU and driver; private bytes are
+the bar's own memory.
 
 ## Troubleshooting
 
@@ -482,7 +813,8 @@ from a terminal to see the log on the console. `tesserac check` validates the co
 Icons; on Windows 10 the bar falls back to Segoe MDL2 Assets, which lacks a few glyphs. Install
 Segoe Fluent Icons, or set `icon_font_family` and the `icon` of the widgets to a font you have.
 
-**The workspaces, layout and title widgets are empty.** They need the window manager daemon. The
+**The workspaces show "Tessera offline", the layout and title widgets are empty.** They need
+the window manager daemon. The
 bar connects automatically when the daemon starts and shows them again within a few seconds.
 
 **Windows overlap the bar.** Keep `reserve_space = true`. With `reserve_space = false` the bar
@@ -496,8 +828,9 @@ Windows decides what counts as fullscreen; a maximised window is not fullscreen.
 the cursor only with *Settings → Bluetooth & devices → Mouse → Scroll inactive windows when
 hovering over them* enabled (the default).
 
-**The backdrop has no effect.** Mica and acrylic need Windows 11 22H2 or newer and a translucent
-`background` (an alpha below `ff`, e.g. `"#1e1e2e80"`).
+**The backdrop has no effect.** All backdrops need a translucent `background` (an alpha below
+`ff`, e.g. `"#1e1e2e80"`). Mica needs Windows 11 22H2 or newer and always shows its inactive,
+non-transparent appearance (see [Backdrops](#backdrops)); use `blur` or `acrylic` instead.
 
 **A custom widget stays empty.** The command failed, printed only blank lines, or took longer
 than 10 s; the log shows why. Built-in shell commands need `cmd /c`, e.g.
@@ -512,6 +845,13 @@ than 10 s; the log shows why. Built-in shell commands need `cmd /c`, e.g.
 so the uptime only resets on a restart.
 
 **The work area stays reduced after the bar was killed.** The bar releases its reserved space on
-every exit, also after a crash. Only when its process is killed forcefully (Task Manager,
-`taskkill /f`) can the space stay reserved until Explorer notices; restarting the bar or
-Explorer fixes it.
+every exit, also after a crash (a panic, or an access violation in a driver or system library).
+Only when its process is killed forcefully (Task Manager, `taskkill /f`) or aborts can the
+space stay reserved until Explorer notices; restarting the bar or Explorer fixes it.
+
+**The bar runs as administrator.** When the daemon runs elevated, the bar does too. It still
+receives Explorer's notifications (Explorer restarts, fullscreen applications), which Windows
+would otherwise block between processes of different integrity levels.
+
+**Without Explorer (another shell).** The bar cannot reserve its band without Explorer; it then
+stays above other windows instead and becomes a normal reserved bar again once Explorer starts.

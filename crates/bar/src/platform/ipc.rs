@@ -3,10 +3,13 @@
 //! * The **subscriber** thread keeps a subscription open: it connects, requests the full state
 //!   and subscribes on the same connection (the server queues every notification from the
 //!   moment the connection is accepted, so nothing is missed between the two). It reconnects
-//!   with exponential backoff (0.5 s → 5 s) and reports a disconnect, which hides the window
-//!   manager widgets.
+//!   with exponential backoff (0.5 s → 5 s), reports the connection status (the window manager
+//!   widgets show an "offline" label while the daemon is not running) and logs only changes of
+//!   the connection state ([`ConnectionLog`], P4-N6).
 //! * The **command** thread sends clicked commands to the daemon, so a slow daemon never
-//!   blocks the UI. `exec` commands run locally when the daemon is not reachable.
+//!   blocks the UI. Every request is bounded by [`COMMAND_TIMEOUT`] (P4-N5); a request that
+//!   failed is never repeated (it may have run), the rest of its batch is dropped, and the next
+//!   batch uses a new connection. `exec` commands run locally when the daemon is not reachable.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +19,11 @@ use tessera_core::Command;
 use tessera_ipc::{Client, ClientError, Request, Response, SERVICE_DAEMON};
 
 use super::mailbox::Mailbox;
+use crate::connection::{ConnectionEvent, ConnectionLog, Level};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest wait for the answer to a clicked command.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const BACKOFF_MIN: Duration = Duration::from_millis(500);
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 
@@ -32,31 +38,34 @@ pub(crate) fn spawn_subscriber(mailbox: Arc<Mailbox>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Logs a connection event if it is news and hands a status change to the UI thread.
+fn observe(log: &mut ConnectionLog, mailbox: &Mailbox, event: ConnectionEvent) {
+    let outcome = log.observe(event);
+    match outcome.log {
+        Some((Level::Info, line)) => tracing::info!("{line}"),
+        Some((Level::Warn, line)) => tracing::warn!("{line}"),
+        None => {}
+    }
+    if let Some(status) = outcome.status {
+        mailbox.post_status(status);
+    }
+}
+
 fn subscribe_forever(mailbox: &Mailbox) {
     let mut backoff = BACKOFF_MIN;
-    let mut logged_absent = false;
+    let mut log = ConnectionLog::new();
     loop {
-        match session(mailbox) {
-            Ok(()) => {
-                tracing::info!("the daemon closed the connection");
-                backoff = BACKOFF_MIN;
-                logged_absent = false;
-                mailbox.post_snapshot(None);
-            }
-            Err(Session::NotRunning) => {
-                if !logged_absent {
-                    tracing::info!("the window manager daemon is not running; waiting for it");
-                    logged_absent = true;
-                }
-            }
-            Err(Session::Failed { connected, error }) => {
-                tracing::warn!("daemon connection failed: {error}");
-                if connected {
-                    backoff = BACKOFF_MIN;
-                    mailbox.post_snapshot(None);
-                }
-            }
+        let event = match session(mailbox, &mut log) {
+            Ok(()) => ConnectionEvent::Closed,
+            Err(Session::NotRunning) => ConnectionEvent::NotRunning,
+            Err(Session::Failed { connected, error }) => ConnectionEvent::Failed { connected, error },
+        };
+        let lost = matches!(event, ConnectionEvent::Closed | ConnectionEvent::Failed { connected: true, .. });
+        if lost {
+            backoff = BACKOFF_MIN;
+            mailbox.post_snapshot(None);
         }
+        observe(&mut log, mailbox, event);
         std::thread::sleep(backoff);
         backoff = next_backoff(backoff);
     }
@@ -68,7 +77,7 @@ enum Session {
 }
 
 /// One connection: state request, subscription, notifications until the connection ends.
-fn session(mailbox: &Mailbox) -> Result<(), Session> {
+fn session(mailbox: &Mailbox, log: &mut ConnectionLog) -> Result<(), Session> {
     let mut client = match Client::connect(SERVICE_DAEMON, CONNECT_TIMEOUT) {
         Ok(c) => c,
         Err(ClientError::NotRunning { .. }) => return Err(Session::NotRunning),
@@ -80,8 +89,8 @@ fn session(mailbox: &Mailbox) -> Result<(), Session> {
         Ok(other) => return Err(failed(false, format!("unexpected response to a state request: {other:?}"))),
         Err(e) => return Err(failed(false, e.to_string())),
     }
-    tracing::info!("connected to the window manager daemon");
     let subscription = client.subscribe(&Request::Subscribe).map_err(|e| failed(true, e.to_string()))?;
+    observe(log, mailbox, ConnectionEvent::Connected);
     for notification in subscription {
         match notification {
             Ok(n) => {
@@ -122,18 +131,29 @@ impl CommandSender {
     }
 }
 
+fn connect_for_commands() -> Option<Client> {
+    match Client::connect(SERVICE_DAEMON, CONNECT_TIMEOUT) {
+        Ok(mut c) => match c.set_timeout(Some(COMMAND_TIMEOUT)) {
+            Ok(()) => Some(c),
+            Err(e) => {
+                tracing::debug!("cannot set the command timeout: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            tracing::debug!("cannot connect to the daemon: {e}");
+            None
+        }
+    }
+}
+
 fn send_loop(rx: &Receiver<Vec<Command>>) {
     while let Ok(batch) = rx.recv() {
         // A fresh connection per batch is never stale, so a failed request is never retried
         // (a retry could run a command twice if only the response was lost).
-        let mut client = match Client::connect(SERVICE_DAEMON, CONNECT_TIMEOUT) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                tracing::debug!("cannot connect to the daemon: {e}");
-                None
-            }
-        };
-        for command in batch {
+        let mut client = connect_for_commands();
+        let mut commands = batch.into_iter();
+        while let Some(command) = commands.next() {
             let text = command.to_string();
             let Some(c) = client.as_mut() else {
                 run_without_daemon(&command, &text);
@@ -143,8 +163,14 @@ fn send_loop(rx: &Receiver<Vec<Command>>) {
                 Ok(Response::Error { message }) => tracing::warn!("command '{text}' failed: {message}"),
                 Ok(_) => tracing::debug!("command '{text}' sent"),
                 Err(e) => {
-                    tracing::warn!("sending '{text}' to the daemon failed: {e}");
-                    client = None;
+                    // The daemon is slow or gone: the command may or may not have run, so the
+                    // rest of the batch (which may depend on it) is not sent either.
+                    let rest: Vec<String> = commands.by_ref().map(|c| c.to_string()).collect();
+                    if rest.is_empty() {
+                        tracing::warn!("sending '{text}' to the daemon failed: {e}");
+                    } else {
+                        tracing::warn!("sending '{text}' to the daemon failed: {e}; not sent: {}", rest.join(", "));
+                    }
                 }
             }
         }

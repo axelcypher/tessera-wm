@@ -357,6 +357,132 @@ impl KeyboardInfo {
     }
 }
 
+/// State of the Wi-Fi adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WifiState {
+    /// Connected to a network.
+    Connected,
+    /// Not connected (the adapter is on).
+    Disconnected,
+    /// The adapter or its radio is off.
+    Off,
+}
+
+impl WifiState {
+    /// Text for the `{state}` placeholder.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// The Wi-Fi connection of the first wireless adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WifiInfo {
+    /// Connection state.
+    pub state: WifiState,
+    /// Network name; `None` when it is not known (Windows 11 24H2 and newer only tell it to
+    /// apps with location access).
+    pub ssid: Option<String>,
+    /// Signal quality in percent.
+    pub signal: Option<u8>,
+}
+
+/// The name of a network from the raw SSID bytes (UTF-8, else Latin-1; control characters
+/// are removed). `None` for an empty SSID (hidden network).
+#[must_use]
+pub fn ssid_text(bytes: &[u8]) -> Option<String> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+    };
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The Wi-Fi state from the adapter's interface state and the software and hardware switches
+/// of its radios (`(software on, hardware on)` per radio). A connected interface is connected
+/// whatever the radio query says; the adapter is off when no radio has both switches on.
+#[must_use]
+pub fn wifi_state(connected: bool, radios: &[(bool, bool)]) -> WifiState {
+    if connected {
+        WifiState::Connected
+    } else if !radios.is_empty() && !radios.iter().any(|(sw, hw)| *sw && *hw) {
+        WifiState::Off
+    } else {
+        WifiState::Disconnected
+    }
+}
+
+/// Bluetooth state.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BluetoothInfo {
+    /// The radio is on.
+    pub on: bool,
+    /// Number of connected devices.
+    pub connected: u32,
+    /// Names of the connected devices.
+    pub devices: Vec<String>,
+}
+
+impl BluetoothInfo {
+    /// The state from the radio switch and the names of the connected devices. A device that is
+    /// connected over Bluetooth Classic and Low Energy at the same time is listed once; the
+    /// names are sorted so that the order does not change between readings.
+    #[must_use]
+    pub fn new(on: bool, names: impl IntoIterator<Item = String>) -> Self {
+        let mut devices: Vec<String> =
+            names.into_iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
+        devices.sort_by_key(|n| n.to_lowercase());
+        devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let devices = if on { devices } else { Vec::new() };
+        Self { on, connected: u32::try_from(devices.len()).unwrap_or(u32::MAX), devices }
+    }
+}
+
+/// GPU usage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpuInfo {
+    /// Utilisation of the busiest engine in percent.
+    pub percent: f32,
+    /// Dedicated video memory in use (bytes), if known.
+    pub memory: Option<u64>,
+}
+
+/// The engine of a `\GPU Engine(*)` performance counter instance such as
+/// `pid_1234_luid_0x00000000_0x0000D1A5_phys_0_eng_3_engtype_3D`: the part from `luid` to the
+/// engine number, which identifies the engine across processes. `None` for other names.
+#[must_use]
+pub fn gpu_engine(instance: &str) -> Option<&str> {
+    let start = instance.find("luid_")?;
+    let rest = &instance[start..];
+    let end = rest.find("_engtype_").unwrap_or(rest.len());
+    let engine = &rest[..end];
+    engine.contains("_eng_").then_some(engine)
+}
+
+/// GPU usage the way Task Manager shows it: the utilisation of every engine is summed over the
+/// processes using it, and the busiest engine is the GPU's usage (clamped to 0–100). `None`
+/// without any engine instance.
+#[must_use]
+pub fn gpu_usage<'a>(samples: impl IntoIterator<Item = (&'a str, f64)>) -> Option<f32> {
+    let mut engines: HashMap<&str, f64> = HashMap::new();
+    for (instance, value) in samples {
+        let Some(engine) = gpu_engine(instance) else { continue };
+        let value = if value.is_finite() { value.max(0.0) } else { 0.0 };
+        *engines.entry(engine).or_insert(0.0) += value;
+    }
+    let max = engines.values().copied().fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))?;
+    // Clamped to 0..=100; the cast cannot truncate meaningfully.
+    #[allow(clippy::cast_possible_truncation)]
+    Some(max.clamp(0.0, 100.0) as f32)
+}
+
 /// The language identifier (low word) of a keyboard layout handle (`HKL`).
 #[must_use]
 pub const fn lang_id_of_hkl(hkl: usize) -> u16 {
@@ -466,6 +592,52 @@ mod tests {
         assert_eq!(VolumeInfo::stepped_scalar(0.99, 2), 1.0);
         assert_eq!(VolumeInfo::stepped_scalar(0.01, -2), 0.0);
         assert!((VolumeInfo::stepped_scalar(0.506, -2) - 0.49).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wifi_names() {
+        assert_eq!(ssid_text(b"Home Net").as_deref(), Some("Home Net"));
+        assert_eq!(ssid_text("Café".as_bytes()).as_deref(), Some("Café"));
+        assert_eq!(ssid_text(&[0x43, 0x61, 0x66, 0xE9]).as_deref(), Some("Café"), "Latin-1");
+        assert_eq!(ssid_text(b"\x07bad\n"), Some("bad".to_owned()));
+        assert_eq!(ssid_text(b""), None, "hidden network");
+        assert_eq!(WifiState::Off.label(), "off");
+    }
+
+    #[test]
+    fn wifi_state_from_interface_and_radios() {
+        assert_eq!(wifi_state(true, &[]), WifiState::Connected);
+        assert_eq!(wifi_state(false, &[]), WifiState::Disconnected, "unknown radio state");
+        assert_eq!(wifi_state(false, &[(true, true)]), WifiState::Disconnected);
+        assert_eq!(wifi_state(false, &[(false, true), (true, false)]), WifiState::Off);
+    }
+
+    #[test]
+    fn bluetooth_devices_are_listed_once() {
+        let b = BluetoothInfo::new(true, ["Mouse".to_owned(), " buds ".to_owned(), "Buds".to_owned(), String::new()]);
+        assert_eq!(b.devices, ["buds", "Mouse"]);
+        assert_eq!(b.connected, 2);
+        let off = BluetoothInfo::new(false, ["Mouse".to_owned()]);
+        assert_eq!((off.on, off.connected), (false, 0));
+    }
+
+    #[test]
+    fn gpu_usage_like_task_manager() {
+        let samples = [
+            ("pid_100_luid_0x00000000_0x0000D1A5_phys_0_eng_0_engtype_3D", 20.0),
+            ("pid_200_luid_0x00000000_0x0000D1A5_phys_0_eng_0_engtype_3D", 15.5),
+            ("pid_100_luid_0x00000000_0x0000D1A5_phys_0_eng_3_engtype_VideoDecode", 30.0),
+            ("pid_300_luid_0x00000000_0x0000D1A5_phys_0_eng_5_engtype_Copy", f64::NAN),
+            ("_Total", 99.0),
+        ];
+        assert_eq!(gpu_usage(samples), Some(35.5), "3D engine: 20 + 15.5");
+        assert_eq!(gpu_usage([("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 250.0)]), Some(100.0));
+        assert_eq!(gpu_usage([("_Total", 5.0)]), None);
+        assert_eq!(gpu_usage([]), None);
+        assert_eq!(
+            gpu_engine("pid_7_luid_0x00000000_0x0000D1A5_phys_0_eng_12_engtype_Compute_0"),
+            Some("luid_0x00000000_0x0000D1A5_phys_0_eng_12")
+        );
     }
 
     #[test]

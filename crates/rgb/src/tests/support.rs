@@ -33,6 +33,7 @@ pub(crate) fn fast_timing() -> Timing {
         shutdown: Duration::from_secs(3),
         razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
+        nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
     }
 }
 

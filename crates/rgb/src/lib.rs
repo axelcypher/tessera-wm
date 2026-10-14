@@ -48,10 +48,14 @@
 //!   hands it the new placement and calibration. Removed workers turn their LEDs off and exit
 //!   in the background; a replacement for the same peer waits for its predecessor first.
 //! * **Off and shutdown.** [`DeviceManager::all_off`] (and `source = "off"`) shows black until
-//!   the next [`render`](DeviceManager::render); WLED keepalives keep the strip black. Dropping
-//!   the manager (or [`DeviceManager::shutdown`]) sets OpenRGB devices to black, sends WLED a
-//!   final black frame with a one second timeout and deletes the Razer session, which hands
-//!   the devices back to Synapse; it waits at most about three seconds for the workers.
+//!   the next [`render`](DeviceManager::render). WLED gets black with the realtime timeout
+//!   255 ("stay in realtime mode"), so the strip stays dark without keepalives, also while the
+//!   PC sleeps; [`DeviceManager::wait_off`] waits (bounded) until every connected device was
+//!   sent its black. While off, workers sleep until the next frame; only the Razer session
+//!   keeps its heartbeat. Dropping the manager (or [`DeviceManager::shutdown`]) sets OpenRGB
+//!   devices to black, sends WLED a final black frame with a one second timeout and deletes the
+//!   Razer session (both hand the devices back to their own lighting); it waits at most about
+//!   three seconds for the workers.
 //! * **Robustness.** Every socket operation has a timeout; network input is parsed with bounds
 //!   checks and size limits; a malformed packet fails the connection (which is retried), never
 //!   the process. With RGB disabled no socket is opened and no thread is started.
@@ -62,7 +66,8 @@
 //!   their silence; whole controllers are updated with `UPDATELEDS`, devices restricted to a
 //!   zone with `UPDATEZONELEDS`.
 //! * WLED: DRGB up to 490 LEDs, DNRGB (489 LEDs per packet) beyond; 2 s realtime timeout with a
-//!   keepalive every second; LED count from the configuration or `GET /json/info`.
+//!   keepalive every second while active, timeout 255 (no expiry) while off; LED count from the
+//!   configuration or `GET /json/info`.
 //! * Razer: one Chroma SDK REST session for all Razer devices, `CHROMA_CUSTOM`/`CHROMA_CUSTOM2`
 //!   effects with BGR colours, a heartbeat every 5 s.
 //!
@@ -85,9 +90,11 @@
 #![warn(missing_docs)]
 
 mod color;
+mod govee;
 mod http;
 mod manager;
 mod mapping;
+mod nanoleaf;
 mod net;
 mod openrgb;
 mod razer;

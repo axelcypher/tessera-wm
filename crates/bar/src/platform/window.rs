@@ -23,17 +23,18 @@ use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SPI_SETWORKAREA, WM_ACTIVATE, WM_APP,
-    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IDC_ARROW,
+    LoadCursorW, MA_NOACTIVATE, MSG, MSGFLT_ALLOW, PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SPI_SETWORKAREA, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_SETTINGCHANGE, WM_WINDOWPOSCHANGED, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use super::app::App;
 use super::mailbox::WM_APP_MAILBOX;
-use super::{appbar, exit, power};
+use super::{appbar, exit, power, system};
 
 /// Class of every window of the bar. The window manager ignores windows of this class.
 pub(crate) const CLASS_NAME: PCWSTR = w!("TesseraBar");
@@ -43,6 +44,16 @@ const WINDOW_TITLE: PCWSTR = w!("Tessera Bar");
 /// Posted to one of our windows when a display related message arrived while the `App` was
 /// borrowed; it schedules the (debounced) display refresh.
 pub(crate) const WM_APP_DISPLAY: u32 = WM_APP + 3;
+
+/// Posted to the controller window when the display was turned on (`wParam` 1) or off (0) while
+/// the `App` was borrowed (the `PBT_POWERSETTINGCHANGE` data is only valid during the message).
+pub(crate) const WM_APP_DISPLAY_STATE: u32 = WM_APP + 4;
+
+/// `WM_ACTIVATE` of a popup that arrived while the `App` was borrowed (same parameters).
+pub(crate) const WM_APP_ACTIVATE: u32 = WM_APP + 5;
+
+/// Posted to the controller window to close the popup after the message that asked for it.
+pub(crate) const WM_APP_CLOSE_POPUP: u32 = WM_APP + 6;
 
 /// The registered `TaskbarCreated` message (Explorer restarted; AppBars must register again).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -70,6 +81,8 @@ pub(crate) enum Deferred {
         anchor: POINT,
         /// Open the menu above the anchor (bottom bars).
         upwards: bool,
+        /// The entries.
+        entries: Vec<crate::power::MenuEntry>,
     },
 }
 
@@ -122,13 +135,33 @@ pub(crate) fn register_class(instance: HINSTANCE) -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Lets the shell's messages through the UIPI message filter of `hwnd` (P4-M1).
+///
+/// The daemon may run elevated and starts the bar with its own token, so the bar can run at a
+/// higher integrity level than Explorer. Windows then silently drops the registered
+/// `TaskbarCreated` broadcast and the AppBar callback message (`WM_APP_APPBAR`), which Explorer
+/// sends from medium integrity: the bar would neither register again after an Explorer restart
+/// nor hide for fullscreen applications. Both are plain notifications without pointers, so
+/// allowing them is safe. For a bar that is not elevated the call changes nothing.
+pub(crate) fn allow_shell_messages(hwnd: HWND) {
+    for msg in [taskbar_created(), appbar::WM_APP_APPBAR] {
+        if msg == 0 {
+            continue;
+        }
+        // SAFETY: our own window; no CHANGEFILTERSTRUCT is requested.
+        if let Err(e) = unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None) } {
+            tracing::debug!("ChangeWindowMessageFilterEx({msg:#x}) failed: {e}");
+        }
+    }
+}
+
 /// Creates the hidden controller window. It is a (never shown) top-level window rather than a
 /// message-only window because only top-level windows receive the broadcasts the bar needs
 /// (`WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`, `WM_POWERBROADCAST`, `TaskbarCreated`,
 /// `WM_ENDSESSION`).
 pub(crate) fn create_controller(instance: HINSTANCE) -> windows::core::Result<HWND> {
     // SAFETY: the class is registered; the strings are static; no creation parameter.
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             CLASS_NAME,
@@ -143,7 +176,9 @@ pub(crate) fn create_controller(instance: HINSTANCE) -> windows::core::Result<HW
             Some(instance),
             None,
         )
-    }
+    }?;
+    allow_shell_messages(hwnd);
+    Ok(hwnd)
 }
 
 /// Creates a (hidden) bar window at `rect`.
@@ -160,7 +195,7 @@ pub(crate) fn create_bar_window(instance: HINSTANCE, rect: Rect, topmost: bool) 
         ex_style |= WS_EX_TOPMOST;
     }
     // SAFETY: the class is registered; the strings are static; no creation parameter.
-    unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             ex_style,
             CLASS_NAME,
@@ -175,7 +210,9 @@ pub(crate) fn create_bar_window(instance: HINSTANCE, rect: Rect, topmost: bool) 
             Some(instance),
             None,
         )
-    }
+    }?;
+    allow_shell_messages(hwnd);
+    Ok(hwnd)
 }
 
 /// Runs the message loop until `WM_QUIT`; returns the exit code passed to `PostQuitMessage`.
@@ -280,10 +317,9 @@ fn stateless(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
             }
             Some(default(hwnd, msg, wparam, lparam))
         }
-        WM_ACTIVATE => {
-            if appbar::is_registered(hwnd) {
-                appbar::activate(hwnd);
-            }
+        // Bars: required by the AppBar protocol. Popups handle activation in the `App`.
+        WM_ACTIVATE if appbar::is_registered(hwnd) => {
+            appbar::activate(hwnd);
             Some(default(hwnd, msg, wparam, lparam))
         }
         _ => None,
@@ -302,8 +338,28 @@ fn repost(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESUL
 /// A message that arrived while the `App` was borrowed (see the module documentation).
 fn reentrant(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     match msg {
-        // Shell notifications and our own wake-ups carry plain values: handle them later.
-        appbar::WM_APP_APPBAR | WM_APP_MAILBOX | WM_APP_DISPLAY => repost(hwnd, msg, wparam, lparam),
+        // Shell notifications, session changes and our own wake-ups carry plain values: handle
+        // them later.
+        appbar::WM_APP_APPBAR | WM_APP_MAILBOX | WM_APP_DISPLAY | WM_APP_DISPLAY_STATE | WM_WTSSESSION_CHANGE => {
+            repost(hwnd, msg, wparam, lparam)
+        }
+        WM_POWERBROADCAST if wparam.0 == PBT_POWERSETTINGCHANGE as usize => {
+            // SAFETY: the lParam of a PBT_POWERSETTINGCHANGE notification that is being handled.
+            match unsafe { system::display_state(lparam) } {
+                Some(on) => repost(hwnd, WM_APP_DISPLAY_STATE, WPARAM(usize::from(on)), LPARAM(0)),
+                None => None,
+            }
+        }
+        // A popup losing the activation while the `App` is busy: handled right after.
+        WM_ACTIVATE => {
+            let _ = repost(hwnd, WM_APP_ACTIVATE, wparam, LPARAM(0));
+            None
+        }
+        // Resume notifications carry plain values; the answer (TRUE) is given now.
+        WM_POWERBROADCAST => {
+            let _ = repost(hwnd, msg, wparam, LPARAM(0));
+            Some(LRESULT(1))
+        }
         m if m != 0 && m == taskbar_created() => repost(hwnd, msg, WPARAM(0), LPARAM(0)),
         // The lParam of WM_DPICHANGED points to a RECT that is only valid now; the display
         // refresh re-reads everything anyway.
@@ -318,6 +374,13 @@ fn reentrant(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
 
 fn run_deferred(work: Deferred) {
     match work {
-        Deferred::PowerMenu { owner, anchor, upwards } => power::show_menu(owner, anchor, upwards),
+        Deferred::PowerMenu { owner, anchor, upwards, entries } => {
+            if let Some(commands) = power::show_menu(owner, anchor, upwards, &entries) {
+                // The borrow of the message that opened the menu has ended.
+                if with_app(|app| app.send_commands(commands)).is_none() {
+                    tracing::warn!("cannot run the commands of the power menu: the bar is busy");
+                }
+            }
+        }
     }
 }

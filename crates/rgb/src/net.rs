@@ -13,6 +13,7 @@ pub(crate) enum Service {
     OpenRgb,
     Wled,
     Razer,
+    Nanoleaf,
 }
 
 impl Service {
@@ -21,6 +22,7 @@ impl Service {
             Self::OpenRgb => "is the OpenRGB SDK server enabled?",
             Self::Wled => "is the WLED controller online?",
             Self::Razer => "is Razer Synapse with Chroma Connect (the Chroma SDK) running?",
+            Self::Nanoleaf => "is the Nanoleaf controller online?",
         }
     }
 }
@@ -60,20 +62,25 @@ pub(crate) fn connect(
         }
         match TcpStream::connect_timeout(&addr, timeout) {
             Ok(stream) => return Ok(stream),
-            Err(e) => last = Some(e),
+            Err(e) => last = Some((e, addr.ip().is_loopback())),
         }
     }
     let peer = peer(host, port);
     Err(WorkerError::Failed(match last {
-        Some(e) => connect_error(&e, &peer, timeout, service),
+        Some((e, loopback)) => connect_error(&e, &peer, timeout, service, loopback),
         None => format!("cannot connect to {peer}"),
     }))
 }
 
-/// Describes a failed connection attempt.
-pub(crate) fn connect_error(e: &io::Error, peer: &str, timeout: Duration, service: Service) -> String {
+/// Describes a failed connection attempt to `peer` (`loopback`: an address of this machine).
+pub(crate) fn connect_error(e: &io::Error, peer: &str, timeout: Duration, service: Service, loopback: bool) -> String {
+    let refused = || format!("connection refused by {peer} – {}", service.refused_hint());
     match e.kind() {
-        io::ErrorKind::ConnectionRefused => format!("connection refused by {peer} – {}", service.refused_hint()),
+        io::ErrorKind::ConnectionRefused => refused(),
+        // Windows retries a refused connection for about two seconds before it reports the
+        // refusal, so a connect timeout to this machine almost always means that nothing
+        // listens on the port; firewalls do not drop loopback traffic.
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock if loopback => refused(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => format!(
             "no answer from {peer} within {} ms – is the host reachable and the port allowed by the firewall?",
             timeout.as_millis()
@@ -124,9 +131,16 @@ mod tests {
     fn error_texts() {
         let t = Duration::from_millis(1000);
         let e = io::Error::from(io::ErrorKind::TimedOut);
-        assert!(connect_error(&e, "h:1", t, Service::Wled).starts_with("no answer from h:1 within 1000 ms"));
+        assert!(connect_error(&e, "h:1", t, Service::Wled, false).starts_with("no answer from h:1 within 1000 ms"));
+        // A timeout on this machine is a refusal that Windows reports late.
+        assert_eq!(
+            connect_error(&e, "127.0.0.1:1", t, Service::OpenRgb, true),
+            "connection refused by 127.0.0.1:1 – is the OpenRGB SDK server enabled?"
+        );
+        let e = io::Error::from(io::ErrorKind::WouldBlock);
+        assert!(connect_error(&e, "[::1]:1", t, Service::Nanoleaf, true).starts_with("connection refused by [::1]:1"));
         let e = io::Error::from(io::ErrorKind::ConnectionRefused);
-        assert!(connect_error(&e, "h:1", t, Service::Razer).contains("Chroma"));
+        assert!(connect_error(&e, "h:1", t, Service::Razer, false).contains("Chroma"));
         assert!(is_timeout(&io::Error::from(io::ErrorKind::WouldBlock)));
         assert!(!is_timeout(&io::Error::from(io::ErrorKind::ConnectionReset)));
     }

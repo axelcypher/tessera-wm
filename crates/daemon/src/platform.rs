@@ -21,6 +21,11 @@ pub trait Companion: Send {
     fn kill(&mut self);
     /// Process id.
     fn id(&self) -> u32;
+    /// Asks the process to exit on its own (to shut down cleanly, e.g. switch LEDs off and
+    /// repaint the desktop). Returns whether the request was delivered; the default cannot ask.
+    fn request_close(&mut self) -> bool {
+        false
+    }
 }
 
 impl Companion for std::process::Child {

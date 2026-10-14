@@ -250,6 +250,7 @@
         "directories": [],
         "enabled": false,
         "fps": 30,
+        "max_render_height": 1080,
         "monitors": [],
         "params": {},
         "pause_on_battery": true,
@@ -257,6 +258,7 @@
         "pause_on_lock": true,
         "pause_when_covered": true,
         "render_scale": 1.0,
+        "schedule": [],
         "span": false
       }
     }
@@ -350,7 +352,7 @@
       "additionalProperties": false
     },
     "Backdrop": {
-      "description": "System backdrop material behind the bar (Windows 11).",
+      "description": "Material behind the bar's (translucent) background.",
       "oneOf": [
         {
           "description": "An opaque or alpha blended background colour only.",
@@ -358,12 +360,17 @@
           "const": "none"
         },
         {
-          "description": "Blurred, tinted acrylic material.",
+          "description": "Blur of what is behind the bar (Windows 10 and 11).",
+          "type": "string",
+          "const": "blur"
+        },
+        {
+          "description": "Blurred acrylic material with noise (Windows 10 1803 and newer).",
           "type": "string",
           "const": "acrylic"
         },
         {
-          "description": "Mica material (tinted with the desktop wallpaper).",
+          "description": "Mica material (Windows 11 22H2 and newer). Windows shows mica's inactive appearance for\nwindows that are never activated, such as the bar: see docs/bar.md.",
           "type": "string",
           "const": "mica"
         }
@@ -490,6 +497,13 @@
           "$ref": "#/$defs/Color",
           "default": "#6c7086"
         },
+        "overrides": {
+          "description": "Settings for some monitors (`[[bar.overrides]]`): own sections, position, height, ...",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BarOverride"
+          }
+        },
         "padding": {
           "description": "Horizontal padding inside the bar.",
           "type": "number",
@@ -544,6 +558,17 @@
           "format": "float",
           "default": 6.0
         },
+        "widget_hover_background": {
+          "description": "Background of a widget while the mouse is over it (none = no hover effect).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "widget_padding": {
           "description": "Horizontal padding of each widget.",
           "type": "number",
@@ -567,6 +592,21 @@
       },
       "additionalProperties": false
     },
+    "BarMonitor": {
+      "description": "A monitor in a [`BarMonitors`] list: its index, or a name.\n\nA name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as\nshown by `tesserac monitor-information`, e.g. `\"DELL U2720Q\"`) contains it, or whose device\nid equals it; case is ignored.",
+      "anyOf": [
+        {
+          "description": "Monitor index (as in `tesserac state`).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        {
+          "description": "Monitor name.",
+          "type": "string"
+        }
+      ]
+    },
     "BarMonitorKeyword": {
       "description": "Keyword values of [`BarMonitors`].",
       "oneOf": [
@@ -583,22 +623,101 @@
       ]
     },
     "BarMonitors": {
-      "description": "Which monitors show a bar.\n\nDeserialization is implemented by hand so that a typo gets a precise message instead of\n\"data did not match any variant of untagged enum\".",
+      "description": "Which monitors show a bar (or which monitors a `[[bar.overrides]]` entry applies to).\n\nDeserialization is implemented by hand so that a typo gets a precise message instead of\n\"data did not match any variant of untagged enum\".",
       "anyOf": [
         {
           "description": "`\"all\"` or `\"primary\"`.",
           "$ref": "#/$defs/BarMonitorKeyword"
         },
         {
-          "description": "Monitor indices.",
+          "description": "Monitor indices and names.",
           "type": "array",
           "items": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
+            "$ref": "#/$defs/BarMonitor"
           }
         }
       ]
+    },
+    "BarOverride": {
+      "description": "Settings of the bars on some monitors (`[[bar.overrides]]`). Every option that is given\nreplaces the `[bar]` option on the monitors selected by `monitors`; when several entries\nselect a monitor, later entries win.",
+      "type": "object",
+      "properties": {
+        "center": {
+          "description": "Widgets in the centre.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "height": {
+          "description": "Height in logical pixels.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "left": {
+          "description": "Widgets on the left side.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "margin": {
+          "description": "Space around the bar.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sides"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitors": {
+          "description": "The monitors these settings apply to (default: every monitor).",
+          "$ref": "#/$defs/BarMonitors",
+          "default": "all"
+        },
+        "padding": {
+          "description": "Horizontal padding inside the bar.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "position": {
+          "description": "Monitor edge.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BarPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "description": "Widgets on the right side.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "BarPosition": {
       "description": "Edge of the monitor the bar is attached to.",
@@ -1003,6 +1122,30 @@
       },
       "additionalProperties": false
     },
+    "FontWeight": {
+      "description": "Font weight: 1 to 1000 (400 normal, 700 bold) or a name",
+      "anyOf": [
+        {
+          "type": "integer",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        {
+          "enum": [
+            "thin",
+            "extra-light",
+            "light",
+            "normal",
+            "regular",
+            "medium",
+            "semi-bold",
+            "bold",
+            "extra-bold",
+            "black"
+          ]
+        }
+      ]
+    },
     "GeneralSettings": {
       "description": "General behaviour.",
       "type": "object",
@@ -1373,6 +1516,16 @@
           "description": "Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.",
           "type": "string",
           "const": "ring"
+        },
+        {
+          "description": "On the ellipse inscribed in the rectangle (fans, round lamps), clockwise from the top;\n`rotation` moves the first LED.",
+          "type": "string",
+          "const": "circle"
+        },
+        {
+          "description": "At the positions listed in `leds` (relative to the rectangle).",
+          "type": "string",
+          "const": "custom"
         }
       ]
     },
@@ -1662,6 +1815,107 @@
       },
       "additionalProperties": false
     },
+    "PowerAction": {
+      "description": "A built-in entry of the power menu.",
+      "oneOf": [
+        {
+          "description": "Lock the workstation.",
+          "type": "string",
+          "const": "lock"
+        },
+        {
+          "description": "Sleep (on Modern Standby devices: turn the display off, which lets Windows go to standby).",
+          "type": "string",
+          "const": "sleep"
+        },
+        {
+          "description": "Hibernate.",
+          "type": "string",
+          "const": "hibernate"
+        },
+        {
+          "description": "Sign out.",
+          "type": "string",
+          "const": "sign-out"
+        },
+        {
+          "description": "Restart (asks first by default).",
+          "type": "string",
+          "const": "restart"
+        },
+        {
+          "description": "Shut down (asks first by default).",
+          "type": "string",
+          "const": "shut-down"
+        },
+        {
+          "description": "Turn the display off.",
+          "type": "string",
+          "const": "display-off"
+        },
+        {
+          "description": "A separator line.",
+          "type": "string",
+          "const": "separator"
+        }
+      ]
+    },
+    "PowerMenuEntry": {
+      "description": "An entry of the power menu given as a table.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "A built-in action.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PowerAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command": {
+          "description": "Command(s) to run instead of a built-in action (any `tesserac` command, e.g. `exec`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confirm": {
+          "description": "Ask before running the entry (default: only restart and shut down ask).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The text of the entry (default: the action's English name).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "PowerMenuItem": {
+      "description": "An entry of the power menu: a built-in action by name, or a table.",
+      "anyOf": [
+        {
+          "description": "A built-in action with its default label (`\"lock\"`, `\"sleep\"`, ...).",
+          "$ref": "#/$defs/PowerAction"
+        },
+        {
+          "description": "An entry with its own label, action or command.",
+          "$ref": "#/$defs/PowerMenuEntry"
+        }
+      ]
+    },
     "RazerDevice": {
       "description": "Razer Chroma device categories.",
       "oneOf": [
@@ -1714,6 +1968,16 @@
           "description": "Razer Chroma via the local Chroma SDK REST service.",
           "type": "string",
           "const": "razer"
+        },
+        {
+          "description": "Nanoleaf panels (Light Panels, Canvas, Shapes, Elements, Lines) via the local\nOpenAPI and its UDP streaming mode; every panel is one LED.",
+          "type": "string",
+          "const": "nanoleaf"
+        },
+        {
+          "description": "A Govee light with \"LAN Control\" enabled (Govee LAN API, UDP); one colour per light.",
+          "type": "string",
+          "const": "govee"
         }
       ]
     },
@@ -1776,7 +2040,7 @@
           }
         },
         "sample_monitor": {
-          "description": "Monitor whose wallpaper is sampled when `source = \"wallpaper\"`.",
+          "description": "Monitor whose wallpaper (`source = \"wallpaper\"`) or picture (`source = \"screen\"`) is\nsampled.",
           "type": "integer",
           "format": "uint",
           "default": 0,
@@ -1830,7 +2094,7 @@
           "default": 0.10000000149011612
         },
         "host": {
-          "description": "Host of a WLED controller or OpenRGB server.",
+          "description": "Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server.",
           "type": [
             "string",
             "null"
@@ -1842,13 +2106,26 @@
           "default": "auto"
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "leds": {
+          "description": "`layout = \"custom\"`: the position of every LED in LED order, `[x, y]` relative to the\nrectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the\nlist sample the centre of the rectangle.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "maxItems": 2,
+            "minItems": 2
+          }
         },
         "match": {
           "description": "OpenRGB: controller name to match (defaults to `name`).",
@@ -1862,7 +2139,7 @@
           "type": "string"
         },
         "port": {
-          "description": "Port of a WLED controller or OpenRGB server (default: the backend's standard port).",
+          "description": "Port of the device or OpenRGB server (default: the backend's standard port).",
           "type": [
             "integer",
             "null"
@@ -1886,6 +2163,18 @@
           "description": "Reverse the LED order.",
           "type": "boolean",
           "default": false
+        },
+        "rotation": {
+          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).",
+          "type": "number",
+          "format": "float"
+        },
+        "token": {
+          "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "white_point": {
           "description": "White point calibration: the colour the device shows for pure white is scaled by this.",
@@ -1936,6 +2225,11 @@
           "description": "Sample the live wallpaper (SignalRGB-wallpaper style sync).",
           "type": "string",
           "const": "wallpaper"
+        },
+        {
+          "description": "Sample what the monitor shows (screen ambience; DXGI desktop duplication).",
+          "type": "string",
+          "const": "screen"
         },
         {
           "description": "Turn all LEDs off.",
@@ -2279,6 +2573,11 @@
       },
       "additionalProperties": false
     },
+    "TimeOfDay": {
+      "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
+      "type": "string",
+      "pattern": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$|^\\s*24:00\\s*$"
+    },
     "TransparencySettings": {
       "description": "Transparency of unfocused windows.",
       "type": "object",
@@ -2348,6 +2647,13 @@
           "default": 30,
           "minimum": 0
         },
+        "max_render_height": {
+          "description": "Upper limit of the internal render height in pixels (0 = no limit). Larger monitors\nrender at a lower internal resolution and are scaled up (a 4K monitor renders at 1080p\nwith the default), which keeps the GPU load of soft, shader-generated wallpapers\nindependent of the monitor resolution.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 1080,
+          "minimum": 0
+        },
         "monitors": {
           "description": "Explicit wallpaper assignments per monitor.",
           "type": "array",
@@ -2393,6 +2699,14 @@
           "format": "float",
           "default": 1.0
         },
+        "schedule": {
+          "description": "Time-of-day schedules and rotating playlists (the first matching entry wins).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WallpaperSchedule"
+          }
+        },
         "span": {
           "description": "Render one wallpaper spanning all monitors instead of one per monitor.",
           "type": "boolean",
@@ -2429,10 +2743,165 @@
         "wallpaper"
       ]
     },
+    "WallpaperSchedule": {
+      "description": "One entry of `[[wallpaper.schedule]]`: which wallpaper (or rotating playlist) to show,\noptionally only at certain times of the day and on one monitor. The first entry that\nmatches a monitor and the current time decides; without a match, `[[wallpaper.monitors]]`\nand `default` apply.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "Start of the daily time range (local time, inclusive). Needs `to`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeOfDay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interval_minutes": {
+          "description": "How long each playlist entry is shown, in minutes. Switches happen on the local clock\n(with 60: on the full hour), so every monitor and every restart agree.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "monitor": {
+          "description": "Monitor index this entry applies to (every monitor when omitted).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "playlist": {
+          "description": "Wallpapers shown in turn, each for `interval_minutes` (or use `wallpaper`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "shuffle": {
+          "description": "Shuffle the playlist (a different order in every round, the same on every monitor).",
+          "type": "boolean"
+        },
+        "to": {
+          "description": "End of the daily time range (exclusive). May be earlier than `from` for a range across\nmidnight (`from = \"22:00\"`, `to = \"06:00\"`). Needs `from`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeOfDay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wallpaper": {
+          "description": "The wallpaper to show (or use `playlist`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WeatherUnits": {
+      "description": "Units of the weather widget.",
+      "oneOf": [
+        {
+          "description": "°C and km/h.",
+          "type": "string",
+          "const": "metric"
+        },
+        {
+          "description": "°F and mph.",
+          "type": "string",
+          "const": "imperial"
+        }
+      ]
+    },
+    "WeekStart": {
+      "description": "First day of the week in the calendar popup.",
+      "oneOf": [
+        {
+          "description": "Monday (ISO 8601).",
+          "type": "string",
+          "const": "monday"
+        },
+        {
+          "description": "Sunday.",
+          "type": "string",
+          "const": "sunday"
+        },
+        {
+          "description": "Saturday.",
+          "type": "string",
+          "const": "saturday"
+        }
+      ]
+    },
+    "WidgetActions": {
+      "description": "A built-in bar action (toggle-alt, popup, toggle-mute, increase, decrease, play-pause, next-track, previous-track, refresh) or a Tessera command, or an array of them",
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "enum": [
+                "toggle-alt",
+                "popup",
+                "toggle-mute",
+                "increase",
+                "decrease",
+                "play-pause",
+                "next-track",
+                "previous-track",
+                "refresh"
+              ]
+            },
+            {
+              "$ref": "#/$defs/Command"
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "enum": [
+                  "toggle-alt",
+                  "popup",
+                  "toggle-mute",
+                  "increase",
+                  "decrease",
+                  "play-pause",
+                  "next-track",
+                  "previous-track",
+                  "refresh"
+                ]
+              },
+              {
+                "$ref": "#/$defs/Command"
+              }
+            ]
+          }
+        }
+      ]
+    },
     "WidgetConfig": {
       "description": "Configuration of one widget instance (`[bar.widgets.<name>]`).\n\nA widget whose name is a built-in kind (e.g. `clock`) does not need a `type`.",
       "type": "object",
       "properties": {
+        "active_format": {
+          "description": "Workspaces widget: format of the focused workspace (default: `format`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "alt_format": {
           "description": "Alternative format shown while the widget is toggled with a click.",
           "type": [
@@ -2451,12 +2920,39 @@
             }
           ]
         },
+        "border_color": {
+          "description": "Colour of the widget's border (default: `bar.border_color`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "border_width": {
+          "description": "Width of a border around the widget's background (default: none).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
         "command": {
           "description": "Command line of `custom` widgets (its first output line is shown).",
           "type": [
             "string",
             "null"
           ]
+        },
+        "corner_radius": {
+          "description": "Corner radius of the widget's background (default: `bar.widget_corner_radius`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "critical": {
           "description": "Critical threshold (percent) for cpu/memory/disk/battery.",
@@ -2465,6 +2961,39 @@
             "null"
           ],
           "format": "float"
+        },
+        "empty_format": {
+          "description": "Workspaces widget: format of empty workspaces (default: `format`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_family": {
+          "description": "Text font of this widget (default: `bar.font_family`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_size": {
+          "description": "Text and icon size of this widget (default: `bar.font_size`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "font_weight": {
+          "description": "Text weight of this widget (default: normal).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontWeight"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "foreground": {
           "description": "Text colour (default: `bar.foreground`).",
@@ -2491,12 +3020,33 @@
             "null"
           ]
         },
+        "hover_background": {
+          "description": "Background while the mouse is over the widget (default: `bar.widget_hover_background`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "icon": {
           "description": "Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font).",
           "type": [
             "string",
             "null"
           ]
+        },
+        "icons": {
+          "description": "Icons per state for `{icon}`: per layout name for `layout`, per workspace name for\n`workspaces`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "interface": {
           "description": "Network widget: interface name (default: all interfaces).",
@@ -2521,6 +3071,37 @@
             "null"
           ]
         },
+        "latitude": {
+          "description": "Weather widget: latitude of the place in degrees.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "location": {
+          "description": "Weather widget: a place name, looked up once (instead of latitude and longitude).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longitude": {
+          "description": "Weather widget: longitude of the place in degrees.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "margin": {
+          "description": "Extra space on both sides of the widget, outside its background.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
         "max_length": {
           "description": "Truncate the text after this many characters.",
           "type": [
@@ -2530,11 +3111,28 @@
           "format": "uint",
           "minimum": 0
         },
+        "menu": {
+          "description": "Power widget: the entries of the menu (default: lock, sleep, sign out, restart, shut down).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/PowerMenuItem"
+          }
+        },
+        "offline_label": {
+          "description": "Workspaces, layout and title widgets: text shown while the window manager is not running\n(`\"\"` hides the widget).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "on_click": {
-          "description": "Command(s) run on a left click.",
+          "description": "Action(s) on a left click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2542,10 +3140,10 @@
           ]
         },
         "on_middle_click": {
-          "description": "Command(s) run on a middle click.",
+          "description": "Action(s) on a middle click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2553,10 +3151,10 @@
           ]
         },
         "on_right_click": {
-          "description": "Command(s) run on a right click.",
+          "description": "Action(s) on a right click.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2564,10 +3162,10 @@
           ]
         },
         "on_scroll_down": {
-          "description": "Command(s) run when scrolling down over the widget.",
+          "description": "Action(s) when scrolling down over the widget.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
@@ -2575,15 +3173,23 @@
           ]
         },
         "on_scroll_up": {
-          "description": "Command(s) run when scrolling up over the widget.",
+          "description": "Action(s) when scrolling up over the widget.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Actions"
+              "$ref": "#/$defs/WidgetActions"
             },
             {
               "type": "null"
             }
           ]
+        },
+        "padding": {
+          "description": "Horizontal padding inside the widget's cells (default: `bar.widget_padding`).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
         },
         "path": {
           "description": "Disk widget: drive or mount path (default `C:\\`).",
@@ -2591,6 +3197,23 @@
             "string",
             "null"
           ]
+        },
+        "populated_format": {
+          "description": "Workspaces widget: format of workspaces with windows (default: `format`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "step": {
+          "description": "Volume, microphone, brightness: percentage points per scroll step.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
         },
         "tooltip": {
           "description": "Tooltip text shown on hover.",
@@ -2610,6 +3233,17 @@
             }
           ]
         },
+        "units": {
+          "description": "Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeatherUnits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "warning": {
           "description": "Warning threshold (percent) for cpu/memory/disk/battery.",
           "type": [
@@ -2617,6 +3251,24 @@
             "null"
           ],
           "format": "float"
+        },
+        "week_numbers": {
+          "description": "Clock: show ISO week numbers in the calendar popup.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "week_start": {
+          "description": "Clock: first day of the week in the calendar popup.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeekStart"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -2708,6 +3360,41 @@
           "description": "Lock / sleep / restart / shut down menu.",
           "type": "string",
           "const": "power"
+        },
+        {
+          "description": "Input volume and mute state of the default recording device.",
+          "type": "string",
+          "const": "microphone"
+        },
+        {
+          "description": "Wi-Fi network and signal quality.",
+          "type": "string",
+          "const": "wifi"
+        },
+        {
+          "description": "Bluetooth radio state and connected devices.",
+          "type": "string",
+          "const": "bluetooth"
+        },
+        {
+          "description": "Brightness of the built-in display.",
+          "type": "string",
+          "const": "brightness"
+        },
+        {
+          "description": "GPU utilisation.",
+          "type": "string",
+          "const": "gpu"
+        },
+        {
+          "description": "Current weather from Open-Meteo (opt-in, needs a location).",
+          "type": "string",
+          "const": "weather"
+        },
+        {
+          "description": "A button that shows the hidden notification area icons.",
+          "type": "string",
+          "const": "tray"
         }
       ]
     },

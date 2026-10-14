@@ -7,6 +7,11 @@
 //! packets while nothing plays, so wait timeouts feed silence to the analyzer and the values
 //! decay to zero. A changed default device (checked every two seconds) or an invalidated one
 //! restarts the session; other failures are retried with a growing delay.
+//!
+//! Stopping never waits for the thread: a WASAPI or MMDevice call can block for seconds (a
+//! Bluetooth endpoint going away, the audio service restarting), and the controller, which
+//! starts and stops the capture, must stay responsive. A stopped thread is retired; a new
+//! capture thread first waits for its predecessor to end, so two never capture at once.
 
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -48,11 +53,25 @@ pub(crate) struct AudioCapture {
     shared: SharedAudio,
     control: Sender<ControlEvent>,
     running: Option<(JoinHandle<()>, Arc<Event>)>,
+    /// A stopped thread that may still be finishing a WASAPI call.
+    retiring: Option<JoinHandle<()>>,
 }
 
 impl AudioCapture {
     pub(crate) fn new(shared: SharedAudio, control: Sender<ControlEvent>) -> Self {
-        Self { shared, control, running: None }
+        Self { shared, control, running: None, retiring: None }
+    }
+
+    /// The stopped thread, unless it has ended (then it is joined).
+    fn take_retiring(&mut self) -> Option<JoinHandle<()>> {
+        let handle = self.retiring.take()?;
+        if handle.is_finished() {
+            if handle.join().is_err() {
+                tracing::error!("the audio capture thread panicked");
+            }
+            return None;
+        }
+        Some(handle)
     }
 
     /// Starts or stops the capture.
@@ -69,10 +88,15 @@ impl AudioCapture {
                 }
             };
             let (shared, control, thread_stop) = (self.shared.clone(), self.control.clone(), Arc::clone(&stop));
-            match std::thread::Builder::new()
-                .name("fx-audio".into())
-                .spawn(move || capture_thread(&thread_stop, &shared, &control))
-            {
+            let predecessor = self.take_retiring();
+            match std::thread::Builder::new().name("fx-audio".into()).spawn(move || {
+                if let Some(previous) = predecessor
+                    && !wait_for_predecessor(previous, &thread_stop)
+                {
+                    return;
+                }
+                capture_thread(&thread_stop, &shared, &control);
+            }) {
                 Ok(handle) => self.running = Some((handle, stop)),
                 Err(e) => self.report(AudioStatus::Error { message: format!("cannot start the capture thread: {e}") }),
             }
@@ -81,12 +105,17 @@ impl AudioCapture {
         }
     }
 
+    /// Signals the thread to stop and retires it without waiting (it resets the shared values
+    /// when it ends).
     fn stop(&mut self) {
         if let Some((handle, stop)) = self.running.take() {
             stop.set();
-            if handle.join().is_err() {
-                tracing::error!("the audio capture thread panicked");
+            // A thread that is still finishing replaces an older retired one: the newer one
+            // waits for its predecessor, so waiting for it covers both.
+            if let Some(older) = self.take_retiring() {
+                drop(older);
             }
+            self.retiring = Some(handle);
             self.shared.set(AudioFrame::default());
             self.report(AudioStatus::Stopped);
         }
@@ -101,6 +130,20 @@ impl Drop for AudioCapture {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Waits until the previous capture thread ended; returns `false` if this one was stopped
+/// meanwhile.
+fn wait_for_predecessor(previous: JoinHandle<()>, stop: &Event) -> bool {
+    while !previous.is_finished() {
+        if stop.wait(Some(Duration::from_millis(50))) {
+            return false;
+        }
+    }
+    if previous.join().is_err() {
+        tracing::error!("the audio capture thread panicked");
+    }
+    true
 }
 
 /// Why a capture session ended.

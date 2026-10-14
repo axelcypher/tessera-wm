@@ -185,6 +185,8 @@ pub(crate) mod msg {
     pub(crate) const SHUTDOWN: u32 = WM_APP + 3;
     /// Process queued events (posted by hooks and sent messages).
     pub(crate) const WAKE: u32 = WM_APP + 4;
+    /// The render thread presents into the window in `wParam` with a bitblt swap chain.
+    pub(crate) const BITBLT: u32 = WM_APP + 5;
 }
 
 /// The UI thread's control window (0 while it does not exist).
