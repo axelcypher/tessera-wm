@@ -310,6 +310,45 @@
       },
       "additionalProperties": false
     },
+    "AppAction": {
+      "description": "What a hotkey does in a given application.",
+      "anyOf": [
+        {
+          "description": "`\"pass\"` (or whkd's `\"ignore\"`): the application receives the key combination itself.",
+          "type": "string"
+        },
+        {
+          "description": "Commands executed instead.",
+          "$ref": "#/$defs/Actions"
+        }
+      ]
+    },
+    "AppBindings": {
+      "description": "A binding whose effect depends on the focused application (like whkd's application specific\nbindings):\n\n```toml\n[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = { \"WindowsTerminal.exe\" = \"pass\", \"code.exe\" = [\"focus left\", \"retile\"] }\n```",
+      "type": "object",
+      "properties": {
+        "apps": {
+          "description": "Executable name of the focused window (case-insensitive; `.exe` may be omitted) → commands,\nor `\"pass\"` to let the application receive the key combination.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/AppAction"
+          },
+          "default": {}
+        },
+        "default": {
+          "description": "Commands for every application not listed in `apps`. Without it, the key combination is\npassed to those applications.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "Backdrop": {
       "description": "System backdrop material behind the bar (Windows 11).",
       "oneOf": [
@@ -573,6 +612,19 @@
           "description": "At the bottom edge.",
           "type": "string",
           "const": "bottom"
+        }
+      ]
+    },
+    "Binding": {
+      "description": "What a hotkey binding does.\n\nWritten as a command, an array of commands, or a table with per-application entries\n([`AppBindings`]).",
+      "anyOf": [
+        {
+          "description": "The same commands in every application.",
+          "$ref": "#/$defs/Actions"
+        },
+        {
+          "description": "Depends on the focused application.",
+          "$ref": "#/$defs/AppBindings"
         }
       ]
     },
@@ -1119,7 +1171,7 @@
           "description": "Key combination → command(s) while the mode is active.",
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/Actions"
+            "$ref": "#/$defs/Binding"
           },
           "default": {}
         },
@@ -1154,10 +1206,10 @@
       "type": "object",
       "properties": {
         "bindings": {
-          "description": "Key combination → command(s), e.g. `\"alt+h\" = \"focus left\"`.",
+          "description": "Key combination → command(s), e.g. `\"alt+h\" = \"focus left\"`, or a table with\nper-application entries (see [`AppBindings`]).",
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/Actions"
+            "$ref": "#/$defs/Binding"
           },
           "default": {}
         },

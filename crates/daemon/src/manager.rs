@@ -724,10 +724,19 @@ impl<P: Platform> Manager<P> {
     }
 
     fn on_hotkey(&mut self, key: Hotkey) {
-        let press = self.hotkeys.press(key);
+        // The focused application only matters for application specific bindings.
+        let app = if self.hotkeys.has_app_bindings() {
+            self.platform.foreground_window().and_then(|w| self.platform.window_info(w)).map(|i| i.exe)
+        } else {
+            None
+        };
+        let press = self.hotkeys.press(key, app.as_deref());
         if press.mode_changed {
             self.platform.set_hotkeys(self.hotkeys.registrations());
             self.sync_tray();
+        }
+        if press.pass_through {
+            self.platform.pass_through(key);
         }
         for command in press.commands {
             // Each command sees the effects of the previous one.

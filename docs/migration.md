@@ -171,7 +171,7 @@ Only the JSON format is supported (convert `applications.yaml` with komorebic fi
 | `.shell` | — | Selects the shell for the conversion above. |
 | `.pause <keys>` | `"<keys>" = "toggle-pause"` | Approximated: whkd suspended its hotkeys, Tessera pauses window management (its hotkeys stay active). |
 | other `.` directives | — | Skipped. |
-| application specific blocks `keys [ Proc : cmd ... ]` | the `Default` entry | Approximated: per-application bindings are not supported. |
+| application specific blocks `keys [ Proc : cmd ... ]` | `[hotkeys.bindings."keys"]` with `default` and `apps` | `Proc : ignore` becomes `"pass"` (the application receives the keys); `Default` becomes `default`. |
 | lines that restart or reload whkd | — | Not needed (Tessera reloads its hotkeys with the configuration). |
 | unknown keys or commands | — | Skipped with the line number. |
 

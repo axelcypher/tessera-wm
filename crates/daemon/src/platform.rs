@@ -8,6 +8,7 @@
 use std::io;
 use std::path::Path;
 
+use tessera_config::Hotkey;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
 
 use crate::hotkeys::KeyBinding;
@@ -81,6 +82,9 @@ pub trait Platform {
     /// Makes the given hotkeys the registered set. Failures are reported asynchronously with
     /// [`crate::msg::Msg::HotkeyErrors`].
     fn set_hotkeys(&mut self, hotkeys: Vec<KeyBinding>);
+    /// Lets the focused application receive a registered key combination that was just pressed
+    /// (an application specific binding says so).
+    fn pass_through(&mut self, key: Hotkey);
     /// Enables or disables mouse tracking for focus follows mouse.
     fn set_focus_follows_mouse(&mut self, enabled: bool);
     /// Processes whose windows are managed (location changes are only observed for these).

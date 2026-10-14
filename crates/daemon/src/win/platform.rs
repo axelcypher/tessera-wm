@@ -545,6 +545,10 @@ impl Platform for WinPlatform {
         self.ui.send(UiCmd::SetHotkeys(hotkeys));
     }
 
+    fn pass_through(&mut self, key: tessera_config::Hotkey) {
+        self.ui.send(UiCmd::PassThrough(key));
+    }
+
     fn set_focus_follows_mouse(&mut self, enabled: bool) {
         self.ui.send(UiCmd::FocusFollowsMouse(enabled));
     }

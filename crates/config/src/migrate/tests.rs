@@ -83,6 +83,10 @@ alt + n [
     Firefox       : echo "hello firefox"
     Default       : komorebic toggle-monocle
 ]
+alt + j [
+    WindowsTerminal : ignore
+    Default         : komorebic focus down
+]
 alt + bogus             : komorebic close
 alt + x                 : komorebic not-a-command
 .pause alt + shift + p
@@ -666,4 +670,19 @@ fn values_of_unexpected_types_are_reported() {
     ] {
         assert!(md.contains(key), "{key}:\n{md}");
     }
+}
+
+#[test]
+fn whkd_application_specific_blocks() {
+    use crate::hotkey::BindingAction;
+    let (cfg, report) = migrate(&MigrationInput { whkdrc: Some(WHKDRC.into()), ..MigrationInput::default() });
+    let b = &cfg.hotkeys.bindings;
+    let j = &b["alt+j"];
+    assert_eq!(j.for_app(Some("WindowsTerminal.exe")), BindingAction::Pass, "ignore passes the keys on");
+    assert!(matches!(j.for_app(Some("notepad.exe")), BindingAction::Run(c) if c[0].to_string() == "focus down"));
+    let n = &b["alt+n"];
+    assert!(matches!(n.for_app(Some("firefox.exe")), BindingAction::Run(c) if c[0].to_string().starts_with("exec")));
+    assert!(matches!(n.for_app(Some("x.exe")), BindingAction::Run(c) if c[0].to_string() == "toggle-monocle"));
+    let text = report.to_markdown();
+    assert!(text.contains("WindowsTerminal: pass"), "{text}");
 }

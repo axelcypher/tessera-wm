@@ -114,7 +114,7 @@ fn config() -> impl Strategy<Value = Config> {
                 })
                 .collect();
             cfg.rules = rules;
-            cfg.hotkeys.bindings = bindings.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            cfg.hotkeys.bindings = bindings.into_iter().map(|(k, v)| (k.to_string(), v.into())).collect();
             (cfg.bar.height, cfg.bar.enabled, cfg.bar.font_family) = bar;
             cfg
         })

@@ -1,11 +1,13 @@
 //! `whkdrc` → `[hotkeys]`.
 
+use std::collections::BTreeMap;
+
 use tessera_core::Command;
 use tessera_core::command::tokenize;
 
 use super::MigrationReport;
 use crate::Config;
-use crate::hotkey::{Actions, Hotkey};
+use crate::hotkey::{Actions, AppAction, AppBindings, Binding, Hotkey};
 
 const SRC: &str = "whkdrc";
 
@@ -101,14 +103,87 @@ pub(super) fn insert_binding(
             return;
         }
     };
+    let actions = to_actions(commands);
+    let summary = summarize(&actions);
+    insert(cfg, report, src, &hotkey, Binding::Always(actions), &summary);
+}
+
+fn to_actions(commands: Vec<Command>) -> Actions {
+    if commands.len() == 1 { Actions::One(commands[0].clone()) } else { Actions::Many(commands) }
+}
+
+fn summarize(actions: &Actions) -> String {
+    actions.commands().iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+}
+
+fn insert(
+    cfg: &mut Config,
+    report: &mut MigrationReport,
+    src: &'static str,
+    hotkey: &Hotkey,
+    binding: Binding,
+    summary: &str,
+) {
     let key = hotkey.to_string();
-    let actions = if commands.len() == 1 { Actions::One(commands[0].clone()) } else { Actions::Many(commands) };
-    let summary = actions.commands().iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
-    if cfg.hotkeys.bindings.insert(key.clone(), actions).is_some() {
+    if cfg.hotkeys.bindings.insert(key.clone(), binding).is_some() {
         report.approximated(src, format!("{key} was bound twice; the last binding ({summary}) wins"));
     } else {
         report.migrated(src, format!("{key} → {summary}"));
     }
+}
+
+/// Converts whkd's application specific block `keys [ Process : command ... ]` (`ignore` passes the
+/// key to the application, `Default` applies to all other applications).
+fn app_block(
+    cfg: &mut Config,
+    report: &mut MigrationReport,
+    keys: &str,
+    entries: &[(usize, String, String)],
+    shell: Shell,
+) {
+    let hotkey = match keys.parse::<Hotkey>() {
+        Ok(h) => h,
+        Err(e) => {
+            report.skipped(SRC, format!("{keys}: {e}"));
+            return;
+        }
+    };
+    let mut app = AppBindings { default: None, apps: BTreeMap::new() };
+    let mut parts = Vec::new();
+    for (lineno, process, command) in entries {
+        let action = if command.trim().eq_ignore_ascii_case("ignore") {
+            AppAction::Pass
+        } else {
+            match convert_command(command, shell) {
+                Ok(Some(c)) => AppAction::Run(to_actions(c)),
+                Ok(None) => continue,
+                Err(e) => {
+                    report.skipped(SRC, format!("line {lineno}: {e}"));
+                    continue;
+                }
+            }
+        };
+        let shown = match &action {
+            AppAction::Pass => "pass".to_owned(),
+            AppAction::Run(a) => summarize(a),
+        };
+        if process.eq_ignore_ascii_case("default") {
+            match action {
+                AppAction::Run(a) => app.default = Some(a),
+                // `Default : ignore` is the same as no default: other applications get the key.
+                AppAction::Pass => {}
+            }
+            parts.push(format!("default: {shown}"));
+        } else {
+            parts.push(format!("{process}: {shown}"));
+            app.apps.insert(process.clone(), action);
+        }
+    }
+    if app.default.is_none() && app.apps.is_empty() {
+        report.skipped(SRC, format!("{keys}: the application specific block has no usable entry"));
+        return;
+    }
+    insert(cfg, report, SRC, &hotkey, Binding::PerApp(app), &parts.join(", "));
 }
 
 pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport) {
@@ -153,32 +228,21 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         if line.ends_with('[') {
             // App specific bindings: `keys [ Process : command ... ]`.
             let keys = line.trim_end_matches('[').trim();
-            let mut default_cmd = None;
-            for (_, inner) in lines.by_ref() {
+            let mut entries = Vec::new();
+            for (n, inner) in lines.by_ref() {
                 let inner = strip_comment(inner.trim());
                 if inner.starts_with(']') {
                     break;
                 }
-                if let Some((proc_name, cmd)) = inner.split_once(':')
-                    && proc_name.trim().eq_ignore_ascii_case("default")
-                {
-                    default_cmd = Some(cmd.trim().to_owned());
+                if inner.is_empty() || inner.starts_with('#') {
+                    continue;
+                }
+                match inner.split_once(':') {
+                    Some((process, cmd)) => entries.push((n + 1, process.trim().to_owned(), cmd.trim().to_owned())),
+                    None => report.skipped(SRC, format!("line {}: cannot parse '{inner}'", n + 1)),
                 }
             }
-            report.approximated(
-                SRC,
-                format!(
-                    "line {lineno}: application specific bindings for '{keys}' are not supported{}",
-                    if default_cmd.is_some() { "; the Default entry was migrated" } else { "" }
-                ),
-            );
-            if let Some(cmd) = default_cmd {
-                match convert_command(&cmd, shell) {
-                    Ok(Some(c)) => insert_binding(cfg, report, SRC, keys, c),
-                    Ok(None) => {}
-                    Err(e) => report.skipped(SRC, format!("line {lineno}: {e}")),
-                }
-            }
+            app_block(cfg, report, keys, &entries, shell);
             continue;
         }
         let Some((keys, command)) = line.split_once(':') else {

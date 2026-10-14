@@ -475,7 +475,7 @@ Built-in global hotkeys (no whkd or AutoHotkey needed).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `bindings` | table of command or list of commands | `{}` | Key combination → command(s), e.g. `"alt+h" = "focus left"`. |
+| `bindings` | table of command, list of commands or per-application table | `{}` | Key combination → command(s), e.g. `"alt+h" = "focus left"`, or a table with per-application entries (see below). |
 | `enabled` | bool | `true` | Register the built-in hotkeys (disable when using whkd/AutoHotkey). |
 | `modes` | table of HotkeyMode | `{}` | Binding modes by name (`[hotkeys.modes.<name>]`). |
 
@@ -499,13 +499,37 @@ allowed: `"alt+h"`, `"Ctrl + Shift + Enter"`, `"win+oem_4"`.
 Two bindings with the same combination (in any spelling) are an error, and a binding without
 modifiers is a warning (it blocks typing that key).
 
+Bindings of incremental commands (`focus`, `move`, `resize-*`, `cycle-*`, padding adjustments)
+repeat while the keys are held; all other bindings fire once per press.
+
+### Application specific bindings
+
+Like whkd's `keys [ App : command ]` blocks, a binding can depend on the application that has the
+focus. `apps` maps executable names (case-insensitive, `.exe` may be omitted) to commands or to
+`"pass"` (whkd's `"ignore"` is accepted too), which lets the application receive the key
+combination itself. `default` applies to all other applications; without it they receive the
+keys.
+
+```toml
+[hotkeys.bindings."alt+h"]
+default = "focus left"
+apps = { "WindowsTerminal.exe" = "pass", "nvim-qt.exe" = "pass" }
+
+[hotkeys.bindings."alt+q"]
+default = "close"
+apps = { "code.exe" = ["focus left", "close"] }
+```
+
+Passing a combination on unregisters the hotkey for a moment and sends the key to the focused
+window while you still hold the modifiers, so the application sees the original combination.
+
 ### Modes
 
 Binding modes (like i3/sway) activate a set of bindings until an exit key is pressed:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `bindings` | table of command or list of commands | `{}` | Key combination → command(s) while the mode is active. |
+| `bindings` | table of command, list of commands or per-application table | `{}` | Key combination → command(s) while the mode is active. |
 | `enter` | string |  | Hotkey that enters the mode. |
 | `exit` | list of string | `["escape", "enter"]` | Hotkeys that leave the mode (default: escape and enter). |
 | `oneshot` | bool | `false` | Leave the mode after the first command. |

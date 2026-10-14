@@ -290,6 +290,155 @@ impl Actions {
     }
 }
 
+/// What a hotkey does in a given application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum AppAction {
+    /// `"pass"` (or whkd's `"ignore"`): the application receives the key combination itself.
+    #[schemars(with = "String")]
+    #[serde(serialize_with = "serialize_pass")]
+    Pass,
+    /// Commands executed instead.
+    Run(Actions),
+}
+
+fn serialize_pass<S: serde::Serializer>(s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str("pass")
+}
+
+impl<'de> Deserialize<'de> for AppAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        if let toml::Value::String(s) = &value
+            && (s.trim().eq_ignore_ascii_case("pass") || s.trim().eq_ignore_ascii_case("ignore"))
+        {
+            return Ok(Self::Pass);
+        }
+        Actions::deserialize(value).map(Self::Run).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A binding whose effect depends on the focused application (like whkd's application specific
+/// bindings):
+///
+/// ```toml
+/// [hotkeys.bindings."alt+h"]
+/// default = "focus left"
+/// apps = { "WindowsTerminal.exe" = "pass", "code.exe" = ["focus left", "retile"] }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppBindings {
+    /// Commands for every application not listed in `apps`. Without it, the key combination is
+    /// passed to those applications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Actions>,
+    /// Executable name of the focused window (case-insensitive; `.exe` may be omitted) → commands,
+    /// or `"pass"` to let the application receive the key combination.
+    #[serde(default)]
+    pub apps: BTreeMap<String, AppAction>,
+}
+
+/// What a hotkey binding does.
+///
+/// Written as a command, an array of commands, or a table with per-application entries
+/// ([`AppBindings`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Binding {
+    /// The same commands in every application.
+    Always(Actions),
+    /// Depends on the focused application.
+    PerApp(AppBindings),
+}
+
+impl<'de> Deserialize<'de> for Binding {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        if matches!(value, toml::Value::Table(_)) {
+            AppBindings::deserialize(value).map(Self::PerApp).map_err(serde::de::Error::custom)
+        } else {
+            Actions::deserialize(value).map(Self::Always).map_err(serde::de::Error::custom)
+        }
+    }
+}
+
+impl From<Actions> for Binding {
+    fn from(actions: Actions) -> Self {
+        Self::Always(actions)
+    }
+}
+
+/// What a key press does in the focused application, see [`Binding::for_app`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingAction<'a> {
+    /// Execute these commands.
+    Run(&'a [Command]),
+    /// Let the application receive the key combination.
+    Pass,
+}
+
+/// Whether an executable name from a binding refers to `exe` (case-insensitive, `.exe` optional).
+fn same_exe(pattern: &str, exe: &str) -> bool {
+    let strip = |s: &str| {
+        let s = s.trim();
+        let lower = s.to_ascii_lowercase();
+        if lower.ends_with(".exe") { lower[..lower.len() - 4].to_owned() } else { lower }
+    };
+    strip(pattern) == strip(exe)
+}
+
+impl Binding {
+    /// The commands for applications without a specific entry (empty if those get the key).
+    #[must_use]
+    pub fn commands(&self) -> &[Command] {
+        match self {
+            Self::Always(a) => a.commands(),
+            Self::PerApp(p) => p.default.as_ref().map_or(&[], Actions::commands),
+        }
+    }
+
+    /// What a press does while a window of `exe` (the executable name, `None` if unknown) has the
+    /// focus.
+    #[must_use]
+    pub fn for_app(&self, exe: Option<&str>) -> BindingAction<'_> {
+        match self {
+            Self::Always(a) => BindingAction::Run(a.commands()),
+            Self::PerApp(p) => {
+                let specific = exe.and_then(|exe| p.apps.iter().find(|(name, _)| same_exe(name, exe)));
+                match specific {
+                    Some((_, AppAction::Pass)) => BindingAction::Pass,
+                    Some((_, AppAction::Run(a))) => BindingAction::Run(a.commands()),
+                    None => p.default.as_ref().map_or(BindingAction::Pass, |a| BindingAction::Run(a.commands())),
+                }
+            }
+        }
+    }
+
+    /// Every command the binding can run, in any application.
+    pub fn all_commands(&self) -> impl Iterator<Item = &Command> {
+        let (always, default, apps) = match self {
+            Self::Always(a) => (Some(a), None, None),
+            Self::PerApp(p) => (None, p.default.as_ref(), Some(&p.apps)),
+        };
+        always.into_iter().chain(default).flat_map(Actions::commands).chain(
+            apps.into_iter().flat_map(|m| m.values()).flat_map(|a| match a {
+                AppAction::Run(a) => a.commands(),
+                AppAction::Pass => &[],
+            }),
+        )
+    }
+
+    /// Whether the key combination is passed to some applications.
+    #[must_use]
+    pub fn passes_through(&self) -> bool {
+        match self {
+            Self::Always(_) => false,
+            Self::PerApp(p) => p.default.is_none() || p.apps.values().any(|a| *a == AppAction::Pass),
+        }
+    }
+}
+
 /// A modal set of bindings (like i3/sway binding modes), e.g. a "resize" mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -304,7 +453,7 @@ pub struct HotkeyMode {
     pub oneshot: bool,
     /// Key combination → command(s) while the mode is active.
     #[serde(default)]
-    pub bindings: BTreeMap<String, Actions>,
+    pub bindings: BTreeMap<String, Binding>,
 }
 
 fn default_exit() -> Vec<String> {
@@ -317,8 +466,9 @@ fn default_exit() -> Vec<String> {
 pub struct HotkeySettings {
     /// Register the built-in hotkeys (disable when using whkd/AutoHotkey).
     pub enabled: bool,
-    /// Key combination → command(s), e.g. `"alt+h" = "focus left"`.
-    pub bindings: BTreeMap<String, Actions>,
+    /// Key combination → command(s), e.g. `"alt+h" = "focus left"`, or a table with
+    /// per-application entries (see [`AppBindings`]).
+    pub bindings: BTreeMap<String, Binding>,
     /// Binding modes by name (`[hotkeys.modes.<name>]`).
     pub modes: BTreeMap<String, HotkeyMode>,
 }
@@ -389,5 +539,47 @@ mod tests {
         let bar =
             crate::parse_str("[bar.widgets.clock]\non_click = \"tooggle-pause\"\n", "test").unwrap_err().to_string();
         assert!(bar.contains("unknown command 'tooggle-pause'"), "{bar}");
+    }
+
+    #[test]
+    fn application_specific_bindings() {
+        let text = r#"
+[hotkeys.bindings]
+"alt+j" = "focus down"
+[hotkeys.bindings."alt+h"]
+default = "focus left"
+apps = { "WindowsTerminal.exe" = "pass", "code" = ["focus left", "retile"], "vim.exe" = "ignore" }
+[hotkeys.bindings."alt+l"]
+apps = { "firefox.exe" = "focus right" }
+"#;
+        let cfg: crate::Config = toml::from_str(text).unwrap();
+        let b = &cfg.hotkeys.bindings;
+        assert_eq!(b["alt+j"].for_app(Some("x.exe")), BindingAction::Run(&[Command::parse("focus down").unwrap()]));
+        let h = &b["alt+h"];
+        assert_eq!(h.for_app(Some("windowsterminal.EXE")), BindingAction::Pass, "case-insensitive");
+        assert_eq!(h.for_app(Some("vim.exe")), BindingAction::Pass, "whkd's ignore");
+        assert!(matches!(h.for_app(Some("Code.exe")), BindingAction::Run(c) if c.len() == 2), ".exe is optional");
+        assert!(matches!(h.for_app(Some("other.exe")), BindingAction::Run(c) if c.len() == 1));
+        assert!(matches!(h.for_app(None), BindingAction::Run(c) if c.len() == 1), "unknown application: default");
+        assert_eq!(h.commands().len(), 1);
+        assert!(h.passes_through());
+        assert_eq!(h.all_commands().count(), 3);
+        // Without a default, other applications receive the keys.
+        assert_eq!(b["alt+l"].for_app(Some("other.exe")), BindingAction::Pass);
+        assert!(b["alt+l"].commands().is_empty());
+        // Round trip through the minimal TOML.
+        let back: crate::Config = toml::from_str(&cfg.to_minimal_toml().unwrap()).unwrap();
+        assert_eq!(back.hotkeys, cfg.hotkeys);
+    }
+
+    #[test]
+    fn application_specific_binding_errors_are_precise() {
+        let err =
+            toml::from_str::<crate::Config>("[hotkeys.bindings.\"alt+h\"]\napps = { \"a.exe\" = \"focuss left\" }\n")
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("focus"), "{err}");
+        let err = toml::from_str::<crate::Config>("[hotkeys.bindings.\"alt+h\"]\nfoo = 1\n").unwrap_err().to_string();
+        assert!(err.contains("foo"), "{err}");
     }
 }

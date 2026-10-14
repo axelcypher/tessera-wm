@@ -32,6 +32,7 @@ struct Desktop {
     cursor: Point,
     applied: Vec<Effect>,
     hotkeys: Vec<KeyBinding>,
+    passed: Vec<Hotkey>,
     ffm: bool,
     watched: Vec<u32>,
     notified: Vec<(String, String)>,
@@ -169,6 +170,9 @@ impl Platform for Desktop {
     }
     fn set_hotkeys(&mut self, hotkeys: Vec<KeyBinding>) {
         self.hotkeys = hotkeys;
+    }
+    fn pass_through(&mut self, key: Hotkey) {
+        self.passed.push(key);
     }
     fn set_focus_follows_mouse(&mut self, enabled: bool) {
         self.ffm = enabled;
@@ -1502,4 +1506,28 @@ fn review3_window_opening_maximized_gets_unmaximize_then_position() {
     let r = effects.iter().position(|e| *e == Effect::Unmaximize(a));
     let p = effects.iter().position(|e| matches!(e, Effect::Position { window, .. } if *window == a));
     assert!(r.is_some() && p.is_some() && r < p, "{effects:?}");
+}
+
+#[test]
+fn application_specific_hotkeys_pass_keys_to_the_application() {
+    let env = Env::new("pass-through");
+    env.write_config(&format!(
+        "{BASE_CONFIG}[hotkeys.bindings.\"alt+h\"]\ndefault = \"focus left\"\napps = {{ \"term.exe\" = \"pass\" }}\n"
+    ));
+    let mut d = Desktop::with_monitors(1);
+    let a = d.add(1, "a.exe");
+    let term = d.add(2, "term.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(m.platform.foreground, Some(term));
+    m.handle(Msg::Hotkey("alt+h".parse().unwrap()));
+    m.flush();
+    assert_eq!(m.platform.passed, vec!["alt+h".parse::<Hotkey>().unwrap()], "the terminal gets the keys");
+    assert_eq!(m.platform.foreground, Some(term), "no command ran");
+    // In another application the binding runs its default command.
+    m.platform.foreground = Some(a);
+    raw(&mut m, RawKind::Foreground, a);
+    m.handle(Msg::Hotkey("alt+h".parse().unwrap()));
+    m.flush();
+    assert_eq!(m.platform.passed.len(), 1);
 }

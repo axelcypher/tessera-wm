@@ -23,8 +23,9 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_LBUTTON, VK_MBUTTON,
-    VK_RBUTTON,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW, RegisterHotKey, SendInput,
+    UnregisterHotKey, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -55,6 +56,11 @@ const WM_UI_COMMAND: u32 = WM_APP + 1;
 const FFM_TIMER: usize = 1;
 /// Timer used to re-add the tray icon when Explorer restarted during a re-entrant call.
 const TRAY_RETRY_TIMER: usize = 2;
+/// Timer that registers hotkeys again after their key combination was passed to an application.
+const PASS_TIMER: usize = 3;
+/// How long a passed-through hotkey stays unregistered (the injected keys must be processed
+/// first, or they would trigger the hotkey again).
+const PASS_THROUGH_MS: u32 = 60;
 /// Minimum interval between focus follows mouse checks.
 const FFM_INTERVAL_MS: u64 = 40;
 const WTS_SESSION_LOCK: usize = 0x7;
@@ -68,6 +74,8 @@ const END_SESSION_WAIT: Duration = Duration::from_secs(4);
 pub enum UiCmd {
     /// Replace the registered hotkeys.
     SetHotkeys(Vec<KeyBinding>),
+    /// Let the focused application receive a registered key combination.
+    PassThrough(Hotkey),
     /// Enable or disable focus follows mouse tracking.
     FocusFollowsMouse(bool),
     /// Observe location changes of these processes.
@@ -135,7 +143,9 @@ thread_local! {
     static BORDER: RefCell<Option<Border>> = const { RefCell::new(None) };
     static STACKBARS: RefCell<Option<Stackbars>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
-    static HOTKEYS: RefCell<Vec<Hotkey>> = const { RefCell::new(Vec::new()) };
+    static HOTKEYS: RefCell<Vec<KeyBinding>> = const { RefCell::new(Vec::new()) };
+    /// Indices into HOTKEYS that are unregistered while their keys are passed through.
+    static PASSING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static LOCATION_HOOKS: RefCell<HashMap<u32, isize>> = RefCell::new(HashMap::new());
     static GLOBAL_HOOKS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     static FFM: Cell<bool> = const { Cell::new(false) };
@@ -398,8 +408,22 @@ unsafe extern "system" fn win_event(
     send(Msg::Raw(RawEvent { kind, window: window_id(hwnd) }));
 }
 
+fn register(window: HWND, id: i32, binding: KeyBinding) -> windows::core::Result<()> {
+    let mut modifiers = HOT_KEY_MODIFIERS(binding.key.modifiers.bits());
+    if !binding.repeat {
+        modifiers |= MOD_NOREPEAT;
+    }
+    // SAFETY: registration for our own window.
+    unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(binding.key.key.vk)) }
+}
+
 fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
     let mut errors = Vec::new();
+    PASSING.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut() {
+            p.clear();
+        }
+    });
     HOTKEYS.with(|cell| {
         let Ok(mut current) = cell.try_borrow_mut() else { return };
         for id in 1..=current.len() {
@@ -409,24 +433,81 @@ fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
             }
         }
         current.clear();
-        for KeyBinding { key, repeat } in keys {
+        for binding in keys {
             let id = i32::try_from(current.len() + 1).unwrap_or(i32::MAX);
-            let mut modifiers = HOT_KEY_MODIFIERS(key.modifiers.bits());
-            if !repeat {
-                modifiers |= MOD_NOREPEAT;
+            if let Err(e) = register(window, id, binding) {
+                errors.push((binding.key, e.message()));
             }
-            // SAFETY: registration for our own window.
-            match unsafe { RegisterHotKey(Some(window), id, modifiers, u32::from(key.key.vk)) } {
-                Ok(()) => current.push(key),
-                Err(e) => {
-                    errors.push((key, e.message()));
-                    // Keep the id slot so that ids stay aligned with the list.
-                    current.push(key);
+            // A failed registration keeps its id slot so that ids stay aligned with the list.
+            current.push(binding);
+        }
+    });
+    errors
+}
+
+/// Virtual keys that need `KEYEVENTF_EXTENDEDKEY` when injected.
+fn is_extended(vk: u16) -> bool {
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B..=0x5D | 0x6F | 0x90 | 0xA3 | 0xA5)
+}
+
+/// Passes a registered key combination to the focused application: the hotkey is unregistered,
+/// the key is injected (the modifiers are still held by the user) and the hotkey is registered
+/// again shortly after.
+fn pass_through(window: HWND, key: Hotkey) {
+    let index = HOTKEYS.with(|cell| cell.try_borrow().ok().and_then(|k| k.iter().position(|b| b.key == key)));
+    let Some(index) = index else { return };
+    let id = i32::try_from(index + 1).unwrap_or(i32::MAX);
+    // SAFETY: an id registered by this thread for this window.
+    unsafe {
+        let _ = UnregisterHotKey(Some(window), id);
+    }
+    let vk = key.key.vk;
+    // SAFETY: MapVirtualKeyW has no preconditions.
+    let scan = u16::try_from(unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) }).unwrap_or(0);
+    let base = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let input = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: base | flags, time: 0, dwExtraInfo: 0 },
+        },
+    };
+    let inputs = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
+    // SAFETY: the array of initialised INPUT structures and its element size are passed.
+    let sent = unsafe { SendInput(&inputs, i32::try_from(size_of::<INPUT>()).unwrap_or(0)) };
+    if sent as usize != inputs.len() {
+        tracing::debug!(%key, "the key combination could not be passed to the application");
+    }
+    PASSING.with(|p| {
+        if let Ok(mut p) = p.try_borrow_mut()
+            && !p.contains(&index)
+        {
+            p.push(index);
+        }
+    });
+    // SAFETY: a timer on our own window.
+    unsafe {
+        SetTimer(Some(window), PASS_TIMER, PASS_THROUGH_MS, None);
+    }
+}
+
+/// Registers the hotkeys again whose keys were passed through.
+fn end_pass_through(window: HWND) {
+    // SAFETY: our own timer.
+    unsafe {
+        let _ = KillTimer(Some(window), PASS_TIMER);
+    }
+    let pending = PASSING.with(|p| p.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default());
+    HOTKEYS.with(|cell| {
+        let Ok(current) = cell.try_borrow() else { return };
+        for index in pending {
+            if let Some(binding) = current.get(index) {
+                let id = i32::try_from(index + 1).unwrap_or(i32::MAX);
+                if let Err(e) = register(window, id, *binding) {
+                    tracing::warn!(key = %binding.key, error = %e, "cannot register the hotkey again");
                 }
             }
         }
     });
-    errors
 }
 
 fn set_ffm(window: HWND, enabled: bool) {
@@ -501,6 +582,7 @@ fn process_commands(window: HWND) {
     let commands: Vec<UiCmd> = CMD_RX.with(|rx| rx.get().map(|rx| rx.try_iter().collect()).unwrap_or_default());
     for cmd in commands {
         match cmd {
+            UiCmd::PassThrough(key) => pass_through(window, key),
             UiCmd::SetHotkeys(keys) => {
                 let errors = set_hotkeys(window, keys);
                 if !errors.is_empty() {
@@ -577,8 +659,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_HOTKEY => {
             let id = wparam.0;
-            let key = HOTKEYS
-                .with(|cell| cell.try_borrow().ok().and_then(|k| id.checked_sub(1).and_then(|i| k.get(i).copied())));
+            let key = HOTKEYS.with(|cell| {
+                cell.try_borrow().ok().and_then(|k| id.checked_sub(1).and_then(|i| k.get(i).map(|b| b.key)))
+            });
             if let Some(key) = key {
                 send(Msg::Hotkey(key));
             }
@@ -588,6 +671,10 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             on_mouse_input(window);
             // SAFETY: default processing releases the raw input buffer.
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+        }
+        WM_TIMER if wparam.0 == PASS_TIMER => {
+            end_pass_through(window);
+            LRESULT(0)
         }
         WM_TIMER if wparam.0 == TRAY_RETRY_TIMER => {
             // SAFETY: our own timer.
