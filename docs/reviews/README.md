@@ -48,3 +48,11 @@ abgelegt und begründet die vergebene Note.
   OpenRGB-QMK-Protokoll, das in die Firmware eingebaut wird). Offen: genaues Mainboard und
   Mausmodell, H110i-Variante (H110i, H110i GT oder Platinum) und ob OpenRGB als Zwischenschicht
   akzeptabel ist oder native Treiber gewünscht sind.
+- **Taskleiste wie TranslucentTB (Wunsch des Auftraggebers, 15.10.2026):** Tessera soll die
+  Windows-Taskleiste transparent bzw. mit Blur/Acrylic darstellen (TranslucentTB ist beim
+  Auftraggeber fehlerhaft). Zielsystem: Windows 11 25H2 (Build 26200), also die XAML-Taskleiste;
+  das geht nur mit Code im Explorer-Prozess (XAML-Diagnoseschnittstelle
+  `InitializeXamlDiagnosticsEx`, wie TranslucentTB). Geplant: eine kleine, strikt abgesicherte
+  Hilfs-DLL (bei jedem Fehler bleibt die Taskleiste unverändert), Zustände wie TranslucentTB
+  (Desktop frei, Fenster maximiert, Startmenü, Suche), Einstellungen in einem Abschnitt
+  `[taskbar]`. Offen: welche Effekte und Zustände genutzt werden.
