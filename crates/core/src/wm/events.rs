@@ -146,6 +146,12 @@ impl WindowManager {
             }
             return false;
         }
+        if managed && self.hide_outstanding(w) {
+            // Stale too: the window is visible only because Tessera's hide request has not been
+            // processed yet; it was shown (by its application or by Tessera) before.
+            self.update_info(&info);
+            return false;
+        }
         if !managed {
             return self.try_manage(info, false);
         }
@@ -193,6 +199,17 @@ impl WindowManager {
         if self.consume(w, PendingKind::Hide) {
             return false;
         }
+        let hidden_by = self.self_hidden.get(&w).copied();
+        if hidden_by == Some(HidingBehaviour::Minimize) {
+            // Minimizing never hides a window: its application hid it (and may have shown it
+            // again since). The executor does not minimize invisible windows (that would show
+            // them), so a minimize Tessera requested meanwhile may never be echoed; a late echo
+            // is recognized anyway (see `on_minimized`). While it is expected, the application
+            // showing the window would look like a stale notification.
+            if let Some(p) = self.pending.get_mut(&w) {
+                p.minimize = 0;
+            }
+        }
         if info.flags.visible && !info.flags.cloaked {
             // Stale notification: the window is visible again. (A cloaked window keeps its
             // visible style but is not shown, e.g. because it was moved to another virtual
@@ -204,18 +221,26 @@ impl WindowManager {
         }
         let user_minimized = self.windows.get(&w).is_some_and(|m| m.minimized.is_some());
         let hide_mode = self.settings.general.window_hiding == HidingBehaviour::Hide;
-        if hide_mode && self.self_hidden.contains(&w) {
-            // The last visibility request Tessera made for this window was a hide: this is the
-            // echo of our own hide, even if its expectation expired or the tree changed in the
-            // meantime (the next reconciliation shows the window again if it is wanted).
+        if hidden_by == Some(HidingBehaviour::Hide) {
+            // The last visibility request Tessera made for this window was a hide with `SW_HIDE`
+            // (the hiding behaviour may have changed since): this is the echo of our own hide,
+            // even if its expectation expired or the tree changed in the meantime (the next
+            // reconciliation shows the window again if it is wanted). Minimizing never makes a
+            // window invisible: a hide notification of a window Tessera minimized is the
+            // application's, whatever the hiding behaviour is now.
             self.known_visible.insert(w, false);
             return false;
         }
-        if !hide_mode && !user_minimized && !info.flags.visible && self.known_visible.get(&w) == Some(&false) {
-            // Minimize-hiding keeps this window minimized on an inactive workspace and the
-            // application hid it on top (closed to the tray). It keeps its place: if the
-            // application shows it again it is still on its workspace; if the workspace becomes
-            // visible first, it is released (see `release_app_hidden`).
+        if (!hide_mode || hidden_by == Some(HidingBehaviour::Minimize))
+            && !user_minimized
+            && !info.flags.visible
+            && self.known_visible.get(&w) == Some(&false)
+        {
+            // Minimize-hiding keeps this window minimized on an inactive workspace (or did until
+            // the hiding behaviour changed) and the application hid it on top (closed to the
+            // tray). It keeps its place: if the application shows it again it is still on its
+            // workspace; if the workspace becomes visible first, it is released (see
+            // `release_app_hidden`).
             self.app_hidden.insert(w);
             return false;
         }
@@ -226,21 +251,17 @@ impl WindowManager {
             self.changed("window-unmanaged");
             return true;
         }
-        // With minimize-hiding Tessera never hides windows itself, so any hide is the
-        // application's doing. With hide-hiding a hide of a window we want hidden is most likely
-        // our own (its expectation expired), so it is only recorded.
-        if self.is_desired_visible(w) || !hide_mode {
-            // The application hid its own window (closed to tray, multi-window apps).
-            tracing::debug!(window = %w, "window hid itself; no longer managed");
-            let was_focused = self.focused_window() == Some(w);
-            self.forget(w);
-            if was_focused {
-                self.request_focus(None, false);
-            }
-            self.changed("window-unmanaged");
-        } else {
-            self.known_visible.insert(w, false);
+        // The application hid its own window (closed to tray, multi-window apps). Tessera's own
+        // hides were recognized above, also late ones; this includes a window Tessera wants
+        // hidden but never hid (while paused the tree changes without effects): its application
+        // must show it again, Tessera must not.
+        tracing::debug!(window = %w, "window hid itself; no longer managed");
+        let was_focused = self.focused_window() == Some(w);
+        self.forget(w);
+        if was_focused {
+            self.request_focus(None, false);
         }
+        self.changed("window-unmanaged");
         true
     }
 
@@ -286,13 +307,15 @@ impl WindowManager {
         if !managed || self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             return false;
         }
-        if self.settings.general.window_hiding == HidingBehaviour::Minimize
+        if (self.settings.general.window_hiding == HidingBehaviour::Minimize
+            || self.self_hidden.get(&w) == Some(&HidingBehaviour::Minimize))
             && self.known_visible.get(&w) == Some(&false)
         {
             // With minimize-hiding the last state Tessera applied minimizes this window: this is
-            // our own (late) minimize, keep the window where it is. With hide-hiding Tessera
-            // never minimizes windows, so the user did (even if the window should not be
-            // visible, e.g. while paused).
+            // our own (late) minimize, keep the window where it is. (Also if the hiding behaviour
+            // changed since Tessera minimized it.) With hide-hiding Tessera never minimizes
+            // windows, so the user did (even if the window should not be visible, e.g. while
+            // paused).
             return false;
         }
         self.record_user_minimize(w);
@@ -315,10 +338,10 @@ impl WindowManager {
             m.minimized = Some(from);
             m.info.flags.minimized = true;
         }
-        if self.self_hidden.remove(&w) && self.settings.general.window_hiding == HidingBehaviour::Hide {
-            // Tessera had hidden the window (the user minimized it just before): make it
-            // visible again so that it is reachable from the taskbar. With hide-hiding, showing
-            // keeps a minimized window minimized.
+        if self.self_hidden.remove(&w) == Some(HidingBehaviour::Hide) {
+            // Tessera had hidden the window with `SW_HIDE` (the user minimized it just before):
+            // make it visible again so that it is reachable from the taskbar. Showing a window
+            // hidden that way keeps it minimized.
             self.effects.push(Effect::Show(w));
             self.expect(w, PendingKind::Show);
         }
@@ -354,6 +377,11 @@ impl WindowManager {
         }
         if info.flags.minimized || !info.flags.visible {
             // Stale notification: the window was minimized or hidden again in the meantime.
+            return false;
+        }
+        if managed && self.hide_outstanding(w) {
+            // Stale too: Tessera's minimize (hiding) has not been processed yet.
+            self.update_info(&info);
             return false;
         }
         if !managed {

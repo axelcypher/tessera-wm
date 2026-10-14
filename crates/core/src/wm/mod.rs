@@ -301,8 +301,9 @@ pub struct WindowManager {
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
-    /// ago): a hide notification of such a window is never the application's doing.
-    self_hidden: BTreeSet<WindowId>,
+    /// ago), with the hiding behaviour it used (it can change at runtime): a hide notification
+    /// of a window hidden with `SW_HIDE` is never the application's doing.
+    self_hidden: BTreeMap<WindowId, HidingBehaviour>,
     /// Windows Tessera asked to leave the native maximized state, with the expiry of the request:
     /// until then (or until a report says "not maximized"), reports that still say "maximized"
     /// are stale.
@@ -364,7 +365,7 @@ impl WindowManager {
             slow_start: BTreeMap::new(),
             placed_hidden: BTreeSet::new(),
             unmaximizing: BTreeMap::new(),
-            self_hidden: BTreeSet::new(),
+            self_hidden: BTreeMap::new(),
             runtime_rules: Vec::new(),
             paused: false,
             elevated: false,
@@ -749,6 +750,13 @@ impl WindowManager {
         true
     }
 
+    /// Whether a hide (or a minimize) Tessera requested for the window has not been echoed yet.
+    /// Until it is, the window may still look visible: notifications saying so predate the
+    /// request.
+    fn hide_outstanding(&self, w: WindowId) -> bool {
+        self.pending.get(&w).is_some_and(|p| p.hide > 0 || p.minimize > 0)
+    }
+
     fn expire_pending(&mut self) {
         let now = self.now_ms;
         self.pending.retain(|_, p| p.expires_ms >= now);
@@ -932,13 +940,14 @@ impl WindowManager {
         self.forget(w);
     }
 
-    fn expect_show(&mut self, w: WindowId) {
-        // With hide-hiding the platform shows a window with SW_SHOWNA: a hidden window reports
-        // a show (a minimized one stays minimized), a visible one reports nothing. With
-        // minimize-hiding it restores the window, which is reported as a restore. Expecting an
-        // event that never comes would leave an expectation behind that swallows a later
-        // genuine notification.
-        match self.settings.general.window_hiding {
+    /// `hidden_by`: how Tessera hid the window (the hiding behaviour may have changed since).
+    fn expect_show(&mut self, w: WindowId, hidden_by: Option<HidingBehaviour>) {
+        // The platform shows a window the way it was hidden. A window hidden with SW_HIDE is
+        // shown with SW_SHOWNA: a hidden window reports a show (a minimized one stays
+        // minimized), a visible one reports nothing. A window hidden by minimizing is restored,
+        // which is reported as a restore. Expecting an event that never comes would leave an
+        // expectation behind that swallows a later genuine notification.
+        match hidden_by.unwrap_or(self.settings.general.window_hiding) {
             HidingBehaviour::Hide => {
                 let visible = self.windows.get(&w).is_some_and(|m| m.info.flags.visible);
                 if !visible {
@@ -1374,15 +1383,15 @@ impl WindowManager {
             self.known_visible.insert(w, desired);
             if desired {
                 self.effects.push(Effect::Show(w));
-                self.self_hidden.remove(&w);
-                self.expect_show(w);
+                let hidden_by = self.self_hidden.remove(&w);
+                self.expect_show(w, hidden_by);
             } else {
                 hides.push(w);
             }
         }
         for w in hides {
             self.effects.push(Effect::Hide(w));
-            self.self_hidden.insert(w);
+            self.self_hidden.insert(w, self.settings.general.window_hiding);
             self.expect_hide(w);
         }
     }

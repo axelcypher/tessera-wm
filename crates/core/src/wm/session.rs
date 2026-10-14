@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Container, FloatingWindow, Workspace};
+use crate::settings::HidingBehaviour;
 use crate::snapshot::{
     ContainerSnapshot, MonitorSnapshot, SessionMonitor, SessionState, SessionWindow, StateSnapshot, WindowSnapshot,
     WorkspaceSnapshot,
@@ -264,11 +265,12 @@ impl WindowManager {
         self.windows.insert(w, ManagedWindow { info: info.clone(), rule, origin: None, minimized: None, parked: None });
         self.known_visible.insert(w, visible);
         if hidden_before && !visible {
-            // Hidden by the previous instance (hidden or minimized, depending on the mode).
-            self.self_hidden.insert(w);
-            if !info.flags.visible && self.settings.general.window_hiding == crate::settings::HidingBehaviour::Minimize
-            {
-                // Minimize-hiding never hides windows: the application hid it on top.
+            // Hidden by the previous instance, with `SW_HIDE` or by minimizing: the window's state
+            // tells which (the previous instance may have used another hiding behaviour).
+            let how = if info.flags.minimized { HidingBehaviour::Minimize } else { HidingBehaviour::Hide };
+            self.self_hidden.insert(w, how);
+            if !info.flags.visible && info.flags.minimized {
+                // Minimizing never hides windows: the application hid it on top.
                 self.app_hidden.insert(w);
             }
         }

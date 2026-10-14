@@ -3876,3 +3876,219 @@ fn released_app_hidden_window_is_restored_when_shown_again() {
     assert!(!h.os[&b].minimized, "Tessera's minimize was undone");
     assert!(h.wm.is_managed(b));
 }
+
+// --------------------------------------------------------------------------------------------
+// Regression tests for the findings of the daemon's asynchronous desktop simulation
+// (`crates/daemon/src/manager/sim.rs`). Windows executes requests asynchronously: when a
+// notification arrives, the window may still look as it did before Tessera's latest request.
+// --------------------------------------------------------------------------------------------
+
+fn hiding(mode: HidingBehaviour) -> WmSettings {
+    let mut s = settings();
+    s.general.window_hiding = mode;
+    s
+}
+
+/// Feeds an event; the resulting requests are not applied to the simulated OS (they are still
+/// queued for the applications).
+fn event_queued(h: &mut Harness, e: Event) -> Vec<Effect> {
+    h.tick();
+    h.wm.handle_event(e, h.now);
+    h.wm.take_effects()
+}
+
+/// Executes a command; the resulting requests are not applied yet.
+fn cmd_queued(h: &mut Harness, c: &str) -> Vec<Effect> {
+    h.tick();
+    h.wm.execute(&Command::parse(c).unwrap(), h.now).unwrap();
+    h.wm.take_effects()
+}
+
+/// A show (or restore) notification that arrives while Tessera's own hide request is still
+/// queued, the window still looking visible, predates the request. It used to be taken for the
+/// window showing itself: Tessera followed it to its workspace and believed it visible, and the
+/// hide that ran afterwards left it hidden for good.
+#[test]
+fn sim_show_notification_before_tesseras_hide_ran_is_stale() {
+    for mode in [HidingBehaviour::Hide, HidingBehaviour::Minimize] {
+        let mut h = Harness::new(hiding(mode), vec![monitor("A", 0, 1000, 800)]);
+        let a = h.spawn(1, "a.exe");
+        assert!(cmd_queued(&mut h, "focus-workspace 1").contains(&Effect::Hide(a)));
+        let info = h.info(a);
+        let event = match mode {
+            HidingBehaviour::Hide => Event::WindowShown(info),
+            HidingBehaviour::Minimize => Event::WindowRestored(info),
+        };
+        event_queued(&mut h, event);
+        assert_eq!(h.wm.monitors()[0].focused_workspace, 1, "{mode:?}: followed a stale notification");
+        assert!(h.wm.hidden_windows().any(|w| w == a), "{mode:?}");
+    }
+}
+
+/// While paused the tree changes without effects: a window of a workspace that became inactive
+/// is still visible. When its application hides it (closed to the tray), that is not Tessera's
+/// hide; it used to be recorded as one, and Tessera showed the window again later.
+#[test]
+fn sim_application_hiding_a_window_while_paused_is_not_tesseras_hide() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    h.cmd("toggle-pause").unwrap();
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(h.os_visible(a));
+    h.app_hide(a);
+    assert!(!h.wm.is_managed(a));
+    h.cmd("toggle-pause").unwrap();
+    h.cmd("focus-workspace 0").unwrap();
+    assert!(!h.os[&a].visible, "the application's tray window was shown");
+}
+
+/// The shell cloaks a window (a switch of the virtual desktop) while Tessera's hide request for
+/// it is still queued. The cloak notification must not consume the expectation of the hide (the
+/// window is parked instead): the uncloak would look like the window showing itself, and the
+/// hide like the application's.
+#[test]
+fn sim_cloak_notification_is_not_the_echo_of_tesseras_hide() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    assert!(cmd_queued(&mut h, "focus-workspace 1").contains(&Effect::Hide(a)));
+    h.os.get_mut(&a).unwrap().info.flags.cloaked = true;
+    let cloaked = h.info(a);
+    event_queued(&mut h, Event::WindowHidden(cloaked));
+    h.os.get_mut(&a).unwrap().info.flags.cloaked = false;
+    let uncloaked = h.info(a);
+    event_queued(&mut h, Event::WindowShown(uncloaked));
+    // The application processes the hide now.
+    h.os.get_mut(&a).unwrap().visible = false;
+    let hidden = h.info(a);
+    event_queued(&mut h, Event::WindowHidden(hidden));
+    assert!(h.wm.is_managed(a), "hidden by Tessera, but no longer managed");
+    assert!(h.wm.hidden_windows().any(|w| w == a));
+    assert_eq!(h.wm.monitors()[0].focused_workspace, 1);
+}
+
+/// `window_hiding` changed from "minimize" to "hide" while a window was hidden by minimizing.
+/// When its application then hid it (closed to the tray), the notification was taken for the
+/// echo of a hide of Tessera's (hide-hiding uses `SW_HIDE`), and Tessera showed the window
+/// again with its workspace. Minimizing never makes a window invisible: the window is released
+/// like any window minimize-hiding keeps minimized that its application hid.
+#[test]
+fn sim_hide_notification_of_a_window_tessera_minimized_is_the_applications() {
+    let mut h = Harness::new(hiding(HidingBehaviour::Minimize), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(h.os[&a].minimized);
+    h.tick();
+    h.wm.update_settings(hiding(HidingBehaviour::Hide)).unwrap();
+    h.hiding = HidingBehaviour::Hide;
+    h.settle();
+    h.app_hide(a);
+    h.cmd("focus-workspace 0").unwrap();
+    assert!(!h.wm.is_managed(a), "released instead of shown");
+    assert!(!h.os[&a].visible, "the application's hide was taken for Tessera's");
+}
+
+/// A window hidden with `SW_HIDE` by an instance that used hide-hiding, adopted from its session
+/// by an instance that uses minimize-hiding (the configuration changed before a crash or a
+/// restart): it was taken for a window its application hid on top of Tessera's minimize, and
+/// released instead of shown when its workspace became visible. It stayed hidden for good.
+#[test]
+fn sim_window_hidden_by_a_previous_hide_hiding_instance_is_shown_again() {
+    let mut h = Harness::new(hiding(HidingBehaviour::Hide), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(!h.os[&a].visible);
+    let session = h.wm.session();
+    assert!(session.hidden.contains(&a));
+    let mut h2 = Harness::new(hiding(HidingBehaviour::Minimize), vec![monitor("A", 0, 1000, 800)]);
+    h2.os = h.os.clone();
+    let alive: BTreeMap<WindowId, WindowInfo> = h2.os.keys().map(|k| (*k, h2.info(*k))).collect();
+    h2.wm.restore_session(&session, &alive);
+    h2.settle();
+    // (The executor shows a window the way it is hidden; the harness only models Tessera's own.)
+    let effects = cmd_queued(&mut h2, "focus-workspace 0");
+    assert!(h2.wm.is_managed(a), "released");
+    assert!(effects.contains(&Effect::Show(a)), "left hidden: {effects:?}");
+}
+
+/// With minimize-hiding Tessera hid a window whose application had hidden it a moment before
+/// (the notification was still on its way). The executor does not minimize invisible windows,
+/// so the minimize was never echoed; while it was still expected, the application showing the
+/// window again looked like a stale notification, and the window stayed on screen although
+/// Tessera believed it hidden. (Also when the application showed the window again before the
+/// hide notification was processed.)
+#[test]
+fn sim_application_showing_a_window_whose_minimize_was_skipped_is_not_stale() {
+    for shown_before_noticed in [false, true] {
+        let mut h = Harness::new(hiding(HidingBehaviour::Minimize), vec![monitor("A", 0, 1000, 800)]);
+        let a = h.spawn(1, "a.exe");
+        // The application hides the window; Tessera has not heard of it yet.
+        h.os.get_mut(&a).unwrap().visible = false;
+        assert!(cmd_queued(&mut h, "focus-workspace 1").contains(&Effect::Hide(a)));
+        if shown_before_noticed {
+            h.os.get_mut(&a).unwrap().visible = true;
+        }
+        let hidden = h.info(a);
+        event_queued(&mut h, Event::WindowHidden(hidden));
+        // The application shows it again.
+        h.os.get_mut(&a).unwrap().visible = true;
+        let shown = h.info(a);
+        let effects = event_queued(&mut h, Event::WindowShown(shown));
+        let believed_hidden = h.wm.hidden_windows().any(|w| w == a);
+        assert!(
+            !believed_hidden || effects.contains(&Effect::Hide(a)),
+            "{shown_before_noticed}: on screen but believed hidden: {effects:?}"
+        );
+    }
+}
+/// With minimize-hiding Tessera minimized a window to hide it; the hiding behaviour was switched
+/// to "hide" before the (slow) application's minimize notification arrived, after its
+/// expectation had expired. It was taken for the user's minimize: the window left its workspace
+/// and stayed minimized when Tessera stopped.
+#[test]
+fn sim_late_minimize_echo_after_switching_to_hide_hiding_is_tesseras() {
+    let mut h = Harness::new(hiding(HidingBehaviour::Minimize), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    assert!(cmd_queued(&mut h, "focus-workspace 1").contains(&Effect::Hide(a)));
+    h.tick();
+    h.wm.update_settings(hiding(HidingBehaviour::Hide)).unwrap();
+    assert!(!h.wm.take_effects().contains(&Effect::Show(a)));
+    // The application processes the minimize late.
+    h.now += 3_000;
+    h.os.get_mut(&a).unwrap().minimized = true;
+    let minimized = h.info(a);
+    event_queued(&mut h, Event::WindowMinimized(minimized));
+    assert!(h.wm.hidden_windows().any(|w| w == a), "taken for the user's minimize");
+    assert!(h.wm.shutdown_effects().contains(&Effect::Show(a)), "left minimized at the stop");
+}
+
+/// A window hidden with `SW_HIDE` before the switch to minimize-hiding is shown with
+/// `SW_SHOWNA`, which reports a show; Tessera expected a restore (the echo of a show with
+/// minimize-hiding). The stale expectation swallowed the next genuine restore (the application
+/// restoring the window after Tessera minimized it again), and the window stayed on screen
+/// although Tessera believed it hidden.
+#[test]
+fn sim_show_of_a_window_hidden_before_switching_to_minimize_hiding_expects_its_echo() {
+    let mut h = Harness::new(hiding(HidingBehaviour::Hide), vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "a.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    assert!(!h.os[&a].visible);
+    h.tick();
+    h.wm.update_settings(hiding(HidingBehaviour::Minimize)).unwrap();
+    h.wm.take_effects();
+    // Shown with `SW_SHOWNA`.
+    assert!(cmd_queued(&mut h, "focus-workspace 0").contains(&Effect::Show(a)));
+    h.os.get_mut(&a).unwrap().visible = true;
+    let shown = h.info(a);
+    event_queued(&mut h, Event::WindowShown(shown));
+    // Hidden again by minimizing.
+    assert!(cmd_queued(&mut h, "focus-workspace 1").contains(&Effect::Hide(a)));
+    h.os.get_mut(&a).unwrap().minimized = true;
+    let minimized = h.info(a);
+    event_queued(&mut h, Event::WindowMinimized(minimized));
+    // The application restores it.
+    h.os.get_mut(&a).unwrap().minimized = false;
+    let restored = h.info(a);
+    let effects = event_queued(&mut h, Event::WindowRestored(restored));
+    let believed_hidden = h.wm.hidden_windows().any(|w| w == a);
+    assert!(!believed_hidden || effects.contains(&Effect::Hide(a)), "on screen but believed hidden: {effects:?}");
+}
