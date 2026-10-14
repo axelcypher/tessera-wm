@@ -140,6 +140,9 @@ pub struct Context<'a> {
     pub now: DateTime<FixedOffset>,
     /// The `cycle-layout` order (`[layout] cycle`).
     pub layout_cycle: &'a [Layout],
+    /// The window manager daemon is known not to be running (the window manager widgets show
+    /// their `offline_label`).
+    pub offline: bool,
 }
 
 /// A mouse gesture on a widget.
@@ -241,6 +244,21 @@ pub const fn default_alt_format(kind: WidgetKind) -> Option<&'static str> {
 /// Media format used instead of the default when the artist is unknown.
 const MEDIA_FORMAT_NO_ARTIST: &str = "{icon} {title}";
 
+/// The default `offline_label` of a kind (shown while the window manager is not running).
+#[must_use]
+pub const fn default_offline_label(kind: WidgetKind) -> Option<&'static str> {
+    match kind {
+        WidgetKind::Workspaces => Some("Tessera offline"),
+        _ => None,
+    }
+}
+
+/// The key of a layout label in the `icons` table: the label itself (`bsp`, `monocle`,
+/// `floating`, `paused`, `custom:wide`, ...), and `custom` for every custom layout.
+fn layout_icon<'a>(icons: &'a std::collections::BTreeMap<String, String>, label: &str) -> Option<&'a str> {
+    icons.get(label).or_else(|| label.starts_with("custom:").then(|| icons.get("custom")).flatten()).map(String::as_str)
+}
+
 /// The static default icon of a kind (kinds with state dependent icons return `""`).
 #[must_use]
 pub const fn default_icon(kind: WidgetKind) -> &'static str {
@@ -329,6 +347,8 @@ pub struct Widget {
     config: WidgetConfig,
     format: Format,
     alt_format: Option<Format>,
+    /// Workspaces: the formats of the focused, populated and empty buttons.
+    state_formats: [Option<Template>; 3],
     tooltip: Option<Format>,
     interval: Option<Duration>,
     warning: Option<f32>,
@@ -354,6 +374,9 @@ impl Widget {
             .filter(|t| !t.trim().is_empty())
             .map(|src| Format::parse(kind, src, &mut warnings, "tooltip", name));
         let (dw, dc) = default_thresholds(kind);
+        let state = |f: &Option<String>| f.as_deref().filter(|_| kind == WidgetKind::Workspaces).map(Template::parse);
+        let state_formats =
+            [state(&config.active_format), state(&config.populated_format), state(&config.empty_format)];
         Self {
             name: name.to_owned(),
             kind,
@@ -363,6 +386,7 @@ impl Widget {
             critical: config.critical.or(dc),
             format,
             alt_format,
+            state_formats,
             tooltip,
             config,
             alt: false,
@@ -460,7 +484,25 @@ impl Widget {
         matches!(self.kind, WidgetKind::Title | WidgetKind::Media | WidgetKind::Custom | WidgetKind::Text)
     }
 
+    /// The single muted cell of a window manager widget while the daemon is not running.
+    fn offline_view(&self) -> WidgetView {
+        let label = self.config.offline_label.as_deref().or(default_offline_label(self.kind)).unwrap_or_default();
+        let label = text::sanitize_line(label, MAX_EXTERNAL_TEXT);
+        if label.trim().is_empty() {
+            return WidgetView::default();
+        }
+        let spans = self.finish_spans(vec![Span::text(label)]);
+        WidgetView {
+            cells: vec![Cell { spans, tone: Tone::Muted, target: None, shrinkable: false }],
+            tooltip: "The window manager is not running".to_owned(),
+        }
+    }
+
     fn compute(&self, ctx: &Context<'_>) -> WidgetView {
+        let wm = matches!(self.kind, WidgetKind::Workspaces | WidgetKind::Layout | WidgetKind::Title);
+        if wm && ctx.offline && ctx.state.is_none() {
+            return self.offline_view();
+        }
         match self.kind {
             WidgetKind::Workspaces => self.workspaces_view(ctx),
             WidgetKind::Clock => self.clock_view(ctx),
@@ -479,7 +521,9 @@ impl Widget {
     }
 
     fn single_view(&self, content: &Content<'_>) -> WidgetView {
-        let icon = self.configured_icon().unwrap_or(&content.icon);
+        // A state dependent icon from the `icons` table wins over the configured icon.
+        let mapped = self.kind == WidgetKind::Layout && self.config.icons.is_some() && !content.icon.is_empty();
+        let icon = if mapped { &content.icon } else { self.configured_icon().unwrap_or(&content.icon) };
         let spans = match self.active_format() {
             Format::Plain(t) => {
                 let media_without_artist = self.kind == WidgetKind::Media
@@ -546,13 +590,23 @@ impl Widget {
 
     fn workspaces_view(&self, ctx: &Context<'_>) -> WidgetView {
         let Some(monitor) = ctx.monitor else { return WidgetView::default() };
-        let Format::Plain(template) = self.active_format() else { return WidgetView::default() };
-        let icon = self.configured_icon().unwrap_or("");
+        let Format::Plain(base) = self.active_format() else { return WidgetView::default() };
+        let configured = self.configured_icon().unwrap_or("");
         let buttons = workspaces::workspace_buttons(monitor, self.config.hide_empty.unwrap_or(false));
         let cells = buttons
             .iter()
             .filter_map(|b| {
                 let name = text::sanitize_line(&b.name, MAX_EXTERNAL_TEXT);
+                // The alternative format (when toggled) applies to every button.
+                let state = if b.focused {
+                    0
+                } else if b.occupied() {
+                    1
+                } else {
+                    2
+                };
+                let template = if self.alt { base } else { self.state_formats[state].as_ref().unwrap_or(base) };
+                let icon = self.config.icons.as_ref().and_then(|i| i.get(&b.name)).map_or(configured, String::as_str);
                 #[allow(clippy::cast_precision_loss)]
                 let spans = template.render(icon, |n| match n {
                     "name" => Some(Value::text(name.as_str())),
@@ -588,8 +642,10 @@ impl Widget {
             WidgetKind::Layout => {
                 let (state, monitor) = (ctx.state?, ctx.monitor?);
                 let ws = workspaces::focused_workspace(monitor)?;
-                Content::new(static_icon)
-                    .with("layout", Value::text(workspaces::layout_label(state, ws)))
+                let label = workspaces::layout_label(state, ws);
+                let icon = self.config.icons.as_ref().and_then(|i| layout_icon(i, &label)).unwrap_or(static_icon);
+                Content::new(icon.to_owned())
+                    .with("layout", Value::text(label))
                     .with("workspace", Value::text(text::sanitize_line(&ws.name, MAX_EXTERNAL_TEXT)))
             }
             WidgetKind::Title => {
@@ -791,7 +847,80 @@ mod tests {
             monitor: state.and_then(|s| workspaces::find_monitor(s, monitor_id)),
             now: now(),
             layout_cycle: &[],
+            offline: false,
         }
+    }
+
+    #[test]
+    fn workspace_buttons_use_their_state_format_and_icon() {
+        let s = state();
+        let values = SystemValues::default();
+        let c = ctx(&values, Some(&s), "MON-A");
+        let cfg = WidgetConfig {
+            format: Some("{index}".into()),
+            active_format: Some("[{name}]".into()),
+            empty_format: Some("{icon}·".into()),
+            icons: Some([("3".to_owned(), "E".to_owned())].into_iter().collect()),
+            ..Default::default()
+        };
+        let mut w = widget(WidgetKind::Workspaces, cfg);
+        w.refresh(&c);
+        // Workspace "1" is populated (format), "web" focused (active_format), the unnamed third
+        // is empty (empty_format, with its icon from the table).
+        assert_eq!(text_of(&w), "1|[web]|E·");
+        // The formats of other widgets ignore the state options.
+        let cpu = widget(WidgetKind::Cpu, WidgetConfig { active_format: Some("x".into()), ..Default::default() });
+        assert!(cpu.state_formats.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn layout_icons_are_mapped_by_layout_name() {
+        let mut s = state();
+        let values = SystemValues::default();
+        let icons: std::collections::BTreeMap<String, String> =
+            [("bsp", "B"), ("monocle", "M"), ("custom", "C")].into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+        let cfg = WidgetConfig { format: Some("{icon} {layout}".into()), icons: Some(icons), ..Default::default() };
+        let mut l = widget(WidgetKind::Layout, cfg.clone());
+        l.refresh(&ctx(&values, Some(&s), "MON-A"));
+        assert_eq!(text_of(&l), "B bsp");
+        s.monitors[0].workspaces[1].monocle = true;
+        l.refresh(&ctx(&values, Some(&s), "MON-A"));
+        assert_eq!(text_of(&l), "M monocle");
+        s.monitors[0].workspaces[1].monocle = false;
+        s.monitors[0].workspaces[1].layout = Layout::Custom("wide".into());
+        l.refresh(&ctx(&values, Some(&s), "MON-A"));
+        assert_eq!(text_of(&l), "C custom:wide");
+        s.monitors[0].workspaces[1].layout = Layout::Grid;
+        l.refresh(&ctx(&values, Some(&s), "MON-A"));
+        assert_eq!(text_of(&l), "grid", "no icon for unmapped layouts");
+    }
+
+    #[test]
+    fn window_manager_widgets_show_an_offline_label() {
+        let values = SystemValues::default();
+        let mut c = ctx(&values, None, "MON-A");
+        let mut ws = widget(WidgetKind::Workspaces, WidgetConfig::default());
+        ws.refresh(&c);
+        assert!(ws.view().is_hidden(), "still connecting: hidden");
+        c.offline = true;
+        ws.refresh(&c);
+        assert_eq!(text_of(&ws), "Tessera offline");
+        assert_eq!(ws.view().cells[0].tone, Tone::Muted);
+        assert_eq!(ws.action(Gesture::Left, Some(0), &c), Action::None);
+        let mut title = widget(WidgetKind::Title, WidgetConfig::default());
+        title.refresh(&c);
+        assert!(title.view().is_hidden(), "only the workspaces have a default label");
+        let mut layout =
+            widget(WidgetKind::Layout, WidgetConfig { offline_label: Some("WM down".into()), ..Default::default() });
+        layout.refresh(&c);
+        assert_eq!(text_of(&layout), "WM down");
+        let mut hidden =
+            widget(WidgetKind::Workspaces, WidgetConfig { offline_label: Some(String::new()), ..Default::default() });
+        hidden.refresh(&c);
+        assert!(hidden.view().is_hidden());
+        let mut cpu = widget(WidgetKind::Cpu, WidgetConfig::default());
+        cpu.refresh(&c);
+        assert!(cpu.view().is_hidden(), "other widgets have no offline label");
     }
 
     fn widget(kind: WidgetKind, cfg: WidgetConfig) -> Widget {

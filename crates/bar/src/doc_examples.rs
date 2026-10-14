@@ -100,6 +100,11 @@ fn every_option_is_documented() {
         hide_empty: _,
         path: _,
         interface: _,
+        active_format: _,
+        populated_format: _,
+        empty_format: _,
+        icons: _,
+        offline_label: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -123,6 +128,11 @@ fn every_option_is_documented() {
         "hide_empty",
         "path",
         "interface",
+        "active_format",
+        "populated_format",
+        "empty_format",
+        "icons",
+        "offline_label",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }

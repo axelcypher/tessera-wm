@@ -434,6 +434,23 @@ pub struct WidgetConfig {
     /// Network widget: interface name (default: all interfaces).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Workspaces widget: format of the focused workspace (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_format: Option<String>,
+    /// Workspaces widget: format of workspaces with windows (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub populated_format: Option<String>,
+    /// Workspaces widget: format of empty workspaces (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_format: Option<String>,
+    /// Icons per state for `{icon}`: per layout name for `layout`, per workspace name for
+    /// `workspaces`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icons: Option<BTreeMap<String, String>>,
+    /// Workspaces, layout and title widgets: text shown while the window manager is not running
+    /// (`""` hides the widget).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline_label: Option<String>,
 }
 
 impl WidgetConfig {

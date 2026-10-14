@@ -2487,6 +2487,13 @@
       "description": "Configuration of one widget instance (`[bar.widgets.<name>]`).\n\nA widget whose name is a built-in kind (e.g. `clock`) does not need a `type`.",
       "type": "object",
       "properties": {
+        "active_format": {
+          "description": "Workspaces widget: format of the focused workspace (default: `format`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "alt_format": {
           "description": "Alternative format shown while the widget is toggled with a click.",
           "type": [
@@ -2520,6 +2527,13 @@
           ],
           "format": "float"
         },
+        "empty_format": {
+          "description": "Workspaces widget: format of empty workspaces (default: `format`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "foreground": {
           "description": "Text colour (default: `bar.foreground`).",
           "anyOf": [
@@ -2552,6 +2566,16 @@
             "null"
           ]
         },
+        "icons": {
+          "description": "Icons per state for `{icon}`: per layout name for `layout`, per workspace name for\n`workspaces`.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
         "interface": {
           "description": "Network widget: interface name (default: all interfaces).",
           "type": [
@@ -2583,6 +2607,13 @@
           ],
           "format": "uint",
           "minimum": 0
+        },
+        "offline_label": {
+          "description": "Workspaces, layout and title widgets: text shown while the window manager is not running\n(`\"\"` hides the widget).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "on_click": {
           "description": "Command(s) run on a left click.",
@@ -2641,6 +2672,13 @@
         },
         "path": {
           "description": "Disk widget: drive or mount path (default `C:\\`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "populated_format": {
+          "description": "Workspaces widget: format of workspaces with windows (default: `format`).",
           "type": [
             "string",
             "null"

@@ -571,6 +571,7 @@ impl App {
                 monitor: state.and_then(|s| workspaces::find_monitor(s, &bar.target.id)),
                 now,
                 layout_cycle: &self.layout_cycle,
+                offline: self.status == WmStatus::Offline,
             };
             if bar.model.refresh(&ctx, kinds) {
                 bar.dirty = true;
@@ -774,6 +775,7 @@ impl App {
             monitor: state.and_then(|s| workspaces::find_monitor(s, &bar.target.id)),
             now: Local::now().fixed_offset(),
             layout_cycle: &self.layout_cycle,
+            offline: self.status == WmStatus::Offline,
         };
         let kind = w.kind();
         let action = w.action(gesture, cell, &ctx);

@@ -134,6 +134,9 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `hide_empty` | `workspaces`: hide empty workspaces (the focused one stays visible). |
 | `path` | `disk`: the drive or folder to report (default `C:\`). |
 | `interface` | `network`: the interface alias or description (e.g. `"Wi-Fi"`, `"Ethernet"`); default: all physical interfaces that are connected. |
+| `active_format`, `populated_format`, `empty_format` | `workspaces`: the format of the focused workspace, of workspaces with windows and of empty workspaces (default: `format`). |
+| `icons` | A table of icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `icons = { bsp = "", monocle = "" }`. |
+| `offline_label` | `workspaces`, `layout`, `title`: text shown while the window manager is not running (default `"Tessera offline"` for `workspaces`, nothing for the others; `""` hides the widget). |
 
 A widget that has nothing to show is hidden: the battery on a desktop, media when nothing plays,
 the workspaces before the window manager is connected, a custom widget whose command failed.
@@ -166,10 +169,23 @@ One button per workspace of the bar's monitor. The focused workspace uses the ac
 occupied workspaces the foreground colour and empty ones the muted colour.
 
 - Placeholders: `{name}` (the workspace name, or its number when it has none), `{index}`
-  (1-based), `{windows}` (number of windows), `{icon}`.
-- Default format: `{name}`. Option: `hide_empty`.
+  (1-based), `{windows}` (number of windows), `{icon}` (from `icons` by workspace name, else
+  `icon`).
+- Default format: `{name}`. Options: `hide_empty`, `active_format`, `populated_format`,
+  `empty_format`, `icons`, `offline_label`.
 - Left click: `focus-monitor-workspace <monitor> <workspace>`. Scrolling: the previous / next
   workspace of the monitor (`cycle-workspace previous|next` on the focused monitor).
+- While the window manager is not running, the widget shows `offline_label` in the muted colour.
+
+Dots for empty workspaces, the name for occupied ones and a marked focused one:
+
+```toml
+[bar.widgets.workspaces]
+format = "{name}"
+active_format = "[{name}]"
+empty_format = "·"
+icons = { web = "", chat = "" }
+```
 
 ### `layout`
 
@@ -179,6 +195,16 @@ The layout of the visible workspace: `bsp`, `columns`, `rows`, `vertical-stack`,
 `paused` while Tessera is paused.
 
 - Placeholders: `{layout}`, `{workspace}` (workspace name), `{icon}`. Default format: `{layout}`.
+- `icons` maps layout names (the values of `{layout}` above; `custom` stands for every custom
+  layout) to the icon shown by `{icon}`, e.g. a layout that shows only an icon:
+
+  ```toml
+  [bar.widgets.layout]
+  format = "{icon}"
+  icons = { bsp = "", columns = "", rows = "", grid = "", monocle = "", floating = "", paused = "" }
+  ```
+
+  A layout without an entry shows the widget's `icon` (none by default).
 - Left click and scroll down: `cycle-layout next`; right click and scroll up: the previous
   layout. On a monitor that is not focused, the next layout of the `[layout] cycle` list is set
   on that monitor's workspace with `workspace-layout`.
@@ -192,6 +218,8 @@ workspace. The desktop and the taskbar have no title.
 - Placeholders: `{title}`, `{exe}`, `{class}`, `{icon}`. Default format: `{title}`; the
   tooltip shows the full title. The text is truncated first when space runs out; set
   `max_length` to limit it in general.
+- Like `layout`, it is hidden while the window manager is not running unless `offline_label`
+  is set.
 
 ### `clock` (every second or minute)
 
@@ -564,7 +592,8 @@ from a terminal to see the log on the console. `tesserac check` validates the co
 Icons; on Windows 10 the bar falls back to Segoe MDL2 Assets, which lacks a few glyphs. Install
 Segoe Fluent Icons, or set `icon_font_family` and the `icon` of the widgets to a font you have.
 
-**The workspaces, layout and title widgets are empty.** They need the window manager daemon. The
+**The workspaces show "Tessera offline", the layout and title widgets are empty.** They need
+the window manager daemon. The
 bar connects automatically when the daemon starts and shows them again within a few seconds.
 
 **Windows overlap the bar.** Keep `reserve_space = true`. With `reserve_space = false` the bar

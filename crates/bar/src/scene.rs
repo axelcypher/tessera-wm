@@ -254,6 +254,7 @@ mod tests {
             monitor: crate::workspaces::find_monitor(&s, monitor),
             now: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
             layout_cycle: &[],
+            offline: false,
         };
         let (mut m, _) = BarModel::new(bar);
         m.refresh(&ctx, KindSet::ALL);
@@ -381,6 +382,7 @@ mod tests {
             monitor: crate::workspaces::find_monitor(&s, "MON-A"),
             now: FixedOffset::east_opt(0).unwrap().with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap(),
             layout_cycle: &[],
+            offline: false,
         };
         let (mut m, _) = BarModel::new(&bar);
         m.refresh(&ctx, KindSet::ALL);
