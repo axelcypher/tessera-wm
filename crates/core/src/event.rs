@@ -144,6 +144,14 @@ pub enum Effect {
         /// Opacity from `0` (invisible) to `255` (opaque); `None` removes the transparency.
         alpha: Option<u8>,
     },
+    /// Remove (`visible: false`) or restore the title bar of a window (`WS_CAPTION`). Only
+    /// requested for windows that have a title bar; the window keeps its outer size.
+    SetTitlebar {
+        /// The window to change.
+        window: WindowId,
+        /// Whether the title bar is shown.
+        visible: bool,
+    },
     /// Set (or clear with `None`) the border state of a window.
     SetBorder {
         /// The window to change.

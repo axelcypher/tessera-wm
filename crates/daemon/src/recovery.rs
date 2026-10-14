@@ -1,8 +1,8 @@
 //! Crash recovery: what Tessera changed on foreign windows that must be undone if it stops
 //! without cleaning up (crash, `taskkill`, power loss of the process).
 //!
-//! The recovery file lists the windows Tessera currently hides and the windows it made
-//! transparent, each with its identity ([`SessionWindow`]: handle, executable, process id and
+//! The recovery file lists the windows Tessera currently hides, the windows it made transparent
+//! and the windows whose title bar it removed, each with its identity ([`SessionWindow`]: handle, executable, process id and
 //! process start time). Window handles are reused, so a later instance only touches a listed
 //! window if its identity still matches: after a reboot or once the application restarted, the
 //! entry is ignored and a foreign window that happens to get the same handle is left alone.
@@ -25,6 +25,9 @@ pub struct RecoveryState {
     /// resetting the opacity of a window that is opaque already does nothing.
     #[serde(default)]
     pub transparent: Vec<SessionWindow>,
+    /// Windows whose title bar Tessera removed.
+    #[serde(default)]
+    pub captionless: Vec<SessionWindow>,
 }
 
 impl RecoveryState {
@@ -39,6 +42,8 @@ pub struct Tracked {
     pub hidden: BTreeMap<WindowId, SessionWindow>,
     /// Windows made transparent by Tessera.
     pub transparent: BTreeMap<WindowId, SessionWindow>,
+    /// Windows whose title bar Tessera removed.
+    pub captionless: BTreeMap<WindowId, SessionWindow>,
 }
 
 impl Tracked {
@@ -49,6 +54,7 @@ impl Tracked {
             version: RecoveryState::VERSION,
             hidden: self.hidden.values().cloned().collect(),
             transparent: self.transparent.values().cloned().collect(),
+            captionless: self.captionless.values().cloned().collect(),
         }
     }
 
@@ -64,13 +70,17 @@ impl Tracked {
         for w in state.transparent {
             self.transparent.entry(w.id).or_insert(w);
         }
+        for w in state.captionless {
+            self.captionless.entry(w.id).or_insert(w);
+        }
     }
 
     /// Drops everything recorded about a window.
     pub fn forget(&mut self, window: WindowId) -> bool {
         let a = self.hidden.remove(&window).is_some();
         let b = self.transparent.remove(&window).is_some();
-        a || b
+        let c = self.captionless.remove(&window).is_some();
+        a || b || c
     }
 }
 
@@ -104,7 +114,7 @@ mod tests {
     #[test]
     fn other_versions_are_ignored() {
         let mut t = Tracked::default();
-        t.merge(RecoveryState { version: 99, hidden: vec![ident(1, "a.exe")], transparent: Vec::new() });
+        t.merge(RecoveryState { version: 99, hidden: vec![ident(1, "a.exe")], ..RecoveryState::default() });
         assert!(t.hidden.is_empty());
     }
 }

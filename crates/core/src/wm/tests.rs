@@ -315,6 +315,7 @@ impl Harness {
                 }
             }
             Effect::SetAlpha { .. }
+            | Effect::SetTitlebar { .. }
             | Effect::SetBorder { .. }
             | Effect::Exec(_)
             | Effect::StateChanged(_)
@@ -2936,4 +2937,73 @@ fn fullscreen_and_maximized_windows_on_one_workspace() {
     assert_eq!(h.wm.monitors()[0].workspaces[0].maximized, Some(a));
     assert!(!effects.contains(&Effect::Unmaximize(b)), "a fullscreen window is not unmaximized: {effects:?}");
     assert_eq!(positions(&effects, b), 1, "it is tiled instead: {effects:?}");
+}
+
+// --------------------------------------------------------------------------------------------
+// Title bar removal
+// --------------------------------------------------------------------------------------------
+
+/// Rules with `titlebar = false` remove the title bar while the window is managed; it comes back
+/// when the removal is toggled off, when the window is released and when Tessera stops.
+#[test]
+fn title_bars_are_removed_by_rule_and_always_restored() {
+    let mut s = settings();
+    s.rules.push(serde_json::from_str(r#"{"exe": "term.exe", "titlebar": false}"#).unwrap());
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let other = h.spawn(1, "other.exe");
+    let term = w(2);
+    let mut info = h_window_info(term, "term.exe");
+    h.os.insert(term, OsWindow { info: info.clone(), visible: true, minimized: false });
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowShown(info.clone()), now));
+    assert!(effects.contains(&Effect::SetTitlebar { window: term, visible: false }), "{effects:?}");
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SetTitlebar { window, .. } if *window == other)));
+
+    // The platform now reports the window without a caption; it stays removed (no flapping).
+    info.flags.caption = false;
+    h.os.get_mut(&term).unwrap().info = info.clone();
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowTitleChanged(info.clone()), now));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SetTitlebar { .. })), "{effects:?}");
+
+    let toggle = Command::parse("toggle-title-bars").unwrap();
+    let effects = effects_of(&mut h, |wm, now| wm.execute(&toggle, now).unwrap());
+    assert!(effects.contains(&Effect::SetTitlebar { window: term, visible: true }), "{effects:?}");
+    let effects = effects_of(&mut h, |wm, now| wm.execute(&toggle, now).unwrap());
+    assert!(effects.contains(&Effect::SetTitlebar { window: term, visible: false }), "{effects:?}");
+
+    // Stopping restores it.
+    let shutdown = h.wm.shutdown_effects();
+    assert!(shutdown.contains(&Effect::SetTitlebar { window: term, visible: true }), "{shutdown:?}");
+}
+
+/// Releasing a window (here: `unmanage`) gives it its title bar back.
+#[test]
+fn released_windows_get_their_title_bar_back() {
+    let mut s = settings();
+    s.rules.push(serde_json::from_str(r#"{"exe": "term.exe", "titlebar": false}"#).unwrap());
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let term = h.spawn(1, "term.exe");
+    assert!(h.wm.is_managed(term));
+    let unmanage = Command::parse("unmanage").unwrap();
+    let effects = effects_of(&mut h, |wm, now| wm.execute(&unmanage, now).unwrap());
+    assert!(effects.contains(&Effect::SetTitlebar { window: term, visible: true }), "{effects:?}");
+    // Windows without a title bar are never touched.
+    let mut info = h_window_info(w(3), "term.exe");
+    info.flags.caption = false;
+    info.flags.popup = false;
+    h.os.insert(w(3), OsWindow { info: info.clone(), visible: true, minimized: false });
+    let effects = effects_of(&mut h, |wm, now| wm.handle_event(Event::WindowShown(info), now));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::SetTitlebar { .. })), "{effects:?}");
+}
+
+fn h_window_info(id: WindowId, exe: &str) -> WindowInfo {
+    WindowInfo {
+        id,
+        pid: u32::try_from(id.0).unwrap(),
+        title: exe.into(),
+        class: "AppClass".into(),
+        exe: exe.into(),
+        rect: Rect::new(100, 100, 400, 300),
+        flags: WindowFlags { visible: true, caption: true, resizable: true, ..WindowFlags::default() },
+        ..WindowInfo::default()
+    }
 }

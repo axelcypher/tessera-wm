@@ -308,6 +308,10 @@ pub struct Rule {
     /// Draw focus borders for this window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border: Option<bool>,
+    /// Keep the title bar (`false` removes it while the window is managed, like komorebi's
+    /// `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titlebar: Option<bool>,
     /// Compatibility options for applications with unusual window behaviour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<RuleOption>,
@@ -454,6 +458,8 @@ pub struct RuleOutcome {
     pub transparency: bool,
     /// Draw focus borders (default `true`).
     pub border: bool,
+    /// Keep the title bar (default `true`).
+    pub titlebar: bool,
     /// Accumulated compatibility options of all matching rules.
     pub options: Vec<RuleOption>,
     /// Indices of the rules that matched, in order.
@@ -473,6 +479,7 @@ impl Default for RuleOutcome {
             follow: false,
             transparency: true,
             border: true,
+            titlebar: true,
             options: Vec::new(),
             matched: Vec::new(),
         }
@@ -612,6 +619,9 @@ impl RuleSet {
             }
             if let Some(b) = rule.border {
                 out.border = b;
+            }
+            if let Some(t) = rule.titlebar {
+                out.titlebar = t;
             }
             for o in &rule.options {
                 if !out.options.contains(o) {

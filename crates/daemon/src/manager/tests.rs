@@ -349,7 +349,7 @@ fn windows_hidden_by_a_crashed_instance_are_shown_again() {
     let state = RecoveryState {
         version: RecoveryState::VERSION,
         hidden: vec![SessionWindow::of(&d.info(lost).unwrap()), gone],
-        transparent: Vec::new(),
+        ..RecoveryState::default()
     };
     store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
     let mut m = env.manager(d);
@@ -377,6 +377,7 @@ fn reused_handles_from_a_crashed_instance_are_left_alone() {
         version: RecoveryState::VERSION,
         hidden: vec![old.clone(), same_exe_new_process],
         transparent: vec![old.clone()],
+        captionless: vec![old.clone()],
     };
     store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
     // The session file of the crashed instance names the same handle as a hidden window.
@@ -393,9 +394,16 @@ fn reused_handles_from_a_crashed_instance_are_left_alone() {
     assert!(!m.wm().is_managed(foreign));
     assert!(!m.platform.applied.contains(&Effect::Show(foreign)));
     assert!(alpha_of(&m.platform, foreign).is_none(), "its opacity is not touched");
+    assert!(
+        !m.platform.applied.iter().any(|e| matches!(e, Effect::SetTitlebar { window, .. } if *window == foreign)),
+        "nor its title bar"
+    );
     assert!(!m.platform.applied.contains(&Effect::Show(a)), "a window of a restarted process is not 'recovered'");
     let saved = recovery(&m);
-    assert!(saved.hidden.is_empty() && saved.transparent.is_empty(), "stale entries are dropped: {saved:?}");
+    assert!(
+        saved.hidden.is_empty() && saved.transparent.is_empty() && saved.captionless.is_empty(),
+        "stale entries are dropped: {saved:?}"
+    );
 }
 
 #[test]
@@ -425,6 +433,41 @@ fn transparency_left_by_a_crashed_instance_is_reset() {
     );
     assert_eq!(alpha_of(&m.platform, a), Some(Some(200)), "and then applied again by the new instance");
     assert_eq!(b, m.platform.foreground.unwrap());
+}
+
+#[test]
+fn title_bars_removed_by_a_crashed_instance_come_back() {
+    let env = Env::new("titlebar");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"term.exe\"\ntitlebar = false\n"));
+    let mut d = Desktop::with_monitors(1);
+    let term = d.add(1, "term.exe");
+    d.add(2, "b.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.platform.applied.contains(&Effect::SetTitlebar { window: term, visible: false }));
+    assert_eq!(ids(&recovery(&m).captionless), vec![term]);
+
+    // The process dies; the next instance gives the title bar back first, then removes it again.
+    let Manager { platform: mut desktop, .. } = m;
+    desktop.applied.clear();
+    let mut m = env.manager(desktop);
+    m.start();
+    let titlebar: Vec<&Effect> =
+        m.platform.applied.iter().filter(|e| matches!(e, Effect::SetTitlebar { .. })).collect();
+    assert_eq!(
+        titlebar,
+        vec![
+            &Effect::SetTitlebar { window: term, visible: true },
+            &Effect::SetTitlebar { window: term, visible: false }
+        ]
+    );
+
+    // A clean stop restores it and empties the list.
+    m.shutdown();
+    assert!(
+        m.platform.applied.iter().rev().take(10).any(|e| *e == Effect::SetTitlebar { window: term, visible: true })
+    );
+    assert!(recovery(&m).captionless.is_empty());
 }
 
 #[test]
@@ -977,7 +1020,7 @@ fn review3_stale_crash_recovery_list_shows_unrelated_window() {
         process_started: started,
     };
     for stale in [old("editor.exe", 50), old("spotify.exe", 1)] {
-        let state = RecoveryState { version: RecoveryState::VERSION, hidden: vec![stale], transparent: Vec::new() };
+        let state = RecoveryState { version: RecoveryState::VERSION, hidden: vec![stale], ..RecoveryState::default() };
         store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
         let mut d = Desktop::with_monitors(1);
         d.add(1, "a.exe");

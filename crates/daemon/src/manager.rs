@@ -278,6 +278,14 @@ impl<P: Platform> Manager<P> {
                 self.tracked.transparent.remove(&identity.id);
             }
         }
+        // Title bars are given back before the windows are measured and managed again.
+        let captionless: Vec<SessionWindow> = std::mem::take(&mut self.tracked.captionless).into_values().collect();
+        for identity in captionless {
+            if self.platform.window_info(identity.id).is_some_and(|info| identity.matches(&info)) {
+                self.platform.restore_titlebar(identity.id);
+            }
+            self.tracked_dirty = true;
+        }
 
         self.monitors = self.platform.monitors();
         let now = self.now();
@@ -422,6 +430,11 @@ impl<P: Platform> Manager<P> {
         for w in self.tracked.transparent.keys().copied().collect::<Vec<_>>() {
             if !effects.contains(&Effect::SetAlpha { window: w, alpha: None }) {
                 self.platform.apply(&Effect::SetAlpha { window: w, alpha: None });
+            }
+        }
+        for w in std::mem::take(&mut self.tracked.captionless).into_keys() {
+            if !effects.contains(&Effect::SetTitlebar { window: w, visible: true }) {
+                self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
             }
         }
         // The windows stay layered (at full opacity) and stay listed: resetting them again
@@ -604,6 +617,16 @@ impl<P: Platform> Manager<P> {
                     if !self.tracked.transparent.contains_key(window) {
                         let identity = self.identity(*window);
                         self.tracked.transparent.insert(*window, identity);
+                        self.tracked_dirty = true;
+                    }
+                    self.platform.apply(e);
+                }
+                Effect::SetTitlebar { window, visible } => {
+                    if *visible {
+                        self.tracked_dirty |= self.tracked.captionless.remove(window).is_some();
+                    } else if !self.tracked.captionless.contains_key(window) {
+                        let identity = self.identity(*window);
+                        self.tracked.captionless.insert(*window, identity);
                         self.tracked_dirty = true;
                     }
                     self.platform.apply(e);
@@ -1038,6 +1061,7 @@ impl<P: Platform> Manager<P> {
             .hidden
             .keys()
             .chain(self.tracked.transparent.keys())
+            .chain(self.tracked.captionless.keys())
             .copied()
             .filter(|w| !self.wm.is_managed(*w))
             .collect();

@@ -146,6 +146,11 @@ impl WindowManager {
                 self.changed("settings");
                 return Ok(());
             }
+            C::ToggleTitleBars => {
+                self.remove_titlebars = !self.remove_titlebars;
+                self.changed("settings");
+                return Ok(());
+            }
             C::AddRule { rule, field, id } => return self.cmd_add_rule(rule, *field, id),
             C::ClearWorkspaceRules(m, w) => {
                 let (m, w) = (*m, *w);
@@ -506,6 +511,7 @@ impl WindowManager {
             // Handled above.
             C::TogglePause
             | C::ToggleFloatOverride
+            | C::ToggleTitleBars
             | C::AddRule { .. }
             | C::ClearWorkspaceRules(..)
             | C::ClearAllWorkspaceRules

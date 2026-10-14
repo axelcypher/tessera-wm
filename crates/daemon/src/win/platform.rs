@@ -532,6 +532,9 @@ impl Platform for WinPlatform {
                 }
             }
             Effect::SetAlpha { window, alpha } => self.set_alpha(window, alpha),
+            Effect::SetTitlebar { window, visible } => {
+                self.style.send(StyleCmd::Titlebar { hwnd: hwnd(window).0 as isize, visible });
+            }
             Effect::SetBorder { window, kind } => self.set_border(window, kind),
             Effect::Stackbars(ref bars) => self.ui.send(UiCmd::Stackbars(bars.clone())),
             Effect::Recheck { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {}
@@ -578,6 +581,10 @@ impl Platform for WinPlatform {
 
     fn reset_alpha(&mut self, window: WindowId) {
         self.style.send(StyleCmd::ResetAlpha { hwnd: hwnd(window).0 as isize });
+    }
+
+    fn restore_titlebar(&mut self, window: WindowId) {
+        self.style.send(StyleCmd::RestoreTitlebar { hwnd: hwnd(window).0 as isize });
     }
 
     fn quit(&mut self) {

@@ -262,6 +262,11 @@ pub struct WindowManager {
     placed_hidden: BTreeSet<WindowId>,
     /// `general.float_override`, toggled at runtime.
     float_override: bool,
+    /// Title bars of windows with `titlebar = false` rules are removed (`toggle-title-bars`).
+    remove_titlebars: bool,
+    /// Windows whose title bar Tessera changed, and whether it is currently removed (a window
+    /// in this map is known to have a title bar even while the platform reports none).
+    titlebar_state: BTreeMap<WindowId, bool>,
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
@@ -310,6 +315,8 @@ impl WindowManager {
             new_window: settings.general.new_window,
             resize_delta: settings.general.resize_delta.clamp(1, MAX_RESIZE_DELTA),
             float_override: settings.general.float_override,
+            remove_titlebars: true,
+            titlebar_state: BTreeMap::new(),
             settings,
             rules,
             monitors: Vec::new(),
@@ -507,6 +514,11 @@ impl WindowManager {
         for w in self.border_state.keys() {
             out.push(Effect::SetBorder { window: *w, kind: None });
         }
+        for (w, removed) in &self.titlebar_state {
+            if *removed {
+                out.push(Effect::SetTitlebar { window: *w, visible: true });
+            }
+        }
         if !self.stackbars.is_empty() {
             self.stackbars.clear();
             out.push(Effect::Stackbars(Vec::new()));
@@ -515,6 +527,7 @@ impl WindowManager {
         self.self_hidden.clear();
         self.alpha_state.clear();
         self.border_state.clear();
+        self.titlebar_state.clear();
         out
     }
 
@@ -765,6 +778,7 @@ impl WindowManager {
         self.applied.remove(&w);
         self.alpha_state.remove(&w);
         self.border_state.remove(&w);
+        self.titlebar_state.remove(&w);
         self.pending.remove(&w);
         self.slow_start.remove(&w);
         self.placed_hidden.remove(&w);
@@ -799,6 +813,9 @@ impl WindowManager {
         }
         if self.border_state.contains_key(&w) {
             self.effects.push(Effect::SetBorder { window: w, kind: None });
+        }
+        if self.titlebar_state.get(&w) == Some(&true) {
+            self.effects.push(Effect::SetTitlebar { window: w, visible: true });
         }
         self.forget(w);
     }
@@ -1293,6 +1310,16 @@ impl WindowManager {
                     Some(k) => self.border_state.insert(w, k),
                     None => self.border_state.remove(&w),
                 };
+            }
+
+            // Title bar: removed only from windows that have one (or whose one Tessera changed:
+            // the platform reports no caption while it is removed).
+            let known = self.titlebar_state.get(&w).copied();
+            let removed = known == Some(true);
+            let remove = self.remove_titlebars && !m.rule.titlebar && (m.info.flags.caption || known.is_some());
+            if remove != removed || (force && remove) {
+                self.effects.push(Effect::SetTitlebar { window: w, visible: !remove });
+                self.titlebar_state.insert(w, remove);
             }
 
             // Transparency.

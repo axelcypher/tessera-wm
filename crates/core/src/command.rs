@@ -273,6 +273,8 @@ pub enum Command {
     ToggleWorkspaceLayer,
     /// Toggle `general.float_override` (new windows float unless a rule says otherwise).
     ToggleFloatOverride,
+    /// Switch the removal of title bars (rules with `titlebar = false`) off and on.
+    ToggleTitleBars,
     /// Move the container in a direction (from the focused one) to the main position.
     PromoteWindow(Direction),
     /// Move the focused window forward/backward inside its stack.
@@ -491,6 +493,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("toggle-lock", "", "Window", "Keep the focused container at its position when others are added or removed"),
     spec("toggle-workspace-layer", "", "Window", "Move focus between the tiling and the floating layer"),
     spec("toggle-float-override", "", "Global", "Toggle whether new windows float unless a rule says otherwise"),
+    spec(
+        "toggle-title-bars",
+        "",
+        "Global",
+        "Switch the removal of title bars (rules with titlebar = false) off and on",
+    ),
     spec(
         "promote-window",
         "<left|right|up|down>",
@@ -1161,6 +1169,7 @@ impl Command {
                     "toggle-lock" => C::ToggleLock,
                     "toggle-workspace-layer" => C::ToggleWorkspaceLayer,
                     "toggle-float-override" => C::ToggleFloatOverride,
+                    "toggle-title-bars" => C::ToggleTitleBars,
                     "clear-all-workspace-rules" => C::ClearAllWorkspaceRules,
                     other => return Err(unknown(other)),
                 }
@@ -1242,6 +1251,7 @@ impl Command {
             C::ToggleLock => "toggle-lock",
             C::ToggleWorkspaceLayer => "toggle-workspace-layer",
             C::ToggleFloatOverride => "toggle-float-override",
+            C::ToggleTitleBars => "toggle-title-bars",
             C::PromoteWindow(_) => "promote-window",
             C::CycleStackIndex(_) => "cycle-stack-index",
             C::NamedWorkspaceLayout(..) => "named-workspace-layout",
@@ -1555,6 +1565,7 @@ mod tests {
             C::TogglePause,
             C::Stop,
             C::ToggleFloatOverride,
+            C::ToggleTitleBars,
             C::PromoteWindow(Direction::Right),
             C::CycleStackIndex(Cycle::Previous),
             C::NamedWorkspaceLayout("web stuff".into(), Layout::Columns),

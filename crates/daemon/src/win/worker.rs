@@ -4,16 +4,17 @@
 //! (`SetWindowPlacement`) sends `WM_STYLECHANGING`/`WM_WINDOWPOSCHANGING` synchronously to the
 //! window's thread. A hung application would block the caller until it responds, so these calls
 //! never run on the manager thread: they are queued to this worker. A hung window can only
-//! delay the transparency of other windows, never window management.
+//! delay the transparency or title bar changes of other windows, never window management.
 
 use std::collections::HashSet;
 
 use crossbeam_channel::{Receiver, Sender};
 use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SW_SHOWMINNOACTIVE, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED,
+    GWL_EXSTYLE, GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
 
 /// Requests for the style worker. Windows are identified by their raw handle value.
@@ -28,6 +29,18 @@ pub enum StyleCmd {
     },
     /// Remove transparency a previous (crashed) instance set on the window.
     ResetAlpha {
+        /// Window handle.
+        hwnd: isize,
+    },
+    /// Remove (`visible: false`) or restore the title bar (`WS_CAPTION`) of a window.
+    Titlebar {
+        /// Window handle.
+        hwnd: isize,
+        /// Whether the title bar is shown.
+        visible: bool,
+    },
+    /// Give back the title bar a previous (crashed) instance removed.
+    RestoreTitlebar {
         /// Window handle.
         hwnd: isize,
     },
@@ -69,13 +82,30 @@ fn run(rx: &Receiver<StyleCmd>) {
     // layered window at full opacity looks and behaves like a normal one, and every further style
     // change would send messages (and repaint) again.
     let mut layered: HashSet<isize> = HashSet::new();
+    // Windows whose title bar Tessera removed (only those get it back).
+    let mut captionless: HashSet<isize> = HashSet::new();
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StyleCmd::Alpha { hwnd: raw, alpha } => set_alpha(&mut layered, raw, alpha),
             StyleCmd::ResetAlpha { hwnd: raw } => reset_alpha(&mut layered, raw),
+            StyleCmd::Titlebar { hwnd: raw, visible: false } => {
+                if set_caption(raw, false) {
+                    captionless.insert(raw);
+                }
+            }
+            StyleCmd::Titlebar { hwnd: raw, visible: true } => {
+                if captionless.remove(&raw) {
+                    set_caption(raw, true);
+                }
+            }
+            StyleCmd::RestoreTitlebar { hwnd: raw } => {
+                captionless.remove(&raw);
+                set_caption(raw, true);
+            }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
             StyleCmd::Forget(raw) => {
                 layered.remove(&raw);
+                captionless.remove(&raw);
             }
         }
     }
@@ -136,6 +166,38 @@ fn reset_alpha(layered: &mut HashSet<isize>, raw: isize) {
             let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
         }
         layered.insert(raw);
+    }
+}
+
+/// Adds or removes `WS_CAPTION` and lets the window recalculate its frame (the outer size stays
+/// the same; the client area grows or shrinks). Returns whether the style was changed.
+fn set_caption(raw: isize, visible: bool) -> bool {
+    let h = hwnd(raw);
+    // SAFETY: style query and change on a window handle that may be stale (the calls then fail
+    // harmlessly); SetWindowPos with SWP_FRAMECHANGED sends WM_NCCALCSIZE, which is why this
+    // runs on the worker thread.
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        let has = style as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        if has == visible {
+            return false;
+        }
+        let caption = WS_CAPTION.0 as isize;
+        let new = if visible { style | caption } else { style & !caption };
+        SetWindowLongPtrW(h, GWL_STYLE, new);
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+        true
     }
 }
 

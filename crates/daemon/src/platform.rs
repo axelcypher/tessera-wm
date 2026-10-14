@@ -107,4 +107,9 @@ pub trait Platform {
     fn reset_alpha(&mut self, window: WindowId) {
         self.apply(&Effect::SetAlpha { window, alpha: None });
     }
+    /// Gives back the title bar a previous instance of Tessera removed (it crashed or was
+    /// killed). The caller verified the window's identity.
+    fn restore_titlebar(&mut self, window: WindowId) {
+        self.apply(&Effect::SetTitlebar { window, visible: true });
+    }
 }
