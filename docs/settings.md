@@ -41,6 +41,9 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   [Saving](#saving)), **Discard changes** (also drops text typed into the text editor), undo
   (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is running (and its version) with
   **Start** and **Stop**.
+* **Undo** takes back one change at a time, also **Apply text** in the text editor, an import
+  and a merge: the text they replaced comes back with its comments. Undo works across saving;
+  saving afterwards writes the restored state.
 * **Sidebar**: the pages. A page with problems shows their number (⛔ errors, ⚠ warnings).
 * **Problems** (bottom): every error and warning of the current values. Click the path of a
   problem to jump to the page of that setting.
@@ -146,8 +149,8 @@ The **Advanced (TOML)** page shows the complete file as it would be saved, with 
 colours. You can edit it freely; the text is checked as you type (TOML syntax with line and
 column, then the structure of the configuration): the first line of the message is shown above
 the text, the full message below it. **Apply text** makes it the content of the editor (the
-other pages then show its values); **Revert text** discards the typed text and shows the current
-values again. Saving writes the applied text exactly.
+other pages then show its values; Undo brings back the previous text); **Revert text** discards
+the typed text and shows the current values again. Saving writes the applied text exactly.
 
 Text you typed and did not apply is never dropped silently (the page is marked with ⏺ in the
 sidebar while there is such text):
@@ -179,8 +182,9 @@ migrated (the report says so). yasb's files are not looked for on their own, as 
 
 **Preview** shows the resulting `tessera.toml`, the migration report (what was converted,
 approximated or skipped) and any problem when the result is loaded together with the machine
-files. **Load into editor** replaces the current content of the editor with the result; nothing
-is written until you save, and the previous file is kept as a [backup](#backups).
+files. **Load into editor** replaces the current content of the editor with the result (Undo
+brings back the previous content); nothing is written until you save, and the previous file is
+kept as a [backup](#backups).
 
 ## Saving
 
@@ -220,7 +224,9 @@ backups. Otherwise:
 6. Tessera applies the file automatically when `[daemon] watch_config` is on (the default).
    Otherwise the settings ask the running Tessera to `reload-configuration` and show its answer.
 
-You can go on editing while the file is written; those changes stay unsaved.
+You can go on editing while the file is written: values you change, text you apply in the text
+editor and an import stay as they are and unsaved. Reloading or merging a version that another
+program wrote waits until the file is written.
 
 Example: changing *Resize delta* to 75 and adding a rule in this file
 

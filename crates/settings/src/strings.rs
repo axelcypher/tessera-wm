@@ -130,8 +130,8 @@ pub const IMPORT_YASB_HINT: &str = "The yasb bar is used instead of komorebi.bar
                                     config.yaml is used (yasb usually keeps both in %USERPROFILE%\\.config\\yasb).";
 pub const IMPORT_PREVIEW: &str = "Preview";
 pub const IMPORT_LOAD: &str = "Load into editor (replaces the current content)";
-pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the editor. Review it and save to write \
-                                 tessera.toml; the previous file is kept as tessera.toml.bak (the four versions before \
+pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the editor (Undo brings back the previous \
+                                 content). Review it and save to write tessera.toml; the previous file is kept as tessera.toml.bak (the four versions before \
                                  it as tessera.toml.bak.1 to .bak.4).";
 
 // Pages without daemon.

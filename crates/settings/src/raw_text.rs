@@ -154,7 +154,8 @@ pub enum SavePlan {
 }
 
 /// Decides what saving does now (see the module documentation). May apply the text of the TOML
-/// editor to the document.
+/// editor to the document. For [`SavePlan::Write`] the document notes that it is being saved
+/// ([`Document::begin_save`]), so that text applied while the file is written is kept.
 pub fn plan_save(doc: &mut Document, raw: &mut RawText, pending: PendingText) -> SavePlan {
     if raw.has_unapplied() && pending != PendingText::Leave {
         if let Err(e) = raw.check() {
@@ -172,7 +173,10 @@ pub fn plan_save(doc: &mut Document, raw: &mut RawText, pending: PendingText) ->
     }
     match doc.render() {
         Ok(text) if doc.disk().exists() && text == doc.disk().text => SavePlan::Unchanged,
-        Ok(text) => SavePlan::Write(text),
+        Ok(text) => {
+            doc.begin_save();
+            SavePlan::Write(text)
+        }
         Err(e) => SavePlan::PatchFailed(e.to_string()),
     }
 }

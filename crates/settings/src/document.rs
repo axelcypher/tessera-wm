@@ -15,6 +15,11 @@
 //! of a key combination: values are read from and written to the key as the user file spells it
 //! ([`Document::user_path`]), locks and findings use the spelling of the effective
 //! configuration ([`Document::effective_path`]).
+//!
+//! Undo and redo restore the complete state of the edits: the edited values *and* the text they
+//! are applied to when saving (the *working text*). Replacing the text (text editor, import) and
+//! merging are undo steps like changing a value, so undoing them brings back the previous text
+//! with its comments.
 
 use std::sync::Arc;
 
@@ -76,6 +81,36 @@ pub enum EditError {
 
 const HISTORY_LIMIT: usize = 200;
 
+/// The text the edits are applied to when saving: the file as it was loaded or saved, the
+/// template, or text that replaced it (text editor, import, merge). It never changes; a new
+/// text is a new `Working`, shared by the undo steps that use it.
+#[derive(Debug)]
+struct Working {
+    text: String,
+    /// The values of `text` (empty if it cannot be parsed).
+    values: Table,
+    origin: Origin,
+    /// Why `text` cannot be parsed (structured editing is then disabled).
+    syntax_error: Option<String>,
+}
+
+impl Working {
+    fn new(text: String, origin: Origin) -> Arc<Self> {
+        let (values, syntax_error) = match parse(&text) {
+            Ok(t) => (t, None),
+            Err(e) => (Table::new(), Some(e)),
+        };
+        Arc::new(Self { text, values, origin, syntax_error })
+    }
+}
+
+/// One state of the edits for undo and redo: the edited values and the text they apply to.
+#[derive(Debug, Clone)]
+struct Step {
+    edited: Table,
+    working: Arc<Working>,
+}
+
 /// The edited configuration file.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -84,24 +119,23 @@ pub struct Document {
     disk: DiskState,
     /// The values of the file on disk when it was last read or written (empty if it is missing).
     disk_values: Table,
-    /// The values the edits started from: the file as it was loaded, or the template. A merge
-    /// with a newer version of the file applies the difference to these values.
+    /// The values the edits started from: the file as it was loaded or last saved, or the
+    /// template. A merge with a newer version of the file applies the difference to these values.
     loaded: Table,
-    base_text: String,
-    base: Table,
-    origin: Origin,
+    working: Arc<Working>,
     edited: Table,
     effective: Table,
     /// Binding keys of the user file that the loader merges under another spelling:
     /// (binding table, key as written, key as merged).
     respelled: Vec<(KeyPath, String, String)>,
-    syntax_error: Option<String>,
     generation: u64,
     problems: Problems,
     problems_generation: u64,
-    undo: Vec<Table>,
-    redo: Vec<Table>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     last_edit: Option<KeyPath>,
+    /// The working text of the save in flight ([`Document::begin_save`]).
+    saving_from: Option<Arc<Working>>,
 }
 
 /// The text of a configuration file that does not exist yet.
@@ -129,35 +163,37 @@ impl Document {
     /// Opens the document for a file state read from disk.
     #[must_use]
     pub fn open(disk: DiskState, schema: Arc<Schema>, layers: Arc<Layers>) -> Self {
-        let (base_text, origin) =
-            if disk.exists() { (disk.text.clone(), Origin::Disk) } else { (new_file_text(&layers), Origin::Template) };
-        let (base, syntax_error) = match parse(&base_text) {
-            Ok(t) => (t, None),
-            Err(e) => (Table::new(), Some(e)),
-        };
-        let disk_values = if disk.exists() { base.clone() } else { Table::new() };
+        let working = Self::working_for(&disk, &layers);
+        let disk_values = if disk.exists() { working.values.clone() } else { Table::new() };
         let mut doc = Self {
             schema,
             layers,
             disk,
             disk_values,
-            loaded: base.clone(),
-            base_text,
-            edited: base.clone(),
-            base,
-            origin,
+            loaded: working.values.clone(),
+            edited: working.values.clone(),
+            working,
             effective: Table::new(),
             respelled: Vec::new(),
-            syntax_error,
             generation: 1,
             problems: Problems::default(),
             problems_generation: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
+            saving_from: None,
         };
         doc.recompute_effective();
         doc
+    }
+
+    /// The working text for a file state: the file, or the text of a new file if it is missing.
+    fn working_for(disk: &DiskState, layers: &Layers) -> Arc<Working> {
+        if disk.exists() {
+            Working::new(disk.text.clone(), Origin::Disk)
+        } else {
+            Working::new(new_file_text(layers), Origin::Template)
+        }
     }
 
     /// The schema.
@@ -193,20 +229,20 @@ impl Document {
     /// The text the edits are applied to (the file, the template or replaced text).
     #[must_use]
     pub fn base_text(&self) -> &str {
-        &self.base_text
+        &self.working.text
     }
 
     /// Where the working text comes from.
     #[must_use]
-    pub const fn origin(&self) -> Origin {
-        self.origin
+    pub fn origin(&self) -> Origin {
+        self.working.origin
     }
 
     /// The syntax error of the file, if it could not be parsed (structured editing is then
     /// disabled).
     #[must_use]
     pub fn syntax_error(&self) -> Option<&str> {
-        self.syntax_error.as_deref()
+        self.working.syntax_error.as_deref()
     }
 
     /// Increases with every change of the values.
@@ -400,13 +436,26 @@ impl Document {
         self.recompute_effective();
     }
 
+    /// The current state of the edits (an undo step).
+    fn step(&self) -> Step {
+        Step { edited: self.edited.clone(), working: Arc::clone(&self.working) }
+    }
+
+    /// Makes `step` the current state of the edits and returns the previous one.
+    fn restore(&mut self, step: Step) -> Step {
+        Step {
+            edited: std::mem::replace(&mut self.edited, step.edited),
+            working: std::mem::replace(&mut self.working, step.working),
+        }
+    }
+
     /// Records an undo step; returns whether one was added.
     fn snapshot(&mut self, path: Option<&KeyPath>) -> bool {
         // Consecutive edits of the same value (typing) form one undo step.
         if path.is_some() && path == self.last_edit.as_ref() {
             return false;
         }
-        self.undo.push(self.edited.clone());
+        self.undo.push(self.step());
         if self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
         }
@@ -419,7 +468,7 @@ impl Document {
     /// inside it is locked by the policy (replacing a table would drop or override the locked
     /// values inside, which the daemon ignores).
     fn check_editable(&self, path: &KeyPath) -> Result<(), EditError> {
-        if self.syntax_error.is_some() {
+        if self.working.syntax_error.is_some() {
             return Err(EditError::SyntaxError);
         }
         if let Some(k) = self.locked_by(path).or_else(|| self.lock_inside(path)) {
@@ -589,10 +638,12 @@ impl Document {
         Ok(())
     }
 
-    /// Undoes the last edit.
+    /// Undoes the last edit: the values and the working text are restored as they were (a
+    /// replaced text gets its comments back).
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(&mut self.edited, prev));
+        let current = self.restore(prev);
+        self.redo.push(current);
         self.last_edit = None;
         self.touch();
         true
@@ -601,7 +652,8 @@ impl Document {
     /// Redoes the last undone edit.
     pub fn redo(&mut self) -> bool {
         let Some(next) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(&mut self.edited, next));
+        let current = self.restore(next);
+        self.undo.push(current);
         self.last_edit = None;
         self.touch();
         true
@@ -618,16 +670,17 @@ impl Document {
         self.last_edit = None;
     }
 
-    /// Whether saving would change something.
+    /// Whether saving would change something: values were edited, or the working text is not
+    /// the file's text (it was replaced, or an undo step brought back an older text).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        if !value::same_table(&value::normalized(&self.edited), &value::normalized(&self.base)) {
+        if !value::same_table(&value::normalized(&self.edited), &value::normalized(&self.working.values)) {
             return true;
         }
-        match self.origin {
-            Origin::Disk => false,
-            Origin::Template => false,
-            Origin::Replaced => self.base_text != self.disk.text || !self.disk.exists(),
+        match self.working.origin {
+            // An unchanged template is only written when something was changed.
+            Origin::Template => self.disk.exists(),
+            Origin::Disk | Origin::Replaced => !self.disk.exists() || self.working.text != self.disk.text,
         }
     }
 
@@ -647,7 +700,7 @@ impl Document {
         }
         self.problems_generation = self.generation;
         let mut items = Vec::new();
-        if let Some(e) = &self.syntax_error {
+        if let Some(e) = &self.working.syntax_error {
             items.push(Problem::error(KeyPath::root(), format!("syntax error: {e}")));
             self.problems = Problems::new(items);
             return;
@@ -704,11 +757,11 @@ impl Document {
     /// The text to save: the working text with the edits applied, keeping its formatting and
     /// its line endings (verified, see [`patch::render`]).
     pub fn render(&self) -> Result<String, PatchError> {
-        if let Some(e) = &self.syntax_error {
+        if let Some(e) = &self.working.syntax_error {
             return Err(PatchError::Parse(e.clone()));
         }
         let hint = |p: &KeyPath| self.style_hint(p);
-        patch::render(&self.base_text, &self.edited, &hint)
+        patch::render(&self.working.text, &self.edited, &hint)
     }
 
     /// The edited values as a freshly formatted file (fallback if [`Document::render`] fails;
@@ -717,39 +770,63 @@ impl Document {
     pub fn render_reformatted(&self) -> Result<String, String> {
         let body = toml::to_string_pretty(&self.edited).map_err(|e| e.to_string())?;
         let text = format!("# Tessera configuration (reformatted by the settings app)\n\n{body}");
-        let text = crate::line_endings::restore(&self.base_text, &text);
+        let text = crate::line_endings::restore(&self.working.text, &text);
         patch::verify(&text, &self.edited).map_err(|e| e.to_string())?;
         Ok(text)
     }
 
-    /// Replaces the working text (raw editor, komorebi import). The edits are replaced too.
+    /// Replaces the working text (raw editor, komorebi import); the edits are replaced too. This
+    /// is one undo step, which brings back the previous text.
     pub fn replace_text(&mut self, text: &str) -> Result<(), String> {
         let table = parse(text)?;
+        if text == self.working.text
+            && self.working.origin != Origin::Template
+            && value::same_table(&value::normalized(&table), &value::normalized(&self.edited))
+        {
+            return Ok(()); // The same text and values: nothing changes.
+        }
         self.snapshot(None);
-        self.base_text = text.to_owned();
-        self.base = table.clone();
+        self.working = Arc::new(Working {
+            text: text.to_owned(),
+            values: table.clone(),
+            origin: Origin::Replaced,
+            syntax_error: None,
+        });
         self.edited = table;
-        self.origin = Origin::Replaced;
-        self.syntax_error = None;
         self.touch();
         Ok(())
     }
 
-    /// Records a successful save of `text`, which is now the content of the file. Edits made
-    /// while the file was being written (the values differ from those of `text`) are kept on top
-    /// of the saved values and remain unsaved.
+    /// Notes that the current state is being saved; [`Document::saved`] receives the result.
+    pub fn begin_save(&mut self) {
+        self.saving_from = Some(Arc::clone(&self.working));
+    }
+
+    /// Records a successful save of `text`, which is now the content of the file. Changes made
+    /// while the file was being written stay unsaved:
+    ///
+    /// * edited values (the values differ from those of `text`) are kept on top of the saved
+    ///   values;
+    /// * if the working text was replaced since [`Document::begin_save`] (text applied in the
+    ///   text editor, an import, an undo step), that text and its values stay as they are.
     pub fn saved(&mut self, text: &str, disk: DiskState) {
         let saved = parse(text).unwrap_or_else(|_| self.edited.clone());
-        let since = value::diff(&value::normalized(&saved), &value::normalized(&self.edited));
-        let mut edited = saved.clone();
-        value::apply(&mut edited, &since);
+        let replaced = self.saving_from.take().is_some_and(|from| !Arc::ptr_eq(&from, &self.working));
+        if !replaced {
+            let since = value::diff(&value::normalized(&saved), &value::normalized(&self.edited));
+            let mut edited = saved.clone();
+            value::apply(&mut edited, &since);
+            self.working = Arc::new(Working {
+                text: text.to_owned(),
+                values: saved.clone(),
+                origin: Origin::Disk,
+                syntax_error: None,
+            });
+            self.edited = edited;
+        }
         self.disk_values = saved.clone();
-        self.loaded = saved.clone();
-        self.base_text = text.to_owned();
-        self.base = saved;
-        self.edited = edited;
+        self.loaded = saved;
         self.disk = disk;
-        self.origin = Origin::Disk;
         self.last_edit = None;
         self.touch();
     }
@@ -761,12 +838,11 @@ impl Document {
     /// changed both here and there (the value from here wins).
     pub fn rebase(&mut self, disk: DiskState) -> Result<Vec<KeyPath>, String> {
         let theirs = if disk.exists() { parse(&disk.text)? } else { Table::new() };
-        let (base_text, origin) = if disk.exists() {
-            (disk.text.clone(), Origin::Disk)
-        } else {
-            (new_file_text(&self.layers), Origin::Template)
-        };
-        let base = parse(&base_text)?;
+        let working = Self::working_for(&disk, &self.layers);
+        if let Some(e) = &working.syntax_error {
+            return Err(e.clone());
+        }
+        let base = working.values.clone();
         let mine = value::diff(&value::normalized(&self.loaded), &value::normalized(&self.edited));
         let their_changes = value::diff(&value::normalized(&self.disk_values), &value::normalized(&theirs));
         let conflicts: Vec<KeyPath> = mine
@@ -778,14 +854,11 @@ impl Document {
         let mut merged = base.clone();
         value::apply(&mut merged, &mine);
         self.snapshot(None);
-        self.base_text = base_text;
-        self.origin = origin;
-        self.loaded = base.clone();
-        self.base = base;
+        self.working = working;
+        self.loaded = base;
         self.disk_values = theirs;
         self.edited = merged;
         self.disk = disk;
-        self.syntax_error = None;
         self.touch();
         Ok(conflicts)
     }
@@ -1099,6 +1172,96 @@ workspace = "chat"
         assert!(out.contains("resize_delta = 99   # px"));
         assert!(out.contains("default = \"rows\""), "my value wins");
         assert!(out.contains("# theirs\n[bar]\nheight = 40"), "{out}");
+    }
+
+    /// P6-M7: undoing "Apply text" (or an import) brings back the previous text with its
+    /// comments, and the document is unchanged again; redo brings back the applied text.
+    #[test]
+    fn undo_restores_the_replaced_text() {
+        let mut d = doc(USER);
+        let typed = USER.replace("# bigger steps for my 4k screen\n", "").replace("80", "90");
+        d.replace_text(&typed).unwrap();
+        assert!(d.is_dirty());
+        assert!(d.undo());
+        assert_eq!(d.render().unwrap(), USER);
+        assert_eq!(d.origin(), Origin::Disk);
+        assert!(!d.is_dirty(), "everything is as in the file again");
+        assert!(d.redo());
+        assert_eq!(d.render().unwrap(), typed);
+        assert!(d.is_dirty());
+        // Applying the same text again is no new undo step.
+        d.replace_text(&typed).unwrap();
+        assert!(d.undo());
+        assert_eq!(d.render().unwrap(), USER);
+    }
+
+    /// P6-M7: undoing a merge brings back the text and the values from before the merge; saving
+    /// then writes them (the other program's version stays in the backups).
+    #[test]
+    fn undo_restores_the_text_before_a_merge() {
+        let mut d = doc(USER);
+        d.set(&p("general.resize_delta"), Value::Integer(99)).unwrap();
+        let theirs = USER.replace("# My Tessera setup\n", "# Their header\n") + "\n[bar]\nheight = 40\n";
+        d.rebase(disk(&theirs)).unwrap();
+        assert!(d.render().unwrap().contains("# Their header"));
+        assert!(d.undo());
+        let out = d.render().unwrap();
+        assert!(out.starts_with("# My Tessera setup") && out.contains("resize_delta = 99") && !out.contains("[bar]"));
+        assert!(d.is_dirty(), "the file on disk is their version");
+        assert!(d.redo());
+        assert!(d.render().unwrap().contains("# Their header"));
+    }
+
+    /// P6-M7: after a save, undo returns to the text before the save (also a replaced one), and
+    /// the document is unsaved again.
+    #[test]
+    fn undo_after_saving_is_unsaved() {
+        let mut d = doc(USER);
+        d.replace_text("[general]\nresize_delta = 5\n").unwrap();
+        let text = d.render().unwrap();
+        d.saved(&text, disk(&text));
+        assert!(!d.is_dirty());
+        assert!(d.undo());
+        assert!(d.is_dirty(), "the file has the replaced text");
+        assert_eq!(d.render().unwrap(), USER);
+        assert!(d.redo());
+        assert!(!d.is_dirty());
+        // A template that became a file by saving is unsaved after undo, too.
+        let mut d = Document::open(missing(), Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()));
+        d.set(&p("general.resize_delta"), Value::Integer(7)).unwrap();
+        let text = d.render().unwrap();
+        d.saved(&text, disk(&text));
+        d.replace_text("[general]\nresize_delta = 8\n").unwrap();
+        d.undo();
+        d.undo();
+        assert_eq!(d.origin(), Origin::Template);
+        assert!(d.is_dirty(), "saving writes the template over the file");
+    }
+
+    /// P6-N11: text applied while the file is written stays, unsaved; value edits made meanwhile
+    /// stay too.
+    #[test]
+    fn text_replaced_while_saving_stays_unsaved() {
+        let mut d = doc(USER);
+        d.set(&p("general.resize_delta"), Value::Integer(81)).unwrap();
+        let sent = d.render().unwrap();
+        d.begin_save();
+        let note = format!("{sent}# NOTE: applied while saving\n");
+        d.replace_text(&note).unwrap();
+        d.set(&p("layout.default"), Value::String("rows".into())).unwrap();
+        d.saved(&sent, disk(&sent));
+        assert!(d.is_dirty());
+        let out = d.render().unwrap();
+        assert!(out.contains("# NOTE: applied while saving") && out.contains("default = \"rows\""), "{out}");
+        assert_eq!(d.changes(), vec![p("layout.default")]);
+        // Without a replacement the saved text becomes the working text.
+        let mut d = doc(USER);
+        d.set(&p("general.resize_delta"), Value::Integer(81)).unwrap();
+        let sent = d.render().unwrap();
+        d.begin_save();
+        d.saved(&sent, disk(&sent));
+        assert!(!d.is_dirty());
+        assert_eq!(d.base_text(), sent);
     }
 
     #[test]

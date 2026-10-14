@@ -21,6 +21,7 @@ use tessera_settings::keypath::KeyPath;
 use tessera_settings::raw_text::{PendingText, RawText, SavePlan, plan_save};
 use tessera_settings::schema::Schema;
 use tessera_settings::storage::{DiskState, Fingerprint};
+use tessera_settings::value;
 use toml::Value;
 
 fn p(s: &str) -> KeyPath {
@@ -53,6 +54,97 @@ fn doc_with(text: &str, layers: Layers) -> Document {
 
 fn doc(text: &str) -> Document {
     doc_with(text, Layers::builtin_only())
+}
+
+/// A file with the comments a user cares about.
+const COMMENTED: &str = "# My Tessera setup (hand written, keep these notes!)\n\
+[general]\n\
+# bigger steps for my 4k screen\n\
+resize_delta = 80   # px\n\
+\n\
+[layout]\n\
+default = \"columns\"   # I like columns\n\
+\n\
+# chat apps\n\
+[[rules]]\n\
+exe = \"Discord.exe\"\n\
+workspace = \"2\"\n";
+
+// =============================================================================================
+// P6-M7: undo after replacing the text (import, "Apply text").
+// =============================================================================================
+
+/// Import from komorebi ("Load into editor"), then Undo (Ctrl+Z): the values and the text with
+/// the user's comments come back, and nothing is unsaved.
+#[test]
+fn undo_after_an_import_brings_back_the_comments_of_the_file() {
+    let mut d = doc(COMMENTED);
+    let migrated = "#:schema https://example/tessera.schema.json\n\
+# Migrated from komorebi by the Tessera settings. Values not listed here use Tessera's defaults.\n\n\
+[general]\nresize_delta = 20\n\n[layout]\ndefault = \"bsp\"\n";
+    d.replace_text(migrated).unwrap();
+    assert!(d.undo(), "the import is one undo step");
+    assert_eq!(value::normalized(d.user()), value::normalized(&toml::from_str(COMMENTED).unwrap()));
+    let out = d.render().unwrap();
+    let lost: Vec<&str> = COMMENTED.lines().filter(|l| l.contains('#') && !out.contains(*l)).collect();
+    assert!(
+        lost.is_empty() && !d.is_dirty(),
+        "after Undo the editor would save (dirty = {}) a file without the user's comments {lost:?}:\n{out}",
+        d.is_dirty()
+    );
+}
+
+/// The same for text applied in the TOML editor: the user deletes a comment block by mistake,
+/// applies, and presses Undo. The value change is undone and the deleted comment comes back.
+#[test]
+fn undo_after_apply_text_brings_back_the_text() {
+    let mut d = doc(COMMENTED);
+    let mut raw = RawText::default();
+    raw.sync(&d);
+    let typed = raw.text().replace("# bigger steps for my 4k screen\n", "").replace("80", "90");
+    raw.type_text(&typed);
+    raw.apply(&mut d).unwrap();
+    assert!(d.undo());
+    assert_eq!(d.user_value(&p("general.resize_delta")), Some(&Value::Integer(80)), "the value is undone");
+    let out = d.render().unwrap();
+    assert!(
+        out.contains("# bigger steps for my 4k screen"),
+        "Undo restored the value but not the deleted comment; saving writes:\n{out}"
+    );
+    // The text editor shows the restored text again.
+    raw.sync(&d);
+    assert_eq!(raw.text(), COMMENTED);
+}
+
+// =============================================================================================
+// P6-N11: text applied while a save is in flight (separate file thread).
+// =============================================================================================
+
+/// The UI keeps the pages editable while the file thread saves. Text applied on the Advanced
+/// page meanwhile is kept when the save completes: it is in the editor and unsaved.
+#[test]
+fn text_applied_while_saving_stays_when_the_save_completes() {
+    let mut d = doc(COMMENTED);
+    let mut raw = RawText::default();
+    d.set(&p("general.resize_delta"), Value::Integer(81)).unwrap();
+    raw.sync(&d);
+    // Ctrl+S: the UI sends Job::Save with this text and sets `saving`.
+    let SavePlan::Write(sent) = plan_save(&mut d, &mut raw, PendingText::Include) else { panic!("nothing to save") };
+    // While the file thread writes: the user adds a note in the TOML editor and applies it.
+    raw.type_text(&format!("{}# NOTE: keep resize_delta in sync with the bar height\n", raw.text()));
+    raw.apply(&mut d).unwrap();
+    // Event::Saved arrives: App::saved -> Document::saved(text, disk).
+    d.saved(&sent, disk(&sent));
+    raw.sync(&d);
+    let out = d.render().unwrap();
+    assert!(
+        out.contains("# NOTE") && d.is_dirty(),
+        "the applied note must stay in the editor, unsaved (dirty = {}):\n{out}",
+        d.is_dirty()
+    );
+    // The next save writes it.
+    let SavePlan::Write(next) = plan_save(&mut d, &mut raw, PendingText::Include) else { panic!("nothing to save") };
+    assert!(next.contains("# NOTE") && next.contains("resize_delta = 81"), "{next}");
 }
 
 // =============================================================================================

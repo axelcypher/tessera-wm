@@ -332,6 +332,7 @@ impl App {
 
     fn send_save(&mut self, text: String, expected: crate::storage::Fingerprint) {
         self.saving = true;
+        self.doc.begin_save();
         self.worker.send(Job::Save { path: self.path.clone(), text, bom: self.doc.disk().bom, expected });
     }
 
@@ -602,12 +603,16 @@ impl App {
             egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::WARNING)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(s::EXTERNAL_CHANGE).color(widgets::WARNING));
-                    if ui.button(s::EXTERNAL_RELOAD).clicked() {
+                    // Not while a save is in flight: it decides which version is on disk.
+                    let idle = !self.saving;
+                    let reload = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_RELOAD));
+                    if reload.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
                         self.doc.reload(disk.clone());
                         self.raw.revert();
                         self.external = None;
                     }
-                    if ui.button(s::EXTERNAL_MERGE).clicked() {
+                    let merge = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_MERGE));
+                    if merge.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
                         self.merge(disk.clone());
                         self.external = None;
                     }
@@ -843,7 +848,7 @@ impl App {
                 import::ImportAction::Preview(files) => {
                     self.worker.send(Job::Migrate { files: Box::new(files), target: self.path.clone() });
                 }
-                import::ImportAction::Load(_) if self.saving => self.notice(NoticeKind::Info, s::WAIT_FOR_SAVE),
+                // Also while a save is in flight: `Document::saved` keeps the replaced text.
                 import::ImportAction::Load(text) => {
                     match self.doc.replace_text(&text) {
                         Ok(()) => {
