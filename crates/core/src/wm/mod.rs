@@ -1,0 +1,1094 @@
+//! The window manager state machine.
+//!
+//! The [`WindowManager`] consumes [`Event`]s from the platform layer and [`Command`]s from users
+//! and produces [`Effect`]s. It never talks to the operating system itself, which makes the whole
+//! window management logic deterministic and testable.
+//!
+//! Design principles that keep it robust:
+//!
+//! * **Single source of truth** – window locations live only in the monitor/workspace tree;
+//!   lookups scan the tree instead of maintaining redundant indices that could drift.
+//! * **Declarative reconciliation** – mutations only change the tree; [`WindowManager::take_effects`]
+//!   computes the desired state (positions, visibility, focus, borders) and emits the minimal diff
+//!   against what was last applied.
+//! * **Self-caused event filtering** – every hide/show the window manager requests is recorded
+//!   with an expiry, so the resulting OS events are not mistaken for user actions (the root cause
+//!   of "disappearing windows" bugs in other tiling window managers).
+
+mod commands;
+mod events;
+mod monitors;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::command::Command;
+use crate::event::{BorderKind, Effect, Event};
+use crate::geometry::{Point, Rect, scale_i32};
+use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
+use crate::model::{Container, FloatingWindow, Monitor};
+use crate::rules::{ClassifyOptions, RuleError, RuleOutcome, RuleSet};
+use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
+use crate::snapshot::SessionMonitor;
+use crate::window::{WindowId, WindowInfo};
+
+pub use commands::CommandError;
+pub use monitors::assign_monitors;
+
+/// How long an expected (self-caused) show/hide event is remembered.
+const PENDING_TTL_MS: u64 = 2_500;
+/// Size of the most-recently-used focus history.
+const FOCUS_HISTORY: usize = 64;
+/// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
+const DRAG_NOISE_PX: i32 = 3;
+
+/// Where a managed window currently lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Location {
+    Tiled { monitor: usize, workspace: usize, container: usize, index: usize },
+    Floating { monitor: usize, workspace: usize, index: usize },
+    Sticky(usize),
+    Scratchpad(usize),
+}
+
+impl Location {
+    /// Monitor and workspace for tree locations.
+    #[must_use]
+    pub const fn workspace(&self) -> Option<(usize, usize)> {
+        match *self {
+            Self::Tiled { monitor, workspace, .. } | Self::Floating { monitor, workspace, .. } => {
+                Some((monitor, workspace))
+            }
+            Self::Sticky(_) | Self::Scratchpad(_) => None,
+        }
+    }
+}
+
+/// Origin of a window that was migrated off a disconnected monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
+    monitor_id: String,
+}
+
+/// Where a window was when the user minimized it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MinimizedFrom {
+    monitor_id: String,
+    workspace: usize,
+    container: usize,
+    floating: bool,
+}
+
+/// Registry entry of a managed window.
+#[derive(Debug, Clone)]
+struct ManagedWindow {
+    info: WindowInfo,
+    rule: RuleOutcome,
+    origin: Option<Origin>,
+    minimized: Option<MinimizedFrom>,
+}
+
+/// Self-caused events that are still expected for a window.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pending {
+    hide: u8,
+    show: u8,
+    minimize: u8,
+    restore: u8,
+    expires_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingKind {
+    Hide,
+    Show,
+    Minimize,
+    Restore,
+}
+
+/// A request to move keyboard focus during the next reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FocusRequest {
+    /// Focus exactly this window instead of the focused monitor's focused window.
+    window: Option<WindowId>,
+    move_cursor: bool,
+}
+
+/// A disconnected monitor whose workspace layout is kept for when it comes back.
+#[derive(Debug, Clone)]
+struct Detached {
+    blueprint: SessionMonitor,
+    alias: Option<String>,
+    config_index: Option<usize>,
+}
+
+/// The window manager state machine. See the module documentation.
+#[derive(Debug)]
+pub struct WindowManager {
+    settings: WmSettings,
+    rules: RuleSet,
+    monitors: Vec<Monitor>,
+    focused_monitor: usize,
+    windows: BTreeMap<WindowId, ManagedWindow>,
+    sticky: Vec<WindowId>,
+    scratchpad: Vec<WindowId>,
+    scratchpad_visible: Option<WindowId>,
+    detached: Vec<Detached>,
+    /// Windows the user explicitly unmanaged; they are never managed automatically again.
+    unmanaged: BTreeSet<WindowId>,
+    /// Windows waiting for a delayed re-check (slow starting applications).
+    rechecking: BTreeSet<WindowId>,
+    paused: bool,
+    focus_follows_mouse: bool,
+    mouse_follows_focus: bool,
+    cross_monitor_move: crate::settings::CrossMonitorMove,
+    elevated: bool,
+
+    // Reconciliation state.
+    known_visible: BTreeMap<WindowId, bool>,
+    applied: BTreeMap<WindowId, Rect>,
+    alpha_state: BTreeMap<WindowId, u8>,
+    border_state: BTreeMap<WindowId, BorderKind>,
+    force_decorations: bool,
+    pending: BTreeMap<WindowId, Pending>,
+    foreground: Option<WindowInfo>,
+    focus_history: Vec<WindowId>,
+    focus_request: Option<FocusRequest>,
+    dragging: Option<WindowId>,
+    state_reason: Option<&'static str>,
+    effects: Vec<Effect>,
+    now_ms: u64,
+}
+
+impl WindowManager {
+    /// Creates a window manager. Fails if the rules in `settings` are invalid.
+    pub fn new(settings: WmSettings) -> Result<Self, RuleError> {
+        let rules = RuleSet::compile(&settings.rules)?;
+        Ok(Self {
+            focus_follows_mouse: settings.general.focus_follows_mouse,
+            mouse_follows_focus: settings.general.mouse_follows_focus,
+            cross_monitor_move: settings.general.cross_monitor_move,
+            settings,
+            rules,
+            monitors: Vec::new(),
+            focused_monitor: 0,
+            windows: BTreeMap::new(),
+            sticky: Vec::new(),
+            scratchpad: Vec::new(),
+            scratchpad_visible: None,
+            detached: Vec::new(),
+            unmanaged: BTreeSet::new(),
+            rechecking: BTreeSet::new(),
+            paused: false,
+            elevated: false,
+            known_visible: BTreeMap::new(),
+            applied: BTreeMap::new(),
+            alpha_state: BTreeMap::new(),
+            border_state: BTreeMap::new(),
+            force_decorations: false,
+            pending: BTreeMap::new(),
+            foreground: None,
+            focus_history: Vec::new(),
+            focus_request: None,
+            dragging: None,
+            state_reason: None,
+            effects: Vec::new(),
+            now_ms: 0,
+        })
+    }
+
+    /// Tells the window manager whether it runs elevated (and may manage elevated windows).
+    pub const fn set_elevated(&mut self, elevated: bool) {
+        self.elevated = elevated;
+    }
+
+    #[must_use]
+    pub const fn settings(&self) -> &WmSettings {
+        &self.settings
+    }
+
+    #[must_use]
+    pub fn monitors(&self) -> &[Monitor] {
+        &self.monitors
+    }
+
+    #[must_use]
+    pub const fn focused_monitor_index(&self) -> usize {
+        self.focused_monitor
+    }
+
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Whether a window is managed (in a workspace, sticky, in the scratchpad or minimized).
+    #[must_use]
+    pub fn is_managed(&self, w: WindowId) -> bool {
+        self.windows.contains_key(&w)
+    }
+
+    /// All managed windows.
+    pub fn managed_windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.windows.keys().copied()
+    }
+
+    /// Windows that Tessera currently keeps hidden.
+    pub fn hidden_windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.known_visible.iter().filter(|(_, v)| !**v).map(|(w, _)| *w)
+    }
+
+    /// Metadata of a managed window.
+    #[must_use]
+    pub fn window_info(&self, w: WindowId) -> Option<&WindowInfo> {
+        self.windows.get(&w).map(|m| &m.info)
+    }
+
+    /// The managed window that currently has focus according to the window manager.
+    #[must_use]
+    pub fn focused_window(&self) -> Option<WindowId> {
+        if let Some(fg) = &self.foreground {
+            if self.is_desired_visible(fg.id)
+                && (self.sticky.contains(&fg.id) || self.scratchpad_visible == Some(fg.id))
+            {
+                return Some(fg.id);
+            }
+        }
+        self.monitors
+            .get(self.focused_monitor)
+            .and_then(Monitor::workspace)
+            .and_then(crate::model::Workspace::focused_window)
+    }
+
+    /// Replaces the settings (configuration hot reload). On error the old settings stay active.
+    pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), RuleError> {
+        let rules = RuleSet::compile(&settings.rules)?;
+        let decorations_changed =
+            settings.border != self.settings.border || settings.transparency != self.settings.transparency;
+        self.rules = rules;
+        self.focus_follows_mouse = settings.general.focus_follows_mouse;
+        self.mouse_follows_focus = settings.general.mouse_follows_focus;
+        self.cross_monitor_move = settings.general.cross_monitor_move;
+        self.settings = settings;
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            if let Some(m) = self.windows.get_mut(&id) {
+                m.rule = self.rules.evaluate(&m.info);
+            }
+        }
+        self.reapply_monitor_config();
+        self.applied.clear();
+        self.force_decorations |= decorations_changed;
+        self.changed("settings");
+        Ok(())
+    }
+
+    /// Feeds an event. `now_ms` is a monotonic timestamp in milliseconds.
+    pub fn handle_event(&mut self, event: Event, now_ms: u64) {
+        self.now_ms = now_ms;
+        self.expire_pending();
+        self.on_event(event);
+    }
+
+    /// Executes a command. Effects are collected and returned by [`Self::take_effects`].
+    pub fn execute(&mut self, command: &Command, now_ms: u64) -> Result<(), CommandError> {
+        self.now_ms = now_ms;
+        self.expire_pending();
+        self.run_command(command)
+    }
+
+    /// Reconciles the desired state with what was last applied and returns the effects to apply.
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        self.reconcile();
+        std::mem::take(&mut self.effects)
+    }
+
+    /// Effects that restore every window to a normal state (used when Tessera stops).
+    pub fn shutdown_effects(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        for (w, visible) in &self.known_visible {
+            if !*visible {
+                out.push(Effect::Show(*w));
+            }
+        }
+        for w in self.alpha_state.keys() {
+            out.push(Effect::SetAlpha { window: *w, alpha: None });
+        }
+        for w in self.border_state.keys() {
+            out.push(Effect::SetBorder { window: *w, kind: None });
+        }
+        self.known_visible.values_mut().for_each(|v| *v = true);
+        self.alpha_state.clear();
+        self.border_state.clear();
+        out
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Lookup helpers
+    // ----------------------------------------------------------------------------------------
+
+    /// Finds the location of a window by scanning the tree.
+    #[must_use]
+    pub fn locate(&self, w: WindowId) -> Option<Location> {
+        for (mi, m) in self.monitors.iter().enumerate() {
+            for (wi, ws) in m.workspaces.iter().enumerate() {
+                for (ci, c) in ws.containers().iter().enumerate() {
+                    if let Some(index) = c.position(w) {
+                        return Some(Location::Tiled { monitor: mi, workspace: wi, container: ci, index });
+                    }
+                }
+                if let Some(index) = ws.floating.iter().position(|f| f.id == w) {
+                    return Some(Location::Floating { monitor: mi, workspace: wi, index });
+                }
+            }
+        }
+        if let Some(i) = self.sticky.iter().position(|x| *x == w) {
+            return Some(Location::Sticky(i));
+        }
+        self.scratchpad.iter().position(|x| *x == w).map(Location::Scratchpad)
+    }
+
+    /// Index of the monitor containing a point.
+    #[must_use]
+    pub fn monitor_at(&self, p: Point) -> Option<usize> {
+        self.monitors.iter().position(|m| m.info.rect.contains(p))
+    }
+
+    /// Index of the monitor that contains most of a rectangle.
+    #[must_use]
+    pub fn monitor_for_rect(&self, r: &Rect) -> Option<usize> {
+        self.monitor_at(r.center()).or_else(|| {
+            self.monitors
+                .iter()
+                .enumerate()
+                .map(|(i, m)| (i, m.info.rect.intersection_area(r)))
+                .filter(|(_, a)| *a > 0)
+                .max_by_key(|(_, a)| *a)
+                .map(|(i, _)| i)
+        })
+    }
+
+    fn is_workspace_visible(&self, mi: usize, wi: usize) -> bool {
+        self.monitors.get(mi).is_some_and(|m| m.focused_workspace == wi)
+    }
+
+    /// Whether the window should currently be visible.
+    fn is_desired_visible(&self, w: WindowId) -> bool {
+        match self.locate(w) {
+            Some(Location::Tiled { monitor, workspace, container, .. }) => {
+                let Some(ws) = self.monitors.get(monitor).and_then(|m| m.workspaces.get(workspace)) else {
+                    return false;
+                };
+                self.is_workspace_visible(monitor, workspace)
+                    && ws.containers().get(container).is_some_and(|c| c.focused_window() == w)
+                    && self.container_in_view(ws, container)
+            }
+            Some(Location::Floating { monitor, workspace, .. }) => self.is_workspace_visible(monitor, workspace),
+            Some(Location::Sticky(_)) => true,
+            Some(Location::Scratchpad(_)) => self.scratchpad_visible == Some(w),
+            None => false,
+        }
+    }
+
+    /// Whether a container of a visible workspace is shown (monocle and the scrolling viewport
+    /// hide containers).
+    fn container_in_view(&self, ws: &crate::model::Workspace, ci: usize) -> bool {
+        if !ws.tiling {
+            return true;
+        }
+        if ws.monocle {
+            return ws.focused_index() == ci;
+        }
+        if *ws.effective_layout() == crate::layout::Layout::Scrolling {
+            let n = ws.containers().len();
+            let columns = self.settings.layout.scrolling_columns.max(1).min(n.max(1));
+            let offset = ws.params.scroll_offset.min(n.saturating_sub(columns));
+            return ci >= offset && ci < offset + columns;
+        }
+        true
+    }
+
+    fn scale_for(&self, mi: usize) -> f32 {
+        if self.settings.layout.scale_with_dpi { self.monitors.get(mi).map_or(1.0, Monitor::scale) } else { 1.0 }
+    }
+
+    /// Work area of a monitor after global and per-monitor offsets.
+    fn monitor_area(&self, mi: usize) -> Rect {
+        let Some(m) = self.monitors.get(mi) else { return Rect::default() };
+        let scale = self.scale_for(mi);
+        let offset = self.settings.general.global_work_area_offset.add(m.work_area_offset).scale(scale);
+        m.info.work_area.inset(offset)
+    }
+
+    /// Workspace area and container padding (in physical pixels) of a workspace.
+    fn workspace_geometry(&self, mi: usize, wi: usize) -> (Rect, i32) {
+        let Some(ws) = self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)) else { return (Rect::default(), 0) };
+        let scale = self.scale_for(mi);
+        let single = self.settings.layout.smart_gaps && (ws.containers().len() <= 1 || ws.monocle);
+        let wp = if single { 0 } else { ws.workspace_padding.unwrap_or(self.settings.layout.workspace_padding) };
+        let cp = if single { 0 } else { ws.container_padding.unwrap_or(self.settings.layout.container_padding) };
+        (self.monitor_area(mi).pad(scale_i32(wp.max(0), scale)), scale_i32(cp.max(0), scale))
+    }
+
+    /// Container rectangles of a workspace (padded), ignoring monocle.
+    fn arrange_workspace(&self, mi: usize, wi: usize) -> Vec<Option<Rect>> {
+        let Some(ws) = self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)) else { return Vec::new() };
+        let (area, cp) = self.workspace_geometry(mi, wi);
+        let layout = ws.effective_layout();
+        let custom = match layout {
+            crate::layout::Layout::Custom(name) => self.settings.layouts.get(name),
+            _ => None,
+        };
+        let ctx = LayoutContext {
+            layout,
+            custom,
+            area,
+            count: ws.containers().len(),
+            params: &ws.params,
+            flip: ws.flip,
+            focused: ws.focused_index(),
+            scrolling_columns: self.settings.layout.scrolling_columns,
+        };
+        arrange(&ctx).into_iter().map(|r| r.map(|r| r.pad(cp))).collect()
+    }
+
+    /// Rectangle of the window at a tree location, as last applied or reported.
+    fn window_rect(&self, w: WindowId) -> Option<Rect> {
+        self.applied.get(&w).copied().or_else(|| self.windows.get(&w).map(|m| m.info.rect))
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Mutation helpers
+    // ----------------------------------------------------------------------------------------
+
+    fn changed(&mut self, reason: &'static str) {
+        if self.state_reason.is_none() {
+            self.state_reason = Some(reason);
+        }
+    }
+
+    fn request_focus(&mut self, window: Option<WindowId>, move_cursor: bool) {
+        self.focus_request = Some(FocusRequest { window, move_cursor });
+    }
+
+    fn expect(&mut self, w: WindowId, kind: PendingKind) {
+        let expires_ms = self.now_ms + PENDING_TTL_MS;
+        let p = self.pending.entry(w).or_default();
+        let slot = match kind {
+            PendingKind::Hide => &mut p.hide,
+            PendingKind::Show => &mut p.show,
+            PendingKind::Minimize => &mut p.minimize,
+            PendingKind::Restore => &mut p.restore,
+        };
+        *slot = slot.saturating_add(1);
+        p.expires_ms = expires_ms;
+    }
+
+    /// Consumes an expected self-caused event. Returns `true` if the event was caused by us.
+    fn consume(&mut self, w: WindowId, kind: PendingKind) -> bool {
+        let Some(p) = self.pending.get_mut(&w) else { return false };
+        let slot = match kind {
+            PendingKind::Hide => &mut p.hide,
+            PendingKind::Show => &mut p.show,
+            PendingKind::Minimize => &mut p.minimize,
+            PendingKind::Restore => &mut p.restore,
+        };
+        if *slot == 0 {
+            return false;
+        }
+        *slot -= 1;
+        if p.hide == 0 && p.show == 0 && p.minimize == 0 && p.restore == 0 {
+            self.pending.remove(&w);
+        }
+        true
+    }
+
+    fn expire_pending(&mut self) {
+        let now = self.now_ms;
+        self.pending.retain(|_, p| p.expires_ms >= now);
+    }
+
+    fn note_focus(&mut self, w: WindowId) {
+        self.focus_history.retain(|x| *x != w);
+        self.focus_history.insert(0, w);
+        self.focus_history.truncate(FOCUS_HISTORY);
+    }
+
+    /// Removes a window from wherever it lives (tree, sticky list, scratchpad). The registry
+    /// entry is kept.
+    fn detach(&mut self, w: WindowId) -> Option<Location> {
+        let loc = self.locate(w)?;
+        match loc {
+            Location::Tiled { monitor, workspace, .. } | Location::Floating { monitor, workspace, .. } => {
+                if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    ws.remove_window(w);
+                }
+            }
+            Location::Sticky(i) => {
+                self.sticky.remove(i);
+            }
+            Location::Scratchpad(i) => {
+                self.scratchpad.remove(i);
+                if self.scratchpad_visible == Some(w) {
+                    self.scratchpad_visible = None;
+                }
+            }
+        }
+        Some(loc)
+    }
+
+    /// Forgets a window that no longer exists or is no longer managed.
+    fn forget(&mut self, w: WindowId) {
+        self.detach(w);
+        self.windows.remove(&w);
+        self.known_visible.remove(&w);
+        self.applied.remove(&w);
+        self.alpha_state.remove(&w);
+        self.border_state.remove(&w);
+        self.pending.remove(&w);
+        self.rechecking.remove(&w);
+        self.focus_history.retain(|x| *x != w);
+        for d in &mut self.detached {
+            for ws in &mut d.blueprint.workspaces {
+                for c in &mut ws.containers {
+                    c.windows.retain(|x| *x != w);
+                }
+                ws.containers.retain(|c| !c.windows.is_empty());
+                ws.floating.retain(|x| *x != w);
+            }
+        }
+        if self.foreground.as_ref().is_some_and(|f| f.id == w) {
+            self.foreground = None;
+        }
+        if self.dragging == Some(w) {
+            self.dragging = None;
+        }
+    }
+
+    /// Stops managing a live window: it is made visible and decorations are removed.
+    fn release(&mut self, w: WindowId) {
+        if self.known_visible.get(&w) == Some(&false) {
+            self.effects.push(Effect::Show(w));
+            self.expect_show(w);
+        }
+        if self.alpha_state.contains_key(&w) {
+            self.effects.push(Effect::SetAlpha { window: w, alpha: None });
+        }
+        if self.border_state.contains_key(&w) {
+            self.effects.push(Effect::SetBorder { window: w, kind: None });
+        }
+        self.forget(w);
+    }
+
+    fn expect_show(&mut self, w: WindowId) {
+        match self.settings.general.window_hiding {
+            HidingBehaviour::Hide => self.expect(w, PendingKind::Show),
+            HidingBehaviour::Minimize => self.expect(w, PendingKind::Restore),
+        }
+    }
+
+    fn expect_hide(&mut self, w: WindowId) {
+        match self.settings.general.window_hiding {
+            HidingBehaviour::Hide => self.expect(w, PendingKind::Hide),
+            HidingBehaviour::Minimize => self.expect(w, PendingKind::Minimize),
+        }
+    }
+
+    /// Focuses the location of a window (monitor, workspace, container, stack position).
+    fn focus_location_of(&mut self, w: WindowId) -> bool {
+        let Some(loc) = self.locate(w) else { return false };
+        match loc {
+            Location::Tiled { monitor, workspace, container, .. } => {
+                self.switch_workspace_raw(monitor, workspace);
+                self.focused_monitor = monitor;
+                if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    ws.set_focused(container);
+                    if let Some(c) = ws.container_mut(container) {
+                        c.focus_window(w);
+                    }
+                }
+            }
+            Location::Floating { monitor, workspace, .. } => {
+                self.switch_workspace_raw(monitor, workspace);
+                self.focused_monitor = monitor;
+                if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    ws.focused_floating = Some(w);
+                }
+            }
+            Location::Sticky(_) | Location::Scratchpad(_) => {}
+        }
+        self.note_focus(w);
+        self.changed("focus");
+        true
+    }
+
+    /// Switches the focused workspace of a monitor without requesting focus.
+    fn switch_workspace_raw(&mut self, mi: usize, wi: usize) {
+        let Some(m) = self.monitors.get_mut(mi) else { return };
+        if wi >= m.workspaces.len() || m.focused_workspace == wi {
+            return;
+        }
+        m.last_focused_workspace = Some(m.focused_workspace);
+        m.focused_workspace = wi;
+        self.changed("workspace");
+    }
+
+    /// Classifies and, if eligible, manages a window. Returns `true` if it is now managed.
+    fn try_manage(&mut self, info: WindowInfo, forced: bool) -> bool {
+        let w = info.id;
+        if self.windows.contains_key(&w) {
+            return true;
+        }
+        if self.monitors.is_empty() || (!forced && self.unmanaged.contains(&w)) {
+            return false;
+        }
+        let outcome = self.rules.evaluate(&info);
+        let opts = ClassifyOptions {
+            float_override: self.settings.general.float_override,
+            float_non_resizable: self.settings.general.float_non_resizable,
+            elevated: self.elevated,
+            forced,
+        };
+        let eligibility = crate::rules::classify(&info, &outcome, opts);
+        if let crate::rules::Eligibility::Ignore(reason) = eligibility {
+            tracing::trace!(window = %info.describe(), reason, "not managing window");
+            return false;
+        }
+        if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) && !self.rechecking.contains(&w) {
+            self.rechecking.insert(w);
+            self.effects.push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
+            return false;
+        }
+        self.rechecking.remove(&w);
+        self.unmanaged.remove(&w);
+        let floating = eligibility == crate::rules::Eligibility::Float;
+        tracing::debug!(window = %info.describe(), floating, rules = ?outcome.matched, "managing window");
+        let visible = info.flags.visible && !info.flags.minimized;
+        self.windows
+            .insert(w, ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None });
+        self.known_visible.insert(w, visible);
+        self.place_new(&info, &outcome, floating);
+        self.changed("window-managed");
+        true
+    }
+
+    /// Resolves the target monitor/workspace of a window from its rules.
+    fn rule_target(&self, info: &WindowInfo, outcome: &RuleOutcome) -> Option<(usize, usize)> {
+        use crate::rules::{MonitorRef, WorkspaceRef};
+        let monitor = match &outcome.monitor {
+            Some(MonitorRef::Index(i)) => Some(*i).filter(|i| *i < self.monitors.len()),
+            Some(MonitorRef::Name(n)) => self.monitors.iter().position(|m| {
+                m.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(n))
+                    || m.info.name.to_lowercase().contains(&n.to_lowercase())
+            }),
+            None => None,
+        };
+        if outcome.monitor.is_some() && monitor.is_none() {
+            tracing::warn!(window = %info.describe(), monitor = ?outcome.monitor, "rule references an unknown monitor");
+        }
+        match &outcome.workspace {
+            Some(WorkspaceRef::Name(name)) => {
+                let found = match monitor {
+                    Some(mi) => self.monitors.get(mi).and_then(|m| m.workspace_by_name(name)).map(|wi| (mi, wi)),
+                    None => self
+                        .monitors
+                        .iter()
+                        .enumerate()
+                        .find_map(|(mi, m)| m.workspace_by_name(name).map(|wi| (mi, wi))),
+                };
+                if found.is_none() {
+                    tracing::warn!(window = %info.describe(), workspace = %name, "rule references an unknown workspace");
+                }
+                found
+            }
+            Some(WorkspaceRef::Index(wi)) => {
+                let mi = monitor.unwrap_or_else(|| self.default_monitor_for(info));
+                let ok = self.monitors.get(mi).is_some_and(|m| *wi < m.workspaces.len());
+                if !ok {
+                    tracing::warn!(window = %info.describe(), workspace = wi, "rule references a workspace index that does not exist");
+                }
+                ok.then_some((mi, *wi))
+            }
+            None => monitor.and_then(|mi| self.monitors.get(mi).map(|m| (mi, m.focused_workspace))),
+        }
+    }
+
+    fn default_monitor_for(&self, info: &WindowInfo) -> usize {
+        match self.settings.general.new_window_monitor {
+            crate::settings::NewWindowMonitor::Focused => self.focused_monitor,
+            crate::settings::NewWindowMonitor::Window => {
+                self.monitor_for_rect(&info.rect).unwrap_or(self.focused_monitor)
+            }
+        }
+        .min(self.monitors.len().saturating_sub(1))
+    }
+
+    /// Inserts a newly managed window into the tree.
+    fn place_new(&mut self, info: &WindowInfo, outcome: &RuleOutcome, floating: bool) {
+        let w = info.id;
+        let (mi, wi) = self.rule_target(info, outcome).unwrap_or_else(|| {
+            let mi = self.default_monitor_for(info);
+            (mi, self.monitors.get(mi).map_or(0, |m| m.focused_workspace))
+        });
+        if outcome.sticky {
+            self.sticky.push(w);
+            if let Some(r) = self.floating_target_rect(info, outcome, mi) {
+                self.queue_position(w, r);
+            }
+            return;
+        }
+        if floating {
+            let pending_rect = self.floating_target_rect(info, outcome, mi);
+            if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
+                ws.floating.push(FloatingWindow { id: w, pending_rect });
+            }
+        } else {
+            let append = self.settings.general.new_window == crate::settings::NewWindowBehaviour::Append;
+            let position = self.settings.general.new_window_position;
+            if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
+                if append && outcome.slot.is_none() && !ws.containers().is_empty() {
+                    if let Some(c) = ws.focused_container_mut() {
+                        c.push(w);
+                    }
+                } else {
+                    let len = ws.containers().len();
+                    let index = outcome.slot.unwrap_or(match position {
+                        crate::settings::InsertPosition::End => len,
+                        crate::settings::InsertPosition::Start => 0,
+                        crate::settings::InsertPosition::AfterFocused => {
+                            if len == 0 {
+                                0
+                            } else {
+                                ws.focused_index() + 1
+                            }
+                        }
+                    });
+                    let at = ws.insert_container(index, Container::new(w));
+                    // New windows take focus within their workspace (Windows activates them;
+                    // a stale activation must not be needed to bring them into view).
+                    ws.set_focused(at);
+                }
+            }
+        }
+        if outcome.follow && !self.is_workspace_visible(mi, wi) {
+            self.focus_location_of(w);
+            self.request_focus(Some(w), false);
+        }
+        // A window that is the foreground window gets focus in the tree right away.
+        if self.foreground.as_ref().is_some_and(|f| f.id == w) && self.is_workspace_visible(mi, wi) {
+            self.focus_location_of(w);
+        }
+    }
+
+    /// Target rectangle for a floating window: rule geometry, or the window's own rectangle moved
+    /// onto the target monitor if it currently is elsewhere.
+    fn floating_target_rect(&self, info: &WindowInfo, outcome: &RuleOutcome, mi: usize) -> Option<Rect> {
+        let area = self.monitor_area(mi);
+        if let Some(g) = &outcome.geometry {
+            return Some(g.resolve(area));
+        }
+        if self.monitor_for_rect(&info.rect) == Some(mi) || info.rect.is_empty() {
+            return None;
+        }
+        Some(area.centered(info.rect.width, info.rect.height))
+    }
+
+    /// One-shot position for a window outside the tiling layout (floating, sticky, scratchpad).
+    fn queue_position(&mut self, w: WindowId, rect: Rect) {
+        let cross_monitor = self.window_rect(w).and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);
+        self.effects.push(Effect::Position { window: w, rect, cross_monitor, animate: false });
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.rect = rect;
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Reconciliation
+    // ----------------------------------------------------------------------------------------
+
+    fn reconcile(&mut self) {
+        // Normalize the tree (defensive) and keep scrolling viewports around the focus.
+        for m in &mut self.monitors {
+            if m.workspaces.is_empty() {
+                m.workspaces.push(crate::model::Workspace::new("1", self.settings.layout.default.clone()));
+            }
+            m.focused_workspace = m.focused_workspace.min(m.workspaces.len() - 1);
+            for ws in &mut m.workspaces {
+                ws.prune();
+                if *ws.effective_layout() == crate::layout::Layout::Scrolling {
+                    let n = ws.containers().len();
+                    ws.params.scroll_offset = clamp_scroll_offset(
+                        ws.params.scroll_offset,
+                        ws.focused_index(),
+                        n,
+                        self.settings.layout.scrolling_columns,
+                    );
+                }
+            }
+        }
+        if self.focused_monitor >= self.monitors.len() {
+            self.focused_monitor = 0;
+        }
+
+        if !self.paused {
+            let (visible, positions) = self.desired_layout();
+            self.apply_positions(positions);
+            self.apply_visibility(&visible);
+            self.apply_focus();
+            self.apply_decorations(&visible);
+        } else {
+            // Still honour explicit focus requests while paused, but do not touch layouts.
+            self.focus_request = None;
+        }
+
+        if let Some(reason) = self.state_reason.take() {
+            self.effects.push(Effect::StateChanged(reason));
+        }
+    }
+
+    /// Computes the visible set and the target rectangles of all visible tiled/floating windows.
+    fn desired_layout(&mut self) -> (BTreeSet<WindowId>, Vec<(WindowId, Rect, bool)>) {
+        let mut visible = BTreeSet::new();
+        let mut positions: Vec<(WindowId, Rect, bool)> = Vec::new();
+        for mi in 0..self.monitors.len() {
+            let wi = self.monitors[mi].focused_workspace;
+            let rects = self.arrange_workspace(mi, wi);
+            let (area, cp) = self.workspace_geometry(mi, wi);
+            let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { continue };
+            for f in &mut ws.floating {
+                visible.insert(f.id);
+                if let Some(r) = f.pending_rect.take() {
+                    positions.push((f.id, r, false));
+                }
+            }
+            let focused = ws.focused_index();
+            for (ci, c) in ws.containers().iter().enumerate() {
+                let w = c.focused_window();
+                if !ws.tiling {
+                    visible.insert(w);
+                    continue;
+                }
+                let rect =
+                    if ws.monocle { (ci == focused).then(|| area.pad(cp)) } else { rects.get(ci).copied().flatten() };
+                if let Some(r) = rect {
+                    visible.insert(w);
+                    if ws.maximized != Some(w) {
+                        positions.push((w, r, true));
+                    }
+                }
+            }
+        }
+        visible.extend(self.sticky.iter().copied());
+        if let Some(w) = self.scratchpad_visible {
+            visible.insert(w);
+        }
+        (visible, positions)
+    }
+
+    fn apply_positions(&mut self, positions: Vec<(WindowId, Rect, bool)>) {
+        let animate = self.settings.animation.enabled;
+        for (w, rect, tiled) in positions {
+            if rect.is_empty() {
+                continue;
+            }
+            if tiled && self.applied.get(&w) == Some(&rect) {
+                continue;
+            }
+            let previous = self.window_rect(w);
+            let cross_monitor = previous.and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);
+            self.effects.push(Effect::Position {
+                window: w,
+                rect,
+                cross_monitor,
+                animate: animate && tiled && !cross_monitor,
+            });
+            if tiled {
+                self.applied.insert(w, rect);
+            } else {
+                self.applied.remove(&w);
+            }
+            if let Some(m) = self.windows.get_mut(&w) {
+                m.info.rect = rect;
+            }
+        }
+    }
+
+    fn apply_visibility(&mut self, visible: &BTreeSet<WindowId>) {
+        let ids: Vec<WindowId> = self.windows.iter().filter(|(_, m)| m.minimized.is_none()).map(|(w, _)| *w).collect();
+        let mut hides = Vec::new();
+        for w in ids {
+            let desired = visible.contains(&w);
+            let known = self.known_visible.get(&w).copied().unwrap_or(true);
+            if desired == known {
+                continue;
+            }
+            self.known_visible.insert(w, desired);
+            if desired {
+                self.effects.push(Effect::Show(w));
+                self.expect_show(w);
+            } else {
+                hides.push(w);
+            }
+        }
+        for w in hides {
+            self.effects.push(Effect::Hide(w));
+            self.expect_hide(w);
+        }
+    }
+
+    fn apply_focus(&mut self) {
+        let Some(req) = self.focus_request.take() else { return };
+        let move_cursor = req.move_cursor && self.mouse_follows_focus;
+        let target = req.window.or_else(|| {
+            self.monitors
+                .get(self.focused_monitor)
+                .and_then(Monitor::workspace)
+                .and_then(crate::model::Workspace::focused_window)
+        });
+        match target {
+            Some(w) if self.windows.contains_key(&w) => {
+                let already = self.foreground.as_ref().is_some_and(|f| f.id == w);
+                if !already || move_cursor {
+                    self.effects.push(Effect::Focus { window: w, move_cursor });
+                }
+                self.note_focus(w);
+            }
+            _ => {
+                if let Some(m) = self.monitors.get(self.focused_monitor) {
+                    self.effects.push(Effect::FocusDesktop { monitor_rect: m.info.rect, move_cursor });
+                }
+            }
+        }
+    }
+
+    fn apply_decorations(&mut self, visible: &BTreeSet<WindowId>) {
+        let focus = self.focused_window();
+        let border = &self.settings.border;
+        let transparency = &self.settings.transparency;
+        let force = std::mem::take(&mut self.force_decorations);
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for w in ids {
+            let Some(m) = self.windows.get(&w) else { continue };
+            let is_visible = visible.contains(&w);
+            let is_focused = focus == Some(w) && is_visible;
+
+            // Borders.
+            let desired_border = if !border.enabled || !m.rule.border || m.minimized.is_some() {
+                None
+            } else if is_focused {
+                Some(self.border_kind(w))
+            } else if border.implementation == BorderImplementation::System {
+                Some(BorderKind::Unfocused)
+            } else {
+                None
+            };
+            let current_border = self.border_state.get(&w).copied();
+            if desired_border != current_border || (force && desired_border.is_some()) {
+                self.effects.push(Effect::SetBorder { window: w, kind: desired_border });
+                match desired_border {
+                    Some(k) => self.border_state.insert(w, k),
+                    None => self.border_state.remove(&w),
+                };
+            }
+
+            // Transparency.
+            let desired_alpha =
+                (transparency.enabled && m.rule.transparency && is_visible && !is_focused && m.minimized.is_none())
+                    .then_some(transparency.alpha);
+            let current_alpha = self.alpha_state.get(&w).copied();
+            if desired_alpha != current_alpha || (force && desired_alpha.is_some()) {
+                self.effects.push(Effect::SetAlpha { window: w, alpha: desired_alpha });
+                match desired_alpha {
+                    Some(a) => self.alpha_state.insert(w, a),
+                    None => self.alpha_state.remove(&w),
+                };
+            }
+        }
+    }
+
+    fn border_kind(&self, w: WindowId) -> BorderKind {
+        match self.locate(w) {
+            Some(Location::Tiled { monitor, workspace, container, .. }) => {
+                let Some(ws) = self.monitors.get(monitor).and_then(|m| m.workspaces.get(workspace)) else {
+                    return BorderKind::Single;
+                };
+                if ws.monocle {
+                    BorderKind::Monocle
+                } else if ws.containers().get(container).is_some_and(|c| c.len() > 1) {
+                    BorderKind::Stack
+                } else {
+                    BorderKind::Single
+                }
+            }
+            _ => BorderKind::Floating,
+        }
+    }
+
+    /// Verifies the internal invariants. Used by tests and debug assertions.
+    pub fn check_invariants(&self) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        let mut check = |w: WindowId, place: &str| -> Result<(), String> {
+            if !seen.insert(w) {
+                return Err(format!("window {w} appears more than once ({place})"));
+            }
+            if !self.windows.contains_key(&w) {
+                return Err(format!("window {w} in {place} has no registry entry"));
+            }
+            Ok(())
+        };
+        for (mi, m) in self.monitors.iter().enumerate() {
+            if m.workspaces.is_empty() {
+                return Err(format!("monitor {mi} has no workspaces"));
+            }
+            if m.focused_workspace >= m.workspaces.len() {
+                return Err(format!("monitor {mi} focused workspace out of range"));
+            }
+            for (wi, ws) in m.workspaces.iter().enumerate() {
+                if !ws.containers().is_empty() && ws.focused_index() >= ws.containers().len() {
+                    return Err(format!("workspace {mi}/{wi} focus out of range"));
+                }
+                for c in ws.containers() {
+                    if c.is_empty() {
+                        return Err(format!("workspace {mi}/{wi} has an empty container"));
+                    }
+                    if c.focused_index() >= c.len() {
+                        return Err(format!("container focus out of range on {mi}/{wi}"));
+                    }
+                    for w in c.windows() {
+                        check(*w, "container")?;
+                    }
+                }
+                for f in &ws.floating {
+                    check(f.id, "floating")?;
+                }
+            }
+        }
+        for w in &self.sticky {
+            check(*w, "sticky")?;
+        }
+        for w in &self.scratchpad {
+            check(*w, "scratchpad")?;
+        }
+        if let Some(w) = self.scratchpad_visible {
+            if !self.scratchpad.contains(&w) {
+                return Err(format!("visible scratchpad window {w} is not in the scratchpad"));
+            }
+        }
+        for (w, m) in &self.windows {
+            let located = seen.contains(w);
+            match (&m.minimized, located) {
+                (Some(_), true) => return Err(format!("minimized window {w} is still located")),
+                (None, false) => return Err(format!("managed window {w} has no location")),
+                _ => {}
+            }
+            if self.unmanaged.contains(w) {
+                return Err(format!("window {w} is managed and unmanaged"));
+            }
+        }
+        if !self.monitors.is_empty() && self.focused_monitor >= self.monitors.len() {
+            return Err("focused monitor out of range".into());
+        }
+        Ok(())
+    }
+}

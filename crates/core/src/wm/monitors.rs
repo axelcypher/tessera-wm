@@ -1,0 +1,434 @@
+//! Monitor topology handling: matching monitors to configuration, hot-plugging, and restoring
+//! the windows of a monitor that comes back.
+
+use crate::model::{Container, FloatingWindow, Monitor, MonitorInfo, Workspace};
+use crate::settings::{MonitorMatch, MonitorSettings};
+use crate::snapshot::{SessionContainer, SessionMonitor, SessionWorkspace};
+use crate::window::WindowId;
+
+use super::{Detached, Origin, WindowManager};
+
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+fn matches(info: &MonitorInfo, positional: usize, m: &MonitorMatch) -> bool {
+    m.index.is_none_or(|i| i == positional)
+        && m.id.as_deref().is_none_or(|id| contains_ci(&info.id, id))
+        && m.name.as_deref().is_none_or(|n| contains_ci(&info.name, n))
+        && m.serial.as_deref().is_none_or(|s| contains_ci(&info.serial, s))
+}
+
+/// Orders physical monitors and assigns configuration entries to them.
+///
+/// Monitors are first sorted by position (left to right, then top to bottom). Configuration
+/// entries with explicit match criteria claim the first matching monitor; entries without
+/// criteria take the remaining monitors in positional order. The result lists
+/// `(index into infos, config index)` in final monitor order: configured monitors in
+/// configuration order, followed by unconfigured monitors in positional order.
+#[must_use]
+pub fn assign_monitors(infos: &[MonitorInfo], configs: &[MonitorSettings]) -> Vec<(usize, Option<usize>)> {
+    let mut positional: Vec<usize> = (0..infos.len()).collect();
+    positional.sort_by_key(|i| (infos[*i].rect.x, infos[*i].rect.y, infos[*i].id.clone()));
+    let pos_of = |info_idx: usize| positional.iter().position(|p| *p == info_idx).unwrap_or(usize::MAX);
+
+    let mut assigned: Vec<Option<usize>> = vec![None; configs.len()];
+    let mut taken = vec![false; infos.len()];
+    for (ci, c) in configs.iter().enumerate() {
+        if c.matcher.is_empty() {
+            continue;
+        }
+        if let Some(&ii) = positional.iter().find(|ii| !taken[**ii] && matches(&infos[**ii], pos_of(**ii), &c.matcher))
+        {
+            taken[ii] = true;
+            assigned[ci] = Some(ii);
+        }
+    }
+    for (ci, c) in configs.iter().enumerate() {
+        if !c.matcher.is_empty() {
+            continue;
+        }
+        if let Some(&ii) = positional.iter().find(|ii| !taken[**ii]) {
+            taken[ii] = true;
+            assigned[ci] = Some(ii);
+        }
+    }
+    let mut out: Vec<(usize, Option<usize>)> =
+        assigned.iter().enumerate().filter_map(|(ci, ii)| ii.map(|ii| (ii, Some(ci)))).collect();
+    out.extend(positional.iter().filter(|ii| !taken[**ii]).map(|ii| (*ii, None)));
+    out
+}
+
+impl WindowManager {
+    /// Creates the workspaces of a monitor from its configuration entry (or defaults).
+    fn new_monitor(&self, info: MonitorInfo, config_index: Option<usize>) -> Monitor {
+        let default_layout = &self.settings.layout.default;
+        let cfg = config_index.and_then(|i| self.settings.monitors.get(i));
+        let mut workspaces: Vec<Workspace> = match cfg {
+            Some(c) if !c.workspaces.is_empty() => {
+                c.workspaces.iter().map(|w| Workspace::from_settings(w, default_layout)).collect()
+            }
+            _ => self
+                .settings
+                .general
+                .default_workspaces
+                .iter()
+                .map(|n| Workspace::new(n.clone(), default_layout.clone()))
+                .collect(),
+        };
+        if workspaces.is_empty() {
+            workspaces.push(Workspace::new("1", default_layout.clone()));
+        }
+        Monitor {
+            info,
+            alias: cfg.and_then(|c| c.name.clone()),
+            config_index,
+            work_area_offset: cfg.map(|c| c.work_area_offset).unwrap_or_default(),
+            workspaces,
+            focused_workspace: 0,
+            last_focused_workspace: None,
+        }
+    }
+
+    /// Applies the monitor section of the (possibly changed) configuration to live monitors.
+    pub(super) fn reapply_monitor_config(&mut self) {
+        let infos: Vec<MonitorInfo> = self.monitors.iter().map(|m| m.info.clone()).collect();
+        let order = assign_monitors(&infos, &self.settings.monitors);
+        let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
+        let focused_id = infos.get(self.focused_monitor).map(|i| i.id.clone());
+        let default_layout = self.settings.layout.default.clone();
+        let mut displaced: Vec<WindowId> = Vec::new();
+        for (ii, ci) in order {
+            let Some(mut m) = old.get_mut(ii).and_then(Option::take) else { continue };
+            let cfg = ci.and_then(|i| self.settings.monitors.get(i)).cloned();
+            m.config_index = ci;
+            m.alias = cfg.as_ref().and_then(|c| c.name.clone());
+            m.work_area_offset = cfg.as_ref().map(|c| c.work_area_offset).unwrap_or_default();
+            let wanted: Vec<crate::settings::WorkspaceSettings> = match &cfg {
+                Some(c) if !c.workspaces.is_empty() => c.workspaces.clone(),
+                _ => self
+                    .settings
+                    .general
+                    .default_workspaces
+                    .iter()
+                    .map(|n| crate::settings::WorkspaceSettings::named(n.clone()))
+                    .collect(),
+            };
+            if !wanted.is_empty() {
+                for (i, ws_cfg) in wanted.iter().enumerate() {
+                    if let Some(ws) = m.workspaces.get_mut(i) {
+                        ws.apply_settings(ws_cfg, &default_layout);
+                    } else {
+                        m.workspaces.push(Workspace::from_settings(ws_cfg, &default_layout));
+                    }
+                }
+                // Workspaces that are no longer configured: move their windows to the last one.
+                while m.workspaces.len() > wanted.len() {
+                    if let Some(mut extra) = m.workspaces.pop() {
+                        let (containers, floating) = extra.drain();
+                        let last = m.workspaces.len() - 1;
+                        if let Some(target) = m.workspaces.get_mut(last) {
+                            for c in containers {
+                                let len = target.containers().len();
+                                target.insert_container(len, c);
+                            }
+                            target.floating.extend(floating);
+                        } else {
+                            displaced.extend(containers.iter().flat_map(|c| c.windows().to_vec()));
+                        }
+                    }
+                }
+            }
+            m.focused_workspace = m.focused_workspace.min(m.workspaces.len() - 1);
+            if m.last_focused_workspace.is_some_and(|l| l >= m.workspaces.len()) {
+                m.last_focused_workspace = None;
+            }
+            self.monitors.push(m);
+        }
+        self.focused_monitor =
+            focused_id.and_then(|id| self.monitors.iter().position(|m| m.info.id == id)).unwrap_or(0);
+        for w in displaced {
+            self.forget(w);
+        }
+    }
+
+    pub(super) fn on_monitors_changed(&mut self, infos: Vec<MonitorInfo>) {
+        if infos.is_empty() {
+            // Happens transiently while displays sleep or the GPU driver resets; keep everything.
+            tracing::debug!("ignoring empty monitor list");
+            return;
+        }
+        let order = assign_monitors(&infos, &self.settings.monitors);
+        let focused_id = self.monitors.get(self.focused_monitor).map(|m| m.info.id.clone());
+        let mut old: Vec<Monitor> = std::mem::take(&mut self.monitors);
+        let mut new_monitors: Vec<Monitor> = Vec::with_capacity(order.len());
+        let mut reattach: Vec<(usize, Detached)> = Vec::new();
+
+        for (ii, ci) in order {
+            let info = infos[ii].clone();
+            if let Some(pos) = old.iter().position(|m| m.info.id == info.id) {
+                let mut m = old.remove(pos);
+                m.info = info;
+                if m.config_index != ci {
+                    let cfg = ci.and_then(|i| self.settings.monitors.get(i));
+                    m.alias = cfg.and_then(|c| c.name.clone());
+                    m.work_area_offset = cfg.map(|c| c.work_area_offset).unwrap_or_default();
+                    m.config_index = ci;
+                }
+                new_monitors.push(m);
+            } else if let Some(pos) = self.detached.iter().position(|d| d.blueprint.id == info.id) {
+                let d = self.detached.remove(pos);
+                let mut m = self.new_monitor(info, ci.or(d.config_index));
+                m.alias = m.alias.or_else(|| d.alias.clone());
+                reattach.push((new_monitors.len(), d));
+                new_monitors.push(m);
+            } else {
+                tracing::info!(monitor = %info.name, id = %info.id, "monitor connected");
+                new_monitors.push(self.new_monitor(info, ci));
+            }
+        }
+
+        self.monitors = new_monitors;
+        self.focused_monitor = focused_id
+            .and_then(|id| self.monitors.iter().position(|m| m.info.id == id))
+            .or_else(|| self.monitors.iter().position(|m| m.info.primary))
+            .unwrap_or(0);
+
+        // Monitors that disappeared: keep a blueprint and migrate their windows. This happens
+        // before reattaching so that windows living on a vanished monitor can be pulled back to
+        // a returning monitor in the same change.
+        for m in old {
+            tracing::info!(monitor = %m.info.name, id = %m.info.id, "monitor disconnected; migrating its windows");
+            self.detach_monitor(m);
+        }
+        for (mi, d) in reattach {
+            tracing::info!(id = %d.blueprint.id, "monitor reconnected; restoring its workspaces");
+            self.reattach_monitor(mi, &d.blueprint);
+        }
+        self.applied.clear();
+        self.force_decorations = true;
+        self.changed("monitors");
+    }
+
+    /// Index of the monitor that receives windows of disconnected monitors.
+    fn fallback_monitor(&self) -> usize {
+        self.monitors.iter().position(|m| m.info.primary).unwrap_or(0)
+    }
+
+    /// Converts a workspace to its persisted form.
+    pub(super) fn workspace_blueprint(ws: &Workspace) -> SessionWorkspace {
+        SessionWorkspace {
+            name: ws.name.clone(),
+            layout: ws.layout.clone(),
+            layout_overridden: ws.layout_overridden,
+            params: ws.params.clone(),
+            flip: ws.flip,
+            monocle: ws.monocle,
+            tiling: ws.tiling,
+            container_padding: ws.container_padding,
+            workspace_padding: ws.workspace_padding,
+            containers: ws
+                .containers()
+                .iter()
+                .map(|c| SessionContainer { windows: c.windows().to_vec(), focused: c.focused_index() })
+                .collect(),
+            focused: ws.focused_index(),
+            floating: ws.floating.iter().map(|f| f.id).collect(),
+        }
+    }
+
+    /// Moves the windows of a disconnected monitor to the fallback monitor (same workspace
+    /// index where possible) and remembers the layout for when the monitor returns.
+    fn detach_monitor(&mut self, mut m: Monitor) {
+        let blueprint = SessionMonitor {
+            id: m.info.id.clone(),
+            focused_workspace: m.focused_workspace,
+            workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
+        };
+        let origin = Origin { monitor_id: m.info.id.clone() };
+        if self.monitors.is_empty() {
+            return;
+        }
+        let fb = self.fallback_monitor();
+        for (wi, ws) in m.workspaces.iter_mut().enumerate() {
+            let (containers, floating) = ws.drain();
+            let target_wi =
+                if self.monitors[fb].workspaces.len() > wi { wi } else { self.monitors[fb].focused_workspace };
+            for c in containers {
+                for w in c.windows() {
+                    if let Some(entry) = self.windows.get_mut(w) {
+                        // A window that already came from another vanished monitor keeps its
+                        // original home.
+                        entry.origin.get_or_insert_with(|| origin.clone());
+                    }
+                }
+                if let Some(target) = self.monitors[fb].workspaces.get_mut(target_wi) {
+                    let len = target.containers().len();
+                    target.insert_container(len, c);
+                }
+            }
+            for f in floating {
+                if let Some(entry) = self.windows.get_mut(&f.id) {
+                    entry.origin.get_or_insert_with(|| origin.clone());
+                }
+                let area = self.monitor_area(fb);
+                let rect = self.window_rect(f.id).map(|r| area.centered(r.width, r.height));
+                if let Some(target) = self.monitors[fb].workspaces.get_mut(target_wi) {
+                    target.floating.push(FloatingWindow { id: f.id, pending_rect: rect });
+                }
+            }
+        }
+        // User-minimized windows keep pointing at the old monitor id; they are restored to the
+        // fallback monitor if it never comes back (see `restore_minimized`).
+        self.detached.retain(|d| d.blueprint.id != blueprint.id);
+        self.detached.push(Detached { blueprint, alias: m.alias.clone(), config_index: m.config_index });
+    }
+
+    /// Restores a blueprint onto monitor `mi`, pulling back every window that still carries the
+    /// monitor as its origin.
+    pub(super) fn reattach_monitor(&mut self, mi: usize, blueprint: &SessionMonitor) {
+        let monitor_id = blueprint.id.clone();
+        let default_layout = self.settings.layout.default.clone();
+
+        // Pass 1: pull every window that still belongs here out of the live tree (wherever it
+        // is, including this monitor after a migration).
+        let restored: Vec<(Vec<Container>, Vec<WindowId>)> = blueprint
+            .workspaces
+            .iter()
+            .map(|bw| {
+                let containers = bw
+                    .containers
+                    .iter()
+                    .filter_map(|sc| {
+                        let windows: Vec<WindowId> =
+                            sc.windows.iter().copied().filter(|w| self.take_if_origin(*w, &monitor_id)).collect();
+                        Container::from_windows(windows, sc.focused)
+                    })
+                    .collect();
+                let floating = bw.floating.iter().copied().filter(|w| self.take_if_origin(*w, &monitor_id)).collect();
+                (containers, floating)
+            })
+            .collect();
+
+        // Pass 2: rebuild the workspaces. Windows that remain in this monitor's workspaces
+        // (migrated here from other vanished monitors) are kept after the restored ones.
+        let Some(m) = self.monitors.get_mut(mi) else { return };
+        let mut current: Vec<Workspace> = std::mem::take(&mut m.workspaces);
+        let mut workspaces: Vec<Workspace> = Vec::new();
+        for (wi, (bw, (containers, floating))) in blueprint.workspaces.iter().zip(restored).enumerate() {
+            let mut ws = if wi < current.len() {
+                std::mem::replace(&mut current[wi], Workspace::new("", default_layout.clone()))
+            } else {
+                let mut ws = Workspace::new(bw.name.clone(), default_layout.clone());
+                ws.configured_layout = bw.layout.clone();
+                ws
+            };
+            let (existing_containers, existing_floating) = ws.drain();
+            ws.name.clone_from(&bw.name);
+            ws.layout = bw.layout.clone();
+            ws.layout_overridden = bw.layout_overridden;
+            ws.params = bw.params.clone();
+            ws.flip = bw.flip;
+            ws.tiling = bw.tiling;
+            ws.container_padding = bw.container_padding;
+            ws.workspace_padding = bw.workspace_padding;
+            for c in containers.into_iter().chain(existing_containers) {
+                let len = ws.containers().len();
+                ws.insert_container(len, c);
+            }
+            ws.floating.extend(floating.into_iter().map(|id| FloatingWindow { id, pending_rect: None }));
+            ws.floating.extend(existing_floating);
+            ws.set_focused(bw.focused);
+            ws.monocle = bw.monocle && !ws.containers().is_empty();
+            workspaces.push(ws);
+        }
+        // Keep extra configured workspaces that the blueprint does not know about.
+        if current.len() > workspaces.len() {
+            workspaces.extend(current.drain(workspaces.len()..));
+        }
+        if workspaces.is_empty() {
+            workspaces.push(Workspace::new("1", default_layout));
+        }
+        m.workspaces = workspaces;
+        m.focused_workspace = blueprint.focused_workspace.min(m.workspaces.len() - 1);
+        m.last_focused_workspace = None;
+    }
+
+    /// Detaches `w` from its current location if its origin is `monitor_id`.
+    fn take_if_origin(&mut self, w: WindowId, monitor_id: &str) -> bool {
+        let is_origin = self
+            .windows
+            .get(&w)
+            .is_some_and(|m| m.minimized.is_none() && m.origin.as_ref().is_some_and(|o| o.monitor_id == monitor_id));
+        if !is_origin {
+            return false;
+        }
+        self.detach(w);
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.origin = None;
+        }
+        self.applied.remove(&w);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Rect;
+
+    fn info(id: &str, name: &str, x: i32) -> MonitorInfo {
+        MonitorInfo {
+            id: id.into(),
+            name: name.into(),
+            serial: format!("SN-{id}"),
+            rect: Rect::new(x, 0, 1920, 1080),
+            work_area: Rect::new(x, 0, 1920, 1040),
+            dpi: 96,
+            primary: x == 0,
+        }
+    }
+
+    #[test]
+    fn positional_order_without_config() {
+        let infos = vec![info("b", "B", 1920), info("a", "A", 0), info("c", "C", -1920)];
+        assert_eq!(assign_monitors(&infos, &[]), vec![(2, None), (1, None), (0, None)]);
+    }
+
+    #[test]
+    fn explicit_matchers_take_priority() {
+        let infos = vec![info("left", "DELL", -1920), info("main", "LG ULTRAGEAR", 0)];
+        let configs = vec![
+            MonitorSettings::default(),
+            MonitorSettings {
+                matcher: MonitorMatch { name: Some("ultragear".into()), ..MonitorMatch::default() },
+                ..MonitorSettings::default()
+            },
+        ];
+        // Config 1 explicitly claims the LG; config 0 gets the remaining monitor.
+        assert_eq!(assign_monitors(&infos, &configs), vec![(0, Some(0)), (1, Some(1))]);
+        let by_index = vec![MonitorSettings {
+            matcher: MonitorMatch { index: Some(1), ..MonitorMatch::default() },
+            ..MonitorSettings::default()
+        }];
+        assert_eq!(assign_monitors(&infos, &by_index), vec![(1, Some(0)), (0, None)]);
+        let serial = vec![MonitorSettings {
+            matcher: MonitorMatch { serial: Some("sn-LEFT".into()), ..MonitorMatch::default() },
+            ..MonitorSettings::default()
+        }];
+        assert_eq!(assign_monitors(&infos, &serial), vec![(0, Some(0)), (1, None)]);
+    }
+
+    #[test]
+    fn unmatched_config_entries_are_skipped() {
+        let infos = vec![info("a", "A", 0)];
+        let configs = vec![
+            MonitorSettings {
+                matcher: MonitorMatch { id: Some("missing".into()), ..MonitorMatch::default() },
+                ..MonitorSettings::default()
+            },
+            MonitorSettings::default(),
+        ];
+        assert_eq!(assign_monitors(&infos, &configs), vec![(0, Some(1))]);
+    }
+}

@@ -1,0 +1,6 @@
+[package]
+name = "tessera-common"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

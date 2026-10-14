@@ -1,0 +1,514 @@
+//! The window tree: monitors own workspaces, workspaces own containers and floating windows,
+//! containers own a stack of windows.
+//!
+//! The tree is the single source of truth for window locations. All mutating helpers keep the
+//! invariants (no empty containers, focus indices in range) so callers cannot corrupt the state.
+
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::{Rect, Sides};
+use crate::layout::{Flip, Layout, LayoutParams};
+use crate::settings::{LayoutRule, WorkspaceSettings};
+use crate::window::WindowId;
+
+/// A stack of windows sharing one tile. Only the focused window is visible.
+///
+/// Invariant: `windows` is never empty and `focused < windows.len()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Container {
+    windows: Vec<WindowId>,
+    focused: usize,
+}
+
+impl Container {
+    #[must_use]
+    pub fn new(window: WindowId) -> Self {
+        Self { windows: vec![window], focused: 0 }
+    }
+
+    /// Builds a container from a list of windows; returns `None` for an empty list.
+    #[must_use]
+    pub fn from_windows(windows: Vec<WindowId>, focused: usize) -> Option<Self> {
+        if windows.is_empty() {
+            return None;
+        }
+        let focused = focused.min(windows.len() - 1);
+        Some(Self { windows, focused })
+    }
+
+    #[must_use]
+    pub fn windows(&self) -> &[WindowId] {
+        &self.windows
+    }
+
+    #[must_use]
+    pub const fn focused_index(&self) -> usize {
+        self.focused
+    }
+
+    #[must_use]
+    pub fn focused_window(&self) -> WindowId {
+        // The invariant guarantees the index is valid; fall back defensively anyway.
+        self.windows.get(self.focused).or_else(|| self.windows.first()).copied().unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.windows.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains(&self, w: WindowId) -> bool {
+        self.windows.contains(&w)
+    }
+
+    #[must_use]
+    pub fn position(&self, w: WindowId) -> Option<usize> {
+        self.windows.iter().position(|x| *x == w)
+    }
+
+    /// Adds a window on top of the stack and focuses it.
+    pub fn push(&mut self, w: WindowId) {
+        if !self.contains(w) {
+            self.windows.push(w);
+        }
+        if let Some(i) = self.position(w) {
+            self.focused = i;
+        }
+    }
+
+    /// Inserts a window at a stack position without changing focus.
+    pub fn insert(&mut self, index: usize, w: WindowId) {
+        if self.contains(w) {
+            return;
+        }
+        let index = index.min(self.windows.len());
+        self.windows.insert(index, w);
+        if index <= self.focused && self.windows.len() > 1 {
+            self.focused += 1;
+        }
+        self.focused = self.focused.min(self.windows.len() - 1);
+    }
+
+    /// Removes a window. Returns `true` if it was present. The container may become empty;
+    /// the owning workspace is responsible for dropping empty containers.
+    pub fn remove(&mut self, w: WindowId) -> bool {
+        let Some(i) = self.position(w) else { return false };
+        self.windows.remove(i);
+        if self.windows.is_empty() {
+            self.focused = 0;
+        } else if i < self.focused || self.focused >= self.windows.len() {
+            self.focused = self.focused.saturating_sub(1).min(self.windows.len() - 1);
+        }
+        true
+    }
+
+    /// Focuses a window of the stack. Returns `false` if it is not part of the stack.
+    pub fn focus_window(&mut self, w: WindowId) -> bool {
+        match self.position(w) {
+            Some(i) => {
+                self.focused = i;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn focus_index(&mut self, i: usize) -> bool {
+        if i < self.windows.len() {
+            self.focused = i;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Takes all windows out of the container.
+    pub fn drain(&mut self) -> Vec<WindowId> {
+        self.focused = 0;
+        std::mem::take(&mut self.windows)
+    }
+}
+
+/// A floating window and its remembered geometry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FloatingWindow {
+    pub id: WindowId,
+    /// Geometry to apply the next time the window becomes visible (rule geometry, toggle-float
+    /// centring or scratchpad placement). `None` leaves the window where the user put it.
+    pub pending_rect: Option<Rect>,
+}
+
+/// A workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub name: String,
+    containers: Vec<Container>,
+    focused: usize,
+    pub floating: Vec<FloatingWindow>,
+    /// The floating window that has focus, if focus is on the floating layer.
+    pub focused_floating: Option<WindowId>,
+    pub layout: Layout,
+    /// Layout configured for this workspace (restored on reload).
+    pub configured_layout: Layout,
+    /// Set when the layout was changed manually; disables `layout_rules`.
+    pub layout_overridden: bool,
+    pub layout_rules: Vec<LayoutRule>,
+    pub params: LayoutParams,
+    pub flip: Flip,
+    pub monocle: bool,
+    pub maximized: Option<WindowId>,
+    pub tiling: bool,
+    pub container_padding: Option<i32>,
+    pub workspace_padding: Option<i32>,
+}
+
+impl Workspace {
+    #[must_use]
+    pub fn new(name: impl Into<String>, layout: Layout) -> Self {
+        Self {
+            name: name.into(),
+            containers: Vec::new(),
+            focused: 0,
+            floating: Vec::new(),
+            focused_floating: None,
+            configured_layout: layout.clone(),
+            layout,
+            layout_overridden: false,
+            layout_rules: Vec::new(),
+            params: LayoutParams::default(),
+            flip: Flip::default(),
+            monocle: false,
+            maximized: None,
+            tiling: true,
+            container_padding: None,
+            workspace_padding: None,
+        }
+    }
+
+    /// Creates a workspace from its configuration.
+    #[must_use]
+    pub fn from_settings(s: &WorkspaceSettings, default_layout: &Layout) -> Self {
+        let layout = s.layout.clone().unwrap_or_else(|| default_layout.clone());
+        let mut ws = Self::new(s.name.clone(), layout);
+        ws.apply_settings(s, default_layout);
+        ws
+    }
+
+    /// Applies configuration to an existing workspace (used by hot reload). Windows are kept.
+    pub fn apply_settings(&mut self, s: &WorkspaceSettings, default_layout: &Layout) {
+        let layout = s.layout.clone().unwrap_or_else(|| default_layout.clone());
+        self.name.clone_from(&s.name);
+        self.configured_layout = layout.clone();
+        self.layout = layout;
+        self.layout_overridden = false;
+        self.layout_rules.clone_from(&s.layout_rules);
+        self.layout_rules.sort_by_key(|r| r.min_windows);
+        self.container_padding = s.container_padding;
+        self.workspace_padding = s.workspace_padding;
+        self.tiling = s.tiling;
+        self.flip = s.flip;
+    }
+
+    #[must_use]
+    pub fn containers(&self) -> &[Container] {
+        &self.containers
+    }
+
+    #[must_use]
+    pub const fn focused_index(&self) -> usize {
+        self.focused
+    }
+
+    #[must_use]
+    pub fn focused_container(&self) -> Option<&Container> {
+        self.containers.get(self.focused)
+    }
+
+    pub fn focused_container_mut(&mut self) -> Option<&mut Container> {
+        self.containers.get_mut(self.focused)
+    }
+
+    pub fn container_mut(&mut self, i: usize) -> Option<&mut Container> {
+        self.containers.get_mut(i)
+    }
+
+    /// The window that should have focus on this workspace.
+    #[must_use]
+    pub fn focused_window(&self) -> Option<WindowId> {
+        self.focused_floating
+            .filter(|w| self.floating.iter().any(|f| f.id == *w))
+            .or_else(|| self.focused_container().map(Container::focused_window))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.containers.is_empty() && self.floating.is_empty()
+    }
+
+    /// Number of managed windows (tiled and floating).
+    #[must_use]
+    pub fn window_count(&self) -> usize {
+        self.containers.iter().map(Container::len).sum::<usize>() + self.floating.len()
+    }
+
+    /// All windows of the workspace.
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.containers.iter().flat_map(|c| c.windows().iter().copied()).chain(self.floating.iter().map(|f| f.id))
+    }
+
+    #[must_use]
+    pub fn contains(&self, w: WindowId) -> bool {
+        self.container_index_of(w).is_some() || self.floating.iter().any(|f| f.id == w)
+    }
+
+    #[must_use]
+    pub fn container_index_of(&self, w: WindowId) -> Option<usize> {
+        self.containers.iter().position(|c| c.contains(w))
+    }
+
+    pub fn set_focused(&mut self, i: usize) {
+        if !self.containers.is_empty() {
+            self.focused = i.min(self.containers.len() - 1);
+        }
+        self.focused_floating = None;
+    }
+
+    /// Inserts a container at `index` (clamped) and returns the index it ended up at.
+    pub fn insert_container(&mut self, index: usize, c: Container) -> usize {
+        let index = index.min(self.containers.len());
+        self.containers.insert(index, c);
+        if index <= self.focused && self.containers.len() > 1 {
+            self.focused += 1;
+        }
+        self.clamp_focus();
+        index
+    }
+
+    /// Removes and returns the container at `index`.
+    pub fn remove_container(&mut self, index: usize) -> Option<Container> {
+        if index >= self.containers.len() {
+            return None;
+        }
+        let c = self.containers.remove(index);
+        if index < self.focused {
+            self.focused -= 1;
+        }
+        self.clamp_focus();
+        Some(c)
+    }
+
+    pub fn swap_containers(&mut self, a: usize, b: usize) -> bool {
+        if a < self.containers.len() && b < self.containers.len() && a != b {
+            self.containers.swap(a, b);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes a window from wherever it is in this workspace. Empty containers are dropped.
+    /// Returns `true` if the window was found.
+    pub fn remove_window(&mut self, w: WindowId) -> bool {
+        if let Some(ci) = self.container_index_of(w) {
+            let now_empty = self.containers.get_mut(ci).is_some_and(|c| {
+                c.remove(w);
+                c.is_empty()
+            });
+            if now_empty {
+                self.remove_container(ci);
+            }
+            if self.maximized == Some(w) {
+                self.maximized = None;
+            }
+            if self.containers.is_empty() {
+                self.monocle = false;
+            }
+            return true;
+        }
+        if let Some(fi) = self.floating.iter().position(|f| f.id == w) {
+            self.floating.remove(fi);
+            if self.focused_floating == Some(w) {
+                self.focused_floating = None;
+            }
+            if self.maximized == Some(w) {
+                self.maximized = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Takes every window out of the workspace (containers and floating windows).
+    pub fn drain(&mut self) -> (Vec<Container>, Vec<FloatingWindow>) {
+        self.focused = 0;
+        self.focused_floating = None;
+        self.monocle = false;
+        self.maximized = None;
+        (std::mem::take(&mut self.containers), std::mem::take(&mut self.floating))
+    }
+
+    fn clamp_focus(&mut self) {
+        self.focused = if self.containers.is_empty() { 0 } else { self.focused.min(self.containers.len() - 1) };
+    }
+
+    /// The layout that is effectively used, taking layout rules into account.
+    #[must_use]
+    pub fn effective_layout(&self) -> &Layout {
+        if self.layout_overridden || self.layout_rules.is_empty() {
+            return &self.layout;
+        }
+        let n = self.containers.len();
+        self.layout_rules.iter().rev().find(|r| n >= r.min_windows).map_or(&self.layout, |r| &r.layout)
+    }
+
+    /// Removes containers that became empty (defensive; mutators already maintain this).
+    pub fn prune(&mut self) {
+        self.containers.retain(|c| !c.is_empty());
+        self.clamp_focus();
+        if self.focused_floating.is_some_and(|w| !self.floating.iter().any(|f| f.id == w)) {
+            self.focused_floating = None;
+        }
+    }
+}
+
+/// A physical monitor as reported by the platform layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MonitorInfo {
+    /// Stable device identifier (device instance path).
+    pub id: String,
+    /// Friendly name, e.g. "DELL U2720Q".
+    pub name: String,
+    /// Serial number if available.
+    pub serial: String,
+    /// Full monitor rectangle.
+    pub rect: Rect,
+    /// Work area (excluding the taskbar and app bars).
+    pub work_area: Rect,
+    /// Effective DPI (96 = 100% scaling).
+    pub dpi: u32,
+    pub primary: bool,
+}
+
+/// A monitor with its workspaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Monitor {
+    pub info: MonitorInfo,
+    /// Alias from the configuration (`[[monitors]] name = ...`).
+    pub alias: Option<String>,
+    /// Index of the configuration entry this monitor was matched with.
+    pub config_index: Option<usize>,
+    pub work_area_offset: Sides,
+    pub workspaces: Vec<Workspace>,
+    pub focused_workspace: usize,
+    pub last_focused_workspace: Option<usize>,
+}
+
+impl Monitor {
+    #[must_use]
+    pub fn workspace(&self) -> Option<&Workspace> {
+        self.workspaces.get(self.focused_workspace)
+    }
+
+    pub fn workspace_mut(&mut self) -> Option<&mut Workspace> {
+        self.workspaces.get_mut(self.focused_workspace)
+    }
+
+    /// DPI scale factor (1.0 = 100%).
+    #[must_use]
+    pub fn scale(&self) -> f32 {
+        if self.info.dpi == 0 { 1.0 } else { self.info.dpi as f32 / 96.0 }
+    }
+
+    /// Finds a workspace by name (case-insensitive).
+    #[must_use]
+    pub fn workspace_by_name(&self, name: &str) -> Option<usize> {
+        self.workspaces.iter().position(|w| w.name.eq_ignore_ascii_case(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(n: u64) -> WindowId {
+        WindowId(n)
+    }
+
+    #[test]
+    fn container_invariants() {
+        let mut c = Container::new(w(1));
+        c.push(w(2));
+        c.push(w(3));
+        assert_eq!(c.focused_window(), w(3));
+        c.focus_window(w(2));
+        assert!(c.remove(w(1)));
+        assert_eq!(c.focused_window(), w(2));
+        assert!(c.remove(w(3)));
+        assert_eq!(c.focused_window(), w(2));
+        assert!(!c.remove(w(9)));
+        assert!(c.remove(w(2)));
+        assert!(c.is_empty());
+        let mut c = Container::new(w(1));
+        c.insert(0, w(2));
+        assert_eq!(c.focused_window(), w(1));
+        assert_eq!(c.windows(), &[w(2), w(1)]);
+        assert!(Container::from_windows(vec![], 0).is_none());
+        assert_eq!(Container::from_windows(vec![w(1), w(2)], 7).unwrap().focused_window(), w(2));
+    }
+
+    #[test]
+    fn workspace_focus_tracking() {
+        let mut ws = Workspace::new("1", Layout::Bsp);
+        ws.insert_container(0, Container::new(w(1)));
+        ws.insert_container(1, Container::new(w(2)));
+        ws.insert_container(2, Container::new(w(3)));
+        ws.set_focused(2);
+        assert_eq!(ws.focused_window(), Some(w(3)));
+        ws.insert_container(0, Container::new(w(4)));
+        assert_eq!(ws.focused_window(), Some(w(3)), "focus follows the container on insert");
+        assert!(ws.remove_window(w(4)));
+        assert_eq!(ws.focused_window(), Some(w(3)));
+        assert!(ws.remove_window(w(3)));
+        assert_eq!(ws.focused_window(), Some(w(2)));
+        assert!(ws.remove_window(w(1)));
+        assert!(ws.remove_window(w(2)));
+        assert_eq!(ws.focused_window(), None);
+        assert!(ws.is_empty());
+        assert!(!ws.remove_window(w(2)));
+    }
+
+    #[test]
+    fn floating_focus() {
+        let mut ws = Workspace::new("1", Layout::Bsp);
+        ws.insert_container(0, Container::new(w(1)));
+        ws.floating.push(FloatingWindow { id: w(5), pending_rect: None });
+        ws.focused_floating = Some(w(5));
+        assert_eq!(ws.focused_window(), Some(w(5)));
+        ws.remove_window(w(5));
+        assert_eq!(ws.focused_window(), Some(w(1)));
+    }
+
+    #[test]
+    fn layout_rules_select_layout() {
+        let mut ws = Workspace::new("1", Layout::Bsp);
+        ws.layout_rules = vec![
+            LayoutRule { min_windows: 1, layout: Layout::Columns },
+            LayoutRule { min_windows: 3, layout: Layout::Grid },
+        ];
+        assert_eq!(ws.effective_layout(), &Layout::Bsp, "no containers -> no rule matches");
+        for i in 0..3 {
+            ws.insert_container(i, Container::new(w(i as u64)));
+        }
+        assert_eq!(ws.effective_layout(), &Layout::Grid);
+        ws.remove_window(w(0));
+        assert_eq!(ws.effective_layout(), &Layout::Columns);
+        ws.layout_overridden = true;
+        assert_eq!(ws.effective_layout(), &Layout::Bsp);
+    }
+}

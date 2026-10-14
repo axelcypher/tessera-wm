@@ -1,0 +1,6 @@
+[package]
+name = "tessera-fx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,6 @@
+[package]
+name = "tessera-rgb"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

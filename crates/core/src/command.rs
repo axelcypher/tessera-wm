@@ -1,0 +1,964 @@
+//! The command language shared by the CLI (`tesserac`), hotkeys, the bar and the IPC protocol.
+//!
+//! Command names are komorebic compatible, so `komorebic focus left` becomes
+//! `tesserac focus left`. Commands serialize to and from their textual form.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::str::FromStr;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::geometry::Direction;
+use crate::layout::{FlipAxis, Layout};
+
+/// Direction of a cycle operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cycle {
+    Next,
+    Previous,
+}
+
+impl Cycle {
+    /// Applies the cycle to an index in `0..len`, wrapping around.
+    #[must_use]
+    pub const fn apply(self, index: usize, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        match self {
+            Self::Next => (index + 1) % len,
+            Self::Previous => (index + len - 1) % len,
+        }
+    }
+}
+
+/// Whether a size grows or shrinks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sizing {
+    Increase,
+    Decrease,
+}
+
+impl Sizing {
+    #[must_use]
+    pub const fn sign(self) -> i32 {
+        match self {
+            Self::Increase => 1,
+            Self::Decrease => -1,
+        }
+    }
+}
+
+/// Axis argument of `resize-axis`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResizeAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Every command understood by Tessera.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Command {
+    // Focus and movement within a workspace.
+    Focus(Direction),
+    Move(Direction),
+    Stack(Direction),
+    Unstack,
+    StackAll,
+    UnstackAll,
+    CycleStack(Cycle),
+    FocusStackWindow(usize),
+    CycleFocus(Cycle),
+    CycleMove(Cycle),
+    Promote,
+    PromoteFocus,
+    // Sizing.
+    ResizeEdge(Direction, Sizing),
+    ResizeAxis(ResizeAxis, Sizing),
+    Balance,
+    // Window state.
+    ToggleFloat,
+    ToggleMonocle,
+    ToggleMaximize,
+    ToggleTiling,
+    TogglePause,
+    ToggleSticky,
+    ToggleFocusFollowsMouse,
+    ToggleMouseFollowsFocus,
+    ToggleCrossMonitorMoveBehaviour,
+    Retile,
+    Manage,
+    Unmanage,
+    Close,
+    Minimize,
+    // Workspaces.
+    FocusWorkspace(usize),
+    FocusWorkspaces(usize),
+    FocusNamedWorkspace(String),
+    FocusLastWorkspace,
+    CycleWorkspace(Cycle),
+    MoveToWorkspace(usize),
+    SendToWorkspace(usize),
+    MoveToNamedWorkspace(String),
+    SendToNamedWorkspace(String),
+    CycleMoveToWorkspace(Cycle),
+    CycleSendToWorkspace(Cycle),
+    // Monitors.
+    FocusMonitor(usize),
+    CycleMonitor(Cycle),
+    MoveToMonitor(usize),
+    SendToMonitor(usize),
+    CycleMoveToMonitor(Cycle),
+    CycleSendToMonitor(Cycle),
+    FocusMonitorWorkspace(usize, usize),
+    MoveToMonitorWorkspace(usize, usize),
+    SendToMonitorWorkspace(usize, usize),
+    MoveWorkspaceToMonitor(usize),
+    SwapWorkspacesWithMonitor(usize),
+    // Layouts.
+    ChangeLayout(Layout),
+    CycleLayout(Cycle),
+    FlipLayout(FlipAxis),
+    WorkspaceLayout(usize, usize, Layout),
+    AdjustContainerPadding(Sizing, i32),
+    AdjustWorkspacePadding(Sizing, i32),
+    // Scratchpad and applications.
+    SendToScratchpad,
+    ToggleScratchpad,
+    FocusApp(String),
+    Exec(String),
+    // Daemon level commands (handled outside of the core state machine).
+    ReloadConfiguration,
+    Stop,
+    QuickSave,
+    QuickLoad,
+    Save(String),
+    Load(String),
+}
+
+/// Help metadata for a command.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandSpec {
+    pub name: &'static str,
+    pub args: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
+}
+
+/// Help table for all commands (used by `tesserac help`, the settings UI and the docs).
+pub const COMMANDS: &[CommandSpec] = &[
+    spec("focus", "<left|right|up|down>", "Focus", "Focus the container in a direction (crosses monitors at the edge)"),
+    spec(
+        "move",
+        "<left|right|up|down>",
+        "Focus",
+        "Swap the focused container with its neighbour (moves to the next monitor at the edge)",
+    ),
+    spec(
+        "stack",
+        "<left|right|up|down>",
+        "Stacks",
+        "Move the focused window into the stack of the neighbouring container",
+    ),
+    spec("unstack", "", "Stacks", "Move the focused window out of its stack into a new container"),
+    spec("stack-all", "", "Stacks", "Stack all windows of the workspace into one container"),
+    spec("unstack-all", "", "Stacks", "Give every window of the focused stack its own container"),
+    spec("cycle-stack", "<next|previous>", "Stacks", "Cycle through the windows of the focused stack"),
+    spec("focus-stack-window", "<index>", "Stacks", "Focus a window of the focused stack by index"),
+    spec("cycle-focus", "<next|previous>", "Focus", "Focus the next/previous container"),
+    spec("cycle-move", "<next|previous>", "Focus", "Swap the focused container with the next/previous one"),
+    spec("promote", "", "Focus", "Move the focused container to the main position"),
+    spec("promote-focus", "", "Focus", "Focus the container in the main position"),
+    spec("resize-edge", "<left|right|up|down> <increase|decrease>", "Sizing", "Move an edge of the focused container"),
+    spec(
+        "resize-axis",
+        "<horizontal|vertical> <increase|decrease>",
+        "Sizing",
+        "Resize the focused container along an axis",
+    ),
+    spec("balance", "", "Sizing", "Reset all layout ratios of the workspace"),
+    spec("toggle-float", "", "Window", "Toggle between tiled and floating"),
+    spec("toggle-monocle", "", "Window", "Show only the focused container, using the whole work area"),
+    spec("toggle-maximize", "", "Window", "Toggle native maximisation of the focused window"),
+    spec("toggle-tiling", "", "Workspace", "Enable/disable tiling on the focused workspace"),
+    spec("toggle-pause", "", "Global", "Pause/resume all window management"),
+    spec("toggle-sticky", "", "Window", "Make the focused window visible on all workspaces"),
+    spec("toggle-focus-follows-mouse", "", "Global", "Toggle focus follows mouse"),
+    spec("toggle-mouse-follows-focus", "", "Global", "Toggle mouse follows focus"),
+    spec(
+        "toggle-cross-monitor-move-behaviour",
+        "",
+        "Global",
+        "Toggle between insert and swap when moving across monitors",
+    ),
+    spec("retile", "", "Global", "Re-apply all window positions"),
+    spec("manage", "", "Window", "Force the foreground window to be managed"),
+    spec("unmanage", "", "Window", "Stop managing the focused window"),
+    spec("close", "", "Window", "Close the focused window"),
+    spec("minimize", "", "Window", "Minimize the focused window"),
+    spec("focus-workspace", "<index>", "Workspace", "Focus a workspace on the focused monitor"),
+    spec("focus-workspaces", "<index>", "Workspace", "Focus the workspace with this index on every monitor"),
+    spec("focus-named-workspace", "<name>", "Workspace", "Focus a workspace by name (on any monitor)"),
+    spec("focus-last-workspace", "", "Workspace", "Focus the previously focused workspace of the focused monitor"),
+    spec("cycle-workspace", "<next|previous>", "Workspace", "Focus the next/previous workspace"),
+    spec("move-to-workspace", "<index>", "Workspace", "Move the focused window to a workspace and follow it"),
+    spec("send-to-workspace", "<index>", "Workspace", "Send the focused window to a workspace"),
+    spec(
+        "move-to-named-workspace",
+        "<name>",
+        "Workspace",
+        "Move the focused window to a named workspace and follow it",
+    ),
+    spec("send-to-named-workspace", "<name>", "Workspace", "Send the focused window to a named workspace"),
+    spec(
+        "cycle-move-to-workspace",
+        "<next|previous>",
+        "Workspace",
+        "Move the focused window to the next/previous workspace",
+    ),
+    spec(
+        "cycle-send-to-workspace",
+        "<next|previous>",
+        "Workspace",
+        "Send the focused window to the next/previous workspace",
+    ),
+    spec("focus-monitor", "<index>", "Monitor", "Focus a monitor"),
+    spec("cycle-monitor", "<next|previous>", "Monitor", "Focus the next/previous monitor"),
+    spec("move-to-monitor", "<index>", "Monitor", "Move the focused window to a monitor and follow it"),
+    spec("send-to-monitor", "<index>", "Monitor", "Send the focused window to a monitor"),
+    spec("cycle-move-to-monitor", "<next|previous>", "Monitor", "Move the focused window to the next/previous monitor"),
+    spec("cycle-send-to-monitor", "<next|previous>", "Monitor", "Send the focused window to the next/previous monitor"),
+    spec("focus-monitor-workspace", "<monitor> <workspace>", "Monitor", "Focus a workspace on a monitor"),
+    spec(
+        "move-to-monitor-workspace",
+        "<monitor> <workspace>",
+        "Monitor",
+        "Move the focused window to a workspace on a monitor and follow it",
+    ),
+    spec(
+        "send-to-monitor-workspace",
+        "<monitor> <workspace>",
+        "Monitor",
+        "Send the focused window to a workspace on a monitor",
+    ),
+    spec("move-workspace-to-monitor", "<index>", "Monitor", "Move the focused workspace to another monitor"),
+    spec("swap-workspaces-with-monitor", "<index>", "Monitor", "Swap the focused workspaces of two monitors"),
+    spec("change-layout", "<layout>", "Layout", "Change the layout of the focused workspace"),
+    spec("cycle-layout", "<next|previous>", "Layout", "Cycle through the configured layouts"),
+    spec("flip-layout", "<horizontal|vertical|horizontal-and-vertical>", "Layout", "Mirror the layout"),
+    spec("workspace-layout", "<monitor> <workspace> <layout>", "Layout", "Set the layout of any workspace"),
+    spec(
+        "adjust-container-padding",
+        "<increase|decrease> <px>",
+        "Layout",
+        "Change the container padding of the workspace",
+    ),
+    spec(
+        "adjust-workspace-padding",
+        "<increase|decrease> <px>",
+        "Layout",
+        "Change the workspace padding of the workspace",
+    ),
+    spec("send-to-scratchpad", "", "Scratchpad", "Hide the focused window in the scratchpad"),
+    spec("toggle-scratchpad", "", "Scratchpad", "Show/hide the scratchpad window (cycles through multiple)"),
+    spec("focus-app", "<exe>", "Window", "Focus the first window of an application, switching workspace if needed"),
+    spec("exec", "<command line>", "Global", "Launch a program"),
+    spec("reload-configuration", "", "Global", "Reload the configuration file"),
+    spec("stop", "", "Global", "Stop Tessera and restore all windows"),
+    spec("quick-save", "", "Global", "Save the layout state of all workspaces"),
+    spec("quick-load", "", "Global", "Restore the layout state saved by quick-save"),
+    spec("save", "<path>", "Global", "Save the layout state to a file"),
+    spec("load", "<path>", "Global", "Load the layout state from a file"),
+];
+
+const fn spec(
+    name: &'static str,
+    args: &'static str,
+    category: &'static str,
+    description: &'static str,
+) -> CommandSpec {
+    CommandSpec { name, args, category, description }
+}
+
+/// Error returned when parsing a command fails.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ParseError {
+    pub message: String,
+}
+
+impl ParseError {
+    fn new(message: impl Into<String>) -> Self {
+        Self { message: message.into() }
+    }
+}
+
+/// Splits a command line into arguments. Double and single quotes group words; inside double
+/// quotes `\"` is an escaped quote and every other backslash is literal (Windows paths).
+pub fn tokenize(line: &str) -> Result<Vec<String>, ParseError> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_token = true;
+                loop {
+                    match chars.next() {
+                        Some('\\') if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            cur.push('"');
+                        }
+                        Some('"') => break,
+                        Some(ch) => cur.push(ch),
+                        None => return Err(ParseError::new("unterminated double quote")),
+                    }
+                }
+            }
+            '\'' => {
+                in_token = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(ch) => cur.push(ch),
+                        None => return Err(ParseError::new("unterminated single quote")),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    out.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            c => {
+                in_token = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_token {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+fn quote(s: &str) -> Cow<'_, str> {
+    if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        s.into()
+    } else {
+        format!("\"{}\"", s.replace('"', "\\\"")).into()
+    }
+}
+
+struct Args<'a> {
+    name: &'a str,
+    items: &'a [String],
+}
+
+impl Args<'_> {
+    fn expect(&self, n: usize) -> Result<(), ParseError> {
+        if self.items.len() == n {
+            Ok(())
+        } else {
+            let usage = COMMANDS.iter().find(|c| c.name == self.name).map_or("", |c| c.args);
+            Err(ParseError::new(format!(
+                "'{}' expects {} argument(s), got {} (usage: {} {})",
+                self.name,
+                n,
+                self.items.len(),
+                self.name,
+                usage
+            )))
+        }
+    }
+
+    fn parse<T: FromStr>(&self, i: usize, what: &str) -> Result<T, ParseError>
+    where
+        T::Err: fmt::Display,
+    {
+        let raw = self
+            .items
+            .get(i)
+            .ok_or_else(|| ParseError::new(format!("'{}' is missing the {what} argument", self.name)))?;
+        raw.parse::<T>().map_err(|e| ParseError::new(format!("'{}': invalid {what} '{raw}': {e}", self.name)))
+    }
+
+    fn string(&self, i: usize, what: &str) -> Result<String, ParseError> {
+        self.items
+            .get(i)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| ParseError::new(format!("'{}' is missing the {what} argument", self.name)))
+    }
+}
+
+macro_rules! simple_enum_parse {
+    ($ty:ty, $($s:literal => $v:expr),+ $(,)?) => {
+        impl FromStr for $ty {
+            type Err = String;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s.to_ascii_lowercase().as_str() {
+                    $($s => Ok($v),)+
+                    other => Err(format!("unexpected value '{other}'")),
+                }
+            }
+        }
+    };
+}
+
+simple_enum_parse!(Cycle, "next" => Cycle::Next, "previous" => Cycle::Previous, "prev" => Cycle::Previous);
+simple_enum_parse!(Sizing, "increase" => Sizing::Increase, "inc" => Sizing::Increase, "decrease" => Sizing::Decrease, "dec" => Sizing::Decrease);
+simple_enum_parse!(ResizeAxis, "horizontal" => ResizeAxis::Horizontal, "vertical" => ResizeAxis::Vertical);
+
+impl fmt::Display for Cycle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Next => "next",
+            Self::Previous => "previous",
+        })
+    }
+}
+
+impl fmt::Display for Sizing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Increase => "increase",
+            Self::Decrease => "decrease",
+        })
+    }
+}
+
+impl fmt::Display for ResizeAxis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        })
+    }
+}
+
+impl Command {
+    /// Parses a command line such as `focus left` or `move-to-named-workspace "web stuff"`.
+    pub fn parse(line: &str) -> Result<Self, ParseError> {
+        let line = line.trim();
+        let line = strip_cli_prefix(line);
+        let (head, rest) = match line.find(char::is_whitespace) {
+            Some(i) => (&line[..i], line[i..].trim()),
+            None => (line, ""),
+        };
+        let name = head.to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(ParseError::new("empty command"));
+        }
+        if name == "exec" {
+            if rest.is_empty() {
+                return Err(ParseError::new("'exec' needs a command line"));
+            }
+            return Ok(Self::Exec(rest.to_owned()));
+        }
+        let items = tokenize(rest)?;
+        let name = canonical_name(&name);
+        if !COMMANDS.iter().any(|c| c.name == name) {
+            return Err(unknown(name));
+        }
+        let a = Args { name, items: &items };
+        use Command as C;
+        let cmd = match name {
+            "focus" | "move" | "stack" => {
+                a.expect(1)?;
+                let d: Direction = a.parse(0, "direction")?;
+                match name {
+                    "focus" => C::Focus(d),
+                    "move" => C::Move(d),
+                    _ => C::Stack(d),
+                }
+            }
+            "cycle-stack"
+            | "cycle-focus"
+            | "cycle-move"
+            | "cycle-workspace"
+            | "cycle-move-to-workspace"
+            | "cycle-send-to-workspace"
+            | "cycle-monitor"
+            | "cycle-move-to-monitor"
+            | "cycle-send-to-monitor"
+            | "cycle-layout" => {
+                a.expect(1)?;
+                let c: Cycle = a.parse(0, "cycle direction")?;
+                match name {
+                    "cycle-stack" => C::CycleStack(c),
+                    "cycle-focus" => C::CycleFocus(c),
+                    "cycle-move" => C::CycleMove(c),
+                    "cycle-workspace" => C::CycleWorkspace(c),
+                    "cycle-move-to-workspace" => C::CycleMoveToWorkspace(c),
+                    "cycle-send-to-workspace" => C::CycleSendToWorkspace(c),
+                    "cycle-monitor" => C::CycleMonitor(c),
+                    "cycle-move-to-monitor" => C::CycleMoveToMonitor(c),
+                    "cycle-send-to-monitor" => C::CycleSendToMonitor(c),
+                    _ => C::CycleLayout(c),
+                }
+            }
+            "focus-stack-window"
+            | "focus-workspace"
+            | "focus-workspaces"
+            | "move-to-workspace"
+            | "send-to-workspace"
+            | "focus-monitor"
+            | "move-to-monitor"
+            | "send-to-monitor"
+            | "move-workspace-to-monitor"
+            | "swap-workspaces-with-monitor" => {
+                a.expect(1)?;
+                let i: usize = a.parse(0, "index")?;
+                match name {
+                    "focus-stack-window" => C::FocusStackWindow(i),
+                    "focus-workspace" => C::FocusWorkspace(i),
+                    "focus-workspaces" => C::FocusWorkspaces(i),
+                    "move-to-workspace" => C::MoveToWorkspace(i),
+                    "send-to-workspace" => C::SendToWorkspace(i),
+                    "focus-monitor" => C::FocusMonitor(i),
+                    "move-to-monitor" => C::MoveToMonitor(i),
+                    "send-to-monitor" => C::SendToMonitor(i),
+                    "move-workspace-to-monitor" => C::MoveWorkspaceToMonitor(i),
+                    _ => C::SwapWorkspacesWithMonitor(i),
+                }
+            }
+            "focus-monitor-workspace" | "move-to-monitor-workspace" | "send-to-monitor-workspace" => {
+                a.expect(2)?;
+                let m: usize = a.parse(0, "monitor index")?;
+                let w: usize = a.parse(1, "workspace index")?;
+                match name {
+                    "focus-monitor-workspace" => C::FocusMonitorWorkspace(m, w),
+                    "move-to-monitor-workspace" => C::MoveToMonitorWorkspace(m, w),
+                    _ => C::SendToMonitorWorkspace(m, w),
+                }
+            }
+            "focus-named-workspace"
+            | "move-to-named-workspace"
+            | "send-to-named-workspace"
+            | "focus-app"
+            | "save"
+            | "load" => {
+                a.expect(1)?;
+                let s = a.string(0, "name")?;
+                match name {
+                    "focus-named-workspace" => C::FocusNamedWorkspace(s),
+                    "move-to-named-workspace" => C::MoveToNamedWorkspace(s),
+                    "send-to-named-workspace" => C::SendToNamedWorkspace(s),
+                    "focus-app" => C::FocusApp(s),
+                    "save" => C::Save(s),
+                    _ => C::Load(s),
+                }
+            }
+            "resize-edge" => {
+                a.expect(2)?;
+                C::ResizeEdge(a.parse(0, "edge")?, a.parse(1, "sizing")?)
+            }
+            "resize-axis" => {
+                a.expect(2)?;
+                C::ResizeAxis(a.parse(0, "axis")?, a.parse(1, "sizing")?)
+            }
+            "change-layout" => {
+                a.expect(1)?;
+                C::ChangeLayout(a.parse(0, "layout")?)
+            }
+            "flip-layout" => {
+                a.expect(1)?;
+                C::FlipLayout(a.parse(0, "axis")?)
+            }
+            "workspace-layout" => {
+                a.expect(3)?;
+                C::WorkspaceLayout(a.parse(0, "monitor index")?, a.parse(1, "workspace index")?, a.parse(2, "layout")?)
+            }
+            "adjust-container-padding" | "adjust-workspace-padding" => {
+                a.expect(2)?;
+                let s: Sizing = a.parse(0, "sizing")?;
+                let px: i32 = a.parse(1, "pixels")?;
+                if !(0..=500).contains(&px) {
+                    return Err(ParseError::new(format!("'{name}': pixels must be between 0 and 500")));
+                }
+                if name == "adjust-container-padding" {
+                    C::AdjustContainerPadding(s, px)
+                } else {
+                    C::AdjustWorkspacePadding(s, px)
+                }
+            }
+            _ => {
+                a.expect(0)?;
+                match name {
+                    "unstack" => C::Unstack,
+                    "stack-all" => C::StackAll,
+                    "unstack-all" => C::UnstackAll,
+                    "promote" => C::Promote,
+                    "promote-focus" => C::PromoteFocus,
+                    "balance" => C::Balance,
+                    "toggle-float" => C::ToggleFloat,
+                    "toggle-monocle" => C::ToggleMonocle,
+                    "toggle-maximize" => C::ToggleMaximize,
+                    "toggle-tiling" => C::ToggleTiling,
+                    "toggle-pause" => C::TogglePause,
+                    "toggle-sticky" => C::ToggleSticky,
+                    "toggle-focus-follows-mouse" => C::ToggleFocusFollowsMouse,
+                    "toggle-mouse-follows-focus" => C::ToggleMouseFollowsFocus,
+                    "toggle-cross-monitor-move-behaviour" => C::ToggleCrossMonitorMoveBehaviour,
+                    "retile" => C::Retile,
+                    "manage" => C::Manage,
+                    "unmanage" => C::Unmanage,
+                    "close" => C::Close,
+                    "minimize" => C::Minimize,
+                    "focus-last-workspace" => C::FocusLastWorkspace,
+                    "send-to-scratchpad" => C::SendToScratchpad,
+                    "toggle-scratchpad" => C::ToggleScratchpad,
+                    "reload-configuration" => C::ReloadConfiguration,
+                    "stop" => C::Stop,
+                    "quick-save" => C::QuickSave,
+                    "quick-load" => C::QuickLoad,
+                    other => return Err(unknown(other)),
+                }
+            }
+        };
+        Ok(cmd)
+    }
+
+    /// Canonical command name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        use Command as C;
+        match self {
+            C::Focus(_) => "focus",
+            C::Move(_) => "move",
+            C::Stack(_) => "stack",
+            C::Unstack => "unstack",
+            C::StackAll => "stack-all",
+            C::UnstackAll => "unstack-all",
+            C::CycleStack(_) => "cycle-stack",
+            C::FocusStackWindow(_) => "focus-stack-window",
+            C::CycleFocus(_) => "cycle-focus",
+            C::CycleMove(_) => "cycle-move",
+            C::Promote => "promote",
+            C::PromoteFocus => "promote-focus",
+            C::ResizeEdge(..) => "resize-edge",
+            C::ResizeAxis(..) => "resize-axis",
+            C::Balance => "balance",
+            C::ToggleFloat => "toggle-float",
+            C::ToggleMonocle => "toggle-monocle",
+            C::ToggleMaximize => "toggle-maximize",
+            C::ToggleTiling => "toggle-tiling",
+            C::TogglePause => "toggle-pause",
+            C::ToggleSticky => "toggle-sticky",
+            C::ToggleFocusFollowsMouse => "toggle-focus-follows-mouse",
+            C::ToggleMouseFollowsFocus => "toggle-mouse-follows-focus",
+            C::ToggleCrossMonitorMoveBehaviour => "toggle-cross-monitor-move-behaviour",
+            C::Retile => "retile",
+            C::Manage => "manage",
+            C::Unmanage => "unmanage",
+            C::Close => "close",
+            C::Minimize => "minimize",
+            C::FocusWorkspace(_) => "focus-workspace",
+            C::FocusWorkspaces(_) => "focus-workspaces",
+            C::FocusNamedWorkspace(_) => "focus-named-workspace",
+            C::FocusLastWorkspace => "focus-last-workspace",
+            C::CycleWorkspace(_) => "cycle-workspace",
+            C::MoveToWorkspace(_) => "move-to-workspace",
+            C::SendToWorkspace(_) => "send-to-workspace",
+            C::MoveToNamedWorkspace(_) => "move-to-named-workspace",
+            C::SendToNamedWorkspace(_) => "send-to-named-workspace",
+            C::CycleMoveToWorkspace(_) => "cycle-move-to-workspace",
+            C::CycleSendToWorkspace(_) => "cycle-send-to-workspace",
+            C::FocusMonitor(_) => "focus-monitor",
+            C::CycleMonitor(_) => "cycle-monitor",
+            C::MoveToMonitor(_) => "move-to-monitor",
+            C::SendToMonitor(_) => "send-to-monitor",
+            C::CycleMoveToMonitor(_) => "cycle-move-to-monitor",
+            C::CycleSendToMonitor(_) => "cycle-send-to-monitor",
+            C::FocusMonitorWorkspace(..) => "focus-monitor-workspace",
+            C::MoveToMonitorWorkspace(..) => "move-to-monitor-workspace",
+            C::SendToMonitorWorkspace(..) => "send-to-monitor-workspace",
+            C::MoveWorkspaceToMonitor(_) => "move-workspace-to-monitor",
+            C::SwapWorkspacesWithMonitor(_) => "swap-workspaces-with-monitor",
+            C::ChangeLayout(_) => "change-layout",
+            C::CycleLayout(_) => "cycle-layout",
+            C::FlipLayout(_) => "flip-layout",
+            C::WorkspaceLayout(..) => "workspace-layout",
+            C::AdjustContainerPadding(..) => "adjust-container-padding",
+            C::AdjustWorkspacePadding(..) => "adjust-workspace-padding",
+            C::SendToScratchpad => "send-to-scratchpad",
+            C::ToggleScratchpad => "toggle-scratchpad",
+            C::FocusApp(_) => "focus-app",
+            C::Exec(_) => "exec",
+            C::ReloadConfiguration => "reload-configuration",
+            C::Stop => "stop",
+            C::QuickSave => "quick-save",
+            C::QuickLoad => "quick-load",
+            C::Save(_) => "save",
+            C::Load(_) => "load",
+        }
+    }
+
+    /// Commands that are handled by the daemon rather than the window manager state machine.
+    #[must_use]
+    pub const fn is_daemon_command(&self) -> bool {
+        matches!(
+            self,
+            Self::ReloadConfiguration | Self::Stop | Self::QuickSave | Self::QuickLoad | Self::Save(_) | Self::Load(_)
+        )
+    }
+}
+
+/// Accepts an optional leading `tesserac`/`komorebic` program name (hotkey files copied from
+/// whkd or AutoHotkey often contain it).
+fn strip_cli_prefix(line: &str) -> &str {
+    for prefix in ["tesserac.exe", "tesserac", "komorebic.exe", "komorebic"] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return rest.trim_start();
+            }
+        }
+    }
+    line
+}
+
+/// Maps komorebic aliases to Tessera's canonical names.
+fn canonical_name(name: &str) -> &str {
+    match name {
+        "eager-focus" => "focus-app",
+        "reload" | "reload-config" => "reload-configuration",
+        "toggle-cross-monitor-move-behavior" => "toggle-cross-monitor-move-behaviour",
+        "minimise" => "minimize",
+        "toggle-maximise" => "toggle-maximize",
+        "focus-last" => "focus-last-workspace",
+        "cycle-move-workspace-to-monitor" => "move-workspace-to-monitor",
+        other => other,
+    }
+}
+
+fn unknown(name: &str) -> ParseError {
+    let mut best: Option<(&str, usize)> = None;
+    for c in COMMANDS {
+        let d = edit_distance(name, c.name);
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((c.name, d));
+        }
+    }
+    match best {
+        Some((s, d)) if d <= 3 => ParseError::new(format!("unknown command '{name}' (did you mean '{s}'?)")),
+        _ => ParseError::new(format!("unknown command '{name}' (run `tesserac help` for a list)")),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use Command as C;
+        let name = self.name();
+        match self {
+            C::Focus(d) | C::Move(d) | C::Stack(d) => write!(f, "{name} {d}"),
+            C::CycleStack(c)
+            | C::CycleFocus(c)
+            | C::CycleMove(c)
+            | C::CycleWorkspace(c)
+            | C::CycleMoveToWorkspace(c)
+            | C::CycleSendToWorkspace(c)
+            | C::CycleMonitor(c)
+            | C::CycleMoveToMonitor(c)
+            | C::CycleSendToMonitor(c)
+            | C::CycleLayout(c) => write!(f, "{name} {c}"),
+            C::FocusStackWindow(i)
+            | C::FocusWorkspace(i)
+            | C::FocusWorkspaces(i)
+            | C::MoveToWorkspace(i)
+            | C::SendToWorkspace(i)
+            | C::FocusMonitor(i)
+            | C::MoveToMonitor(i)
+            | C::SendToMonitor(i)
+            | C::MoveWorkspaceToMonitor(i)
+            | C::SwapWorkspacesWithMonitor(i) => write!(f, "{name} {i}"),
+            C::FocusMonitorWorkspace(m, w) | C::MoveToMonitorWorkspace(m, w) | C::SendToMonitorWorkspace(m, w) => {
+                write!(f, "{name} {m} {w}")
+            }
+            C::FocusNamedWorkspace(s)
+            | C::MoveToNamedWorkspace(s)
+            | C::SendToNamedWorkspace(s)
+            | C::FocusApp(s)
+            | C::Save(s)
+            | C::Load(s) => write!(f, "{name} {}", quote(s)),
+            C::Exec(s) => write!(f, "{name} {s}"),
+            C::ResizeEdge(d, s) => write!(f, "{name} {d} {s}"),
+            C::ResizeAxis(a, s) => write!(f, "{name} {a} {s}"),
+            C::ChangeLayout(l) => write!(f, "{name} {}", quote(&l.to_string())),
+            C::FlipLayout(a) => write!(f, "{name} {a}"),
+            C::WorkspaceLayout(m, w, l) => write!(f, "{name} {m} {w} {}", quote(&l.to_string())),
+            C::AdjustContainerPadding(s, px) | C::AdjustWorkspacePadding(s, px) => write!(f, "{name} {s} {px}"),
+            _ => f.write_str(name),
+        }
+    }
+}
+
+impl FromStr for Command {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl Serialize for Command {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Command {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Self::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for Command {
+    fn schema_name() -> Cow<'static, str> {
+        "Command".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        let pattern = format!("^\\s*(tesserac\\s+|komorebic\\s+)?({})(\\s.*)?$", names.join("|"));
+        json_schema!({
+            "type": "string",
+            "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
+            "pattern": pattern
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples() -> Vec<Command> {
+        use Command as C;
+        vec![
+            C::Focus(Direction::Left),
+            C::Move(Direction::Up),
+            C::Stack(Direction::Down),
+            C::Unstack,
+            C::CycleStack(Cycle::Next),
+            C::FocusStackWindow(2),
+            C::ResizeEdge(Direction::Right, Sizing::Increase),
+            C::ResizeAxis(ResizeAxis::Vertical, Sizing::Decrease),
+            C::FocusWorkspace(3),
+            C::FocusNamedWorkspace("web stuff".into()),
+            C::FocusMonitorWorkspace(1, 2),
+            C::ChangeLayout(Layout::UltrawideVerticalStack),
+            C::ChangeLayout(Layout::Custom("my layout".into())),
+            C::FlipLayout(FlipAxis::HorizontalAndVertical),
+            C::WorkspaceLayout(0, 1, Layout::Grid),
+            C::AdjustContainerPadding(Sizing::Increase, 5),
+            C::Exec("wt.exe -p \"PowerShell\"".into()),
+            C::FocusApp("firefox.exe".into()),
+            C::Save("C:\\Users\\me\\layout.json".into()),
+            C::TogglePause,
+            C::Stop,
+        ]
+    }
+
+    #[test]
+    fn display_parse_roundtrip() {
+        for c in samples() {
+            let text = c.to_string();
+            assert_eq!(Command::parse(&text).unwrap(), c, "roundtrip of '{text}'");
+        }
+    }
+
+    #[test]
+    fn every_spec_is_parseable_by_name() {
+        for s in COMMANDS {
+            let arg = match s.args {
+                "" => String::new(),
+                "<left|right|up|down>" => "left".into(),
+                "<next|previous>" => "next".into(),
+                "<index>" => "1".into(),
+                "<monitor> <workspace>" => "0 1".into(),
+                "<name>" | "<exe>" | "<path>" | "<command line>" => "x".into(),
+                "<left|right|up|down> <increase|decrease>" => "left increase".into(),
+                "<horizontal|vertical> <increase|decrease>" => "horizontal decrease".into(),
+                "<layout>" => "bsp".into(),
+                "<horizontal|vertical|horizontal-and-vertical>" => "vertical".into(),
+                "<monitor> <workspace> <layout>" => "0 0 grid".into(),
+                "<increase|decrease> <px>" => "increase 4".into(),
+                other => panic!("unhandled usage pattern {other}"),
+            };
+            let cmd = Command::parse(&format!("{} {arg}", s.name)).unwrap_or_else(|e| panic!("{}: {e}", s.name));
+            assert_eq!(cmd.name(), s.name);
+        }
+    }
+
+    #[test]
+    fn komorebic_compatibility() {
+        assert_eq!(Command::parse("komorebic focus left").unwrap(), Command::Focus(Direction::Left));
+        assert_eq!(Command::parse("komorebic.exe cycle-focus prev").unwrap(), Command::CycleFocus(Cycle::Previous));
+        assert_eq!(Command::parse("eager-focus firefox.exe").unwrap(), Command::FocusApp("firefox.exe".into()));
+        assert_eq!(Command::parse("change-layout BSP").unwrap(), Command::ChangeLayout(Layout::Bsp));
+        assert_eq!(Command::parse("Focus-Workspace 0").unwrap(), Command::FocusWorkspace(0));
+        assert_eq!(Command::parse("reload").unwrap(), Command::ReloadConfiguration);
+    }
+
+    #[test]
+    fn errors_are_helpful() {
+        let e = Command::parse("focsu left").unwrap_err();
+        assert!(e.message.contains("did you mean 'focus'"), "{}", e.message);
+        let e = Command::parse("focus").unwrap_err();
+        assert!(e.message.contains("expects 1 argument"), "{}", e.message);
+        let e = Command::parse("focus sideways").unwrap_err();
+        assert!(e.message.contains("invalid direction"), "{}", e.message);
+        assert!(Command::parse("").is_err());
+        assert!(Command::parse("exec").is_err());
+        assert!(Command::parse("focus-named-workspace \"unterminated").is_err());
+        assert!(Command::parse("adjust-container-padding increase 9999").is_err());
+        assert!(Command::parse("focus-workspace -1").is_err());
+        assert!(Command::parse("retile now").is_err());
+    }
+
+    #[test]
+    fn tokenizer() {
+        assert_eq!(tokenize(r#"a "b c" 'd e' f"#).unwrap(), vec!["a", "b c", "d e", "f"]);
+        assert_eq!(tokenize(r#""C:\path\x" "say \"hi\"""#).unwrap(), vec![r"C:\path\x", r#"say "hi""#]);
+        assert_eq!(tokenize(r#""""#).unwrap(), vec![""]);
+        assert!(tokenize("   ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn cycle_wraps() {
+        assert_eq!(Cycle::Next.apply(2, 3), 0);
+        assert_eq!(Cycle::Previous.apply(0, 3), 2);
+        assert_eq!(Cycle::Next.apply(0, 0), 0);
+    }
+
+    #[test]
+    fn serde_as_string() {
+        let c: Command = serde_json::from_str("\"move-to-workspace 2\"").unwrap();
+        assert_eq!(c, Command::MoveToWorkspace(2));
+        assert_eq!(serde_json::to_string(&c).unwrap(), "\"move-to-workspace 2\"");
+        assert!(serde_json::from_str::<Command>("\"nope\"").is_err());
+    }
+}

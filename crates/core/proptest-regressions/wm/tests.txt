@@ -1,0 +1,19 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b67f76da9ce09f3e0644051470a49c6535fe1594333c244dfd0e01846d03d963 # shrinks to ops = [Spawn(1), Spawn(0), Cmd(39), Spawn(2)]
+cc a98ed7b1a92fec1f8119d9c87ff1b1a0eab14eb2df03f8f15f2e24b87a6a5642 # shrinks to ops = [Monitors(1), Spawn(0), Monitors(0)]
+cc d26f310fca37e0cadba8e9833e234574f91f086667fb07bdc381a625dae98323 # shrinks to ops = [Spawn(0), Spawn(8), Minimize(8), AppHide(8), Restore(8)]
+cc 5177a476c089daed5ddc5dff3b2e15b43701a343d020fb8cafab34e17efa4c8e # shrinks to ops = [Destroy(0), Destroy(0), Spawn(11), Spawn(0), Spawn(0), Delay(false), Cmd(0), AppHide(11)]
+cc 0b430dfc4a969d946a13fadb1c4a3e5f2cce1a92d5e37e4cf6c2dc90cf2e5d11 # shrinks to ops = [Spawn(0), Cmd(36), Spawn(0), Monitors(0), Monitors(1)]
+cc 2b87a2ae8c110e1e77439a4f400cedb51a1ace918f2fdda0250aa3de21d47a8c # shrinks to ops = [Spawn(3), Spawn(0), Minimize(3), Drag(0, 0, 0), AppHide(3), Cmd(49)]
+cc 9b6b9fb273c6f755597bc748496affce3199936bafd129a3ddec3a78cccb2b94 # shrinks to ops = [Spawn(8), Spawn(6), Cmd(25), AppHide(6), Restore(6), Spawn(0)]
+cc 7d1902840d07082a425edbd141367e54702ce0461ce1f5920a51e14cc85d3b1e # shrinks to ops = [Spawn(0), Spawn(4), Delay(false), Spawn(1), Spawn(9), Restore(0), Spawn(0), Cmd(14), Cmd(9), Cmd(8), Destroy(9), Spawn(9), Minimize(9)]
+cc c7cbc226065e1b3715cbc93252a70b85ebbb0ffb54ce5704ec43d68337031776 # shrinks to ops = [Cmd(35), Delay(false), Cmd(25), Spawn(0), Cmd(50), Monitors(0), Monitors(1), Monitors(0)]
+cc 4d9220b4c3edf5059f8f923c3a6a41a0140dacb6eee3acdbb4969a421150a9e8 # shrinks to ops = [Delay(false), Spawn(1), Cmd(25), Spawn(5), Monitors(1), AppShow(5), Delay(true), AppShow(1)]
+cc 857ace4bfde1cf1eace07af077d344d312eee286d20be38252cddc9dca2f2d32 # shrinks to ops = [Delay(false), Spawn(4), Cmd(50), Spawn(0), Cmd(20), Delay(true), AppShow(4)]
+cc b0223a114ac7c4f14c41f64f8f62ed46429bf4f854f1c5bb5b39cf9930ce00ba # shrinks to ops = [Spawn(6), Cmd(47), Click(6), Destroy(0), Minimize(6), Cmd(48)]
+cc 58ee4e614b020d5c7135858b39176fcd156bd817b002ffd2aa975604c544ce53 # shrinks to ops = [Delay(false), Spawn(0), Cmd(20), Spawn(0), Spawn(1), Destroy(0), Spawn(0), AppShow(2), Cmd(44), Spawn(0), AppShow(0), Spawn(2), Spawn(0), Spawn(0)]
