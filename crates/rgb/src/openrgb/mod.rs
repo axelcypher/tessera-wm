@@ -5,7 +5,7 @@
 //! 1. connect, `REQUEST_PROTOCOL_VERSION` announcing 3 (protocol 0 servers never answer and
 //!    are detected by a timeout), `SET_CLIENT_NAME` "Tessera";
 //! 2. enumerate: `REQUEST_CONTROLLER_COUNT`, then `REQUEST_CONTROLLER_DATA` per controller;
-//! 3. match the configured devices against the controllers ([`derive`]) and switch every
+//! 3. match the configured devices against the controllers ([`derive`](fn@derive)) and switch every
 //!    controller that is driven to its "Direct" mode (`SETCUSTOMMODE`) once per enumeration;
 //! 4. send `UPDATELEDS` (or `UPDATEZONELEDS`) for every driven controller (or zone) whose
 //!    colours changed;

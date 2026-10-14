@@ -11,7 +11,7 @@
 //!   per-device statuses.
 //!
 //! Targets and statuses are a pure function of the specs, the connection state and the
-//! discovered state ([`derive`]), recomputed under the lock whenever one of them changes, so
+//! discovered state ([`derive`](fn@derive)), recomputed under the lock whenever one of them changes, so
 //! both sides always see a consistent picture. Locks are only held for memory operations, never
 //! across I/O, so [`DeviceManager::render`](crate::DeviceManager::render) never waits for the
 //! network.
