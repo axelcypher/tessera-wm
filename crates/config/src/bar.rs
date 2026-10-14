@@ -19,7 +19,88 @@ pub enum BarPosition {
     Bottom,
 }
 
-/// Which monitors show a bar.
+/// A monitor in a [`BarMonitors`] list: its index, or a name.
+///
+/// A name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as
+/// shown by `tesserac monitor-information`, e.g. `"DELL U2720Q"`) contains it, or whose device
+/// id equals it; case is ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BarMonitor {
+    /// Monitor index (as in `tesserac state`).
+    Index(usize),
+    /// Monitor name.
+    Name(String),
+}
+
+impl<'de> Deserialize<'de> for BarMonitor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = BarMonitor;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a monitor index (0, 1, ...) or a monitor name")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<BarMonitor, E> {
+                usize::try_from(v)
+                    .map(BarMonitor::Index)
+                    .map_err(|_| E::custom(format!("monitor index {v} is too large")))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<BarMonitor, E> {
+                u64::try_from(v)
+                    .map_err(|_| E::custom(format!("invalid monitor index {v} (indices start at 0)")))
+                    .and_then(|v| self.visit_u64(v))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitor, E> {
+                if v.trim().is_empty() {
+                    return Err(E::custom("a monitor name must not be empty"));
+                }
+                Ok(BarMonitor::Name(v.to_owned()))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// What a bar knows about a monitor when it matches [`BarMonitors`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MonitorFacts<'a> {
+    /// The window manager's monitor index.
+    pub index: usize,
+    /// The primary monitor.
+    pub primary: bool,
+    /// The model name, e.g. `"DELL U2720Q"`.
+    pub model: &'a str,
+    /// The name given in a `[[monitors]]` entry.
+    pub alias: Option<&'a str>,
+    /// The device id.
+    pub id: &'a str,
+}
+
+impl BarMonitor {
+    /// Whether this entry selects the monitor.
+    #[must_use]
+    pub fn matches(&self, m: &MonitorFacts<'_>) -> bool {
+        match self {
+            Self::Index(i) => *i == m.index,
+            Self::Name(name) => {
+                let name = name.trim().to_lowercase();
+                !name.is_empty()
+                    && (m.alias.is_some_and(|a| a.to_lowercase() == name)
+                        || m.model.to_lowercase().contains(&name)
+                        || m.id.to_lowercase() == name)
+            }
+        }
+    }
+}
+
+/// Which monitors show a bar (or which monitors a `[[bar.overrides]]` entry applies to).
 ///
 /// Deserialization is implemented by hand so that a typo gets a precise message instead of
 /// "data did not match any variant of untagged enum".
@@ -28,8 +109,8 @@ pub enum BarPosition {
 pub enum BarMonitors {
     /// `"all"` or `"primary"`.
     Keyword(BarMonitorKeyword),
-    /// Monitor indices.
-    List(Vec<usize>),
+    /// Monitor indices and names.
+    List(Vec<BarMonitor>),
 }
 
 impl<'de> Deserialize<'de> for BarMonitors {
@@ -40,7 +121,7 @@ impl<'de> Deserialize<'de> for BarMonitors {
             type Value = BarMonitors;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("\"all\", \"primary\" or a list of monitor indices")
+                f.write_str("\"all\", \"primary\" or a list of monitor indices and names")
             }
 
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitors, E> {
@@ -48,15 +129,15 @@ impl<'de> Deserialize<'de> for BarMonitors {
                     "all" => Ok(BarMonitors::Keyword(BarMonitorKeyword::All)),
                     "primary" => Ok(BarMonitors::Keyword(BarMonitorKeyword::Primary)),
                     other => Err(E::custom(format!(
-                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices such as [0, 1])"
+                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices and names such as [0, \"DELL U2720Q\"])"
                     ))),
                 }
             }
 
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<BarMonitors, A::Error> {
                 let mut list = Vec::new();
-                while let Some(i) = seq.next_element::<usize>()? {
-                    list.push(i);
+                while let Some(m) = seq.next_element::<BarMonitor>()? {
+                    list.push(m);
                 }
                 Ok(BarMonitors::List(list))
             }
@@ -83,13 +164,81 @@ impl Default for BarMonitors {
 }
 
 impl BarMonitors {
-    /// Whether the monitor with the given index (and primary flag) gets a bar.
+    /// A list of monitor indices.
+    #[must_use]
+    pub fn indices(indices: impl IntoIterator<Item = usize>) -> Self {
+        Self::List(indices.into_iter().map(BarMonitor::Index).collect())
+    }
+
+    /// Whether the monitor with the given index (and primary flag) is selected; names in the
+    /// list never match (see [`BarMonitors::matches`]).
     #[must_use]
     pub fn includes(&self, index: usize, primary: bool) -> bool {
+        self.matches(&MonitorFacts { index, primary, ..MonitorFacts::default() })
+    }
+
+    /// Whether the monitor is selected.
+    #[must_use]
+    pub fn matches(&self, m: &MonitorFacts<'_>) -> bool {
         match self {
             Self::Keyword(BarMonitorKeyword::All) => true,
-            Self::Keyword(BarMonitorKeyword::Primary) => primary,
-            Self::List(v) => v.contains(&index),
+            Self::Keyword(BarMonitorKeyword::Primary) => m.primary,
+            Self::List(v) => v.iter().any(|e| e.matches(m)),
+        }
+    }
+}
+
+/// Settings of the bars on some monitors (`[[bar.overrides]]`). Every option that is given
+/// replaces the `[bar]` option on the monitors selected by `monitors`; when several entries
+/// select a monitor, later entries win.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarOverride {
+    /// The monitors these settings apply to (default: every monitor).
+    pub monitors: BarMonitors,
+    /// Monitor edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<BarPosition>,
+    /// Height in logical pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Space around the bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<Sides>,
+    /// Horizontal padding inside the bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f32>,
+    /// Widgets on the left side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
+    /// Widgets in the centre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<Vec<String>>,
+    /// Widgets on the right side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<Vec<String>>,
+}
+
+impl BarOverride {
+    /// Applies the given options to `bar`.
+    pub fn apply(&self, bar: &mut BarConfig) {
+        if let Some(v) = self.position {
+            bar.position = v;
+        }
+        if let Some(v) = self.height {
+            bar.height = v;
+        }
+        if let Some(v) = self.margin {
+            bar.margin = v;
+        }
+        if let Some(v) = self.padding {
+            bar.padding = v;
+        }
+        for (src, dst) in [(&self.left, &mut bar.left), (&self.center, &mut bar.center), (&self.right, &mut bar.right)]
+        {
+            if let Some(v) = src {
+                dst.clone_from(v);
+            }
         }
     }
 }
@@ -358,6 +507,9 @@ pub struct BarConfig {
     pub right: Vec<String>,
     /// Widget instances (`[bar.widgets.<name>]`).
     pub widgets: BTreeMap<String, WidgetConfig>,
+    /// Settings for some monitors (`[[bar.overrides]]`): own sections, position, height, ...
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<BarOverride>,
 }
 
 impl Default for BarConfig {
@@ -400,14 +552,30 @@ impl Default for BarConfig {
                 "power".into(),
             ],
             widgets: BTreeMap::new(),
+            overrides: Vec::new(),
         }
     }
 }
 
 impl BarConfig {
-    /// All widget names referenced by the three sections.
+    /// All widget names referenced by the three sections and by the sections of the overrides.
     pub fn referenced_widgets(&self) -> impl Iterator<Item = &str> {
-        self.left.iter().chain(&self.center).chain(&self.right).map(String::as_str)
+        let overrides = self
+            .overrides
+            .iter()
+            .flat_map(|o| [&o.left, &o.center, &o.right].into_iter().flatten().flat_map(|v| v.iter()));
+        self.left.iter().chain(&self.center).chain(&self.right).chain(overrides).map(String::as_str)
+    }
+
+    /// The effective configuration of the bar on a monitor: `[bar]` with every override that
+    /// selects the monitor applied in order. The result has no overrides.
+    #[must_use]
+    pub fn for_monitor(&self, monitor: &MonitorFacts<'_>) -> Self {
+        let mut bar = Self { overrides: Vec::new(), ..self.clone() };
+        for o in self.overrides.iter().filter(|o| o.monitors.matches(monitor)) {
+            o.apply(&mut bar);
+        }
+        bar
     }
 
     /// Effective configuration of a referenced widget (default config for built-in names).
@@ -443,11 +611,16 @@ mod tests {
     fn monitor_selection_errors_are_precise() {
         let parse = |v: &str| toml::from_str::<BarConfig>(&format!("monitors = {v}"));
         assert_eq!(parse("\"primary\"").unwrap().monitors, BarMonitors::Keyword(BarMonitorKeyword::Primary));
-        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::List(vec![0, 2]));
+        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::indices([0, 2]));
+        assert_eq!(
+            parse("[1, \"DELL\"]").unwrap().monitors,
+            BarMonitors::List(vec![BarMonitor::Index(1), BarMonitor::Name("DELL".into())])
+        );
         let err = parse("\"primry\"").unwrap_err().to_string();
         assert!(err.contains("unknown monitor selection \"primry\""), "{err}");
         let err = parse("[-1]").unwrap_err().to_string();
-        assert!(!err.contains("untagged"), "{err}");
+        assert!(!err.contains("untagged") && err.contains("indices start at 0"), "{err}");
+        assert!(parse("[\" \"]").unwrap_err().to_string().contains("must not be empty"));
     }
 
     #[test]
@@ -455,6 +628,64 @@ mod tests {
         assert!(BarMonitors::default().includes(3, false));
         assert!(BarMonitors::Keyword(BarMonitorKeyword::Primary).includes(0, true));
         assert!(!BarMonitors::Keyword(BarMonitorKeyword::Primary).includes(1, false));
-        assert!(BarMonitors::List(vec![1]).includes(1, false));
+        assert!(BarMonitors::indices([1]).includes(1, false));
+        let dell = MonitorFacts { index: 2, primary: false, model: "DELL U2720Q", alias: Some("Side"), id: "DISP#1" };
+        let by = |m: BarMonitor| BarMonitors::List(vec![m]).matches(&dell);
+        assert!(by(BarMonitor::Name("dell".into())), "substring of the model, any case");
+        assert!(by(BarMonitor::Name("side".into())), "the [[monitors]] name");
+        assert!(by(BarMonitor::Name("disp#1".into())), "the device id");
+        assert!(!by(BarMonitor::Name("LG".into())));
+        assert!(!by(BarMonitor::Name("Sid".into())), "aliases match exactly");
+        assert!(by(BarMonitor::Index(2)) && !by(BarMonitor::Index(0)));
+        assert!(!BarMonitors::List(vec![BarMonitor::Name("dell".into())]).includes(2, false), "no names known");
+    }
+
+    #[test]
+    fn overrides_survive_the_minimal_toml_round_trip() {
+        let mut cfg = crate::Config::default();
+        cfg.bar.overrides.push(BarOverride {
+            monitors: BarMonitors::List(vec![BarMonitor::Name("LG".into()), BarMonitor::Index(2)]),
+            height: Some(24),
+            right: Some(vec![]),
+            ..BarOverride::default()
+        });
+        cfg.bar.overrides.push(BarOverride { position: Some(BarPosition::Bottom), ..BarOverride::default() });
+        let text = cfg.to_minimal_toml().unwrap();
+        assert!(text.contains("[[bar.overrides]]"), "{text}");
+        assert_eq!(crate::parse_str(&text, "test").unwrap(), cfg, "{text}");
+    }
+
+    #[test]
+    fn overrides_apply_in_order_to_the_selected_monitors() {
+        let bar: BarConfig = toml::from_str(
+            r#"
+            left = ["workspaces"]
+            right = ["clock"]
+            [[overrides]]
+            monitors = [1]
+            position = "bottom"
+            height = 24
+            right = []
+            [[overrides]]
+            monitors = ["LG"]
+            height = 40
+            "#,
+        )
+        .unwrap();
+        let facts = |index, model| MonitorFacts { index, model, ..MonitorFacts::default() };
+        let main = bar.for_monitor(&facts(0, "DELL"));
+        assert_eq!((main.position, main.height, main.right.len()), (BarPosition::Top, 32, 1));
+        assert!(main.overrides.is_empty());
+        let second = bar.for_monitor(&facts(1, "DELL"));
+        assert_eq!((second.position, second.height), (BarPosition::Bottom, 24));
+        assert!(second.right.is_empty());
+        assert_eq!(second.left, ["workspaces"], "options that are not given are kept");
+        let lg = bar.for_monitor(&facts(1, "LG Ultrafine"));
+        assert_eq!((lg.position, lg.height), (BarPosition::Bottom, 40), "the later entry wins");
+        assert_eq!(
+            bar.referenced_widgets().collect::<Vec<_>>(),
+            ["workspaces", "clock", "clock"],
+            "center keeps its default"
+        );
     }
 }

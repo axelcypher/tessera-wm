@@ -88,13 +88,20 @@ pub fn widget_interval(kind: WidgetKind, interval_ms: Option<u64>) -> Option<Dur
 /// Determines the sources needed by the widgets placed in the bar.
 #[must_use]
 pub fn plan(bar: &BarConfig) -> SourcePlan {
+    plan_all([bar])
+}
+
+/// Determines the sources needed by the widgets placed in any of the bars (the effective
+/// configurations of the bars on the connected monitors, see [`BarConfig::for_monitor`]).
+#[must_use]
+pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan {
     let mut polls: BTreeMap<PollKind, Duration> = BTreeMap::new();
     let mut plan = SourcePlan::default();
     let mut add = |kind: PollKind, interval: Duration| {
         polls.entry(kind).and_modify(|i| *i = (*i).min(interval)).or_insert(interval);
     };
     let mut seen = std::collections::HashSet::new();
-    for name in bar.referenced_widgets() {
+    for (bar, name) in bars.into_iter().flat_map(|b| b.referenced_widgets().map(move |n| (b, n))) {
         if !seen.insert(name) {
             continue;
         }
@@ -440,6 +447,16 @@ mod tests {
         assert_eq!(p.clock_seconds, Some(false));
         assert!(p.volume);
         assert_eq!(p.media, None);
+    }
+
+    #[test]
+    fn plans_of_several_bars_are_merged() {
+        let a = bar(&["cpu"], &[]);
+        let b = bar(&["memory", "cpu"], &[("cpu", WidgetConfig { interval_ms: Some(500), ..Default::default() })]);
+        let p = plan_all([&a, &b]);
+        let kinds: Vec<&PollKind> = p.polls.iter().map(|j| &j.kind).collect();
+        assert_eq!(kinds, [&PollKind::Cpu, &PollKind::Memory]);
+        assert_eq!(plan_all([]), SourcePlan::default(), "no bar, no sources");
     }
 
     #[test]

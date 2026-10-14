@@ -310,7 +310,7 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         let index = m.get("index").or(Some(m)).and_then(Value::as_u64);
         match index {
             Some(i) => {
-                cfg.bar.monitors = BarMonitors::List(vec![usize::try_from(i).unwrap_or(0)]);
+                cfg.bar.monitors = BarMonitors::indices([usize::try_from(i).unwrap_or(0)]);
                 report.approximated(
                     SRC,
                     format!("bar shown on monitor {i} only (add more indices to bar.monitors to show it elsewhere)"),

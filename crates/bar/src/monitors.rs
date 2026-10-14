@@ -6,7 +6,7 @@
 //! the daemon (or for a display the daemon does not know yet), the index is the display's
 //! position in the (x, y, id) ordering.
 
-use tessera_config::bar::BarMonitors;
+use tessera_config::bar::{BarMonitors, MonitorFacts};
 use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 
 /// A display that may carry a bar.
@@ -26,6 +26,24 @@ pub struct MonitorTarget {
     pub dpi: u32,
     /// The primary monitor.
     pub primary: bool,
+    /// Model name (e.g. `"DELL U2720Q"`).
+    pub name: String,
+    /// The name of the monitor's `[[monitors]]` entry (from the window manager).
+    pub alias: Option<String>,
+}
+
+impl MonitorTarget {
+    /// What `bar.monitors` and `[[bar.overrides]]` match against.
+    #[must_use]
+    pub fn facts(&self) -> MonitorFacts<'_> {
+        MonitorFacts {
+            index: self.index,
+            primary: self.primary,
+            model: &self.name,
+            alias: self.alias.as_deref(),
+            id: &self.id,
+        }
+    }
 }
 
 /// Display indices sorted the way the window manager orders monitors without overrides.
@@ -57,6 +75,8 @@ pub fn resolve(displays: &[MonitorInfo], state: Option<&StateSnapshot>) -> Vec<M
                 work_area: d.work_area,
                 dpi: d.dpi.max(1),
                 primary: d.primary,
+                name: d.name.clone(),
+                alias: wm.and_then(|m| m.alias.clone()),
             }
         })
         .collect();
@@ -71,7 +91,7 @@ pub fn select(targets: &[MonitorTarget], monitors: &BarMonitors) -> Vec<MonitorT
     let mut seen = std::collections::HashSet::new();
     targets
         .iter()
-        .filter(|t| monitors.includes(t.index, t.primary))
+        .filter(|t| monitors.matches(&t.facts()))
         .filter(|t| !t.rect.is_empty() && seen.insert(t.id.clone()))
         .cloned()
         .collect()
@@ -117,16 +137,18 @@ mod tests {
     #[test]
     fn daemon_indices_win() {
         let d = [display("LEFT", -1920, 0, false), display("MAIN", 0, 0, true)];
-        // The window manager config moved MAIN to index 0.
-        let state = StateSnapshot {
-            monitors: vec![monitor(0, "MAIN", 0, vec![]), monitor(1, "LEFT", 0, vec![])],
-            ..StateSnapshot::default()
-        };
+        // The window manager config moved MAIN to index 0 and named it.
+        let mut main = monitor(0, "MAIN", 0, vec![]);
+        main.alias = Some("Center".into());
+        let state = StateSnapshot { monitors: vec![main, monitor(1, "LEFT", 0, vec![])], ..StateSnapshot::default() };
         let t = resolve(&d, Some(&state));
         assert_eq!(
             t.iter().map(|t| (t.id.as_str(), t.index, t.from_wm)).collect::<Vec<_>>(),
             [("MAIN", 0, true), ("LEFT", 1, true)]
         );
+        assert_eq!(t[0].facts().alias, Some("Center"));
+        let by_alias = BarMonitors::List(vec![tessera_config::bar::BarMonitor::Name("center".into())]);
+        assert_eq!(select(&t, &by_alias).len(), 1);
         // A display unknown to the daemon falls back to its position.
         let d = [display("LEFT", -1920, 0, false), display("MAIN", 0, 0, true), display("NEW", 1920, 0, false)];
         let t = resolve(&d, Some(&state));
@@ -141,8 +163,11 @@ mod tests {
         let ids = |m: &BarMonitors| select(&t, m).into_iter().map(|t| t.id).collect::<Vec<_>>();
         assert_eq!(ids(&BarMonitors::Keyword(BarMonitorKeyword::All)), ["A", "B", "C"]);
         assert_eq!(ids(&BarMonitors::Keyword(BarMonitorKeyword::Primary)), ["B"]);
-        assert_eq!(ids(&BarMonitors::List(vec![2, 0, 7])), ["A", "C"]);
+        assert_eq!(ids(&BarMonitors::indices([2, 0, 7])), ["A", "C"]);
         assert!(ids(&BarMonitors::List(vec![])).is_empty());
+        // Names match the model name (displays are named after their id in this test).
+        let by_name = BarMonitors::List(vec![tessera_config::bar::BarMonitor::Name("b".into())]);
+        assert_eq!(ids(&by_name), ["B"]);
         // Duplicate ids and empty rectangles never produce bars.
         let mut dup = d.to_vec();
         dup.push(display("A", 5760, 0, false));

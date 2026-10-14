@@ -310,23 +310,37 @@ fn bar(c: &mut Checker, cfg: &Config) {
     c.range_f("bar.padding", f64::from(b.padding), 0.0, 200.0);
     c.range_f("bar.widget_spacing", f64::from(b.widget_spacing), 0.0, 100.0);
     c.range_f("bar.widget_padding", f64::from(b.widget_padding), 0.0, 100.0);
-    for (section, list) in [("left", &b.left), ("center", &b.center), ("right", &b.right)] {
-        for (i, name) in list.iter().enumerate() {
-            if b.widget(name).is_none() {
-                if b.widgets.contains_key(name) {
-                    c.error(format!("bar.widgets.{name}.type"), format!("widget '{name}' needs a type"));
-                } else {
-                    let kinds: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.name()).collect();
-                    c.error(
-                        format!("bar.{section}[{i}]"),
-                        format!(
-                            "unknown widget '{name}' (define [bar.widgets.{name}] or use one of: {})",
-                            kinds.join(", ")
-                        ),
-                    );
+    let sections = |c: &mut Checker, base: &str, lists: [(&str, Option<&Vec<String>>); 3]| {
+        for (section, list) in lists {
+            for (i, name) in list.into_iter().flatten().enumerate() {
+                if b.widget(name).is_some() || b.widgets.contains_key(name) {
+                    // A table without a type is reported with the widget tables below.
+                    continue;
                 }
+                let kinds: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.name()).collect();
+                c.error(
+                    format!("{base}.{section}[{i}]"),
+                    format!(
+                        "unknown widget '{name}' (define [bar.widgets.{name}] or use one of: {})",
+                        kinds.join(", ")
+                    ),
+                );
             }
         }
+    };
+    sections(c, "bar", [("left", Some(&b.left)), ("center", Some(&b.center)), ("right", Some(&b.right))]);
+    for (i, o) in b.overrides.iter().enumerate() {
+        let base = format!("bar.overrides[{i}]");
+        if let Some(h) = o.height {
+            c.range_i(&format!("{base}.height"), i64::from(h), 16, 200);
+        }
+        if let Some(p) = o.padding {
+            c.range_f(&format!("{base}.padding"), f64::from(p), 0.0, 200.0);
+        }
+        if matches!(&o.monitors, crate::bar::BarMonitors::List(l) if l.is_empty()) {
+            c.warn(format!("{base}.monitors"), "an empty list selects no monitor; this entry has no effect");
+        }
+        sections(c, &base, [("left", o.left.as_ref()), ("center", o.center.as_ref()), ("right", o.right.as_ref())]);
     }
     for (name, w) in &b.widgets {
         let base = format!("bar.widgets.{name}");
@@ -347,7 +361,7 @@ fn bar(c: &mut Checker, cfg: &Config) {
             }
         }
         if !b.referenced_widgets().any(|r| r == name) {
-            c.warn(base, "widget is defined but not placed in bar.left, bar.center or bar.right");
+            c.warn(base, "widget is defined but not placed in bar.left, bar.center, bar.right or an override");
         }
     }
 }
@@ -490,6 +504,16 @@ mod tests {
         assert!(e[0].contains("command"), "{e:?}");
         let w = warnings("[bar.widgets.weather]\ntype = \"custom\"\ncommand = \"curl wttr.in\"");
         assert!(w[0].contains("not placed"), "{w:?}");
+        // Widgets placed only by an override are placed; overrides are checked like [bar].
+        let text = "[bar.widgets.weather]\ntype = \"custom\"\ncommand = \"curl wttr.in\"\n\
+                    [[bar.overrides]]\nmonitors = [1]\nright = [\"weather\", \"nope\"]\nheight = 5\n\
+                    [[bar.overrides]]\nmonitors = []";
+        let e = errors(text);
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("bar.overrides[0].height") && e[1].contains("bar.overrides[0].right[1]"), "{e:?}");
+        let w = warnings(text);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("bar.overrides[1].monitors"), "{w:?}");
     }
 
     #[test]

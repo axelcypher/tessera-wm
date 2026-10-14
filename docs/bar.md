@@ -52,7 +52,7 @@ makes the bar translucent.
 | `enabled` | `true` | Run the bar. When it is set to `false` while the bar runs, the bar exits. |
 | `position` | `"top"` | `"top"` or `"bottom"` edge of the monitor. |
 | `height` | `32` | Height of the bar (16–200). |
-| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices, see [Multiple monitors](#multiple-monitors). |
+| `monitors` | `"all"` | `"all"`, `"primary"` or a list of monitor indices and names, see [Multiple monitors](#multiple-monitors). |
 | `margin` | all `0` | Space around the bar, `{ top = 4, left = 8, right = 8, bottom = 0 }`. A margin gives a floating look; the reserved space includes the top and bottom margin. |
 | `padding` | `8` | Space between the bar's edges and the first and last widget (0–200). |
 | `corner_radius` | `0` | Corner radius of the bar background (0–100). |
@@ -76,6 +76,7 @@ makes the bar translucent.
 | `widget_corner_radius` | `6` | Corner radius of the pills and of the focused-workspace highlight. |
 | `left`, `center`, `right` | see above | The widgets of the three sections, by name. |
 | `widgets` | empty | Per-widget settings, `[bar.widgets.<name>]`. |
+| `overrides` | none | Settings for some monitors, `[[bar.overrides]]`, see [Different bars per monitor](#different-bars-per-monitor). |
 
 ### Backdrops
 
@@ -319,14 +320,49 @@ monitors = [0, 2]
 ```
 
 - `"all"` – every monitor; `"primary"` – the primary monitor only; a list – the monitors with
-  these indices.
+  these indices or names, e.g. `[0, "DELL U2720Q"]`.
 - Indices are the window manager's monitor indices, as shown by `tesserac state` and used in
   commands such as `focus-monitor`. The bar matches its monitors to the window manager's by
   their device id, so the numbering is always the window manager's. While the daemon is not
   running, monitors are numbered from left to right (then top to bottom), which is also the
   window manager's default order.
+- A name matches a monitor whose `[[monitors]]` entry has this `name`, whose model name (see
+  `tesserac monitor-information`) contains it, or whose device id is it; case does not matter.
+  Names keep working when the numbering changes, e.g. when a laptop is docked.
 - Bars appear and disappear as monitors are connected, disconnected or rearranged, and follow
   resolution and scaling changes (changes are applied 300 ms after the last display event).
+
+### Different bars per monitor
+
+`[[bar.overrides]]` entries change the bar on some monitors. Every option an entry gives
+replaces the `[bar]` option on the monitors its `monitors` selects (same syntax as
+`bar.monitors`; default: every monitor); when several entries select a monitor, later entries
+win. Everything else (colours, fonts, the widget settings) is shared.
+
+| Option | Description |
+|--------|-------------|
+| `monitors` | The monitors the entry applies to. |
+| `position`, `height`, `margin`, `padding` | As in `[bar]`. |
+| `left`, `center`, `right` | The widgets of the sections on these monitors. |
+
+A full bar on the main monitor and a slim bar at the bottom of a portrait monitor:
+
+```toml
+[bar]
+left = ["workspaces", "layout", "title"]
+center = ["clock"]
+right = ["media", "cpu", "memory", "volume", "power"]
+
+[[bar.overrides]]
+monitors = ["DELL P2419H"]
+position = "bottom"
+height = 26
+left = ["workspaces", "title"]
+center = []
+right = ["clock"]
+```
+
+Only the data sources of widgets that are placed on a bar of a connected monitor run.
 
 ## Examples
 

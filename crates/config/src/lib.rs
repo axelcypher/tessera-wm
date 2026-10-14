@@ -209,6 +209,7 @@ fn element_defaults() -> Result<Vec<(&'static str, toml::Table)>, toml::ser::Err
         ("monitors", toml::Table::try_from(MonitorSettings::default())?),
         ("monitors.workspaces", toml::Table::try_from(WorkspaceSettings::default())?),
         ("rules", toml::Table::try_from(Rule::default())?),
+        ("bar.overrides", toml::Table::try_from(crate::bar::BarOverride::default())?),
     ])
 }
 

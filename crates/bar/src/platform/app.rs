@@ -216,11 +216,7 @@ impl App {
 
     /// Starts the data sources and creates the bars.
     fn start(&mut self) {
-        let (_, warnings) = BarModel::new(&self.cfg);
-        for w in warnings {
-            tracing::warn!("{w}");
-        }
-        self.update_sources();
+        log_model_warnings(&self.cfg);
         if self.device.is_none() {
             self.schedule(TIMER_DEVICE, DEVICE_RETRY);
         }
@@ -344,7 +340,7 @@ impl App {
             TIMER_APPBAR => {
                 let mut moved = false;
                 for bar in &mut self.bars {
-                    moved |= bar.requery(&self.cfg);
+                    moved |= bar.requery();
                 }
                 if moved {
                     self.render();
@@ -483,46 +479,32 @@ impl App {
         for w in &warnings {
             tracing::warn!("{w}");
         }
-        let old = std::mem::replace(&mut self.cfg, config.bar);
+        self.cfg = config.bar;
         self.layout_cycle = config.layout.cycle;
-        let (_, model_warnings) = BarModel::new(&self.cfg);
-        for w in model_warnings {
-            tracing::warn!("{w}");
-        }
+        log_model_warnings(&self.cfg);
         match Fonts::new(&self.factories.dwrite, &self.cfg) {
             Ok(fonts) => self.fonts = fonts,
             Err(e) => tracing::warn!("cannot apply the new fonts; keeping the previous ones: {e}"),
         }
-        // Settings baked into the windows (style, AppBar registration, backdrop) need new ones.
-        let structural = old.position != self.cfg.position
-            || old.reserve_space != self.cfg.reserve_space
-            || old.hide_on_fullscreen != self.cfg.hide_on_fullscreen
-            || old.backdrop != self.cfg.backdrop
-            || (old.corner_radius > 0.0) != (self.cfg.corner_radius > 0.0);
-        if structural {
-            tracing::info!("recreating the bar windows for the new configuration");
-            self.bars.clear();
-        } else {
-            for bar in &mut self.bars {
-                bar.set_model(BarModel::new(&self.cfg).0);
-                bar.place(&self.cfg, false);
-            }
-        }
-        self.update_sources();
+        // Every bar gets its new effective configuration; bars whose window settings changed
+        // get new windows.
         self.reconcile();
-        self.refresh(KindSet::ALL);
     }
 
     // ----------------------------------------------------------------------------------------
     // Sources, refresh and rendering
     // ----------------------------------------------------------------------------------------
 
-    /// Starts, reconfigures or stops the data sources for the current configuration.
+    /// Starts, reconfigures or stops the data sources for the widgets of the current bars
+    /// (nothing runs for a widget that is not placed on a bar of a connected monitor).
     fn update_sources(&mut self) {
-        let mut plan = sources::plan(&self.cfg);
+        let mut plan = sources::plan_all(self.bars.iter().map(|b| &b.cfg));
         if plan.clock_seconds.is_some() {
             // Keep the resolution of the formats currently shown.
             plan.clock_seconds = self.clock_needs_seconds().or(plan.clock_seconds);
+        }
+        if plan == self.plan && self.sampler.is_some() {
+            return;
         }
         match &self.sampler {
             Some(sampler) => sampler.set_plan(plan.clone()),
@@ -543,7 +525,11 @@ impl App {
         }
         match plan.media {
             Some(interval) => match &self.media {
-                Some(media) => media.send(MediaCmd::Interval(interval)),
+                Some(media) => {
+                    if self.plan.media != Some(interval) {
+                        media.send(MediaCmd::Interval(interval));
+                    }
+                }
                 None => match Media::spawn(Arc::clone(&self.mailbox), interval) {
                     Ok(m) => self.media = Some(m),
                     Err(e) => tracing::error!("cannot start the media thread: {e}"),
@@ -603,7 +589,7 @@ impl App {
         let mut lost = false;
         let mut failed = false;
         for bar in self.bars.iter_mut().filter(|b| b.dirty && b.visible()) {
-            match bar.render(device, &self.fonts, &self.cfg) {
+            match bar.render(device, &self.fonts) {
                 Ok(()) => {}
                 Err(e) if gfx::is_device_lost(&e) => {
                     tracing::warn!("the graphics device was lost ({e}); recreating it");
@@ -672,26 +658,38 @@ impl App {
         self.reconcile();
     }
 
-    /// Creates, removes and moves bars so that every selected monitor has exactly one.
+    /// Creates, removes and moves bars so that every selected monitor has exactly one with its
+    /// effective configuration (`[bar]` and the matching `[[bar.overrides]]`), and starts or
+    /// stops the data sources accordingly.
     fn reconcile(&mut self) {
         let targets = monitors::select(&monitors::resolve(&self.displays, self.state.as_ref()), &self.cfg.monitors);
         self.bars.retain(|b| targets.iter().any(|t| t.id == b.target.id));
-        let mut created = false;
+        let mut changed = false;
         for target in targets {
-            if let Some(bar) = self.bars.iter_mut().find(|b| b.target.id == target.id) {
-                bar.retarget(target, &self.cfg);
-                continue;
+            let cfg = self.cfg.for_monitor(&target.facts());
+            if let Some(i) = self.bars.iter().position(|b| b.target.id == target.id) {
+                if !self.bars[i].needs_new_window(&cfg) {
+                    let bar = &mut self.bars[i];
+                    bar.retarget(target);
+                    changed |= bar.set_config(cfg);
+                    continue;
+                }
+                tracing::info!(monitor = %target.id, "recreating the bar window for the new configuration");
+                // Dropped (and unregistered) before its successor reserves the same band.
+                self.bars.remove(i);
             }
-            match Bar::create(self.instance, target, &self.cfg, BarModel::new(&self.cfg).0) {
+            let (model, _) = BarModel::new(&cfg);
+            match Bar::create(self.instance, target, cfg, model) {
                 Ok(bar) => {
                     self.bars.push(bar);
-                    created = true;
+                    changed = true;
                 }
                 Err(e) => tracing::error!("cannot create a bar window: {e}"),
             }
         }
         self.bars.sort_by_key(|b| b.target.index);
-        if created {
+        self.update_sources();
+        if changed {
             self.refresh(KindSet::ALL);
         } else {
             self.render();
@@ -701,7 +699,7 @@ impl App {
     fn on_taskbar_created(&mut self) {
         tracing::info!("Explorer restarted; registering the bars again");
         for bar in &mut self.bars {
-            bar.reregister(&self.cfg);
+            bar.reregister();
         }
         self.render();
     }
@@ -710,8 +708,8 @@ impl App {
         let notification = u32::try_from(wparam.0).unwrap_or(u32::MAX);
         if notification == ABN_POSCHANGED {
             self.schedule(TIMER_APPBAR, APPBAR_DEBOUNCE);
-        } else if notification == ABN_FULLSCREENAPP && self.cfg.hide_on_fullscreen {
-            let Some(bar) = self.bars.get_mut(index) else { return };
+        } else if notification == ABN_FULLSCREENAPP {
+            let Some(bar) = self.bars.get_mut(index).filter(|b| b.cfg.hide_on_fullscreen) else { return };
             bar.fullscreen_notice(lparam.0 != 0);
             // The fullscreen window may cover the monitor only shortly after the notice.
             self.fullscreen_step = 0;
@@ -798,8 +796,8 @@ impl App {
             Action::MediaNext => self.media_command(MediaCmd::Next),
             Action::MediaPrevious => self.media_command(MediaCmd::Previous),
             Action::PowerMenu => {
-                let upwards = self.cfg.position == BarPosition::Bottom;
-                let anchor = bar.menu_anchor(widget, self.cfg.position);
+                let upwards = bar.cfg.position == BarPosition::Bottom;
+                let anchor = bar.menu_anchor(widget, bar.cfg.position);
                 *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards });
             }
         }
@@ -835,6 +833,22 @@ impl Drop for App {
         self.activity_notifications = None;
         // SAFETY: the controller window was created by `App::new` on this thread.
         let _ = unsafe { DestroyWindow(self.controller) };
+    }
+}
+
+/// Logs the problems of the widgets of `[bar]` and of every override (each once).
+fn log_model_warnings(cfg: &BarConfig) {
+    let mut configs = vec![BarConfig { overrides: Vec::new(), ..cfg.clone() }];
+    for o in &cfg.overrides {
+        let mut c = configs[0].clone();
+        o.apply(&mut c);
+        configs.push(c);
+    }
+    let mut warnings: Vec<String> = configs.iter().flat_map(|c| BarModel::new(c).1).collect();
+    warnings.sort();
+    warnings.dedup();
+    for w in warnings {
+        tracing::warn!("{w}");
     }
 }
 

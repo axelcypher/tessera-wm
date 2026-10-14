@@ -456,6 +456,13 @@
           "$ref": "#/$defs/Color",
           "default": "#6c7086"
         },
+        "overrides": {
+          "description": "Settings for some monitors (`[[bar.overrides]]`): own sections, position, height, ...",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BarOverride"
+          }
+        },
         "padding": {
           "description": "Horizontal padding inside the bar.",
           "type": "number",
@@ -533,6 +540,21 @@
       },
       "additionalProperties": false
     },
+    "BarMonitor": {
+      "description": "A monitor in a [`BarMonitors`] list: its index, or a name.\n\nA name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as\nshown by `tesserac monitor-information`, e.g. `\"DELL U2720Q\"`) contains it, or whose device\nid equals it; case is ignored.",
+      "anyOf": [
+        {
+          "description": "Monitor index (as in `tesserac state`).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        {
+          "description": "Monitor name.",
+          "type": "string"
+        }
+      ]
+    },
     "BarMonitorKeyword": {
       "description": "Keyword values of [`BarMonitors`].",
       "oneOf": [
@@ -549,22 +571,101 @@
       ]
     },
     "BarMonitors": {
-      "description": "Which monitors show a bar.\n\nDeserialization is implemented by hand so that a typo gets a precise message instead of\n\"data did not match any variant of untagged enum\".",
+      "description": "Which monitors show a bar (or which monitors a `[[bar.overrides]]` entry applies to).\n\nDeserialization is implemented by hand so that a typo gets a precise message instead of\n\"data did not match any variant of untagged enum\".",
       "anyOf": [
         {
           "description": "`\"all\"` or `\"primary\"`.",
           "$ref": "#/$defs/BarMonitorKeyword"
         },
         {
-          "description": "Monitor indices.",
+          "description": "Monitor indices and names.",
           "type": "array",
           "items": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0
+            "$ref": "#/$defs/BarMonitor"
           }
         }
       ]
+    },
+    "BarOverride": {
+      "description": "Settings of the bars on some monitors (`[[bar.overrides]]`). Every option that is given\nreplaces the `[bar]` option on the monitors selected by `monitors`; when several entries\nselect a monitor, later entries win.",
+      "type": "object",
+      "properties": {
+        "center": {
+          "description": "Widgets in the centre.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "height": {
+          "description": "Height in logical pixels.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "left": {
+          "description": "Widgets on the left side.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "margin": {
+          "description": "Space around the bar.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sides"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitors": {
+          "description": "The monitors these settings apply to (default: every monitor).",
+          "$ref": "#/$defs/BarMonitors",
+          "default": "all"
+        },
+        "padding": {
+          "description": "Horizontal padding inside the bar.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "position": {
+          "description": "Monitor edge.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BarPosition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "description": "Widgets on the right side.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "BarPosition": {
       "description": "Edge of the monitor the bar is attached to.",
