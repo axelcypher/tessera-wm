@@ -62,7 +62,10 @@ fn create_icon(size: i32, paused: bool) -> Option<HICON> {
             return None;
         }
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
-        let mask = CreateBitmap(size, size, 1, 1, None);
+        // An all-zero AND mask: the colour bitmap's alpha channel defines the shape.
+        let row_bytes = usize::try_from((size + 15) / 16 * 2).unwrap_or(0);
+        let mask_bits = vec![0u8; row_bytes * usize::try_from(size).unwrap_or(0)];
+        let mask = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr().cast()));
         let icon_info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
         let icon = CreateIconIndirect(&raw const icon_info).ok();
         let _ = DeleteObject(HGDIOBJ(color.0));

@@ -1,6 +1,7 @@
 //! The Tessera icon, drawn at runtime (no resource files are needed).
 
-/// Draws the Tessera icon (a 2×2 mosaic of rounded tiles) into a 32-bit ARGB buffer.
+/// Draws the Tessera icon (a 2×2 mosaic of rounded tiles) into a 32-bit ARGB buffer (straight
+/// alpha).
 #[must_use]
 pub fn icon_pixels(size: usize, paused: bool) -> Vec<u32> {
     let colors: [u32; 4] =
@@ -40,12 +41,8 @@ pub fn icon_pixels(size: usize, paused: bool) -> Vec<u32> {
                 continue;
             }
             let a = (coverage * 255.0).round() as u32;
-            let rgb = colors[ty * 2 + tx];
-            // Premultiplied alpha.
-            let r = ((rgb >> 16) & 0xff) * a / 255;
-            let g = ((rgb >> 8) & 0xff) * a / 255;
-            let b = (rgb & 0xff) * a / 255;
-            px[y * size + x] = (a << 24) | (r << 16) | (g << 8) | b;
+            // Icons use straight (not premultiplied) alpha.
+            px[y * size + x] = (a << 24) | (colors[ty * 2 + tx] & 0x00ff_ffff);
         }
     }
     px
@@ -70,12 +67,11 @@ mod tests {
     }
 
     #[test]
-    fn pixels_are_premultiplied() {
-        for p in icon_pixels(32, false).into_iter().chain(icon_pixels(32, true)) {
-            let a = p >> 24;
-            for shift in [0, 8, 16] {
-                assert!((p >> shift) & 0xff <= a, "colour channel exceeds alpha in {p:#010x}");
-            }
-        }
+    fn pixels_use_straight_alpha() {
+        let px = icon_pixels(32, false);
+        // An edge pixel with partial coverage keeps the full tile colour.
+        let partial = px.iter().find(|p| (1..255).contains(&(**p >> 24))).copied().unwrap();
+        assert!([0x89b4fa, 0xa6e3a1, 0xf9e2af, 0xf38ba8].contains(&(partial & 0x00ff_ffff)), "{partial:#010x}");
+        assert!(px.iter().filter(|p| **p >> 24 == 0).all(|p| *p == 0), "transparent pixels are fully clear");
     }
 }

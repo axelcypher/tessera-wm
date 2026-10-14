@@ -15,8 +15,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CombineRgn, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HGDIOBJ,
     PAINTSTRUCT, RGN_DIFF, SetWindowRgn,
 };
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IDC_ARROW, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, LWA_ALPHA, LoadCursorW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE,
@@ -56,6 +57,19 @@ unsafe extern "system" fn border_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
         // SAFETY: default handling for everything else.
         _ => unsafe { DefWindowProcW(h, msg, wparam, lparam) },
     }
+}
+
+/// Effective DPI of the monitor showing `h` (96 if unknown).
+fn monitor_dpi(h: HWND) -> u32 {
+    let (mut x, mut y) = (0u32, 0u32);
+    // SAFETY: MonitorFromWindow accepts any window; the output pointers are valid.
+    unsafe {
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y).is_err() {
+            return 96;
+        }
+    }
+    x.max(96)
 }
 
 /// State of the overlay border.
@@ -189,8 +203,9 @@ impl Border {
             self.hide();
             return;
         };
-        // SAFETY: GetDpiForWindow accepts any window and returns 0 on failure.
-        let dpi = unsafe { GetDpiForWindow(target) }.max(96) as i32;
+        // The DPI of the monitor the window is on (GetDpiForWindow reports 96 for windows that
+        // are not DPI aware, although they are scaled by the system).
+        let dpi = monitor_dpi(target) as i32;
         let scale = |v: i32| v * dpi / 96;
         let width = scale(self.settings.width.max(1));
         let offset = scale(self.settings.offset);

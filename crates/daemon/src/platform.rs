@@ -91,4 +91,6 @@ pub trait Platform {
     fn spawn_companion(&mut self, name: &str, args: &[String]) -> io::Result<Box<dyn Companion>>;
     /// Asks the platform thread to exit its message loop.
     fn quit(&mut self);
+    /// A window was destroyed: drop everything remembered about it (handles are reused).
+    fn forget_window(&mut self, _window: WindowId) {}
 }

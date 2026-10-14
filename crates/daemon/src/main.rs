@@ -23,7 +23,8 @@ struct Args {
     /// Do not start the bar and the wallpaper/RGB service.
     #[arg(long)]
     no_companions: bool,
-    /// Also log to the console.
+    /// Stay attached to the terminal and log to it (Ctrl+C stops Tessera). Without it Tessera
+    /// runs independently of the terminal it was started from.
     #[arg(long)]
     foreground: bool,
 }
@@ -33,9 +34,22 @@ fn tessera_common_version() -> &'static str {
 }
 
 fn main() -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(e) => {
+            // `--help`, `--version` and usage errors are the only output for a terminal. The
+            // daemon itself never stays attached to the terminal that started it: closing that
+            // terminal would end Tessera.
+            #[cfg(windows)]
+            tessera_daemon::win::attach_console();
+            let _ = e.print();
+            return if e.use_stderr() { ExitCode::from(2) } else { ExitCode::SUCCESS };
+        }
+    };
     #[cfg(windows)]
-    tessera_daemon::win::attach_console();
-    let args = Args::parse();
+    if args.foreground {
+        tessera_daemon::win::attach_console();
+    }
     run(args)
 }
 

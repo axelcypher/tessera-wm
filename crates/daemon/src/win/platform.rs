@@ -1,9 +1,11 @@
 //! The Windows implementation of [`Platform`]: the effect executor.
 //!
-//! Runs on the manager thread. Every call that targets another application's window is either
-//! asynchronous (`SetWindowPos` with `SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`, `PostMessageW`)
-//! or does not involve the target's message queue, so a hung application cannot block window
-//! management.
+//! Runs on the manager thread. Every call made here that targets another application's window is
+//! either asynchronous (`SetWindowPos` with `SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`,
+//! `PostMessageW`) or does not involve the target's message queue (state queries, DWM attributes,
+//! `SetForegroundWindow`). Calls that make Windows send messages to the target (extended style
+//! and placement changes) run on the style worker (`super::worker`), so a hung application cannot
+//! block window management.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -15,23 +17,22 @@ use tessera_core::settings::{
     AnimationSettings, BorderImplementation, BorderSettings, HidingBehaviour, StackbarSettings,
 };
 use tessera_core::{BorderKind, Color, Effect, MonitorInfo, Point, Rect, WindowId, WindowInfo, WmSettings};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, GetWindowPlacement,
-    IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, LWA_ALPHA, PostMessageW, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPlacement, SetWindowPos, ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WPF_RESTORETOMAXIMIZED,
-    WS_EX_LAYERED,
+    GetCursorPos, GetForegroundWindow, GetShellWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+    WM_CLOSE,
 };
 
 use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
 use super::mover::{MoveCmd, Mover};
 use super::ui::{UiCmd, UiHandle};
+use super::worker::{StyleCmd, StyleWorker};
 use crate::platform::{Companion, Platform, TrayStatus};
 
 /// `DWMWA_COLOR_DEFAULT`: let the system draw its own border colour.
@@ -114,12 +115,18 @@ pub struct WinPlatform {
     border: BorderSettings,
     animation: AnimationSettings,
     stackbar: StackbarSettings,
-    /// Windows that only became layered because of Tessera's transparency.
-    layered: HashSet<WindowId>,
-    /// Last measured invisible borders (used while a window is hidden).
+    /// Thread for calls that send messages to the target window.
+    style: StyleWorker,
+    /// Last measured invisible borders (used while a window cannot be measured).
     offsets: HashMap<WindowId, Offsets>,
-    /// Positions of minimized windows, applied when they are shown.
-    deferred: HashMap<WindowId, Rect>,
+    /// The visible frame each window was last asked to take (the cursor follows the focus to
+    /// where the window is going, not where it was).
+    targets: HashMap<WindowId, Rect>,
+    /// Windows this executor hid.
+    hidden: HashSet<WindowId>,
+    /// Positions of minimized windows, applied when they are shown (frame, moved to another
+    /// monitor).
+    deferred: HashMap<WindowId, (Rect, bool)>,
     /// Hidden windows that must be restored (from minimized or maximized) when shown.
     deferred_restore: HashSet<WindowId>,
     /// Hidden windows whose native maximization must end when they are shown.
@@ -145,8 +152,10 @@ impl WinPlatform {
             border: settings.border.clone(),
             animation: settings.animation.clone(),
             stackbar: settings.stackbar.clone(),
-            layered: HashSet::new(),
+            style: StyleWorker::spawn()?,
             offsets: HashMap::new(),
+            targets: HashMap::new(),
+            hidden: HashSet::new(),
             deferred: HashMap::new(),
             deferred_restore: HashSet::new(),
             deferred_unmaximize: HashSet::new(),
@@ -154,15 +163,17 @@ impl WinPlatform {
         })
     }
 
-    fn measure_offsets(&mut self, w: WindowId, h: HWND) -> Offsets {
+    /// The invisible borders of a window. Returns `None` if they cannot be measured now (hidden,
+    /// minimized or still maximized windows report different borders) and none are known.
+    fn measure_offsets(&mut self, w: WindowId, h: HWND) -> Option<Offsets> {
         // SAFETY: read-only state queries.
-        let measurable = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+        let measurable = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !IsZoomed(h).as_bool() };
         if measurable && let (Some(win), Some(frame)) = (window_rect(h), frame_rect(h)) {
             let o = Offsets::measure(win, frame);
             self.offsets.insert(w, o);
-            return o;
+            return Some(o);
         }
-        self.offsets.get(&w).copied().unwrap_or_default()
+        self.offsets.get(&w).copied()
     }
 
     fn position(&mut self, w: WindowId, rect: Rect, cross_monitor: bool, animate: bool) {
@@ -173,14 +184,22 @@ impl WinPlatform {
         if !exists {
             return;
         }
+        self.targets.insert(w, rect);
         if iconic {
             // Moving a minimized window only moves its icon; apply when it is shown again.
-            self.deferred.insert(w, rect);
+            let cross = cross_monitor || self.deferred.get(&w).is_some_and(|(_, c)| *c);
+            self.deferred.insert(w, (rect, cross));
             return;
         }
         self.deferred.remove(&w);
-        let target = self.measure_offsets(w, h).expand(rect);
+        let measured = self.measure_offsets(w, h);
+        let target = measured.unwrap_or_default().expand(rect);
         let raw = h.0 as isize;
+        if measured.is_none() {
+            // The borders are unknown (e.g. a restore is still pending): correct the position
+            // once the window can be measured.
+            self.mover.send(MoveCmd::Fixup { hwnd: raw, frame: rect, delay: CROSS_MONITOR_FIXUP });
+        }
         if animate
             && self.animation.enabled
             && visible
@@ -212,6 +231,7 @@ impl WinPlatform {
 
     fn show(&mut self, w: WindowId) {
         let h = hwnd(w);
+        self.hidden.remove(&w);
         let unmaximize = self.deferred_unmaximize.remove(&w);
         if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
@@ -227,15 +247,20 @@ impl WinPlatform {
                 self.unmaximize(w);
             }
         }
-        if let Some(rect) = self.deferred.remove(&w) {
+        if let Some((rect, cross_monitor)) = self.deferred.remove(&w) {
             // Queued behind the show request, so the window is restored when it moves.
-            let target = self.offsets.get(&w).copied().unwrap_or_default().expand(rect);
-            set_window_pos(h, target);
+            let known = self.offsets.get(&w).copied();
+            set_window_pos(h, known.unwrap_or_default().expand(rect));
+            if cross_monitor || known.is_none() {
+                // DPI change or unknown borders: correct once the window is visible.
+                self.mover.send(MoveCmd::Fixup { hwnd: h.0 as isize, frame: rect, delay: CROSS_MONITOR_FIXUP });
+            }
         }
     }
 
     fn hide(&mut self, w: WindowId) {
         let h = hwnd(w);
+        self.hidden.insert(w);
         if self.animation.enabled {
             self.mover.send(MoveCmd::Cancel(h.0 as isize));
         }
@@ -247,117 +272,47 @@ impl WinPlatform {
 
     fn unmaximize(&mut self, w: WindowId) {
         let h = hwnd(w);
-        // SAFETY: read-only state queries; the placement structure is initialised with its size
-        // and only modified fields are written back; IsHungAppWindow avoids blocking on
-        // SetWindowPlacement (which sends messages) to a hung application.
-        unsafe {
-            if !IsWindowVisible(h).as_bool() {
-                // Restoring would show the window; do it when it becomes visible.
-                self.deferred_unmaximize.insert(w);
-                return;
-            }
-            if IsIconic(h).as_bool() {
-                // Minimized (by the user): stay minimized, but restore to the normal size later.
-                if IsHungAppWindow(h).as_bool() {
-                    return;
-                }
-                let mut placement =
-                    WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-                if GetWindowPlacement(h, &raw mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED)
-                {
-                    placement.flags &= !WPF_RESTORETOMAXIMIZED;
-                    placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
-                    let _ = SetWindowPlacement(h, &raw const placement);
-                }
-                return;
-            }
-            if IsZoomed(h).as_bool() {
-                show_async(h, SW_SHOWNOACTIVATE);
-            }
+        // SAFETY: read-only state queries.
+        let (visible, iconic, zoomed) =
+            unsafe { (IsWindowVisible(h).as_bool(), IsIconic(h).as_bool(), IsZoomed(h).as_bool()) };
+        if self.hidden.contains(&w) || !visible {
+            // Restoring would show the window; do it when it becomes visible.
+            self.deferred_unmaximize.insert(w);
+        } else if iconic {
+            // Minimized (by the user): stay minimized, but restore to the normal size later.
+            self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
+        } else if zoomed {
+            show_async(h, SW_SHOWNOACTIVATE);
         }
     }
 
     fn restore(&mut self, w: WindowId) {
         let h = hwnd(w);
         // SAFETY: read-only state query.
-        if unsafe { IsWindowVisible(h).as_bool() } {
-            show_async(h, SW_SHOWNOACTIVATE);
-        } else {
+        if self.hidden.contains(&w) || !unsafe { IsWindowVisible(h).as_bool() } {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_restore.insert(w);
+        } else {
+            show_async(h, SW_SHOWNOACTIVATE);
         }
     }
 
     fn focus(&mut self, w: WindowId, move_cursor: bool) {
         let h = hwnd(w);
-        // SAFETY: plain Win32 calls on a window handle; SendInput receives a valid INPUT array.
-        unsafe {
-            if !IsWindow(Some(h)).as_bool() {
-                return;
-            }
-            // A show requested just before is asynchronous; give it a moment to complete.
-            for _ in 0..25 {
-                if IsWindowVisible(h).as_bool() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            if !SetForegroundWindow(h).as_bool() || GetForegroundWindow() != h {
-                // The foreground lock only lets the process that received the last input event
-                // change the foreground window: generate an (empty) input event first.
-                let input = INPUT {
-                    r#type: INPUT_MOUSE,
-                    Anonymous: INPUT_0 {
-                        mi: MOUSEINPUT {
-                            dx: 0,
-                            dy: 0,
-                            mouseData: 0,
-                            dwFlags: MOUSEEVENTF_MOVE,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                };
-                SendInput(&[input], size_of::<INPUT>() as i32);
-                if !SetForegroundWindow(h).as_bool() {
-                    tracing::debug!(window = %w, "SetForegroundWindow was refused");
-                }
-            }
+        // SAFETY: IsWindow accepts any value.
+        if !unsafe { IsWindow(Some(h)).as_bool() } {
+            return;
         }
-        if move_cursor && let Some(r) = frame_rect(h) {
+        // A show requested just before is still queued for the window's thread; the activation
+        // is queued behind it, so there is no need to wait.
+        force_foreground(h);
+        if move_cursor && let Some(r) = self.targets.get(&w).copied().or_else(|| frame_rect(h)) {
             cursor_into(r);
         }
     }
 
     fn set_alpha(&mut self, w: WindowId, alpha: Option<u8>) {
-        let h = hwnd(w);
-        // SAFETY: style changes and layered attributes on a window handle; IsHungAppWindow
-        // avoids blocking on WM_STYLECHANGING sent to a hung application.
-        unsafe {
-            if !IsWindow(Some(h)).as_bool() || IsHungAppWindow(h).as_bool() {
-                return;
-            }
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            let layered = ex as u32 & WS_EX_LAYERED.0 != 0;
-            match alpha {
-                Some(a) => {
-                    if !layered {
-                        SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
-                        self.layered.insert(w);
-                    } else if !self.layered.contains(&w) {
-                        // The application uses layering itself (e.g. colour keys); leave it.
-                        return;
-                    }
-                    let _ = SetLayeredWindowAttributes(h, COLORREF(0), a, LWA_ALPHA);
-                }
-                None => {
-                    if self.layered.remove(&w) {
-                        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
-                        SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
-                    }
-                }
-            }
-        }
+        self.style.send(StyleCmd::Alpha { hwnd: hwnd(w).0 as isize, alpha });
     }
 
     fn border_color(&self, kind: BorderKind) -> Color {
@@ -401,6 +356,28 @@ impl WinPlatform {
                 }
                 _ => self.ui.send(UiCmd::BorderHide { window: w }),
             },
+        }
+    }
+}
+
+/// Brings a window to the foreground despite the foreground lock: only the process that received
+/// the last input event may change the foreground window, so an (empty) input event is generated
+/// first when the plain request is refused.
+fn force_foreground(h: HWND) {
+    // SAFETY: plain Win32 calls on a window handle; SendInput receives a valid INPUT array.
+    unsafe {
+        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h {
+            return;
+        }
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 },
+            },
+        };
+        SendInput(&[input], size_of::<INPUT>() as i32);
+        if !SetForegroundWindow(h).as_bool() {
+            tracing::debug!(window = ?h.0, "SetForegroundWindow was refused");
         }
     }
 }
@@ -486,13 +463,10 @@ impl Platform for WinPlatform {
             Effect::Hide(w) => self.hide(w),
             Effect::Focus { window, move_cursor } => self.focus(window, move_cursor),
             Effect::FocusDesktop { monitor_rect, move_cursor } => {
-                // SAFETY: GetShellWindow takes no arguments; SetForegroundWindow accepts any
-                // window.
-                unsafe {
-                    let shell = GetShellWindow();
-                    if !shell.is_invalid() {
-                        let _ = SetForegroundWindow(shell);
-                    }
+                // SAFETY: GetShellWindow takes no arguments.
+                let shell = unsafe { GetShellWindow() };
+                if !shell.is_invalid() {
+                    force_foreground(shell);
                 }
                 if move_cursor {
                     cursor_into(monitor_rect);
@@ -554,6 +528,20 @@ impl Platform for WinPlatform {
 
     fn quit(&mut self) {
         self.ui.send(UiCmd::Quit);
+    }
+
+    fn forget_window(&mut self, window: WindowId) {
+        self.offsets.remove(&window);
+        self.targets.remove(&window);
+        self.hidden.remove(&window);
+        self.deferred.remove(&window);
+        self.deferred_restore.remove(&window);
+        self.deferred_unmaximize.remove(&window);
+        let raw = hwnd(window).0 as isize;
+        self.style.send(StyleCmd::Forget(raw));
+        if self.animation.enabled {
+            self.mover.send(MoveCmd::Cancel(raw));
+        }
     }
 }
 

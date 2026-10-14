@@ -7,6 +7,7 @@ pub mod platform;
 mod stackbar;
 mod tray;
 pub mod ui;
+mod worker;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -44,8 +45,9 @@ pub struct StartOptions {
     pub foreground: bool,
 }
 
-/// Attaches to the console of the parent process (if any) so that `--help` and errors are
-/// visible when started from a terminal; the binary uses the GUI subsystem.
+/// Attaches to the console of the parent process (if any). Only used for `--help`, usage errors
+/// and `--foreground`: the binary uses the GUI subsystem, and a daemon attached to a terminal
+/// would be terminated when that terminal closes.
 pub fn attach_console() {
     // SAFETY: no preconditions; fails harmlessly without a parent console.
     unsafe {
@@ -99,6 +101,15 @@ unsafe extern "system" fn console_ctrl(event: u32) -> BOOL {
         return BOOL(1);
     }
     BOOL(0)
+}
+
+/// Stops the platform thread when dropped.
+struct QuitOnDrop(ui::UiHandle);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        self.0.send(ui::UiCmd::Quit);
+    }
 }
 
 /// Shows the windows Tessera hid (used by the panic hook).
@@ -191,25 +202,34 @@ pub fn run(opts: StartOptions) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let _ = CTRL_TX.set(msg_tx.clone());
-    let _ = CTRL_DONE.set(done_rx);
-    // SAFETY: registers a static handler function.
-    unsafe {
-        let _ = SetConsoleCtrlHandler(Some(console_ctrl), true);
+    if opts.foreground {
+        // Only a foreground run belongs to its terminal (Ctrl+C, closing the window).
+        let _ = CTRL_TX.set(msg_tx.clone());
+        let _ = CTRL_DONE.set(done_rx);
+        // SAFETY: registers a static handler function.
+        unsafe {
+            let _ = SetConsoleCtrlHandler(Some(console_ctrl), true);
+        }
     }
     if let Err(e) = crate::ipc::spawn(msg_tx.clone(), notifications) {
         tracing::error!(error = %e, "cannot start the IPC thread");
         return ExitCode::FAILURE;
     }
 
+    let quit = QuitOnDrop(ui.handle());
     let manager_thread = std::thread::Builder::new().name(manager::THREAD_NAME.into()).spawn(move || {
-        manager.start();
-        if let Some(e) = config_error {
-            manager.report("Tessera: configuration error, using defaults", &e);
-        }
-        let exit = manager.run(&msg_rx);
+        // Whatever happens on this thread, the platform thread must stop with it: a process
+        // without a manager would keep hotkeys registered and the instance lock held.
+        let _quit = quit;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            manager.start();
+            if let Some(e) = config_error {
+                manager.report("Tessera: configuration error, using defaults", &e);
+            }
+            manager.run(&msg_rx)
+        }));
         let _ = done_tx.send(());
-        exit
+        result.unwrap_or_else(|_| Exit::Failed("the window manager stopped after an internal error".into()))
     });
     let manager_thread = match manager_thread {
         Ok(t) => t,

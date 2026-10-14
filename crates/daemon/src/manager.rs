@@ -527,6 +527,9 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
+                if managed || self.hidden.contains(&w) {
+                    self.platform.forget_window(w);
+                }
                 Some(Event::WindowDestroyed(w))
             }
             RawKind::MinimizeStart if managed => {

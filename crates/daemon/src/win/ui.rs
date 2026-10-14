@@ -28,13 +28,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED,
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
-    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GetAncestor, GetCursorPos, GetMessageW, KillTimer,
-    MSG, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SPI_SETWORKAREA, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
+    CHILDID_SELF, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
+    GA_ROOT, GetAncestor, GetCursorPos, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, OBJID_WINDOW,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ENDSESSION, WM_HOTKEY, WM_INPUT, WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
     WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
 };
@@ -51,6 +52,8 @@ use crate::platform::TrayStatus;
 const WM_UI_COMMAND: u32 = WM_APP + 1;
 /// Timer used to re-check the window under the cursor after throttled mouse input.
 const FFM_TIMER: usize = 1;
+/// Timer used to re-add the tray icon when Explorer restarted during a re-entrant call.
+const TRAY_RETRY_TIMER: usize = 2;
 /// Minimum interval between focus follows mouse checks.
 const FFM_INTERVAL_MS: u64 = 40;
 const WTS_SESSION_LOCK: usize = 0x7;
@@ -210,7 +213,12 @@ impl Ui {
         };
         // SAFETY: plain registration calls for our own window.
         unsafe {
-            TASKBAR_CREATED.with(|c| c.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+            let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            TASKBAR_CREATED.with(|c| c.set(taskbar_created));
+            // An elevated daemon must still receive these from Explorer (UIPI).
+            for m in [taskbar_created, WM_TRAY, WM_CONTEXTMENU, WM_COMMAND] {
+                let _ = ChangeWindowMessageFilterEx(window, m, MSGFLT_ALLOW, None);
+            }
             if WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION).is_ok() {
                 SESSION_REGISTERED.with(|c| c.set(true));
             }
@@ -245,7 +253,15 @@ impl Ui {
         let mut msg = MSG::default();
         // SAFETY: standard message loop on the thread that owns the window.
         unsafe {
-            while GetMessageW(&raw mut msg, None, 0, 0).as_bool() {
+            loop {
+                // 0 means WM_QUIT, -1 an error (an invalid window handle): both end the loop.
+                let r = GetMessageW(&raw mut msg, None, 0, 0).0;
+                if r == 0 || r == -1 {
+                    if r == -1 {
+                        tracing::error!("GetMessageW failed; stopping the platform thread");
+                    }
+                    break;
+                }
                 let _ = TranslateMessage(&raw const msg);
                 DispatchMessageW(&raw const msg);
             }
@@ -564,6 +580,15 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             // SAFETY: default processing releases the raw input buffer.
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
         }
+        WM_TIMER if wparam.0 == TRAY_RETRY_TIMER => {
+            // SAFETY: our own timer.
+            unsafe {
+                let _ = KillTimer(Some(window), TRAY_RETRY_TIMER);
+            }
+            let msg = TASKBAR_CREATED.with(Cell::get);
+            // SAFETY: re-delivers the TaskbarCreated handling to ourselves.
+            unsafe { window_proc(window, msg, WPARAM(0), LPARAM(0)) }
+        }
         WM_TIMER if wparam.0 == FFM_TIMER => {
             // SAFETY: our own timer.
             unsafe {
@@ -588,9 +613,14 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            if u32::try_from(wparam.0).ok() == Some(SPI_SETWORKAREA.0) {
-                send(Msg::DisplayChanged);
-            }
+            // Work area changes, scaling changes of monitors without a taskbar and other display
+            // related settings arrive here. The manager debounces and only acts if the monitor
+            // configuration really changed, so every notification is forwarded.
+            send(Msg::DisplayChanged);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            send(Msg::DisplayChanged);
             LRESULT(0)
         }
         WM_DEVICECHANGE => {
@@ -635,14 +665,23 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
         }
         _ => {
             if msg != 0 && msg == TASKBAR_CREATED.with(Cell::get) {
-                // Explorer restarted: the tray icon must be added again.
-                TRAY.with(|cell| {
-                    if let Ok(mut tray) = cell.try_borrow_mut()
-                        && let Some(t) = tray.as_mut()
-                    {
-                        t.add();
+                // Explorer restarted: the tray icon must be added again. If the tray is busy
+                // (re-entrant call), retry shortly.
+                let added = TRAY.with(|cell| match cell.try_borrow_mut() {
+                    Ok(mut tray) => {
+                        if let Some(t) = tray.as_mut() {
+                            t.add();
+                        }
+                        true
                     }
+                    Err(_) => false,
                 });
+                if !added {
+                    // SAFETY: timer on our own window.
+                    unsafe {
+                        SetTimer(Some(window), TRAY_RETRY_TIMER, 500, None);
+                    }
+                }
                 send(Msg::DisplayChanged);
                 return LRESULT(0);
             }
