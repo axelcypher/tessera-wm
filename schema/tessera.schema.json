@@ -311,7 +311,7 @@
       "additionalProperties": false
     },
     "Backdrop": {
-      "description": "System backdrop material behind the bar (Windows 11).",
+      "description": "Material behind the bar's (translucent) background.",
       "oneOf": [
         {
           "description": "An opaque or alpha blended background colour only.",
@@ -319,12 +319,17 @@
           "const": "none"
         },
         {
-          "description": "Blurred, tinted acrylic material.",
+          "description": "Blur of what is behind the bar (Windows 10 and 11).",
+          "type": "string",
+          "const": "blur"
+        },
+        {
+          "description": "Blurred acrylic material with noise (Windows 10 1803 and newer).",
           "type": "string",
           "const": "acrylic"
         },
         {
-          "description": "Mica material (tinted with the desktop wallpaper).",
+          "description": "Mica material (Windows 11 22H2 and newer). Windows shows mica's inactive appearance for\nwindows that are never activated, such as the bar: see docs/bar.md.",
           "type": "string",
           "const": "mica"
         }

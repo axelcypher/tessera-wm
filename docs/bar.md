@@ -64,7 +64,7 @@ makes the bar translucent.
 | `muted` | `"#6c7086"` | De-emphasised content: empty workspaces, muted volume, paused media, separators. |
 | `warning_color` | `"#f9e2af"` | Text of widgets above their `warning` threshold. |
 | `critical_color` | `"#f38ba8"` | Text of widgets above their `critical` threshold. |
-| `backdrop` | `"none"` | `"none"`, `"acrylic"` or `"mica"`: Windows 11 (22H2 or newer) system backdrop behind a translucent `background`. Ignored on older systems. |
+| `backdrop` | `"none"` | Material behind a translucent `background`: `"blur"` (Windows 10 and 11), `"acrylic"` (blur with noise, Windows 10 1803 or newer; blur on older systems) or `"mica"` (Windows 11 22H2 or newer). See [Backdrops](#backdrops). |
 | `font_family` | `"Segoe UI Variable Text"` | Text font. Falls back to Segoe UI when it is not installed (Windows 10). |
 | `font_size` | `13` | Text size (4–72). |
 | `icon_font_family` | `"Segoe Fluent Icons"` | Font of the widget icons. Falls back to Segoe MDL2 Assets (Windows 10), then to the text font. Any icon font works, e.g. a Nerd Font, together with your own `icon` glyphs. |
@@ -76,6 +76,17 @@ makes the bar translucent.
 | `widget_corner_radius` | `6` | Corner radius of the pills and of the focused-workspace highlight. |
 | `left`, `center`, `right` | see above | The widgets of the three sections, by name. |
 | `widgets` | empty | Per-widget settings, `[bar.widgets.<name>]`. |
+
+### Backdrops
+
+`blur` and `acrylic` blur what is behind the bar, also while other windows are active; the
+bar's `background` colour is drawn on top, so give it an alpha below `ff` (e.g.
+`"#1e1e2e99"`). `mica` is the Windows 11 system material. Windows shows mica's *inactive*
+appearance (a plain, wallpaper-tinted colour without transparency) for windows that are not
+active, and the bar is never activated (it must not take the focus from your windows), so
+mica always looks like that; use `blur` or `acrylic` for a see-through bar. On Windows 11 the
+corners of a bar with `corner_radius > 0` are rounded by Windows (with its own radius), so that
+the blur does not show outside the rounded background.
 
 ### How the sections are arranged
 
@@ -243,7 +254,9 @@ The session shown by Windows' own media overlay (Spotify, browsers, most players
 ### `keyboard-layout` (1 s)
 
 - Placeholders: `{lang}` (`EN`, `DE`, …), `{name}` (`en-US`), `{icon}`. Default `{icon} {lang}`.
-  Reports the input language of the foreground window.
+  Reports the input language of the window you type in: the window with the keyboard focus in
+  the foreground application, for apps from the Store the app's content window (not its frame,
+  which belongs to another process), for classic console windows the console host's language.
 
 ### `uptime` (30 s)
 
@@ -258,6 +271,9 @@ Runs `command` and shows the first non-blank line of its output.
 - The command line is split like `exec` (Windows quoting rules) and started directly, without a
   shell and without a console window; write `cmd /c …` or `powershell -NoProfile -Command …`
   for shell features. It runs in your home folder.
+- A program without a path is searched in Tessera's own folder, the system folder, the Windows
+  folder and then `PATH` (not in the current folder); `.exe` is added to a name without an
+  extension. Batch files (`.bat`, `.cmd`) must be started with `cmd /c`.
 - Output is decoded as UTF-8, or in the console's OEM code page when it is not valid UTF-8;
   control characters and escape sequences are removed and the line is limited to 256
   characters.
@@ -442,7 +458,7 @@ format = "{output} processes"
 ## Command line and exit codes
 
 ```text
-tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>]
+tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>] [--stats <seconds>]
 ```
 
 | Option | Meaning |
@@ -450,6 +466,7 @@ tessera-bar [--config <path>] [--parent-pid <pid>] [--log-level <level>]
 | `--config <path>` | Configuration file instead of the standard `tessera.toml`. |
 | `--parent-pid <pid>` | Exit when this process ends (the daemon passes its own id). |
 | `--log-level <level>` | `error`, `warn`, `info`, `debug` or `trace` (default: `[daemon] log_level`). `TESSERA_LOG` overrides both. |
+| `--stats <seconds>` | Log the bar's own resource use every `<seconds>` seconds (at least 10), see [Performance](#performance). |
 
 Only one bar runs per user session; a second instance exits with "tessera-bar is already
 running". Logs are written to `%LOCALAPPDATA%\Tessera\logs\tessera-bar.*.log`. The log level is
@@ -479,10 +496,27 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
   when no GPU is available); nothing is drawn while the bar is hidden.
 - Slow work (disk queries, custom commands, the daemon connection, media) runs on worker threads
   and never blocks the bar.
+- Polling pauses while the session is locked or the display is off, and everything is sampled
+  again at once when the bar becomes visible.
+- Repeated identical problems (for example a daemon connection that keeps failing the same way)
+  are logged once, not every few seconds.
 
 Short intervals cost CPU: `interval_ms = 100` on a `cpu` widget wakes the bar ten times per
 second. Custom commands start a process every interval, which is far more expensive than any
 built-in widget; prefer intervals of a minute or more for them.
+
+To check the targets on your system, set `[daemon] start_bar = false` (so that the daemon does
+not start its own bar) and run `tessera-bar --stats 60` from a terminal. Every minute the log
+gets a line of this form:
+
+```text
+working set <n> MB, private <n> MB, peak working set <n> MB, CPU <p> % (<ms> ms in <s> s), handles <n>, GDI <n>, USER <n>
+```
+
+CPU is measured like Task Manager does (a share of all logical processors). When the bar exits,
+a summary with the average CPU use and the highest memory use is logged. The working set
+includes the graphics driver's mappings, which depend on the GPU and driver; private bytes are
+the bar's own memory.
 
 ## Troubleshooting
 
@@ -508,8 +542,9 @@ Windows decides what counts as fullscreen; a maximised window is not fullscreen.
 the cursor only with *Settings → Bluetooth & devices → Mouse → Scroll inactive windows when
 hovering over them* enabled (the default).
 
-**The backdrop has no effect.** Mica and acrylic need Windows 11 22H2 or newer and a translucent
-`background` (an alpha below `ff`, e.g. `"#1e1e2e80"`).
+**The backdrop has no effect.** All backdrops need a translucent `background` (an alpha below
+`ff`, e.g. `"#1e1e2e80"`). Mica needs Windows 11 22H2 or newer and always shows its inactive,
+non-transparent appearance (see [Backdrops](#backdrops)); use `blur` or `acrylic` instead.
 
 **A custom widget stays empty.** The command failed, printed only blank lines, or took longer
 than 10 s; the log shows why. Built-in shell commands need `cmd /c`, e.g.
@@ -524,6 +559,13 @@ than 10 s; the log shows why. Built-in shell commands need `cmd /c`, e.g.
 so the uptime only resets on a restart.
 
 **The work area stays reduced after the bar was killed.** The bar releases its reserved space on
-every exit, also after a crash. Only when its process is killed forcefully (Task Manager,
-`taskkill /f`) can the space stay reserved until Explorer notices; restarting the bar or
-Explorer fixes it.
+every exit, also after a crash (a panic, or an access violation in a driver or system library).
+Only when its process is killed forcefully (Task Manager, `taskkill /f`) or aborts can the
+space stay reserved until Explorer notices; restarting the bar or Explorer fixes it.
+
+**The bar runs as administrator.** When the daemon runs elevated, the bar does too. It still
+receives Explorer's notifications (Explorer restarts, fullscreen applications), which Windows
+would otherwise block between processes of different integrity levels.
+
+**Without Explorer (another shell).** The bar cannot reserve its band without Explorer; it then
+stays above other windows instead and becomes a normal reserved bar again once Explorer starts.

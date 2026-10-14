@@ -11,8 +11,8 @@ use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos, ShowWindow,
+    DestroyWindow, HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
 use super::gfx::{Device, Fonts, Surface};
@@ -27,6 +27,7 @@ use crate::layout::{
 use crate::model::BarModel;
 use crate::monitors::MonitorTarget;
 use crate::scene;
+use crate::shell::{Fullscreen, requery_moves, wants_topmost};
 
 /// A laid out cell text.
 #[derive(Debug)]
@@ -66,8 +67,8 @@ pub(crate) struct Bar {
     /// Cell boxes of the last frame (DIPs).
     boxes: Vec<CellBox>,
     tooltip: Option<Tooltip>,
-    /// Hidden because a fullscreen application covers the monitor.
-    fullscreen_hidden: bool,
+    /// Hidden while a fullscreen application covers the monitor.
+    fullscreen: Fullscreen,
 }
 
 impl Bar {
@@ -79,7 +80,7 @@ impl Bar {
         model: BarModel,
     ) -> windows::core::Result<Self> {
         let reserve = cfg.reserve_space;
-        let topmost = !reserve;
+        let topmost = wants_topmost(reserve, true);
         let dpi = target.dpi;
         let height = bar_height_px(cfg.height, dpi);
         let initial = bar_rect(target.rect, cfg.position, height, margin_px(cfg.margin, dpi));
@@ -102,7 +103,7 @@ impl Bar {
             texts: Vec::new(),
             boxes: Vec::new(),
             tooltip: None,
-            fullscreen_hidden: false,
+            fullscreen: Fullscreen::default(),
         };
         bar.register(cfg);
         system::apply_backdrop(hwnd, cfg.backdrop, scene::is_dark(cfg.background), cfg.corner_radius > 0.0);
@@ -118,18 +119,39 @@ impl Bar {
     }
 
     /// Registers the window as an AppBar if it reserves space or wants fullscreen notifications.
-    fn register(&self, cfg: &BarConfig) {
-        if (cfg.reserve_space || cfg.hide_on_fullscreen) && !appbar::register(self.hwnd) {
+    /// A bar whose band cannot be reserved (no Explorer, e.g. with another shell) becomes topmost
+    /// so that windows do not cover it (P4-N9); a later successful registration (Explorer
+    /// started and broadcast `TaskbarCreated`) makes it a normal AppBar again.
+    fn register(&mut self, cfg: &BarConfig) {
+        let wanted = cfg.reserve_space || cfg.hide_on_fullscreen;
+        let registered = wanted && appbar::register(self.hwnd);
+        if wanted && !registered {
             tracing::warn!(
                 monitor = %self.target.id,
-                "the shell refused the AppBar registration (is Explorer running?); the bar does not reserve space"
+                "the shell refused the AppBar registration (is Explorer running?); the bar does not reserve space \
+                 and stays above other windows"
             );
+        }
+        self.set_topmost(wants_topmost(self.reserve, registered));
+    }
+
+    /// Changes the z-order band of the window.
+    fn set_topmost(&mut self, topmost: bool) {
+        if topmost == self.topmost {
+            return;
+        }
+        self.topmost = topmost;
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: our own window; only the z-order changes.
+        if let Err(e) = unsafe { SetWindowPos(self.hwnd, Some(after), 0, 0, 0, 0, flags) } {
+            tracing::debug!("cannot change the z-order of the bar: {e}");
         }
     }
 
     /// Whether the bar is shown (not hidden for a fullscreen application).
     pub(crate) const fn visible(&self) -> bool {
-        !self.fullscreen_hidden
+        !self.fullscreen.hidden()
     }
 
     /// Physical pixels per DIP.
@@ -214,7 +236,7 @@ impl Bar {
         }
         let Some(band) = self.requested_band else { return self.place(cfg, true) };
         let answer = appbar::query_pos(self.hwnd, cfg.position, band);
-        if Some(usable_band(band, answer, self.target.rect)) == self.granted_band {
+        if !requery_moves(band, self.granted_band, answer, self.target.rect) {
             return false;
         }
         self.place(cfg, true)
@@ -228,6 +250,10 @@ impl Bar {
         self.requested_band = None;
         self.granted_band = None;
         self.register(cfg);
+        // The shell's fullscreen state is unknown after a restart.
+        if let Some(hidden) = self.fullscreen.reset() {
+            self.show(hidden);
+        }
         self.place(cfg, true);
     }
 
@@ -264,12 +290,8 @@ impl Bar {
         self.dirty = true;
     }
 
-    /// Hides or shows the bar for a fullscreen application.
-    pub(crate) fn set_fullscreen_hidden(&mut self, hidden: bool) {
-        if hidden == self.fullscreen_hidden {
-            return;
-        }
-        self.fullscreen_hidden = hidden;
+    /// Hides or shows the window for a fullscreen application.
+    fn show(&mut self, hidden: bool) {
         tracing::debug!(monitor = %self.target.id, hidden, "fullscreen application");
         // SAFETY: our own window, never activated.
         unsafe {
@@ -281,15 +303,36 @@ impl Bar {
                 }
             }
         }
+        if !hidden {
+            // Changes that arrived while the bar was hidden were not drawn.
+            self.dirty = true;
+        }
     }
 
-    /// Shows the bar again if it is hidden for a fullscreen application that no longer covers
-    /// its monitor. A safety net for a missed `ABN_FULLSCREENAPP` (e.g. the application
-    /// crashed); called on refreshes, and only does work while the bar is hidden.
-    pub(crate) fn recheck_fullscreen(&mut self) {
-        if self.fullscreen_hidden && !system::foreground_is_fullscreen_on(self.hwnd) {
-            self.set_fullscreen_hidden(false);
+    /// Handles `ABN_FULLSCREENAPP` (see [`Fullscreen`]).
+    pub(crate) fn fullscreen_notice(&mut self, opening: bool) {
+        let covered = opening && system::foreground_is_fullscreen_on(self.hwnd);
+        if let Some(hidden) = self.fullscreen.notice(opening, covered) {
+            self.show(hidden);
         }
+    }
+
+    /// Re-checks the fullscreen visibility: while a fullscreen notice is active in both
+    /// directions, otherwise only to show a bar whose closing notice was missed (P4-N7). Only
+    /// does work while a notice is active or the bar is hidden.
+    pub(crate) fn recheck_fullscreen(&mut self) {
+        if !self.fullscreen.needs_rechecks() {
+            return;
+        }
+        let covered = system::foreground_is_fullscreen_on(self.hwnd);
+        if let Some(hidden) = self.fullscreen.recheck(covered) {
+            self.show(hidden);
+        }
+    }
+
+    /// Whether the fullscreen state needs further re-checks.
+    pub(crate) const fn fullscreen_pending(&self) -> bool {
+        self.fullscreen.needs_rechecks()
     }
 
     /// The `(widget, cell)` under the physical client x coordinate.
@@ -340,7 +383,7 @@ impl Bar {
     /// Draws the bar if it is dirty and visible. Device loss is returned to the caller, which
     /// recreates the device for all bars.
     pub(crate) fn render(&mut self, device: &Device, fonts: &Fonts, cfg: &BarConfig) -> windows::core::Result<()> {
-        if !self.dirty || self.fullscreen_hidden {
+        if !self.dirty || self.fullscreen.hidden() {
             return Ok(());
         }
         let scale = self.scale();

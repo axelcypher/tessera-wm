@@ -19,10 +19,11 @@ use windows::Win32::Media::Audio::{
     AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
     IMMNotificationClient_Impl, MMDeviceEnumerator, eMultimedia, eRender,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::{PCWSTR, implement};
 
 use super::mailbox::Mailbox;
+use super::util::ComApartment;
 use crate::metrics::VolumeInfo;
 use crate::sources::SourceUpdate;
 
@@ -117,16 +118,6 @@ impl IMMNotificationClient_Impl for DeviceCallback_Impl {
     }
 }
 
-/// Uninitialises COM on drop (only if the initialisation succeeded).
-struct ComGuard;
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        // SAFETY: paired with a successful CoInitializeEx on this thread.
-        unsafe { CoUninitialize() };
-    }
-}
-
 /// The default endpoint with its registered callback.
 struct Endpoint {
     volume: IAudioEndpointVolume,
@@ -203,14 +194,11 @@ fn attach(enumerator: &IMMDeviceEnumerator, mailbox: &Arc<Mailbox>) -> Option<En
 }
 
 fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<AudioCmd>, device_tx: Sender<AudioCmd>) {
-    // SAFETY: initialises COM for this thread; uninitialised by `ComGuard`.
-    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    if hr.is_err() {
-        tracing::warn!("CoInitializeEx failed ({hr:?}); the volume widget is disabled");
+    let Some(_com) = ComApartment::multithreaded() else {
+        tracing::warn!("COM is not available; the volume widget is disabled");
         mailbox.post_source(SourceUpdate::Volume(None));
         return;
-    }
-    let _com = ComGuard;
+    };
     // SAFETY: creating the documented Core Audio enumerator.
     let enumerator: IMMDeviceEnumerator = match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
         Ok(e) => e,

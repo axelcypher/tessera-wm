@@ -24,6 +24,13 @@
 //! | [`scene`] | the drawing operations of a frame (colours, pills, highlights, text boxes) |
 //! | [`input`] | click matching and wheel accumulation |
 //! | [`monitors`] | display ↔ window manager monitor matching and bar selection |
+//! | [`mailbox`] | the hand-over from the worker threads to the UI thread (coalescing) |
+//! | [`schedule`] | deadlines of the polled sources, clock ticks, pausing, de-duplication |
+//! | [`shell`] | AppBar re-query, topmost and fullscreen decisions, pausing while nobody can see the bar |
+//! | [`connection`] | daemon connection status and its (de-duplicated) log lines |
+//! | [`media`] | media requests, coalescing of session events, session identity |
+//! | [`cmdline`] | quoting and program resolution of custom commands |
+//! | [`stats`] | self-measurement of the bar's memory and CPU use (`--stats`) |
 //!
 //! Data flows in one direction: sources and the window manager produce values, widgets turn
 //! values into views (text spans with a colour role), the layout turns views into boxes, the
@@ -39,12 +46,14 @@
 //! * **IPC thread** — connects to the daemon, fetches the full state (`Request::State`), then
 //!   subscribes on the same connection; reconnects with exponential backoff (0.5 s → 5 s).
 //! * **Command thread** — sends the commands of clicks to the daemon, so that a busy daemon never
-//!   stalls the UI; `exec` runs locally when the daemon is unreachable.
+//!   stalls the UI; every request is bounded by a timeout; `exec` runs locally when the daemon is
+//!   unreachable.
 //! * **Sampler thread** — runs every polling source at its own interval and the clock ticks
 //!   (aligned to the second, or to the minute when the visible format has no seconds). It waits
-//!   on its control channel until the next deadline and never busy-waits. Disk queries and custom
-//!   commands run on short-lived worker threads (at most one in flight per source; custom
-//!   commands are killed with their process tree after 10 s).
+//!   on its control channel until the next deadline and never busy-waits; it pauses while the
+//!   session is locked or the display is off. Disk queries and custom commands run on
+//!   short-lived worker threads (at most one in flight per source; custom commands are killed
+//!   with their process tree after 10 s).
 //! * **Audio thread** (only with a `volume` widget) — Core Audio endpoint volume with change
 //!   callbacks and default-device tracking.
 //! * **Media thread** (only with a `media` widget) — the WinRT media session, event driven, with
@@ -59,7 +68,10 @@
 //! ## Failure handling
 //!
 //! * The reserved screen space (AppBar registration) is released on every exit path: normal
-//!   exit, `WM_ENDSESSION`, console close and — through the panic hook — any panic on any thread.
+//!   exit, `WM_ENDSESSION`, console close, any panic on any thread (panic hook) and structured
+//!   exceptions no handler caught (unhandled-exception filter).
+//! * The shell's notifications reach the bar even when it runs elevated (UIPI message filter);
+//!   without Explorer the bar stays topmost instead of reserving its band.
 //! * A panic ends the process with exit code 1 so that the supervising daemon restarts the bar
 //!   in a clean state; an invalid configuration change keeps the previous configuration.
 //! * A lost graphics device (driver update, GPU reset) is recreated; text layouts survive.
@@ -67,14 +79,21 @@
 #![warn(missing_docs)]
 
 pub mod cli;
+pub mod cmdline;
+pub mod connection;
 pub mod format;
 pub mod input;
 pub mod layout;
+pub mod mailbox;
+pub mod media;
 pub mod metrics;
 pub mod model;
 pub mod monitors;
 pub mod scene;
+pub mod schedule;
+pub mod shell;
 pub mod sources;
+pub mod stats;
 pub mod text;
 pub mod widget;
 pub mod workspaces;

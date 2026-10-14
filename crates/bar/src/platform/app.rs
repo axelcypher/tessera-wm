@@ -27,23 +27,28 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostQuitMessage, SPI_SETWORKAREA, SetTimer,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL,
-    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    DestroyWindow, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostQuitMessage,
+    SPI_SETWORKAREA, SetTimer, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE,
+    WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use super::audio::{Audio, AudioCmd};
 use super::bar::Bar;
 use super::gfx::{self, Device, Factories, Fonts};
 use super::ipc::{self, CommandSender};
-use super::mailbox::{Mailbox, WM_APP_MAILBOX};
+use super::mailbox::{self, Mailbox, WM_APP_MAILBOX};
 use super::media::{Media, MediaCmd};
 use super::sampler::Sampler;
+use super::stats::Stats;
+use super::system::ActivityNotifications;
 use super::util::{lparam_point, wheel_delta};
-use super::window::{self, Deferred, WM_APP_DISPLAY};
+use super::window::{self, Deferred, WM_APP_DISPLAY, WM_APP_DISPLAY_STATE};
 use super::{appbar, exit, system};
+use crate::mailbox::WmStatus;
 use crate::model::BarModel;
 use crate::monitors;
+use crate::shell::{Activity, FULLSCREEN_RECHECKS_MS};
 use crate::sources::{self, KindSet, SourcePlan, SystemValues};
 use crate::widget::{Action, Context, Gesture};
 use crate::workspaces;
@@ -55,15 +60,26 @@ const APPBAR_DEBOUNCE: Duration = Duration::from_millis(100);
 /// First retry after a lost graphics device, and the interval of further retries.
 const DEVICE_RETRY_FIRST: Duration = Duration::from_millis(250);
 const DEVICE_RETRY: Duration = Duration::from_secs(2);
+/// First retry after drawing failed for another reason, and the longest retry interval.
+const RENDER_RETRY_FIRST: Duration = Duration::from_millis(250);
+const RENDER_RETRY_MAX: Duration = Duration::from_secs(10);
 
 /// Timers of the controller window.
 const TIMER_DISPLAY: usize = 1;
 const TIMER_APPBAR: usize = 2;
 const TIMER_DEVICE: usize = 3;
+const TIMER_FULLSCREEN: usize = 4;
+const TIMER_RENDER: usize = 5;
+const TIMER_STATS: usize = 6;
 
 /// Runs the bar until it is asked to exit; returns the exit code.
-pub(crate) fn run(loaded: LoadedConfig, config_path: Option<PathBuf>, mailbox: &Arc<Mailbox>) -> u8 {
-    let app = match App::new(loaded, config_path, mailbox) {
+pub(crate) fn run(
+    loaded: LoadedConfig,
+    config_path: Option<PathBuf>,
+    stats: Option<Duration>,
+    mailbox: &Arc<Mailbox>,
+) -> u8 {
+    let app = match App::new(loaded, config_path, stats, mailbox) {
         Ok(app) => app,
         Err(e) => {
             tracing::error!("cannot start the bar: {e}");
@@ -80,7 +96,7 @@ pub(crate) fn run(loaded: LoadedConfig, config_path: Option<PathBuf>, mailbox: &
         return exit::FAILURE;
     }
     // Deliver whatever the worker threads produced so far, and everything from now on.
-    mailbox.set_target(controller);
+    mailbox::set_target(mailbox, controller);
     let code = window::run_message_loop();
     // Dropped outside of the thread-local borrow (see `window::uninstall`).
     drop(window::uninstall());
@@ -104,6 +120,17 @@ pub(crate) struct App {
     state: Option<StateSnapshot>,
     /// The daemon is connected (the state is current).
     connected: bool,
+    /// The daemon's connection status as reported by the IPC thread.
+    status: WmStatus,
+    /// Whether anybody can see the bars (session unlocked, display on).
+    activity: Activity,
+    activity_notifications: Option<ActivityNotifications>,
+    /// Index of the next fullscreen re-check delay.
+    fullscreen_step: usize,
+    /// Delay of the next retry after drawing failed (zero while drawing works).
+    render_retry: Duration,
+    /// `--stats`: the measurement and its interval.
+    stats: Option<(Stats, Duration)>,
     values: SystemValues,
     plan: SourcePlan,
     sampler: Option<Sampler>,
@@ -124,7 +151,12 @@ impl std::fmt::Debug for App {
 }
 
 impl App {
-    fn new(loaded: LoadedConfig, config_path: Option<PathBuf>, mailbox: &Arc<Mailbox>) -> Result<Self, String> {
+    fn new(
+        loaded: LoadedConfig,
+        config_path: Option<PathBuf>,
+        stats: Option<Duration>,
+        mailbox: &Arc<Mailbox>,
+    ) -> Result<Self, String> {
         // SAFETY: the handle of the executable module of this process; no preconditions.
         let module = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let instance = HINSTANCE(module.0);
@@ -166,6 +198,12 @@ impl App {
             displays: Vec::new(),
             state: None,
             connected: false,
+            status: WmStatus::Connecting,
+            activity: Activity::default(),
+            activity_notifications: Some(ActivityNotifications::register(controller)),
+            fullscreen_step: 0,
+            render_retry: Duration::ZERO,
+            stats: stats.map(|interval| (Stats::new(), interval)),
             values: SystemValues::default(),
             plan: SourcePlan::default(),
             sampler: None,
@@ -185,6 +223,10 @@ impl App {
         self.update_sources();
         if self.device.is_none() {
             self.schedule(TIMER_DEVICE, DEVICE_RETRY);
+        }
+        if let Some((_, interval)) = &self.stats {
+            tracing::info!(target: "tessera_bar::stats", "logging the resource use every {} s", interval.as_secs());
+            self.schedule(TIMER_STATS, *interval);
         }
         self.refresh_displays();
         tracing::debug!(config = ?self.config_path, "bar started");
@@ -206,7 +248,7 @@ impl App {
         self.bar_message(index, msg, wparam, lparam, deferred)
     }
 
-    fn controller_message(&mut self, msg: u32, wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+    fn controller_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
             WM_APP_MAILBOX => self.drain(),
             WM_TIMER => self.on_timer(wparam.0),
@@ -216,6 +258,22 @@ impl App {
                     self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE);
                 }
                 return None;
+            }
+            WM_WTSSESSION_CHANGE => {
+                match u32::try_from(wparam.0).unwrap_or(0) {
+                    WTS_SESSION_LOCK => self.on_activity(|a| a.set_locked(true)),
+                    WTS_SESSION_UNLOCK => self.on_activity(|a| a.set_locked(false)),
+                    _ => {}
+                }
+                return Some(LRESULT(0));
+            }
+            WM_APP_DISPLAY_STATE => self.on_activity(|a| a.set_display_on(wparam.0 != 0)),
+            WM_POWERBROADCAST if u32::try_from(wparam.0).unwrap_or(0) == PBT_POWERSETTINGCHANGE => {
+                // SAFETY: the lParam of the PBT_POWERSETTINGCHANGE notification being handled.
+                if let Some(on) = unsafe { system::display_state(lparam) } {
+                    self.on_activity(|a| a.set_display_on(on));
+                }
+                return Some(LRESULT(1));
             }
             WM_POWERBROADCAST => {
                 let event = u32::try_from(wparam.0).unwrap_or(0);
@@ -293,7 +351,58 @@ impl App {
                 }
             }
             TIMER_DEVICE => self.recreate_device(),
+            TIMER_FULLSCREEN => {
+                for bar in &mut self.bars {
+                    bar.recheck_fullscreen();
+                }
+                self.schedule_fullscreen_recheck();
+                self.render();
+            }
+            TIMER_RENDER => {
+                for bar in &mut self.bars {
+                    bar.dirty = true;
+                }
+                self.render();
+            }
+            TIMER_STATS => {
+                if let Some((stats, interval)) = &mut self.stats {
+                    stats.log();
+                    let interval = *interval;
+                    self.schedule(TIMER_STATS, interval);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Schedules the next fullscreen re-check while a bar needs them (see
+    /// [`FULLSCREEN_RECHECKS_MS`]).
+    fn schedule_fullscreen_recheck(&mut self) {
+        if !self.bars.iter().any(Bar::fullscreen_pending) {
+            self.fullscreen_step = 0;
+            return;
+        }
+        if let Some(ms) = FULLSCREEN_RECHECKS_MS.get(self.fullscreen_step) {
+            self.fullscreen_step += 1;
+            self.schedule(TIMER_FULLSCREEN, Duration::from_millis(*ms));
+        }
+    }
+
+    /// Applies a change of the session lock or display state: polling pauses while nobody can
+    /// see the bars (P4-N14) and everything is sampled again when they become visible.
+    fn on_activity(&mut self, change: impl FnOnce(&mut Activity) -> Option<bool>) {
+        let Some(active) = change(&mut self.activity) else { return };
+        tracing::debug!(active, "session activity changed");
+        if let Some(s) = &self.sampler {
+            s.pause(!active);
+        }
+    }
+
+    /// Records the daemon's connection status.
+    fn on_status(&mut self, status: WmStatus) {
+        if status != self.status {
+            tracing::debug!(?status, "window manager status");
+            self.status = status;
         }
     }
 
@@ -313,6 +422,10 @@ impl App {
             self.on_config(config);
         }
         let mut kinds = KindSet::EMPTY;
+        if let Some(status) = pending.status {
+            self.on_status(status);
+            kinds = kinds.union(KindSet::WINDOW_MANAGER);
+        }
         if let Some(snapshot) = pending.snapshot {
             self.on_snapshot(snapshot);
             kinds = kinds.union(KindSet::WINDOW_MANAGER);
@@ -482,10 +595,13 @@ impl App {
         self.render();
     }
 
-    /// Draws every dirty, visible bar.
+    /// Draws every dirty, visible bar. A lost device is recreated; any other failure is retried
+    /// with a growing delay (the bar keeps its last frame meanwhile), and only the first failure
+    /// of a series is logged as a warning.
     fn render(&mut self) {
         let Some(device) = &self.device else { return };
         let mut lost = false;
+        let mut failed = false;
         for bar in self.bars.iter_mut().filter(|b| b.dirty && b.visible()) {
             match bar.render(device, &self.fonts, &self.cfg) {
                 Ok(()) => {}
@@ -495,18 +611,34 @@ impl App {
                     break;
                 }
                 Err(e) => {
-                    // Retried with the next change of the bar; logging every frame would spam.
-                    tracing::warn!(monitor = %bar.target.id, "drawing the bar failed: {e}");
-                    bar.dirty = false;
+                    if self.render_retry.is_zero() && !gfx::is_retryable(&e) {
+                        tracing::warn!(monitor = %bar.target.id, "drawing the bar failed: {e}; retrying");
+                    } else {
+                        tracing::debug!(monitor = %bar.target.id, "drawing the bar failed: {e}; retrying");
+                    }
+                    failed = true;
                 }
             }
         }
         if lost {
+            // The surfaces release their composition targets (and commit the old composition
+            // device) before the device itself goes away, so that the windows are free for the
+            // targets of the new device (P4-N8).
             for bar in &mut self.bars {
                 bar.release_surface();
             }
             self.device = None;
             self.schedule(TIMER_DEVICE, DEVICE_RETRY_FIRST);
+        } else if failed {
+            self.render_retry = if self.render_retry.is_zero() {
+                RENDER_RETRY_FIRST
+            } else {
+                (self.render_retry * 2).min(RENDER_RETRY_MAX)
+            };
+            self.schedule(TIMER_RENDER, self.render_retry);
+        } else if !self.render_retry.is_zero() && self.bars.iter().all(|b| !b.dirty || !b.visible()) {
+            tracing::info!("drawing works again");
+            self.render_retry = Duration::ZERO;
         }
     }
 
@@ -580,8 +712,10 @@ impl App {
             self.schedule(TIMER_APPBAR, APPBAR_DEBOUNCE);
         } else if notification == ABN_FULLSCREENAPP && self.cfg.hide_on_fullscreen {
             let Some(bar) = self.bars.get_mut(index) else { return };
-            let opening = lparam.0 != 0;
-            bar.set_fullscreen_hidden(opening && system::foreground_is_fullscreen_on(bar.hwnd));
+            bar.fullscreen_notice(lparam.0 != 0);
+            // The fullscreen window may cover the monitor only shortly after the notice.
+            self.fullscreen_step = 0;
+            self.schedule_fullscreen_recheck();
             // A bar shown again may have missed changes while it was hidden.
             self.render();
         }
@@ -688,12 +822,17 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some((stats, _)) = &mut self.stats {
+            stats.finish();
+        }
         // Bars first: their AppBar registrations are removed before anything else stops.
         self.bars.clear();
         self.audio = None;
         self.media = None;
         self.sampler = None;
         self.commands = None;
+        // Unregistered while the controller window still exists.
+        self.activity_notifications = None;
         // SAFETY: the controller window was created by `App::new` on this thread.
         let _ = unsafe { DestroyWindow(self.controller) };
     }

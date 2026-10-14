@@ -1,17 +1,19 @@
 //! Process level integration: DPI awareness, the parent process watcher, console control
-//! events, the system backdrop and fullscreen detection.
+//! events, the crash filter, the backdrop, fullscreen detection and the session lock / display
+//! state notifications.
 
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use tessera_config::bar::Backdrop;
 use windows::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HWND, LUID, RECT, WAIT_OBJECT_0,
+    ERROR_INVALID_PARAMETER, ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, HWND, LPARAM, LUID, RECT,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    DWMWCP_ROUND, DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow,
@@ -21,15 +23,28 @@ use windows::Win32::Security::{
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, SetConsoleCtrlHandler};
+use windows::Win32::System::Diagnostics::Debug::{
+    EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, SetUnhandledExceptionFilter,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Power::{
+    HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
+};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect};
-use windows::core::{BOOL, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_WINDOW_HANDLE, GetClassNameW, GetForegroundWindow, GetWindowRect,
+};
+use windows::core::{BOOL, s, w};
 
 use super::mailbox::Mailbox;
 use super::util::{OwnedHandle, from_wide};
@@ -196,37 +211,208 @@ fn set_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> win
     unsafe { DwmSetWindowAttribute(hwnd, attribute, std::ptr::from_ref(value).cast(), size) }
 }
 
-/// Applies `backdrop` (Windows 11 22H2+ system backdrop). On older systems it is skipped with
-/// a debug log; the frame is only extended into the client area once the backdrop was
-/// accepted, so older systems keep plain per-pixel alpha.
-pub(crate) fn apply_backdrop(hwnd: HWND, backdrop: Backdrop, dark: bool, rounded: bool) {
-    let kind: DWM_SYSTEMBACKDROP_TYPE = match backdrop {
-        Backdrop::None => return,
-        Backdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
-        Backdrop::Mica => DWMSBT_MAINWINDOW,
+/// First build with `ACCENT_ENABLE_ACRYLICBLURBEHIND` (Windows 10 1803).
+const ACRYLIC_MIN_BUILD: u32 = 17_134;
+
+/// `ACCENT_STATE` values of the (undocumented, but stable since Windows 10) accent policy.
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+/// `WCA_ACCENT_POLICY`.
+const WCA_ACCENT_POLICY: u32 = 19;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    /// Tint as `0xAABBGGRR`.
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct CompositionAttribute {
+    attribute: u32,
+    data: *mut core::ffi::c_void,
+    size: usize,
+}
+
+type SetWindowCompositionAttributeFn = unsafe extern "system" fn(HWND, *mut CompositionAttribute) -> BOOL;
+
+/// `user32!SetWindowCompositionAttribute`, looked up at run time because it is not in the
+/// import library. Explorer, yasb and most other bars use it for blur and acrylic.
+fn set_window_composition_attribute() -> Option<SetWindowCompositionAttributeFn> {
+    static FN: OnceLock<Option<usize>> = OnceLock::new();
+    let addr = *FN.get_or_init(|| {
+        // SAFETY: user32 is loaded in every GUI process; the name is a static string.
+        let module = unsafe { GetModuleHandleW(w!("user32.dll")) }.ok()?;
+        // SAFETY: valid module handle and a static, NUL-terminated name.
+        let proc = unsafe { GetProcAddress(module, s!("SetWindowCompositionAttribute")) }?;
+        Some(proc as usize)
+    });
+    // SAFETY: the address was returned by GetProcAddress for this export, whose signature
+    // `BOOL WINAPI SetWindowCompositionAttribute(HWND, WINDOWCOMPOSITIONATTRIBDATA*)` matches
+    // `SetWindowCompositionAttributeFn`.
+    addr.map(|a| unsafe { std::mem::transmute::<usize, SetWindowCompositionAttributeFn>(a) })
+}
+
+/// Enables a blur or acrylic accent behind the window. Unlike the DWM system backdrops it does
+/// not depend on the window being active, so it works for the bar, which never is (P4-N2).
+fn apply_accent(hwnd: HWND, state: u32) -> bool {
+    let Some(set) = set_window_composition_attribute() else {
+        tracing::debug!("SetWindowCompositionAttribute is not available");
+        return false;
     };
+    // The bar draws its own (translucent) background over the accent, so the accent's own tint
+    // is almost transparent (a zero alpha disables acrylic on some builds).
+    let mut policy =
+        AccentPolicy { accent_state: state, accent_flags: 0, gradient_color: 0x0100_0000, animation_id: 0 };
+    let mut data = CompositionAttribute {
+        attribute: WCA_ACCENT_POLICY,
+        data: (&raw mut policy).cast(),
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    // SAFETY: `data` points to a valid accent policy of the given size for the duration of
+    // the call; the window is ours.
+    let ok = unsafe { set(hwnd, &raw mut data) }.as_bool();
+    if !ok {
+        tracing::debug!("SetWindowCompositionAttribute failed: {}", windows::core::Error::from_thread());
+    }
+    ok
+}
+
+/// Applies `backdrop`:
+///
+/// * `blur` and `acrylic` use the window's accent policy (Windows 10 and 11; acrylic needs
+///   1803 or newer and falls back to blur). They do not depend on the window being active.
+/// * `mica` uses the DWM system backdrop (Windows 11 22H2+). Windows renders mica's inactive
+///   appearance for a window that is never activated (see docs/bar.md).
+///
+/// On Windows 11 DWM rounds the corners when `rounded` is set (the accent is clipped to the
+/// window's shape).
+pub(crate) fn apply_backdrop(hwnd: HWND, backdrop: Backdrop, dark: bool, rounded: bool) {
     let build = os_build();
-    if build < BACKDROP_MIN_BUILD {
-        tracing::debug!(build, "backdrop {backdrop:?} ignored: it needs Windows 11 22H2 (build 22621) or newer");
-        return;
+    match backdrop {
+        Backdrop::None => return,
+        Backdrop::Blur => {
+            apply_accent(hwnd, ACCENT_ENABLE_BLURBEHIND);
+        }
+        Backdrop::Acrylic => {
+            let state =
+                if build >= ACRYLIC_MIN_BUILD { ACCENT_ENABLE_ACRYLICBLURBEHIND } else { ACCENT_ENABLE_BLURBEHIND };
+            apply_accent(hwnd, state);
+        }
+        Backdrop::Mica => {
+            if build < BACKDROP_MIN_BUILD {
+                tracing::debug!(build, "backdrop mica ignored: it needs Windows 11 22H2 (build 22621) or newer");
+                return;
+            }
+            let dark: BOOL = dark.into();
+            if let Err(e) = set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark) {
+                tracing::debug!("DWMWA_USE_IMMERSIVE_DARK_MODE not supported: {e}");
+            }
+            let kind: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW;
+            if let Err(e) = set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind) {
+                tracing::debug!("system backdrop mica not supported: {e}");
+                return;
+            }
+            let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+            // SAFETY: valid window handle and pointer to an initialised MARGINS.
+            if let Err(e) = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) } {
+                tracing::debug!("DwmExtendFrameIntoClientArea failed: {e}");
+            }
+        }
     }
-    let dark: BOOL = dark.into();
-    if let Err(e) = set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark) {
-        tracing::debug!("DWMWA_USE_IMMERSIVE_DARK_MODE not supported: {e}");
+    if build >= BACKDROP_MIN_BUILD {
+        let corner: DWM_WINDOW_CORNER_PREFERENCE = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
+        if let Err(e) = set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner) {
+            tracing::debug!("DWMWA_WINDOW_CORNER_PREFERENCE not supported: {e}");
+        }
     }
-    if let Err(e) = set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind) {
-        tracing::debug!("system backdrop {backdrop:?} not supported (needs Windows 11 22H2 or newer): {e}");
-        return;
+}
+
+/// The top level exception filter: releases the reserved screen space and lets the default
+/// handling (Windows Error Reporting, termination) continue.
+unsafe extern "system" fn crash_filter(_info: *const EXCEPTION_POINTERS) -> i32 {
+    super::appbar::remove_all();
+    EXCEPTION_CONTINUE_SEARCH
+}
+
+/// Installs [`crash_filter`] for exceptions no handler caught (access violations and other
+/// structured exceptions on any thread). Panics are handled by the panic hook; an abort ends
+/// the process with `__fastfail`, which no filter sees.
+pub(crate) fn install_crash_filter() {
+    // SAFETY: the filter is a valid `extern "system"` function for the life of the process; the
+    // previous filter (none in a Rust program) is not chained.
+    let _ = unsafe { SetUnhandledExceptionFilter(Some(crash_filter)) };
+}
+
+/// Session lock and display state notifications of the controller window (P4-N14). Dropping it
+/// unregisters them.
+#[derive(Debug)]
+pub(crate) struct ActivityNotifications {
+    hwnd: HWND,
+    session: bool,
+    display: Option<HPOWERNOTIFY>,
+}
+
+impl ActivityNotifications {
+    /// Registers `hwnd` for `WM_WTSSESSION_CHANGE` (lock/unlock) and the console display state
+    /// (`PBT_POWERSETTINGCHANGE` with `GUID_CONSOLE_DISPLAY_STATE`).
+    pub(crate) fn register(hwnd: HWND) -> Self {
+        // SAFETY: our own top-level window; unregistered in `Drop`.
+        let session = match unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!("no session lock notifications: {e}");
+                false
+            }
+        };
+        // SAFETY: a window handle passed as the recipient (DEVICE_NOTIFY_WINDOW_HANDLE) and a
+        // static GUID; unregistered in `Drop`.
+        let display = match unsafe {
+            RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE)
+        } {
+            Ok(h) => Some(h),
+            Err(e) => {
+                tracing::debug!("no display state notifications: {e}");
+                None
+            }
+        };
+        Self { hwnd, session, display }
     }
-    let corner: DWM_WINDOW_CORNER_PREFERENCE = if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND };
-    if let Err(e) = set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner) {
-        tracing::debug!("DWMWA_WINDOW_CORNER_PREFERENCE not supported: {e}");
+}
+
+impl Drop for ActivityNotifications {
+    fn drop(&mut self) {
+        if self.session {
+            // SAFETY: registered for this window in `register`.
+            let _ = unsafe { WTSUnRegisterSessionNotification(self.hwnd) };
+        }
+        if let Some(h) = self.display.take() {
+            // SAFETY: the handle was returned by RegisterPowerSettingNotification.
+            let _ = unsafe { UnregisterPowerSettingNotification(h) };
+        }
     }
-    let margins = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
-    // SAFETY: valid window handle and pointer to an initialised MARGINS.
-    if let Err(e) = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) } {
-        tracing::debug!("DwmExtendFrameIntoClientArea failed: {e}");
+}
+
+/// The display state of a `PBT_POWERSETTINGCHANGE` notification: `Some(true)` on (or dimmed),
+/// `Some(false)` off, `None` for another setting.
+///
+/// # Safety
+///
+/// `lparam` must be the lParam of a `WM_POWERBROADCAST` / `PBT_POWERSETTINGCHANGE` message that
+/// is being handled (it points to a `POWERBROADCAST_SETTING` valid for the message).
+pub(crate) unsafe fn display_state(lparam: LPARAM) -> Option<bool> {
+    let setting = lparam.0 as *const POWERBROADCAST_SETTING;
+    // SAFETY: guaranteed by the caller; the pointer is checked for null.
+    let setting = unsafe { setting.as_ref() }?;
+    if setting.PowerSetting != GUID_CONSOLE_DISPLAY_STATE || setting.DataLength < 4 {
+        return None;
     }
+    // SAFETY: DataLength >= 4, so a DWORD follows the header; it is read unaligned because the
+    // field is declared as a byte array.
+    let value = unsafe { std::ptr::addr_of!(setting.Data).cast::<u32>().read_unaligned() };
+    Some(value != 0)
 }
 
 /// Window classes of the desktop, which covers the monitor without being a fullscreen app.

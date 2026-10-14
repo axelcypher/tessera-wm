@@ -94,16 +94,19 @@ impl BarMonitors {
     }
 }
 
-/// System backdrop material behind the bar (Windows 11).
+/// Material behind the bar's (translucent) background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Backdrop {
     /// An opaque or alpha blended background colour only.
     #[default]
     None,
-    /// Blurred, tinted acrylic material.
+    /// Blur of what is behind the bar (Windows 10 and 11).
+    Blur,
+    /// Blurred acrylic material with noise (Windows 10 1803 and newer).
     Acrylic,
-    /// Mica material (tinted with the desktop wallpaper).
+    /// Mica material (Windows 11 22H2 and newer). Windows shows mica's inactive appearance for
+    /// windows that are never activated, such as the bar: see docs/bar.md.
     Mica,
 }
 

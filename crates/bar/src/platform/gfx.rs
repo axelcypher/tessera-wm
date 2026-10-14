@@ -145,7 +145,8 @@ impl Device {
 pub(crate) struct Surface {
     swapchain: IDXGISwapChain1,
     // The composition target and visual must stay alive while the window shows the content.
-    target: IDCompositionTarget,
+    // The target is released explicitly (before the final commit) when the surface is dropped.
+    target: Option<IDCompositionTarget>,
     visual: IDCompositionVisual,
     dcomp: IDCompositionDevice,
     d3d: ID3D11Device,
@@ -183,12 +184,15 @@ impl Surface {
         let swapchain = create_swapchain(&device.factory, &device.d3d, width, height)?;
         // SAFETY: valid devices and window; the created objects are owned by the result.
         let (target, visual, dc, brush) = unsafe {
-            // A window can be bound to one target only. The target of a surface dropped just
-            // before is released with the next commit, so commit once and retry.
+            // A window can be bound to one target only. Every surface releases its target and
+            // commits its own device when it is dropped (also the surfaces of a lost device,
+            // which are dropped before the device), so the window is free here. If it is not
+            // (another device still composes it), the error is returned and the caller retries
+            // later instead of drawing into a target that is not shown (P4-N8).
             let target = match device.dcomp.CreateTargetForHwnd(hwnd, true) {
                 Err(e) if e.code() == DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED => {
-                    device.dcomp.Commit()?;
-                    device.dcomp.CreateTargetForHwnd(hwnd, true)?
+                    tracing::debug!("the window is still composed by a previous device");
+                    return Err(e);
                 }
                 other => other?,
             };
@@ -205,7 +209,7 @@ impl Surface {
         };
         let surface = Self {
             swapchain,
-            target,
+            target: Some(target),
             visual,
             dcomp: device.dcomp.clone(),
             d3d: device.d3d.clone(),
@@ -290,14 +294,25 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        // Unbind the content from the window and commit, so that a surface created later for
-        // the same window does not find it still composed.
-        // SAFETY: plain COM calls on live objects owned by `self`.
-        let detached = unsafe { self.target.SetRoot(None::<&IDCompositionVisual>).and_then(|()| self.dcomp.Commit()) };
-        if let Err(e) = detached {
-            tracing::debug!("detaching the composition visual failed: {e}");
+        // Unbind the content, release the target and only then commit: the window is free for
+        // a target of another device only after the release was committed on this device.
+        if let Some(target) = self.target.take() {
+            // SAFETY: plain COM call on a live object owned by `self`.
+            if let Err(e) = unsafe { target.SetRoot(None::<&IDCompositionVisual>) } {
+                tracing::debug!("detaching the composition visual failed: {e}");
+            }
+            drop(target);
+        }
+        // SAFETY: plain COM call on a live device.
+        if let Err(e) = unsafe { self.dcomp.Commit() } {
+            tracing::debug!("committing the released composition target failed: {e}");
         }
     }
+}
+
+/// Whether a surface error means "try again later" rather than a broken configuration.
+pub(crate) fn is_retryable(e: &windows::core::Error) -> bool {
+    e.code() == DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED
 }
 
 /// Font families and the text format of the bar.
