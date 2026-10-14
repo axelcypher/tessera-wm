@@ -2721,6 +2721,31 @@ fn regressions_minimize() {
                 Run(0),
             ],
         ),
+        // After a reboot the start hid a window whose handle the old recovery file named as
+        // another window; the entry kept the old identity and was dropped: a crash then left
+        // the window minimized for good.
+        (
+            &[(1, App), (2, App)],
+            &[
+                TimeJump,
+                Spawn { slot: 5, kind: Tool, variant: 0, share: Some(0) },
+                Spawn { slot: 3, kind: Game, variant: 3, share: None },
+                Command(35),
+                Deliver(4),
+                TimeJump,
+                Spawn { slot: 7, kind: Tray, variant: 3, share: None },
+                Run(0),
+                Run(0),
+                Spawn { slot: 0, kind: Follow, variant: 1, share: Some(1) },
+                Run(0),
+                Run(0),
+                Command(89),
+                Spawn { slot: 6, kind: Maximized, variant: 2, share: None },
+                DeliverAll,
+                Reboot(83),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+            ],
+        ),
     ];
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Minimize, initial, steps);

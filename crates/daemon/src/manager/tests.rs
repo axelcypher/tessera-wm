@@ -1574,6 +1574,28 @@ fn sim_windows_hidden_during_start_are_kept_for_crash_recovery() {
     assert!(m.options.hidden_mirror.lock().unwrap().contains_key(&b));
 }
 
+/// The recovery file of a previous instance (before a reboot) names the handle of a window that
+/// this start hides, as another window. The entry kept the old identity, so the start dropped it
+/// as a reused handle: a crash right afterwards left the window hidden for good.
+#[test]
+fn sim_window_hidden_during_start_replaces_a_stale_recovery_entry() {
+    let env = Env::new("sim-start-stale-entry");
+    env.write_config(&format!("{BASE_CONFIG}[[rules]]\nexe = \"b.exe\"\nworkspace = \"2\"\n"));
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let b = d.add(2, "b.exe");
+    d.stalled.insert(b);
+    let old = SessionWindow { id: b, exe: "old.exe".into(), pid: 4242, process_started: 1 };
+    let state = RecoveryState { version: RecoveryState::VERSION, hidden: vec![old], ..RecoveryState::default() };
+    store::save_json(&env.dir.join("recovery.json"), &state).unwrap();
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.platform.applied.contains(&Effect::Hide(b)));
+    let hidden = recovery(&m).hidden;
+    assert_eq!(ids(&hidden), vec![b], "a crash now would leave b hidden for good");
+    assert_eq!(hidden[0].exe, "b.exe");
+}
+
 /// A window Tessera hid, that showed itself and then closed to the notification area, is its
 /// application's: it must not be shown at a stop (nor by the panic hook or after a crash). The
 /// recovery list used to keep it.

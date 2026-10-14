@@ -655,9 +655,12 @@ impl<P: Platform> Manager<P> {
                 Effect::Hide(w) => {
                     // Recorded before the window is hidden: a crash in between must not lose it.
                     // How it is hidden too: the next instance may hide windows differently.
+                    // And as the window it is now: an entry of a previous instance for the same
+                    // handle may name another window (the handle was reused), which `start`
+                    // drops.
                     let how = self.wm.settings().general.window_hiding;
-                    if !self.tracked.hidden.contains_key(w) || self.tracked.hiding(*w) != how {
-                        let identity = self.identity(*w);
+                    let identity = self.identity(*w);
+                    if self.tracked.hidden.get(w) != Some(&identity) || self.tracked.hiding(*w) != how {
                         self.tracked.hide(identity, how);
                         hidden_changed = true;
                     }

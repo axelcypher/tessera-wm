@@ -78,7 +78,7 @@ impl Tracked {
     /// Records a window Tessera hides (with the identity it has now) and how.
     pub fn hide(&mut self, identity: SessionWindow, how: HidingBehaviour) {
         let w = identity.id;
-        self.hidden.entry(w).or_insert(identity);
+        self.hidden.insert(w, identity);
         if how == HidingBehaviour::Minimize {
             self.minimized.insert(w);
         } else {
