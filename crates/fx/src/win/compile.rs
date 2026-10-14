@@ -535,3 +535,43 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::package::Package;
+    use crate::package::builtin::{EFFECTS, WALLPAPERS};
+    use crate::shader::{BLIT_PS, CAPTURE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, VERTEX_TARGET};
+
+    /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
+    /// (the targets used at runtime); DXC (shader model 6) is checked outside the test suite
+    /// (`TESSERA_FX_DUMP_SHADERS`, see `package::builtin`).
+    #[test]
+    fn builtin_and_internal_shaders_compile_for_shader_model_5() {
+        for b in WALLPAPERS.iter().chain(EFFECTS) {
+            let program = Package::load_builtin(b).program();
+            let source = program.source.unwrap();
+            let bytecode = d3d_compile(&source.text, PIXEL_TARGET, Some(&source));
+            assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{} {}: {bytecode:?}", b.kind.as_str(), b.name);
+        }
+        for (name, source, target) in [
+            ("fullscreen", FULLSCREEN_VS, VERTEX_TARGET),
+            ("blit", BLIT_PS, PIXEL_TARGET),
+            ("downsample", DOWNSAMPLE_PS, PIXEL_TARGET),
+            ("capture", CAPTURE_PS, PIXEL_TARGET),
+        ] {
+            let bytecode = d3d_compile(source, target, None);
+            assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{name}: {bytecode:?}");
+        }
+    }
+
+    #[test]
+    fn compile_errors_name_the_identifier() {
+        let text = "float4 main(float4 pos : SV_Position) : SV_Target\n{\n    return colour;\n}\n";
+        let source = AssembledSource { text: text.into(), preamble_lines: 0, file_name: "shader.hlsl".into() };
+        match d3d_compile(&source.text, PIXEL_TARGET, Some(&source)) {
+            Err(CompileError::Shader(message)) => assert!(message.contains("colour"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

@@ -103,7 +103,8 @@ fn initial_plan_uses_the_default_on_every_monitor_in_wm_order() {
     assert_eq!(plan.surfaces[0].monitor_index, 0);
     assert_eq!(plan.surfaces[1].monitor_index, 1);
     assert_eq!(f.names(), ["aurora", "aurora"]);
-    assert!(plan.surfaces.iter().all(|s| s.fps == 30 && !s.paused && !s.rgb_sample));
+    // The default wallpaper caps its rate at 20 fps (below wallpaper.fps = 30).
+    assert!(plan.surfaces.iter().all(|s| s.fps == 20 && !s.paused && !s.rgb_sample));
     assert!(plan.rgb.is_none());
     assert!(plan.needs_gpu());
     assert_eq!(
@@ -549,7 +550,8 @@ fn a_covered_sampled_wallpaper_is_rendered_into_the_canvas() {
     assert_eq!(proxy.key, surface.key);
     assert!(Arc::ptr_eq(&proxy.program, &surface.program), "the same program (compiled once)");
     assert_eq!(proxy.params, surface.params);
-    assert_eq!((proxy.fps, proxy.monitor_index, proxy.surface, proxy.region), (24, 1, [1920, 1080], FULL_REGION));
+    // The wallpaper renders at its own rate (aurora caps it at 20 fps).
+    assert_eq!((proxy.fps, proxy.monitor_index, proxy.surface, proxy.region), (20, 1, [1920, 1080], FULL_REGION));
     assert_eq!(f.status()["rgb"]["effective_source"], "wallpaper-offscreen");
     // Uncovered: back to sampling the live frames.
     let _ = f.input(Input::Daemon(DaemonUpdate::State { event: "state".into(), state: Box::new(snapshot(false, 0)) }));
