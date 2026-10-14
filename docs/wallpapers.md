@@ -183,7 +183,8 @@ shader. Shaders are compiled with `D3DCompile` for `ps_5_0` with
 (everything except the built-ins) are compiled in a separate process
 (`tessera-fx --compile-shader`) limited to 30 seconds and 1 GiB of memory, so a pathological
 shader (an `[unroll]` over tens of thousands of iterations) fails with an error instead of
-stalling the service; the result is cached, so this happens once per version of the file.
+stalling the service. The result is cached (compiled shaders on disk, errors in memory until
+the service restarts), so this happens once per version of the file.
 
 ### The generated preamble
 

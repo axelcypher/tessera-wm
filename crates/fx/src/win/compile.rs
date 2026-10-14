@@ -12,7 +12,8 @@
 //! limits its memory to [`ISOLATED_MEMORY`] and is terminated after [`ISOLATED_TIME`]: an
 //! `[unroll]` over tens of thousands of iterations can keep the compiler busy for minutes and
 //! gigabytes, which must neither block the worker for long nor grow the service. Built-in
-//! shaders (known, small) compile in-process.
+//! shaders (known, small) compile in-process. Failures are remembered per source
+//! ([`FailureCache`]), so a version that ran into the limits is not compiled again.
 
 use std::ffi::CString;
 use std::io::{Read, Write};
@@ -49,8 +50,8 @@ use crate::cli::COMPILE_FLAG;
 use crate::package::files::{MAX_SHADER_SIZE, MAX_TEXTURE_SIZE, read_limited};
 use crate::package::{Origin, PackageKind, Program};
 use crate::shader::{
-    AssembledSource, CacheEntry, ENTRY_POINT, PIXEL_TARGET, PREAMBLE_SOURCE_NAME, cache_file_name, cache_key,
-    files_to_prune, rewrite_compile_errors,
+    AssembledSource, CacheEntry, ENTRY_POINT, FailureCache, PIXEL_TARGET, PREAMBLE_SOURCE_NAME, cache_file_name,
+    cache_key, files_to_prune, rewrite_compile_errors,
 };
 
 /// Compiler flags for every shader.
@@ -473,21 +474,38 @@ pub(crate) struct Prepared {
     pub(crate) result: Result<PreparedProgram, String>,
 }
 
-fn prepare(job: &PrepareJob, cache: &ShaderCache, wic: Option<&IWICImagingFactory>) -> Result<PreparedProgram, String> {
+fn prepare(
+    job: &PrepareJob,
+    cache: &ShaderCache,
+    failures: &mut FailureCache,
+    wic: Option<&IWICImagingFactory>,
+) -> Result<PreparedProgram, String> {
     let program = &job.program;
     let source = program.source.as_ref().map_err(Clone::clone)?;
+    let key = cache_key(&source.text, PIXEL_TARGET, ENTRY_POINT, COMPILE_FLAGS);
+    // A version that failed once (possibly after half a minute) fails again.
+    if let Some(message) = failures.get(key) {
+        tracing::debug!(name = %program.name, "not compiled again: this version of the shader failed before");
+        return Err(message.to_owned());
+    }
     // Only built-in packages are known to compile quickly.
     let isolated = program.origin != Some(Origin::Builtin);
     let compiled = if job.skip_cache {
         compile_with(&source.text, PIXEL_TARGET, Some(source), isolated).map(|b| {
-            let key = cache_key(&source.text, PIXEL_TARGET, ENTRY_POINT, COMPILE_FLAGS);
             cache.store(&cache.dir.join(cache_file_name(key)), &b);
             Compiled { bytecode: b, from_cache: None }
         })
     } else {
         cache.compile(&source.text, PIXEL_TARGET, Some(source), isolated)
     }
-    .map_err(|e| e.message().to_owned())?;
+    .map_err(|e| {
+        // Compiler errors and exceeded limits depend only on the source; I/O and API failures
+        // may go away.
+        if let CompileError::Shader(message) = &e {
+            failures.insert(key, message.clone());
+        }
+        e.message().to_owned()
+    })?;
     let mut textures = Vec::with_capacity(program.textures.len());
     for t in &program.textures {
         let wic = wic.ok_or("the Windows Imaging Component is not available")?;
@@ -511,6 +529,7 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
             .inspect_err(|e| tracing::warn!("cannot create the WIC factory (textures unavailable): {e}"))
             .ok();
     let cache = ShaderCache::default();
+    let mut failures = FailureCache::default();
     while let Ok(first) = rx.recv() {
         // Hot reload can queue several versions of the same package; only the newest matters.
         let mut jobs = vec![first];
@@ -525,7 +544,7 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
         }
         for job in latest {
             let started = std::time::Instant::now();
-            let result = prepare(&job, &cache, wic.as_ref());
+            let result = prepare(&job, &cache, &mut failures, wic.as_ref());
             tracing::debug!(name = %job.program.name, ok = result.is_ok(), elapsed = ?started.elapsed(), "program prepared");
             let prepared =
                 Prepared { kind: job.program.kind, name: job.program.name.clone(), hash: job.program.hash, result };

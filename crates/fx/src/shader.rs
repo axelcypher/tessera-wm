@@ -445,6 +445,37 @@ pub fn files_to_prune(mut entries: Vec<CacheEntry>, max_files: usize, max_bytes:
     remove
 }
 
+/// Most compile failures [`FailureCache`] remembers.
+pub const FAILURE_CACHE_SIZE: usize = 64;
+
+/// Compile failures by [`cache_key`]: a source the compiler rejected (or that ran into the
+/// time or memory limit of the isolated compiler, which costs up to half a minute) is not
+/// compiled again until it changes, however often its program is requested (after a device
+/// loss, `tesserac fx resume`, a playlist rotation). Kept in memory for the life of the
+/// service, so a failure caused by a busy machine is retried after a restart; the oldest
+/// entries are forgotten beyond [`FAILURE_CACHE_SIZE`].
+#[derive(Debug, Clone, Default)]
+pub struct FailureCache {
+    entries: std::collections::VecDeque<(u64, String)>,
+}
+
+impl FailureCache {
+    /// The message of the failure remembered for `key`.
+    #[must_use]
+    pub fn get(&self, key: u64) -> Option<&str> {
+        self.entries.iter().find(|(k, _)| *k == key).map(|(_, m)| m.as_str())
+    }
+
+    /// Remembers that compiling the source with `key` failed with `message`.
+    pub fn insert(&mut self, key: u64, message: String) {
+        self.entries.retain(|(k, _)| *k != key);
+        self.entries.push_back((key, message));
+        while self.entries.len() > FAILURE_CACHE_SIZE {
+            self.entries.pop_front();
+        }
+    }
+}
+
 /// The built-in fullscreen triangle vertex shader. Three vertices without a vertex buffer
 /// cover the viewport; `uv` is 0..1 from the top-left corner.
 pub const FULLSCREEN_VS: &str = r"
@@ -746,6 +777,24 @@ mod tests {
         assert_ne!(k, cache_key("src ", "ps_5_0", "main", 1));
         assert_ne!(cache_key("ab", "c", "main", 0), cache_key("a", "bc", "main", 0), "fields are delimited");
         assert_eq!(cache_file_name(0xab), "00000000000000ab.cso");
+    }
+
+    #[test]
+    fn compile_failures_are_remembered_per_source() {
+        let mut f = FailureCache::default();
+        let (a, b) = (cache_key("a", "ps_5_0", "main", 0), cache_key("b", "ps_5_0", "main", 0));
+        assert_eq!(f.get(a), None);
+        f.insert(a, "took longer than 30 s".into());
+        assert_eq!(f.get(a), Some("took longer than 30 s"));
+        assert_eq!(f.get(b), None, "another version of the file is compiled");
+        f.insert(a, "error X3004".into());
+        assert_eq!(f.get(a), Some("error X3004"), "replaced, not duplicated");
+        for key in 0..FAILURE_CACHE_SIZE as u64 {
+            f.insert(key, format!("{key}"));
+        }
+        assert_eq!(f.get(a), None, "the oldest entry is forgotten first");
+        assert_eq!(f.get(0), Some("0"));
+        assert_eq!(f.entries.len(), FAILURE_CACHE_SIZE);
     }
 
     #[test]
