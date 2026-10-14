@@ -1,6 +1,78 @@
 [package]
 name = "tessera-bar"
+description = "tessera-bar: the built-in status bar of the Tessera window manager"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "tessera_bar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tessera-bar"
+path = "src/main.rs"
 
 [dependencies]
+tessera-core.workspace = true
+tessera-config.workspace = true
+tessera-ipc.workspace = true
+tessera-common.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# `windows-core` is needed directly because the `#[implement]` macro (COM callbacks for Core
+# Audio) expands to `::windows_core` paths.
+windows-core = "0.62"
+# `IAsyncOperation` (WinRT media session) and `Vector2` (Direct2D text origin) live in these
+# crates and are not re-exported by `windows`.
+windows-future = "0.3"
+windows-numerics = "0.3"
+windows = { workspace = true, features = [
+    "Foundation",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

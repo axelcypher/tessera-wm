@@ -1,0 +1,720 @@
+//! The UI thread: the bars, the graphics resources and all widget state.
+//!
+//! Everything here runs on the UI thread, driven by window messages:
+//!
+//! * `WM_APP_MAILBOX` drains the [`Mailbox`]: window manager snapshots, source readings,
+//!   configuration reloads and quit requests. Only the widget kinds affected by the drained
+//!   updates are refreshed, and only bars whose views changed are redrawn.
+//! * Mouse messages are hit-tested against the last frame's cell boxes and turned into widget
+//!   actions (commands for the daemon, volume and media control, the power menu).
+//! * Display changes (`WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`/`SPI_SETWORKAREA`, `WM_DPICHANGED`)
+//!   are debounced for 300 ms, then the displays are enumerated again and bars are created,
+//!   removed or moved.
+//! * AppBar notifications: `ABN_POSCHANGED` (debounced, convergent re-query) and
+//!   `ABN_FULLSCREENAPP` (hide the bar while a fullscreen application covers its monitor).
+
+use std::any::Any;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Local;
+use tessera_config::bar::BarPosition;
+use tessera_config::{BarConfig, LoadedConfig, Sources};
+use tessera_core::{Layout, MonitorInfo, StateSnapshot};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostQuitMessage, SPI_SETWORKAREA, SetTimer,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+};
+
+use super::audio::{Audio, AudioCmd};
+use super::bar::Bar;
+use super::gfx::{self, Device, Factories, Fonts};
+use super::ipc::{self, CommandSender};
+use super::mailbox::{Mailbox, WM_APP_MAILBOX};
+use super::media::{Media, MediaCmd};
+use super::sampler::Sampler;
+use super::util::{lparam_point, wheel_delta};
+use super::window::{self, Deferred, WM_APP_DISPLAY};
+use super::{appbar, exit, system};
+use crate::model::BarModel;
+use crate::monitors;
+use crate::sources::{self, KindSet, SourcePlan, SystemValues};
+use crate::widget::{Action, Context, Gesture};
+use crate::workspaces;
+
+/// Debounce of display changes.
+const DISPLAY_DEBOUNCE: Duration = Duration::from_millis(300);
+/// Debounce of `ABN_POSCHANGED` notifications.
+const APPBAR_DEBOUNCE: Duration = Duration::from_millis(100);
+/// First retry after a lost graphics device, and the interval of further retries.
+const DEVICE_RETRY_FIRST: Duration = Duration::from_millis(250);
+const DEVICE_RETRY: Duration = Duration::from_secs(2);
+
+/// Timers of the controller window.
+const TIMER_DISPLAY: usize = 1;
+const TIMER_APPBAR: usize = 2;
+const TIMER_DEVICE: usize = 3;
+
+/// Runs the bar until it is asked to exit; returns the exit code.
+pub(crate) fn run(loaded: LoadedConfig, config_path: Option<PathBuf>, mailbox: &Arc<Mailbox>) -> u8 {
+    let app = match App::new(loaded, config_path, mailbox) {
+        Ok(app) => app,
+        Err(e) => {
+            tracing::error!("cannot start the bar: {e}");
+            return exit::FAILURE;
+        }
+    };
+    let controller = app.controller;
+    if !window::install(app) {
+        tracing::error!("the UI state is already in use");
+        return exit::FAILURE;
+    }
+    if window::with_app(App::start).is_none() {
+        tracing::error!("the UI state is not available");
+        return exit::FAILURE;
+    }
+    // Deliver whatever the worker threads produced so far, and everything from now on.
+    mailbox.set_target(controller);
+    let code = window::run_message_loop();
+    // Dropped outside of the thread-local borrow (see `window::uninstall`).
+    drop(window::uninstall());
+    code
+}
+
+/// The application state of the UI thread.
+pub(crate) struct App {
+    mailbox: Arc<Mailbox>,
+    instance: HINSTANCE,
+    controller: HWND,
+    config_path: Option<PathBuf>,
+    cfg: BarConfig,
+    layout_cycle: Vec<Layout>,
+    factories: Factories,
+    device: Option<Device>,
+    fonts: Fonts,
+    bars: Vec<Bar>,
+    displays: Vec<MonitorInfo>,
+    /// The last window manager state; kept after a disconnect for the monitor indices.
+    state: Option<StateSnapshot>,
+    /// The daemon is connected (the state is current).
+    connected: bool,
+    values: SystemValues,
+    plan: SourcePlan,
+    sampler: Option<Sampler>,
+    audio: Option<Audio>,
+    media: Option<Media>,
+    commands: Option<CommandSender>,
+    /// Keeps the configuration file watcher alive.
+    _watcher: Option<Box<dyn Any>>,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("bars", &self.bars.len())
+            .field("connected", &self.connected)
+            .finish_non_exhaustive()
+    }
+}
+
+impl App {
+    fn new(loaded: LoadedConfig, config_path: Option<PathBuf>, mailbox: &Arc<Mailbox>) -> Result<Self, String> {
+        // SAFETY: the handle of the executable module of this process; no preconditions.
+        let module = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
+        let instance = HINSTANCE(module.0);
+        window::register_class(instance).map_err(|e| format!("cannot register the window class: {e}"))?;
+        let controller =
+            window::create_controller(instance).map_err(|e| format!("cannot create the controller window: {e}"))?;
+        let factories = Factories::new().map_err(|e| format!("Direct2D/DirectWrite are not available: {e}"))?;
+        let cfg = loaded.config.bar;
+        let fonts = Fonts::new(&factories.dwrite, &cfg).map_err(|e| format!("cannot create the text format: {e}"))?;
+        let device = match Device::new(&factories) {
+            Ok(device) => Some(device),
+            Err(e) => {
+                tracing::warn!("no graphics device yet ({e}); retrying");
+                None
+            }
+        };
+        let commands = match CommandSender::spawn(Arc::clone(mailbox)) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                tracing::error!("cannot start the command thread; clicks will not reach the daemon: {e}");
+                None
+            }
+        };
+        if let Err(e) = ipc::spawn_subscriber(Arc::clone(mailbox)) {
+            tracing::error!("cannot start the IPC thread; window manager widgets stay empty: {e}");
+        }
+        let watcher = watch_config(config_path.as_deref(), Arc::clone(mailbox));
+        Ok(Self {
+            mailbox: Arc::clone(mailbox),
+            instance,
+            controller,
+            config_path,
+            layout_cycle: loaded.config.layout.cycle,
+            cfg,
+            factories,
+            device,
+            fonts,
+            bars: Vec::new(),
+            displays: Vec::new(),
+            state: None,
+            connected: false,
+            values: SystemValues::default(),
+            plan: SourcePlan::default(),
+            sampler: None,
+            audio: None,
+            media: None,
+            commands,
+            _watcher: watcher,
+        })
+    }
+
+    /// Starts the data sources and creates the bars.
+    fn start(&mut self) {
+        let (_, warnings) = BarModel::new(&self.cfg);
+        for w in warnings {
+            tracing::warn!("{w}");
+        }
+        self.update_sources();
+        if self.device.is_none() {
+            self.schedule(TIMER_DEVICE, DEVICE_RETRY);
+        }
+        self.refresh_displays();
+        tracing::debug!(config = ?self.config_path, "bar started");
+    }
+
+    /// Handles a message of one of our windows. `None` means default processing.
+    pub(crate) fn handle(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        deferred: &mut Option<Deferred>,
+    ) -> Option<LRESULT> {
+        if hwnd == self.controller {
+            return self.controller_message(msg, wparam, lparam);
+        }
+        let index = self.bars.iter().position(|b| b.hwnd == hwnd)?;
+        self.bar_message(index, msg, wparam, lparam, deferred)
+    }
+
+    fn controller_message(&mut self, msg: u32, wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_APP_MAILBOX => self.drain(),
+            WM_TIMER => self.on_timer(wparam.0),
+            WM_DISPLAYCHANGE | WM_APP_DISPLAY => self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE),
+            WM_SETTINGCHANGE => {
+                if wparam.0 == SPI_SETWORKAREA.0 as usize {
+                    self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE);
+                }
+                return None;
+            }
+            WM_POWERBROADCAST => {
+                let event = u32::try_from(wparam.0).unwrap_or(0);
+                if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                    tracing::info!("resumed from sleep");
+                    if let Some(s) = &self.sampler {
+                        s.refresh();
+                    }
+                    self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE);
+                }
+                return Some(LRESULT(1));
+            }
+            WM_TIMECHANGE => {
+                // The clock re-aligns its ticks to the new time.
+                if let Some(s) = &self.sampler {
+                    s.refresh();
+                }
+            }
+            m if m != 0 && m == window::taskbar_created() => self.on_taskbar_created(),
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    fn bar_message(
+        &mut self,
+        index: usize,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        deferred: &mut Option<Deferred>,
+    ) -> Option<LRESULT> {
+        let (x, _) = lparam_point(lparam);
+        match msg {
+            WM_LBUTTONDOWN => self.press(index, Gesture::Left, x),
+            WM_RBUTTONDOWN => self.press(index, Gesture::Right, x),
+            WM_MBUTTONDOWN => self.press(index, Gesture::Middle, x),
+            WM_LBUTTONUP => self.release(index, Gesture::Left, x, deferred),
+            WM_RBUTTONUP => self.release(index, Gesture::Right, x, deferred),
+            WM_MBUTTONUP => self.release(index, Gesture::Middle, x, deferred),
+            WM_MOUSEWHEEL => self.wheel(index, wparam, lparam, deferred),
+            WM_DPICHANGED | WM_APP_DISPLAY => self.schedule(TIMER_DISPLAY, DISPLAY_DEBOUNCE),
+            appbar::WM_APP_APPBAR => self.on_appbar(index, wparam, lparam),
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Timers
+    // ----------------------------------------------------------------------------------------
+
+    /// Starts (or restarts, which debounces) a one-shot timer of the controller window.
+    fn schedule(&self, id: usize, delay: Duration) {
+        let ms = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: a timer of our own window without callback (it posts WM_TIMER).
+        if unsafe { SetTimer(Some(self.controller), id, ms, None) } == 0 {
+            tracing::warn!("SetTimer failed: {}", windows::core::Error::from_thread());
+        }
+    }
+
+    fn on_timer(&mut self, id: usize) {
+        // The timers are one-shot: stop the periodic Win32 timer first.
+        // SAFETY: a timer of our own window; killing an unknown timer fails harmlessly.
+        let _ = unsafe { KillTimer(Some(self.controller), id) };
+        match id {
+            TIMER_DISPLAY => self.refresh_displays(),
+            TIMER_APPBAR => {
+                let mut moved = false;
+                for bar in &mut self.bars {
+                    moved |= bar.requery(&self.cfg);
+                }
+                if moved {
+                    self.render();
+                }
+            }
+            TIMER_DEVICE => self.recreate_device(),
+            _ => {}
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Mailbox
+    // ----------------------------------------------------------------------------------------
+
+    fn drain(&mut self) {
+        let pending = self.mailbox.take();
+        if let Some((code, reason)) = pending.quit {
+            tracing::info!(code, "exiting: {reason}");
+            // SAFETY: no preconditions; ends the message loop of this thread.
+            unsafe { PostQuitMessage(i32::from(code)) };
+            return;
+        }
+        if let Some(config) = pending.config {
+            self.on_config(config);
+        }
+        let mut kinds = KindSet::EMPTY;
+        if let Some(snapshot) = pending.snapshot {
+            self.on_snapshot(snapshot);
+            kinds = kinds.union(KindSet::WINDOW_MANAGER);
+        }
+        for (key, update) in pending.sources {
+            if self.values.apply(update) {
+                kinds.insert(key.kind());
+            }
+        }
+        if !kinds.is_empty() {
+            self.refresh(kinds);
+        }
+    }
+
+    fn on_snapshot(&mut self, snapshot: Option<Box<StateSnapshot>>) {
+        match snapshot {
+            Some(state) => {
+                if !self.connected {
+                    tracing::info!(monitors = state.monitors.len(), "window manager state received");
+                }
+                self.state = Some(*state);
+                self.connected = true;
+            }
+            None => {
+                if self.connected {
+                    tracing::info!("disconnected from the window manager");
+                }
+                // The state is kept for the monitor indices; the widgets see no state.
+                self.connected = false;
+            }
+        }
+        // The window manager's monitor indices decide which monitors `bar.monitors` selects.
+        self.reconcile();
+    }
+
+    fn on_config(&mut self, result: Result<Box<LoadedConfig>, String>) {
+        let loaded = match result {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                tracing::warn!("the changed configuration is invalid; keeping the previous one:\n{e}");
+                return;
+            }
+        };
+        let LoadedConfig { config, warnings, .. } = *loaded;
+        if !config.bar.enabled {
+            tracing::info!("the bar was disabled in the configuration; exiting");
+            self.mailbox.request_quit(exit::OK, "disabled in the configuration");
+            return;
+        }
+        if config.bar == self.cfg && config.layout.cycle == self.layout_cycle {
+            tracing::debug!("configuration reloaded; nothing changed for the bar");
+            return;
+        }
+        tracing::info!("configuration reloaded");
+        for w in &warnings {
+            tracing::warn!("{w}");
+        }
+        let old = std::mem::replace(&mut self.cfg, config.bar);
+        self.layout_cycle = config.layout.cycle;
+        let (_, model_warnings) = BarModel::new(&self.cfg);
+        for w in model_warnings {
+            tracing::warn!("{w}");
+        }
+        match Fonts::new(&self.factories.dwrite, &self.cfg) {
+            Ok(fonts) => self.fonts = fonts,
+            Err(e) => tracing::warn!("cannot apply the new fonts; keeping the previous ones: {e}"),
+        }
+        // Settings baked into the windows (style, AppBar registration, backdrop) need new ones.
+        let structural = old.position != self.cfg.position
+            || old.reserve_space != self.cfg.reserve_space
+            || old.hide_on_fullscreen != self.cfg.hide_on_fullscreen
+            || old.backdrop != self.cfg.backdrop
+            || (old.corner_radius > 0.0) != (self.cfg.corner_radius > 0.0);
+        if structural {
+            tracing::info!("recreating the bar windows for the new configuration");
+            self.bars.clear();
+        } else {
+            for bar in &mut self.bars {
+                bar.set_model(BarModel::new(&self.cfg).0);
+                bar.place(&self.cfg, false);
+            }
+        }
+        self.update_sources();
+        self.reconcile();
+        self.refresh(KindSet::ALL);
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Sources, refresh and rendering
+    // ----------------------------------------------------------------------------------------
+
+    /// Starts, reconfigures or stops the data sources for the current configuration.
+    fn update_sources(&mut self) {
+        let mut plan = sources::plan(&self.cfg);
+        if plan.clock_seconds.is_some() {
+            // Keep the resolution of the formats currently shown.
+            plan.clock_seconds = self.clock_needs_seconds().or(plan.clock_seconds);
+        }
+        match &self.sampler {
+            Some(sampler) => sampler.set_plan(plan.clone()),
+            None => match Sampler::spawn(Arc::clone(&self.mailbox), plan.clone()) {
+                Ok(s) => self.sampler = Some(s),
+                Err(e) => tracing::error!("cannot start the sampler thread: {e}"),
+            },
+        }
+        if plan.volume {
+            if self.audio.is_none() {
+                match Audio::spawn(Arc::clone(&self.mailbox)) {
+                    Ok(a) => self.audio = Some(a),
+                    Err(e) => tracing::error!("cannot start the audio thread: {e}"),
+                }
+            }
+        } else if self.audio.take().is_some() {
+            self.values.volume = None;
+        }
+        match plan.media {
+            Some(interval) => match &self.media {
+                Some(media) => media.send(MediaCmd::Interval(interval)),
+                None => match Media::spawn(Arc::clone(&self.mailbox), interval) {
+                    Ok(m) => self.media = Some(m),
+                    Err(e) => tracing::error!("cannot start the media thread: {e}"),
+                },
+            },
+            None => {
+                if self.media.take().is_some() {
+                    self.values.media = None;
+                }
+            }
+        }
+        self.plan = plan;
+    }
+
+    fn clock_needs_seconds(&self) -> Option<bool> {
+        self.bars.iter().filter_map(|b| b.model.clock_needs_seconds()).reduce(|a, b| a || b)
+    }
+
+    /// Tells the sampler when the shown clock formats need another tick resolution.
+    fn update_clock_resolution(&mut self) {
+        let Some(seconds) = self.clock_needs_seconds() else { return };
+        if self.plan.clock_seconds != Some(seconds) {
+            tracing::debug!(seconds, "clock resolution changed");
+            self.plan.clock_seconds = Some(seconds);
+            if let Some(s) = &self.sampler {
+                s.set_plan(self.plan.clone());
+            }
+        }
+    }
+
+    /// Refreshes the widgets of the given kinds on every bar and redraws the bars that changed.
+    fn refresh(&mut self, kinds: KindSet) {
+        let now = Local::now().fixed_offset();
+        let state = if self.connected { self.state.as_ref() } else { None };
+        for bar in &mut self.bars {
+            let ctx = Context {
+                values: &self.values,
+                state,
+                monitor: state.and_then(|s| workspaces::find_monitor(s, &bar.target.id)),
+                now,
+                layout_cycle: &self.layout_cycle,
+            };
+            if bar.model.refresh(&ctx, kinds) {
+                bar.dirty = true;
+            }
+            bar.recheck_fullscreen();
+        }
+        self.update_clock_resolution();
+        self.render();
+    }
+
+    /// Draws every dirty, visible bar.
+    fn render(&mut self) {
+        let Some(device) = &self.device else { return };
+        let mut lost = false;
+        for bar in self.bars.iter_mut().filter(|b| b.dirty && b.visible()) {
+            match bar.render(device, &self.fonts, &self.cfg) {
+                Ok(()) => {}
+                Err(e) if gfx::is_device_lost(&e) => {
+                    tracing::warn!("the graphics device was lost ({e}); recreating it");
+                    lost = true;
+                    break;
+                }
+                Err(e) => {
+                    // Retried with the next change of the bar; logging every frame would spam.
+                    tracing::warn!(monitor = %bar.target.id, "drawing the bar failed: {e}");
+                    bar.dirty = false;
+                }
+            }
+        }
+        if lost {
+            for bar in &mut self.bars {
+                bar.release_surface();
+            }
+            self.device = None;
+            self.schedule(TIMER_DEVICE, DEVICE_RETRY_FIRST);
+        }
+    }
+
+    fn recreate_device(&mut self) {
+        match Device::new(&self.factories) {
+            Ok(device) => {
+                tracing::info!("graphics device created");
+                self.device = Some(device);
+                for bar in &mut self.bars {
+                    bar.release_surface();
+                }
+                self.render();
+            }
+            Err(e) => {
+                tracing::warn!("cannot create the graphics device ({e}); retrying");
+                self.schedule(TIMER_DEVICE, DEVICE_RETRY);
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Monitors
+    // ----------------------------------------------------------------------------------------
+
+    fn refresh_displays(&mut self) {
+        self.displays = tessera_common::display::monitors();
+        tracing::debug!(displays = self.displays.len(), "displays enumerated");
+        if self.displays.is_empty() {
+            tracing::warn!("no active display found; waiting for a display change");
+        }
+        self.reconcile();
+    }
+
+    /// Creates, removes and moves bars so that every selected monitor has exactly one.
+    fn reconcile(&mut self) {
+        let targets = monitors::select(&monitors::resolve(&self.displays, self.state.as_ref()), &self.cfg.monitors);
+        self.bars.retain(|b| targets.iter().any(|t| t.id == b.target.id));
+        let mut created = false;
+        for target in targets {
+            if let Some(bar) = self.bars.iter_mut().find(|b| b.target.id == target.id) {
+                bar.retarget(target, &self.cfg);
+                continue;
+            }
+            match Bar::create(self.instance, target, &self.cfg, BarModel::new(&self.cfg).0) {
+                Ok(bar) => {
+                    self.bars.push(bar);
+                    created = true;
+                }
+                Err(e) => tracing::error!("cannot create a bar window: {e}"),
+            }
+        }
+        self.bars.sort_by_key(|b| b.target.index);
+        if created {
+            self.refresh(KindSet::ALL);
+        } else {
+            self.render();
+        }
+    }
+
+    fn on_taskbar_created(&mut self) {
+        tracing::info!("Explorer restarted; registering the bars again");
+        for bar in &mut self.bars {
+            bar.reregister(&self.cfg);
+        }
+        self.render();
+    }
+
+    fn on_appbar(&mut self, index: usize, wparam: WPARAM, lparam: LPARAM) {
+        let notification = u32::try_from(wparam.0).unwrap_or(u32::MAX);
+        if notification == ABN_POSCHANGED {
+            self.schedule(TIMER_APPBAR, APPBAR_DEBOUNCE);
+        } else if notification == ABN_FULLSCREENAPP && self.cfg.hide_on_fullscreen {
+            let Some(bar) = self.bars.get_mut(index) else { return };
+            let opening = lparam.0 != 0;
+            bar.set_fullscreen_hidden(opening && system::foreground_is_fullscreen_on(bar.hwnd));
+            // A bar shown again may have missed changes while it was hidden.
+            self.render();
+        }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Input
+    // ----------------------------------------------------------------------------------------
+
+    fn press(&mut self, index: usize, gesture: Gesture, x: i32) {
+        if let Some(bar) = self.bars.get_mut(index) {
+            let hit = bar.cell_at(x);
+            bar.clicks.press(gesture, hit);
+        }
+    }
+
+    fn release(&mut self, index: usize, gesture: Gesture, x: i32, deferred: &mut Option<Deferred>) {
+        let Some(bar) = self.bars.get_mut(index) else { return };
+        let hit = bar.cell_at(x);
+        if let Some((widget, cell)) = bar.clicks.release(gesture, hit) {
+            self.activate(index, gesture, widget, Some(cell), deferred);
+        }
+    }
+
+    fn wheel(&mut self, index: usize, wparam: WPARAM, lparam: LPARAM, deferred: &mut Option<Deferred>) {
+        let Some(bar) = self.bars.get_mut(index) else { return };
+        // WM_MOUSEWHEEL carries screen coordinates.
+        let (x, y) = lparam_point(lparam);
+        let mut point = POINT { x, y };
+        // SAFETY: our own window and a valid point.
+        if !unsafe { ScreenToClient(bar.hwnd, &raw mut point) }.as_bool() {
+            return;
+        }
+        let widget = bar.widget_at(point.x);
+        let steps = bar.wheel.add(widget, wheel_delta(wparam));
+        let Some(widget) = widget else { return };
+        let gesture = if steps > 0 { Gesture::ScrollUp } else { Gesture::ScrollDown };
+        for _ in 0..steps.unsigned_abs() {
+            self.activate(index, gesture, widget, None, deferred);
+        }
+    }
+
+    /// Runs the action of `gesture` on a widget.
+    fn activate(
+        &mut self,
+        index: usize,
+        gesture: Gesture,
+        widget: usize,
+        cell: Option<usize>,
+        deferred: &mut Option<Deferred>,
+    ) {
+        let Some(bar) = self.bars.get(index) else { return };
+        let Some(w) = bar.model.widgets().get(widget) else { return };
+        let state = if self.connected { self.state.as_ref() } else { None };
+        let ctx = Context {
+            values: &self.values,
+            state,
+            monitor: state.and_then(|s| workspaces::find_monitor(s, &bar.target.id)),
+            now: Local::now().fixed_offset(),
+            layout_cycle: &self.layout_cycle,
+        };
+        let kind = w.kind();
+        let action = w.action(gesture, cell, &ctx);
+        tracing::debug!(widget = w.name(), ?gesture, ?action, "widget action");
+        match action {
+            Action::None => {}
+            Action::Commands(commands) => match &self.commands {
+                Some(sender) => sender.send(commands),
+                None => tracing::warn!("cannot run {commands:?}: the command thread is not running"),
+            },
+            Action::ToggleAlt => {
+                if let Some(w) = self.bars.get_mut(index).and_then(|b| b.model.widget_mut(widget)) {
+                    w.toggle_alt();
+                }
+                self.refresh(KindSet::of(kind));
+            }
+            Action::VolumeStep(delta) => self.audio_command(AudioCmd::Step(delta)),
+            Action::ToggleMute => self.audio_command(AudioCmd::ToggleMute),
+            Action::MediaPlayPause => self.media_command(MediaCmd::PlayPause),
+            Action::MediaNext => self.media_command(MediaCmd::Next),
+            Action::MediaPrevious => self.media_command(MediaCmd::Previous),
+            Action::PowerMenu => {
+                let upwards = self.cfg.position == BarPosition::Bottom;
+                let anchor = bar.menu_anchor(widget, self.cfg.position);
+                *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards });
+            }
+        }
+    }
+
+    fn audio_command(&self, cmd: AudioCmd) {
+        match &self.audio {
+            Some(audio) => audio.send(cmd),
+            None => tracing::debug!("no audio source for {cmd:?}"),
+        }
+    }
+
+    fn media_command(&self, cmd: MediaCmd) {
+        match &self.media {
+            Some(media) => media.send(cmd),
+            None => tracing::debug!("no media source for {cmd:?}"),
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // Bars first: their AppBar registrations are removed before anything else stops.
+        self.bars.clear();
+        self.audio = None;
+        self.media = None;
+        self.sampler = None;
+        self.commands = None;
+        // SAFETY: the controller window was created by `App::new` on this thread.
+        let _ = unsafe { DestroyWindow(self.controller) };
+    }
+}
+
+/// Watches the configuration files; a change loads the configuration on the watcher thread
+/// and hands the result to the UI thread.
+fn watch_config(path: Option<&Path>, mailbox: Arc<Mailbox>) -> Option<Box<dyn Any>> {
+    let sources = Sources::standard(path);
+    let files: Vec<PathBuf> =
+        [sources.machine_defaults, Some(sources.user), sources.policy].into_iter().flatten().collect();
+    let explicit = path.map(Path::to_path_buf);
+    let watched = tessera_config::watch::watch_files(&files, move || {
+        let result = tessera_config::load(explicit.as_deref()).map(Box::new).map_err(|e| e.to_string());
+        mailbox.post_config(result);
+    });
+    match watched {
+        Ok(watcher) => Some(Box::new(watcher)),
+        Err(e) => {
+            tracing::warn!("configuration changes will not be applied automatically: {e}");
+            None
+        }
+    }
+}

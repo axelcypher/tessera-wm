@@ -1,0 +1,1144 @@
+//! The widget model: one [`Widget`] per widget instance of a bar.
+//!
+//! A widget turns the current [`Context`] (system values, window manager state, time) into a
+//! [`WidgetView`]: a list of [`Cell`]s (one per clickable element; the workspaces widget has
+//! one per workspace) made of text and icon [`Span`]s with a colour [`Tone`]. Views are
+//! compared after every refresh, so an unchanged widget never causes a redraw.
+//!
+//! Clicks are resolved by [`Widget::action`]: a configured `on_*` action wins, otherwise the
+//! kind's built-in behaviour applies (see `docs/bar.md`).
+
+use std::borrow::Cow;
+use std::time::Duration;
+
+use chrono::{DateTime, FixedOffset};
+use tessera_config::bar::{WidgetConfig, WidgetKind};
+use tessera_config::hotkey::Actions;
+use tessera_core::command::Cycle;
+use tessera_core::snapshot::MonitorSnapshot;
+use tessera_core::{Command, Layout, StateSnapshot};
+
+use crate::format::{ClockFormat, Span, Template, Value, plain_text, truncate_spans};
+use crate::metrics::{self, BatteryState, PlaybackState};
+use crate::sources::{self, SystemValues};
+use crate::text;
+use crate::workspaces;
+
+/// Glyphs of the default icons (Segoe Fluent Icons code points; most also exist in Segoe MDL2
+/// Assets on Windows 10).
+pub mod icons {
+    /// `CPU`.
+    pub const CPU: &str = "\u{EEA1}";
+    /// `RAM`.
+    pub const MEMORY: &str = "\u{EEA0}";
+    /// `HardDrive`.
+    pub const DISK: &str = "\u{EDA2}";
+    /// `Network`.
+    pub const NETWORK: &str = "\u{E968}";
+    /// `KeyboardClassic`.
+    pub const KEYBOARD: &str = "\u{E765}";
+    /// `Recent`.
+    pub const UPTIME: &str = "\u{E823}";
+    /// `PowerButton`.
+    pub const POWER: &str = "\u{E7E8}";
+    /// `Play`.
+    pub const PLAY: &str = "\u{E768}";
+    /// `Pause`.
+    pub const PAUSE: &str = "\u{E769}";
+    /// `Mute`.
+    pub const MUTE: &str = "\u{E74F}";
+    /// `Volume0` … `Volume3`.
+    pub const VOLUME: [&str; 4] = ["\u{E992}", "\u{E993}", "\u{E994}", "\u{E995}"];
+    /// `Battery0` … `Battery9`, `Battery10`.
+    pub const BATTERY: [&str; 11] = [
+        "\u{E850}", "\u{E851}", "\u{E852}", "\u{E853}", "\u{E854}", "\u{E855}", "\u{E856}", "\u{E857}", "\u{E858}",
+        "\u{E859}", "\u{E83F}",
+    ];
+    /// `BatteryCharging0` … `BatteryCharging9`, `BatteryCharging10`.
+    pub const BATTERY_CHARGING: [&str; 11] = [
+        "\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}", "\u{E860}", "\u{E861}", "\u{E862}",
+        "\u{E83E}", "\u{EA93}",
+    ];
+    /// `BatteryUnknown`.
+    pub const BATTERY_UNKNOWN: &str = "\u{E996}";
+}
+
+/// Maximum length of a sanitised window title or media text.
+const MAX_EXTERNAL_TEXT: usize = 512;
+
+/// Volume change per scroll step, in percentage points.
+pub const VOLUME_STEP: i8 = 2;
+
+/// Section of the bar a widget is placed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    /// Left aligned.
+    Left,
+    /// Centred.
+    Center,
+    /// Right aligned.
+    Right,
+}
+
+/// Colour role of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Tone {
+    /// The widget's (or bar's) foreground colour.
+    #[default]
+    Normal,
+    /// De-emphasised (empty workspaces, muted volume, separators).
+    Muted,
+    /// The `warning` threshold was reached.
+    Warning,
+    /// The `critical` threshold was reached.
+    Critical,
+    /// Highlighted with the accent colour (focused workspace).
+    Active,
+}
+
+/// One clickable element of a widget.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Cell {
+    /// Text and icon runs.
+    pub spans: Vec<Span>,
+    /// Colour role.
+    pub tone: Tone,
+    /// Workspace index of a workspace button.
+    pub target: Option<usize>,
+    /// The layout may truncate the cell when the bar is too narrow.
+    pub shrinkable: bool,
+}
+
+/// What a widget currently shows. No cells means the widget is hidden.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct WidgetView {
+    /// The cells, left to right.
+    pub cells: Vec<Cell>,
+    /// Tooltip text (empty: none).
+    pub tooltip: String,
+}
+
+impl WidgetView {
+    /// The widget has nothing to show.
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.cells.is_empty()
+    }
+}
+
+/// Everything a widget is rendered from.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    /// Latest values of the data sources.
+    pub values: &'a SystemValues,
+    /// Window manager state (`None` while the daemon is not connected).
+    pub state: Option<&'a StateSnapshot>,
+    /// The bar's monitor in the window manager state.
+    pub monitor: Option<&'a MonitorSnapshot>,
+    /// Current local time.
+    pub now: DateTime<FixedOffset>,
+    /// The `cycle-layout` order (`[layout] cycle`).
+    pub layout_cycle: &'a [Layout],
+}
+
+/// A mouse gesture on a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Gesture {
+    /// Left button released.
+    Left,
+    /// Right button released.
+    Right,
+    /// Middle button released.
+    Middle,
+    /// Wheel rotated away from the user.
+    ScrollUp,
+    /// Wheel rotated towards the user.
+    ScrollDown,
+}
+
+/// What a gesture does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing.
+    None,
+    /// Send commands to the window manager (in order).
+    Commands(Vec<Command>),
+    /// Switch between `format` and `alt_format`.
+    ToggleAlt,
+    /// Change the output volume by this many percentage points.
+    VolumeStep(i8),
+    /// Toggle mute of the output device.
+    ToggleMute,
+    /// Play/pause the current media session.
+    MediaPlayPause,
+    /// Skip to the next track.
+    MediaNext,
+    /// Skip to the previous track.
+    MediaPrevious,
+    /// Show the power menu.
+    PowerMenu,
+}
+
+/// The colour role for a value with optional thresholds. With `low_is_bad` (battery), values
+/// at or below the thresholds are bad; otherwise values at or above them.
+#[must_use]
+pub fn severity(value: f32, warning: Option<f32>, critical: Option<f32>, low_is_bad: bool) -> Tone {
+    if !value.is_finite() {
+        return Tone::Normal;
+    }
+    let reached = |t: Option<f32>| t.is_some_and(|t| if low_is_bad { value <= t } else { value >= t });
+    if reached(critical) {
+        Tone::Critical
+    } else if reached(warning) {
+        Tone::Warning
+    } else {
+        Tone::Normal
+    }
+}
+
+/// The default thresholds of a kind (only the battery has some: 20 % warning, 10 % critical).
+#[must_use]
+pub const fn default_thresholds(kind: WidgetKind) -> (Option<f32>, Option<f32>) {
+    match kind {
+        WidgetKind::Battery => (Some(20.0), Some(10.0)),
+        _ => (None, None),
+    }
+}
+
+/// The default format string of a kind.
+#[must_use]
+pub const fn default_format(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::Workspaces => "{name}",
+        WidgetKind::Layout => "{layout}",
+        WidgetKind::Title => "{title}",
+        WidgetKind::Clock => ClockFormat::DEFAULT,
+        WidgetKind::Cpu | WidgetKind::Memory | WidgetKind::Disk | WidgetKind::Battery => "{icon} {percent}%",
+        WidgetKind::Network => "{icon} \u{2193}{down} \u{2191}{up}",
+        WidgetKind::Volume => "{icon} {volume}%",
+        WidgetKind::Media => "{icon} {artist} \u{2013} {title}",
+        WidgetKind::KeyboardLayout => "{icon} {lang}",
+        WidgetKind::Uptime => "{icon} {uptime}",
+        WidgetKind::Custom => "{icon} {output}",
+        WidgetKind::Text => "{icon} {label}",
+        WidgetKind::Separator => "{label}",
+        WidgetKind::Power => "{icon}",
+    }
+}
+
+/// The default alternative format of a kind (toggled with a left click).
+#[must_use]
+pub const fn default_alt_format(kind: WidgetKind) -> Option<&'static str> {
+    match kind {
+        WidgetKind::Clock => Some("%A, %d %B %Y  %H:%M"),
+        WidgetKind::Memory => Some("{icon} {used} / {total}"),
+        WidgetKind::Disk => Some("{icon} {free} free"),
+        _ => None,
+    }
+}
+
+/// Media format used instead of the default when the artist is unknown.
+const MEDIA_FORMAT_NO_ARTIST: &str = "{icon} {title}";
+
+/// The static default icon of a kind (kinds with state dependent icons return `""`).
+#[must_use]
+pub const fn default_icon(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::Cpu => icons::CPU,
+        WidgetKind::Memory => icons::MEMORY,
+        WidgetKind::Disk => icons::DISK,
+        WidgetKind::Network => icons::NETWORK,
+        WidgetKind::KeyboardLayout => icons::KEYBOARD,
+        WidgetKind::Uptime => icons::UPTIME,
+        WidgetKind::Power => icons::POWER,
+        _ => "",
+    }
+}
+
+/// Battery icon for a charge level.
+#[must_use]
+pub fn battery_icon(percent: Option<u8>, charging: bool) -> &'static str {
+    let Some(p) = percent else { return icons::BATTERY_UNKNOWN };
+    let idx = usize::from(p.min(100)) / 10;
+    let set = if charging { &icons::BATTERY_CHARGING } else { &icons::BATTERY };
+    set.get(idx).copied().unwrap_or(icons::BATTERY_UNKNOWN)
+}
+
+/// Volume icon for a level.
+#[must_use]
+pub fn volume_icon(percent: u8, muted: bool) -> &'static str {
+    match (muted, percent) {
+        (true, _) => icons::MUTE,
+        (false, 0) => icons::VOLUME[0],
+        (false, 1..=33) => icons::VOLUME[1],
+        (false, 34..=66) => icons::VOLUME[2],
+        (false, _) => icons::VOLUME[3],
+    }
+}
+
+/// A parsed format of either kind.
+#[derive(Debug, Clone, PartialEq)]
+enum Format {
+    Plain(Template),
+    Clock(ClockFormat),
+}
+
+impl Format {
+    fn parse(kind: WidgetKind, src: &str, warnings: &mut Vec<String>, what: &str, name: &str) -> Self {
+        if kind == WidgetKind::Clock {
+            let (format, error) = ClockFormat::parse_or_default(src);
+            if let Some(e) = error {
+                warnings.push(format!("bar.widgets.{name}.{what}: {e}; using '{}'", ClockFormat::DEFAULT));
+            }
+            Self::Clock(format)
+        } else {
+            Self::Plain(Template::parse(src))
+        }
+    }
+}
+
+/// Placeholder values, icon and tone of a widget at one point in time.
+struct Content<'a> {
+    fields: Vec<(&'static str, Value<'a>)>,
+    icon: Cow<'a, str>,
+    tone: Tone,
+}
+
+impl<'a> Content<'a> {
+    fn new(icon: impl Into<Cow<'a, str>>) -> Self {
+        Self { fields: Vec::new(), icon: icon.into(), tone: Tone::Normal }
+    }
+
+    fn with(mut self, name: &'static str, value: Value<'a>) -> Self {
+        self.fields.push((name, value));
+        self
+    }
+
+    fn lookup(&self, name: &str) -> Option<Value<'a>> {
+        self.fields.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+    }
+}
+
+/// One widget instance of a bar.
+#[derive(Debug, Clone)]
+pub struct Widget {
+    name: String,
+    kind: WidgetKind,
+    section: Section,
+    config: WidgetConfig,
+    format: Format,
+    alt_format: Option<Format>,
+    tooltip: Option<Format>,
+    interval: Option<Duration>,
+    warning: Option<f32>,
+    critical: Option<f32>,
+    alt: bool,
+    view: WidgetView,
+    warnings: Vec<String>,
+}
+
+impl Widget {
+    /// Creates a widget from its configuration. Problems that do not prevent the widget from
+    /// working (an invalid clock format) are reported by [`Widget::warnings`].
+    #[must_use]
+    pub fn new(name: &str, kind: WidgetKind, config: WidgetConfig, section: Section) -> Self {
+        let mut warnings = Vec::new();
+        let format_src = config.format.as_deref().unwrap_or(default_format(kind));
+        let format = Format::parse(kind, format_src, &mut warnings, "format", name);
+        let alt_src = config.alt_format.as_deref().or(default_alt_format(kind));
+        let alt_format = alt_src.map(|src| Format::parse(kind, src, &mut warnings, "alt_format", name));
+        let tooltip = config
+            .tooltip
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(|src| Format::parse(kind, src, &mut warnings, "tooltip", name));
+        let (dw, dc) = default_thresholds(kind);
+        Self {
+            name: name.to_owned(),
+            kind,
+            section,
+            interval: sources::widget_interval(kind, config.interval_ms),
+            warning: config.warning.or(dw),
+            critical: config.critical.or(dc),
+            format,
+            alt_format,
+            tooltip,
+            config,
+            alt: false,
+            view: WidgetView::default(),
+            warnings,
+        }
+    }
+
+    /// The name the widget is referenced by.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The resolved kind.
+    #[must_use]
+    pub const fn kind(&self) -> WidgetKind {
+        self.kind
+    }
+
+    /// The section the widget is placed in.
+    #[must_use]
+    pub const fn section(&self) -> Section {
+        self.section
+    }
+
+    /// The configuration.
+    #[must_use]
+    pub const fn config(&self) -> &WidgetConfig {
+        &self.config
+    }
+
+    /// Refresh interval (`interval_ms` or the kind's default); `None` for event driven widgets.
+    #[must_use]
+    pub const fn interval(&self) -> Option<Duration> {
+        self.interval
+    }
+
+    /// Non-fatal configuration problems.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The current view.
+    #[must_use]
+    pub const fn view(&self) -> &WidgetView {
+        &self.view
+    }
+
+    /// Whether the alternative format is active.
+    #[must_use]
+    pub const fn alt_active(&self) -> bool {
+        self.alt
+    }
+
+    /// Whether the widget has an alternative format.
+    #[must_use]
+    pub const fn has_alt(&self) -> bool {
+        self.alt_format.is_some()
+    }
+
+    /// Switches between `format` and `alt_format`. Returns `false` if there is no alternative.
+    pub fn toggle_alt(&mut self) -> bool {
+        if self.alt_format.is_none() {
+            return false;
+        }
+        self.alt = !self.alt;
+        true
+    }
+
+    /// Recomputes the view. Returns `true` if it changed (i.e. the bar must be redrawn).
+    pub fn refresh(&mut self, ctx: &Context<'_>) -> bool {
+        let view = self.compute(ctx);
+        if view == self.view {
+            return false;
+        }
+        self.view = view;
+        true
+    }
+
+    fn active_format(&self) -> &Format {
+        match (&self.alt_format, self.alt) {
+            (Some(alt), true) => alt,
+            _ => &self.format,
+        }
+    }
+
+    /// The configured icon; `Some("")` explicitly removes the default icon.
+    fn configured_icon(&self) -> Option<&str> {
+        self.config.icon.as_deref()
+    }
+
+    fn shrinkable(&self) -> bool {
+        matches!(self.kind, WidgetKind::Title | WidgetKind::Media | WidgetKind::Custom | WidgetKind::Text)
+    }
+
+    fn compute(&self, ctx: &Context<'_>) -> WidgetView {
+        match self.kind {
+            WidgetKind::Workspaces => self.workspaces_view(ctx),
+            WidgetKind::Clock => self.clock_view(ctx),
+            _ => match self.content(ctx) {
+                Some(content) => self.single_view(&content),
+                None => WidgetView::default(),
+            },
+        }
+    }
+
+    fn finish_spans(&self, mut spans: Vec<Span>) -> Vec<Span> {
+        if let Some(max) = self.config.max_length {
+            truncate_spans(&mut spans, max);
+        }
+        spans
+    }
+
+    fn single_view(&self, content: &Content<'_>) -> WidgetView {
+        let icon = self.configured_icon().unwrap_or(&content.icon);
+        let spans = match self.active_format() {
+            Format::Plain(t) => {
+                let media_without_artist = self.kind == WidgetKind::Media
+                    && self.config.format.is_none()
+                    && !self.alt
+                    && content.lookup("artist").is_none_or(|v| v == Value::text(""));
+                if media_without_artist {
+                    Template::parse(MEDIA_FORMAT_NO_ARTIST).render(icon, |n| content.lookup(n))
+                } else {
+                    t.render(icon, |n| content.lookup(n))
+                }
+            }
+            // Only clock widgets have clock formats; they are rendered by `clock_view`.
+            Format::Clock(_) => Vec::new(),
+        };
+        let spans = self.finish_spans(spans);
+        if plain_text(&spans).trim().is_empty() && !spans.iter().any(|s| s.icon) {
+            return WidgetView::default();
+        }
+        let tooltip = match &self.tooltip {
+            Some(Format::Plain(t)) => {
+                text::sanitize_line(&plain_text(&t.render("", |n| content.lookup(n))), MAX_EXTERNAL_TEXT)
+            }
+            // Only clock widgets have clock tooltips.
+            Some(Format::Clock(_)) => String::new(),
+            None => self.default_tooltip(content),
+        };
+        WidgetView {
+            cells: vec![Cell { spans, tone: content.tone, target: None, shrinkable: self.shrinkable() }],
+            tooltip,
+        }
+    }
+
+    fn default_tooltip(&self, content: &Content<'_>) -> String {
+        let src = match self.kind {
+            WidgetKind::Title => "{title}",
+            WidgetKind::Media => "{artist} \u{2013} {title}",
+            WidgetKind::Battery => "{percent}% ({status}) {time}",
+            WidgetKind::Network => "\u{2193} {down}   \u{2191} {up}",
+            _ => return String::new(),
+        };
+        let spans = Template::parse(src).render("", |n| content.lookup(n));
+        let text = plain_text(&spans);
+        text.trim_start_matches(['\u{2013}', ' ']).to_owned()
+    }
+
+    fn clock_view(&self, ctx: &Context<'_>) -> WidgetView {
+        let icon = self.configured_icon().unwrap_or("");
+        let spans = match self.active_format() {
+            Format::Clock(c) => c.render(&ctx.now, icon),
+            Format::Plain(t) => t.render(icon, |_| None),
+        };
+        let spans = self.finish_spans(spans);
+        if spans.is_empty() {
+            return WidgetView::default();
+        }
+        // Tooltips of clocks are strftime formats as well (parsed once in `new`).
+        let tooltip = match &self.tooltip {
+            Some(Format::Clock(c)) => plain_text(&c.render(&ctx.now, "")),
+            Some(Format::Plain(_)) | None => String::new(),
+        };
+        WidgetView { cells: vec![Cell { spans, tone: Tone::Normal, target: None, shrinkable: false }], tooltip }
+    }
+
+    fn workspaces_view(&self, ctx: &Context<'_>) -> WidgetView {
+        let Some(monitor) = ctx.monitor else { return WidgetView::default() };
+        let Format::Plain(template) = self.active_format() else { return WidgetView::default() };
+        let icon = self.configured_icon().unwrap_or("");
+        let buttons = workspaces::workspace_buttons(monitor, self.config.hide_empty.unwrap_or(false));
+        let cells = buttons
+            .iter()
+            .filter_map(|b| {
+                let name = text::sanitize_line(&b.name, MAX_EXTERNAL_TEXT);
+                #[allow(clippy::cast_precision_loss)]
+                let spans = template.render(icon, |n| match n {
+                    "name" => Some(Value::text(name.as_str())),
+                    "index" => Some(Value::Number((b.index + 1) as f64)),
+                    "windows" => Some(Value::Number(b.windows as f64)),
+                    _ => None,
+                });
+                let spans = self.finish_spans(spans);
+                (!spans.is_empty()).then(|| Cell {
+                    spans,
+                    tone: if b.focused {
+                        Tone::Active
+                    } else if b.occupied() {
+                        Tone::Normal
+                    } else {
+                        Tone::Muted
+                    },
+                    target: Some(b.index),
+                    shrinkable: false,
+                })
+            })
+            .collect();
+        WidgetView { cells, tooltip: String::new() }
+    }
+
+    /// Placeholder values of the non-workspace, non-clock kinds; `None` hides the widget.
+    #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+    fn content<'a>(&'a self, ctx: &Context<'a>) -> Option<Content<'a>> {
+        let v = ctx.values;
+        let static_icon = default_icon(self.kind);
+        let thresholds = |value: f32, low_is_bad: bool| severity(value, self.warning, self.critical, low_is_bad);
+        Some(match self.kind {
+            WidgetKind::Layout => {
+                let (state, monitor) = (ctx.state?, ctx.monitor?);
+                let ws = workspaces::focused_workspace(monitor)?;
+                Content::new(static_icon)
+                    .with("layout", Value::text(workspaces::layout_label(state, ws)))
+                    .with("workspace", Value::text(text::sanitize_line(&ws.name, MAX_EXTERNAL_TEXT)))
+            }
+            WidgetKind::Title => {
+                let window = workspaces::title_window(ctx.state?, ctx.monitor?)?;
+                let title = text::sanitize_line(&window.title, MAX_EXTERNAL_TEXT);
+                if title.is_empty() {
+                    return None;
+                }
+                Content::new(static_icon)
+                    .with("title", Value::text(title))
+                    .with("exe", Value::text(text::sanitize_line(&window.exe, MAX_EXTERNAL_TEXT)))
+                    .with("class", Value::text(text::sanitize_line(&window.class, MAX_EXTERNAL_TEXT)))
+            }
+            WidgetKind::Cpu => {
+                let percent = v.cpu?;
+                let mut c = Content::new(static_icon).with("percent", Value::Number(f64::from(percent)));
+                c.tone = thresholds(percent, false);
+                c
+            }
+            WidgetKind::Memory => {
+                let m = v.memory?;
+                let mut c = Content::new(static_icon)
+                    .with("percent", Value::Number(f64::from(m.percent())))
+                    .with("used", Value::Bytes(m.used()))
+                    .with("total", Value::Bytes(m.total))
+                    .with("free", Value::Bytes(m.available))
+                    .with("available", Value::Bytes(m.available));
+                c.tone = thresholds(m.percent(), false);
+                c
+            }
+            WidgetKind::Disk => {
+                let path = sources::disk_path(self.config.path.as_deref());
+                let d = *v.disks.get(&path)?;
+                let mut c = Content::new(static_icon)
+                    .with("percent", Value::Number(f64::from(d.percent())))
+                    .with("used", Value::Bytes(d.used()))
+                    .with("total", Value::Bytes(d.total))
+                    .with("free", Value::Bytes(d.free))
+                    .with("path", Value::text(path));
+                c.tone = thresholds(d.percent(), false);
+                c
+            }
+            WidgetKind::Network => {
+                let interface = sources::network_interface(self.config.interface.as_deref());
+                let r = *v.networks.get(&interface)?;
+                Content::new(static_icon)
+                    .with("up", Value::Rate(r.up))
+                    .with("down", Value::Rate(r.down))
+                    .with("interface", Value::text(interface.unwrap_or_else(|| "all".to_owned())))
+            }
+            WidgetKind::Battery => {
+                let b = v.battery?;
+                let on_power = matches!(b.state, BatteryState::Charging | BatteryState::Full | BatteryState::PluggedIn);
+                let mut c = Content::new(battery_icon(b.percent, b.state == BatteryState::Charging))
+                    .with("percent", b.percent.map_or_else(|| Value::text("?"), |p| Value::Number(f64::from(p))))
+                    .with("status", Value::text(b.state.label()))
+                    .with("time", Value::text(b.seconds_left.map(metrics::format_time_left).unwrap_or_default()));
+                if !on_power && let Some(p) = b.percent {
+                    c.tone = thresholds(f32::from(p), true);
+                }
+                c
+            }
+            WidgetKind::Volume => {
+                let vol = v.volume?;
+                let mut c = Content::new(volume_icon(vol.percent, vol.muted))
+                    .with("volume", Value::Number(f64::from(vol.percent)))
+                    .with("percent", Value::Number(f64::from(vol.percent)))
+                    .with("muted", Value::text(if vol.muted { "muted" } else { "" }));
+                if vol.muted {
+                    c.tone = Tone::Muted;
+                }
+                c
+            }
+            WidgetKind::Media => {
+                let m = v.media.as_ref()?;
+                let title = text::sanitize_line(&m.title, MAX_EXTERNAL_TEXT);
+                if title.is_empty() {
+                    return None;
+                }
+                let icon = if m.state == PlaybackState::Playing { icons::PLAY } else { icons::PAUSE };
+                let mut c = Content::new(icon)
+                    .with("title", Value::text(title))
+                    .with("artist", Value::text(text::sanitize_line(&m.artist, MAX_EXTERNAL_TEXT)))
+                    .with("album", Value::text(text::sanitize_line(&m.album, MAX_EXTERNAL_TEXT)))
+                    .with("status", Value::text(m.state.label()));
+                if m.state != PlaybackState::Playing {
+                    c.tone = Tone::Muted;
+                }
+                c
+            }
+            WidgetKind::KeyboardLayout => {
+                let k = v.keyboard.as_ref()?;
+                Content::new(static_icon)
+                    .with("name", Value::text(k.name.as_str()))
+                    .with("lang", Value::text(k.lang.as_str()))
+            }
+            WidgetKind::Uptime => {
+                let up = v.uptime?;
+                let minutes = up.as_secs() / 60;
+                Content::new(static_icon)
+                    .with("uptime", Value::text(metrics::format_uptime(up)))
+                    .with("days", Value::Number((minutes / 1440) as f64))
+                    .with("hours", Value::Number((minutes / 60 % 24) as f64))
+                    .with("minutes", Value::Number((minutes % 60) as f64))
+            }
+            WidgetKind::Custom => {
+                let output = v.custom.get(&self.name)?;
+                Content::new(static_icon).with("output", Value::text(output.as_str()))
+            }
+            WidgetKind::Text => {
+                let label = self.config.label.as_deref().unwrap_or_default();
+                Content::new(static_icon).with("label", Value::text(label))
+            }
+            WidgetKind::Separator => {
+                let label = self.config.label.as_deref().unwrap_or("|");
+                let mut c = Content::new(static_icon).with("label", Value::text(label));
+                c.tone = Tone::Muted;
+                c
+            }
+            WidgetKind::Power => Content::new(static_icon),
+            WidgetKind::Workspaces | WidgetKind::Clock => return None,
+        })
+    }
+
+    fn configured_action(&self, gesture: Gesture) -> Option<&Actions> {
+        match gesture {
+            Gesture::Left => self.config.on_click.as_ref(),
+            Gesture::Right => self.config.on_right_click.as_ref(),
+            Gesture::Middle => self.config.on_middle_click.as_ref(),
+            Gesture::ScrollUp => self.config.on_scroll_up.as_ref(),
+            Gesture::ScrollDown => self.config.on_scroll_down.as_ref(),
+        }
+    }
+
+    /// What a gesture on cell `cell` (index into the view's cells) does.
+    #[must_use]
+    pub fn action(&self, gesture: Gesture, cell: Option<usize>, ctx: &Context<'_>) -> Action {
+        if let Some(actions) = self.configured_action(gesture) {
+            return Action::Commands(actions.commands().to_vec());
+        }
+        let wm = || ctx.state.zip(ctx.monitor);
+        let commands = |c: Option<Command>| c.map_or(Action::None, |c| Action::Commands(vec![c]));
+        match (self.kind, gesture) {
+            (WidgetKind::Workspaces, Gesture::Left) => {
+                let target = cell.and_then(|i| self.view.cells.get(i)).and_then(|c| c.target);
+                commands(ctx.monitor.zip(target).map(|(m, t)| workspaces::workspace_click(m, t)))
+            }
+            (WidgetKind::Workspaces, Gesture::ScrollUp) => {
+                commands(wm().and_then(|(s, m)| workspaces::workspace_scroll(s, m, Cycle::Previous)))
+            }
+            (WidgetKind::Workspaces, Gesture::ScrollDown) => {
+                commands(wm().and_then(|(s, m)| workspaces::workspace_scroll(s, m, Cycle::Next)))
+            }
+            (WidgetKind::Layout, Gesture::Left | Gesture::ScrollDown) => {
+                commands(wm().and_then(|(s, m)| workspaces::layout_cycle_command(s, m, ctx.layout_cycle, Cycle::Next)))
+            }
+            (WidgetKind::Layout, Gesture::Right | Gesture::ScrollUp) => commands(
+                wm().and_then(|(s, m)| workspaces::layout_cycle_command(s, m, ctx.layout_cycle, Cycle::Previous)),
+            ),
+            (WidgetKind::Volume, Gesture::Left) => Action::ToggleMute,
+            (WidgetKind::Volume, Gesture::ScrollUp) => Action::VolumeStep(VOLUME_STEP),
+            (WidgetKind::Volume, Gesture::ScrollDown) => Action::VolumeStep(-VOLUME_STEP),
+            (WidgetKind::Media, Gesture::Left) => Action::MediaPlayPause,
+            (WidgetKind::Media, Gesture::Right) => Action::MediaNext,
+            (WidgetKind::Media, Gesture::Middle) => Action::MediaPrevious,
+            (WidgetKind::Power, Gesture::Left | Gesture::Right) => Action::PowerMenu,
+            (_, Gesture::Left) if self.alt_format.is_some() => Action::ToggleAlt,
+            _ => Action::None,
+        }
+    }
+
+    /// Whether the format currently shown by this (clock) widget shows seconds, i.e. the clock
+    /// must tick every second rather than every minute. A tooltip with seconds does not count:
+    /// tooltips follow the resolution of the visible text.
+    #[must_use]
+    pub fn needs_seconds(&self) -> bool {
+        matches!(self.active_format(), Format::Clock(c) if c.needs_seconds())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+    use tessera_core::snapshot::WindowSnapshot;
+
+    use super::*;
+    use crate::format::spans_to_string;
+    use crate::metrics::{BatteryInfo, DiskInfo, MediaInfo, MemoryInfo, NetRates, VolumeInfo};
+    use crate::workspaces::tests::state;
+
+    fn now() -> DateTime<FixedOffset> {
+        FixedOffset::east_opt(7200).unwrap().with_ymd_and_hms(2026, 10, 14, 21, 7, 9).unwrap()
+    }
+
+    fn ctx<'a>(values: &'a SystemValues, state: Option<&'a StateSnapshot>, monitor_id: &str) -> Context<'a> {
+        Context {
+            values,
+            state,
+            monitor: state.and_then(|s| workspaces::find_monitor(s, monitor_id)),
+            now: now(),
+            layout_cycle: &[],
+        }
+    }
+
+    fn widget(kind: WidgetKind, cfg: WidgetConfig) -> Widget {
+        Widget::new(kind.name(), kind, cfg, Section::Left)
+    }
+
+    fn text_of(w: &Widget) -> String {
+        w.view().cells.iter().map(|c| spans_to_string(&c.spans)).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn widgets_without_data_are_hidden() {
+        let values = SystemValues::default();
+        let c = ctx(&values, None, "MON-A");
+        for kind in WidgetKind::ALL {
+            let mut w = widget(kind, WidgetConfig::default());
+            w.refresh(&c);
+            let visible = !w.view().is_hidden();
+            let expected = matches!(kind, WidgetKind::Clock | WidgetKind::Separator | WidgetKind::Power);
+            assert_eq!(visible, expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn change_detection() {
+        let mut values = SystemValues { cpu: Some(12.4), ..SystemValues::default() };
+        let mut w = widget(WidgetKind::Cpu, WidgetConfig { icon: Some(String::new()), ..Default::default() });
+        assert!(w.refresh(&ctx(&values, None, "")));
+        assert_eq!(text_of(&w), "12%");
+        assert!(!w.refresh(&ctx(&values, None, "")), "same values, no change");
+        values.cpu = Some(12.3);
+        assert!(!w.refresh(&ctx(&values, None, "")), "same rounded text, no change");
+        values.cpu = Some(13.0);
+        assert!(w.refresh(&ctx(&values, None, "")));
+        assert_eq!(text_of(&w), "13%");
+    }
+
+    #[test]
+    fn thresholds_colour_the_widget() {
+        assert_eq!(severity(50.0, Some(70.0), Some(90.0), false), Tone::Normal);
+        assert_eq!(severity(70.0, Some(70.0), Some(90.0), false), Tone::Warning);
+        assert_eq!(severity(95.0, Some(70.0), Some(90.0), false), Tone::Critical);
+        assert_eq!(severity(95.0, None, None, false), Tone::Normal);
+        assert_eq!(severity(f32::NAN, Some(1.0), Some(2.0), false), Tone::Normal);
+        assert_eq!(severity(15.0, Some(20.0), Some(10.0), true), Tone::Warning);
+        assert_eq!(severity(10.0, Some(20.0), Some(10.0), true), Tone::Critical);
+        assert_eq!(severity(50.0, Some(20.0), Some(10.0), true), Tone::Normal);
+
+        let mut values =
+            SystemValues { memory: Some(MemoryInfo { total: 100, available: 5 }), ..SystemValues::default() };
+        let mut w = widget(
+            WidgetKind::Memory,
+            WidgetConfig { warning: Some(80.0), critical: Some(95.0), ..Default::default() },
+        );
+        w.refresh(&ctx(&values, None, ""));
+        assert_eq!(w.view().cells[0].tone, Tone::Critical);
+
+        values.battery = Some(BatteryInfo { percent: Some(15), state: BatteryState::Discharging, seconds_left: None });
+        let mut b = widget(WidgetKind::Battery, WidgetConfig::default());
+        b.refresh(&ctx(&values, None, ""));
+        assert_eq!(b.view().cells[0].tone, Tone::Warning, "default battery thresholds");
+        values.battery = Some(BatteryInfo { percent: Some(5), state: BatteryState::Charging, seconds_left: None });
+        b.refresh(&ctx(&values, None, ""));
+        assert_eq!(b.view().cells[0].tone, Tone::Normal, "charging is never a warning");
+        assert_eq!(b.view().cells[0].spans[0], Span::icon(icons::BATTERY_CHARGING[0]));
+    }
+
+    #[test]
+    fn alt_format_toggles_on_left_click() {
+        let values = SystemValues {
+            memory: Some(MemoryInfo { total: 16 << 30, available: 4 << 30 }),
+            ..SystemValues::default()
+        };
+        let mut w = widget(WidgetKind::Memory, WidgetConfig { icon: Some(String::new()), ..Default::default() });
+        let c = ctx(&values, None, "");
+        w.refresh(&c);
+        assert_eq!(text_of(&w), "75%");
+        assert_eq!(w.action(Gesture::Left, Some(0), &c), Action::ToggleAlt);
+        assert!(w.toggle_alt());
+        assert!(w.refresh(&c));
+        assert_eq!(text_of(&w), "12.0 GB / 16.0 GB");
+        // A configured on_click wins over the toggle.
+        let cfg = WidgetConfig { on_click: Some(Actions::One(Command::Retile)), ..Default::default() };
+        let w = widget(WidgetKind::Memory, cfg);
+        assert_eq!(w.action(Gesture::Left, Some(0), &c), Action::Commands(vec![Command::Retile]));
+        // Kinds without alternative do nothing.
+        let mut cpu = widget(WidgetKind::Cpu, WidgetConfig::default());
+        assert!(!cpu.toggle_alt());
+        assert_eq!(cpu.action(Gesture::Left, Some(0), &c), Action::None);
+    }
+
+    #[test]
+    fn clock_formats_and_toggle() {
+        let values = SystemValues::default();
+        let c = ctx(&values, None, "");
+        let cfg = WidgetConfig {
+            format: Some("%a %d.%m.  %H:%M".into()),
+            alt_format: Some("%A, %d. %B %Y  %H:%M:%S".into()),
+            ..Default::default()
+        };
+        let mut w = widget(WidgetKind::Clock, cfg);
+        assert!(!w.needs_seconds(), "the visible format has no seconds");
+        w.refresh(&c);
+        assert_eq!(text_of(&w), "Wed 14.10.  21:07");
+        assert_eq!(w.action(Gesture::Left, Some(0), &c), Action::ToggleAlt);
+        w.toggle_alt();
+        assert!(w.needs_seconds(), "the alternative format shows seconds");
+        w.refresh(&c);
+        assert_eq!(text_of(&w), "Wednesday, 14. October 2026  21:07:09");
+        w.toggle_alt();
+        assert!(!w.needs_seconds());
+
+        // Clock tooltips are strftime formats; invalid ones fall back with a warning.
+        let mut t =
+            widget(WidgetKind::Clock, WidgetConfig { tooltip: Some("%A, %d %B %Y".into()), ..Default::default() });
+        t.refresh(&c);
+        assert_eq!(t.view().tooltip, "Wednesday, 14 October 2026");
+        let t = widget(WidgetKind::Clock, WidgetConfig { tooltip: Some("%Q".into()), ..Default::default() });
+        assert_eq!(t.warnings().len(), 1);
+
+        // Without configuration a click shows the full date.
+        let mut plain = widget(WidgetKind::Clock, WidgetConfig::default());
+        plain.refresh(&c);
+        assert_eq!(text_of(&plain), "21:07");
+        assert_eq!(plain.action(Gesture::Left, Some(0), &c), Action::ToggleAlt);
+        plain.toggle_alt();
+        plain.refresh(&c);
+        assert_eq!(text_of(&plain), "Wednesday, 14 October 2026  21:07");
+        assert!(!plain.needs_seconds());
+
+        let mut bad = widget(WidgetKind::Clock, WidgetConfig { format: Some("%H:%Q".into()), ..Default::default() });
+        assert_eq!(bad.warnings().len(), 1);
+        bad.refresh(&c);
+        assert_eq!(text_of(&bad), "21:07", "invalid formats fall back to the default");
+        assert!(!bad.needs_seconds());
+    }
+
+    #[test]
+    fn workspaces_widget_from_snapshot() {
+        let s = state();
+        let values = SystemValues::default();
+        let c = ctx(&values, Some(&s), "MON-A");
+        let mut w = widget(WidgetKind::Workspaces, WidgetConfig::default());
+        w.refresh(&c);
+        assert_eq!(text_of(&w), "1|web|3");
+        let tones: Vec<Tone> = w.view().cells.iter().map(|c| c.tone).collect();
+        assert_eq!(tones, [Tone::Normal, Tone::Active, Tone::Muted]);
+        assert_eq!(w.action(Gesture::Left, Some(2), &c), Action::Commands(vec![Command::FocusMonitorWorkspace(0, 2)]));
+        assert_eq!(w.action(Gesture::Left, Some(9), &c), Action::None, "click outside the buttons");
+        assert_eq!(
+            w.action(Gesture::ScrollDown, None, &c),
+            Action::Commands(vec![Command::CycleWorkspace(Cycle::Next)])
+        );
+
+        let mut hidden = widget(
+            WidgetKind::Workspaces,
+            WidgetConfig { hide_empty: Some(true), format: Some("{index}:{name}".into()), ..Default::default() },
+        );
+        hidden.refresh(&c);
+        assert_eq!(text_of(&hidden), "1:1|2:web");
+        // With hidden workspaces the cell index differs from the workspace index.
+        let c2 = ctx(&values, Some(&s), "MON-B");
+        let mut b = widget(WidgetKind::Workspaces, WidgetConfig { hide_empty: Some(true), ..Default::default() });
+        b.refresh(&c2);
+        assert_eq!(b.action(Gesture::Left, Some(1), &c2), Action::Commands(vec![Command::FocusMonitorWorkspace(1, 1)]));
+
+        // Unknown monitor id or no daemon: hidden.
+        let mut w = widget(WidgetKind::Workspaces, WidgetConfig::default());
+        w.refresh(&ctx(&values, Some(&s), "MON-X"));
+        assert!(w.view().is_hidden());
+        assert_eq!(w.action(Gesture::ScrollUp, None, &ctx(&values, None, "")), Action::None);
+    }
+
+    #[test]
+    fn layout_and_title_widgets() {
+        let mut s = state();
+        s.focused_window = Some(WindowSnapshot {
+            title: "A\u{7} very long window title".into(),
+            ..s.monitors[0].workspaces[0].containers[0].windows[0].clone()
+        });
+        let values = SystemValues::default();
+        let c = ctx(&values, Some(&s), "MON-A");
+        let mut l = widget(WidgetKind::Layout, WidgetConfig::default());
+        l.refresh(&c);
+        assert_eq!(text_of(&l), "bsp");
+        assert_eq!(l.action(Gesture::Left, Some(0), &c), Action::Commands(vec![Command::CycleLayout(Cycle::Next)]));
+        let mut t = widget(WidgetKind::Title, WidgetConfig { max_length: Some(10), ..Default::default() });
+        t.refresh(&c);
+        assert_eq!(text_of(&t), "A very lo\u{2026}");
+        assert_eq!(t.view().tooltip, "A very long window title", "the tooltip shows the full title");
+        assert!(t.view().cells[0].shrinkable);
+    }
+
+    #[test]
+    fn system_widgets_render_their_placeholders() {
+        let mut values = SystemValues::default();
+        values.disks.insert("D:\\".into(), DiskInfo { total: 1 << 40, free: 1 << 39 });
+        values.networks.insert(None, NetRates { up: 1024.0, down: 3.0 * 1024.0 * 1024.0 });
+        values.volume = Some(VolumeInfo { percent: 40, muted: true });
+        values.media = Some(MediaInfo {
+            title: "Song".into(),
+            artist: String::new(),
+            album: String::new(),
+            state: PlaybackState::Playing,
+        });
+        values.uptime = Some(Duration::from_secs(90_061));
+        values.custom.insert("weather".into(), "+21°C".into());
+        let c = ctx(&values, None, "");
+        let render = |kind, cfg| {
+            let mut w = widget(kind, cfg);
+            w.refresh(&c);
+            text_of(&w)
+        };
+        let no_icon = || WidgetConfig { icon: Some(String::new()), ..Default::default() };
+        assert_eq!(
+            render(
+                WidgetKind::Disk,
+                WidgetConfig {
+                    path: Some("D:\\".into()),
+                    format: Some("{path} {used:.0} of {total:GB}".into()),
+                    ..Default::default()
+                }
+            ),
+            "D:\\ 512 GB of 1024.0 GB"
+        );
+        assert_eq!(render(WidgetKind::Network, no_icon()), "\u{2193}3.0 MB/s \u{2191}1.0 KB/s");
+        assert_eq!(render(WidgetKind::Volume, WidgetConfig::default()), format!("{} 40%", icons::MUTE));
+        assert_eq!(render(WidgetKind::Media, WidgetConfig::default()), format!("{} Song", icons::PLAY));
+        assert_eq!(render(WidgetKind::Uptime, no_icon()), "1d 1h 1m");
+        let mut custom = Widget::new("weather", WidgetKind::Custom, WidgetConfig::default(), Section::Right);
+        custom.refresh(&c);
+        assert_eq!(text_of(&custom), "+21°C");
+        assert_eq!(render(WidgetKind::Text, WidgetConfig { label: Some("hi".into()), ..Default::default() }), "hi");
+        assert_eq!(render(WidgetKind::Separator, WidgetConfig::default()), "|");
+        assert_eq!(render(WidgetKind::Power, WidgetConfig::default()), icons::POWER);
+    }
+
+    #[test]
+    fn default_actions() {
+        let values = SystemValues::default();
+        let c = ctx(&values, None, "");
+        let v = widget(WidgetKind::Volume, WidgetConfig::default());
+        assert_eq!(v.action(Gesture::ScrollUp, None, &c), Action::VolumeStep(2));
+        assert_eq!(v.action(Gesture::ScrollDown, None, &c), Action::VolumeStep(-2));
+        assert_eq!(v.action(Gesture::Left, None, &c), Action::ToggleMute);
+        let m = widget(WidgetKind::Media, WidgetConfig::default());
+        assert_eq!(m.action(Gesture::Left, None, &c), Action::MediaPlayPause);
+        let p = widget(WidgetKind::Power, WidgetConfig::default());
+        assert_eq!(p.action(Gesture::Left, None, &c), Action::PowerMenu);
+        let cfg = WidgetConfig {
+            on_scroll_up: Some(Actions::Many(vec![Command::Retile, Command::Exec("calc.exe".into())])),
+            ..Default::default()
+        };
+        let p = widget(WidgetKind::Power, cfg);
+        assert_eq!(
+            p.action(Gesture::ScrollUp, None, &c),
+            Action::Commands(vec![Command::Retile, Command::Exec("calc.exe".into())])
+        );
+        assert_eq!(p.action(Gesture::Middle, None, &c), Action::None);
+    }
+
+    #[test]
+    fn untrusted_names_are_sanitised_and_truncated_per_cell() {
+        let mut s = state();
+        s.monitors[0].workspaces[0].name = "\u{202E}evil\u{7}name\nwith a very long tail".into();
+        let values = SystemValues::default();
+        let c = ctx(&values, Some(&s), "MON-A");
+        let mut w = widget(WidgetKind::Workspaces, WidgetConfig { max_length: Some(8), ..Default::default() });
+        w.refresh(&c);
+        assert_eq!(text_of(&w), "evilnam\u{2026}|web|3", "bidi and control characters removed, then truncated");
+        // Window titles with emoji and combining marks are never split.
+        let mut s = state();
+        s.focused_window = Some(crate::workspaces::tests::window(1, "e\u{301}\u{1F468}\u{200D}\u{1F469}xyz"));
+        let c = ctx(&values, Some(&s), "MON-A");
+        let mut t = widget(WidgetKind::Title, WidgetConfig { max_length: Some(3), ..Default::default() });
+        t.refresh(&c);
+        assert_eq!(text_of(&t), "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{2026}");
+    }
+
+    #[test]
+    fn battery_and_network_placeholders_and_tooltips() {
+        let values = SystemValues {
+            battery: Some(BatteryInfo {
+                percent: Some(80),
+                state: BatteryState::Discharging,
+                seconds_left: Some(7_500),
+            }),
+            networks: [(Some("Wi-Fi".to_owned()), NetRates { up: 0.0, down: 1536.0 })].into_iter().collect(),
+            ..SystemValues::default()
+        };
+        let c = ctx(&values, None, "");
+        let mut b = widget(
+            WidgetKind::Battery,
+            WidgetConfig { format: Some("{percent}% {status} {time}".into()), ..Default::default() },
+        );
+        b.refresh(&c);
+        assert_eq!(text_of(&b), "80% discharging 2h 05m");
+        assert_eq!(b.view().tooltip, "80% (discharging) 2h 05m");
+        let mut n = widget(
+            WidgetKind::Network,
+            WidgetConfig {
+                interface: Some("Wi-Fi".into()),
+                format: Some("{interface}: {down}".into()),
+                ..Default::default()
+            },
+        );
+        n.refresh(&c);
+        assert_eq!(text_of(&n), "Wi-Fi: 1.5 KB/s");
+        assert_eq!(n.view().tooltip, "\u{2193} 1.5 KB/s   \u{2191} 0 B/s");
+        // Another interface has no readings: hidden, no tooltip.
+        let mut other =
+            widget(WidgetKind::Network, WidgetConfig { interface: Some("Ethernet".into()), ..Default::default() });
+        other.refresh(&c);
+        assert!(other.view().is_hidden());
+        assert!(other.view().tooltip.is_empty());
+        // A configured tooltip is a template of the same placeholders, sanitised.
+        let mut t = widget(
+            WidgetKind::Battery,
+            WidgetConfig { tooltip: Some("Battery\t{percent}%\u{7}".into()), ..Default::default() },
+        );
+        t.refresh(&c);
+        assert_eq!(t.view().tooltip, "Battery 80%");
+    }
+
+    #[test]
+    fn custom_widgets_show_their_own_output_only() {
+        let values = SystemValues {
+            custom: [("weather".to_owned(), "+21°C".to_owned())].into_iter().collect(),
+            ..SystemValues::default()
+        };
+        let c = ctx(&values, None, "");
+        let mut weather = Widget::new("weather", WidgetKind::Custom, WidgetConfig::default(), Section::Right);
+        let mut git = Widget::new("git", WidgetKind::Custom, WidgetConfig::default(), Section::Right);
+        assert!(weather.refresh(&c));
+        assert!(!git.refresh(&c), "no output yet: stays hidden");
+        assert!(git.view().is_hidden());
+        assert_eq!(weather.interval(), Some(Duration::from_secs(10)));
+        assert_eq!(weather.kind(), WidgetKind::Custom);
+    }
+
+    #[test]
+    fn icons_by_level() {
+        assert_eq!(battery_icon(None, false), icons::BATTERY_UNKNOWN);
+        assert_eq!(battery_icon(Some(100), false), icons::BATTERY[10]);
+        assert_eq!(battery_icon(Some(55), true), icons::BATTERY_CHARGING[5]);
+        assert_eq!(volume_icon(0, false), icons::VOLUME[0]);
+        assert_eq!(volume_icon(50, false), icons::VOLUME[2]);
+        assert_eq!(volume_icon(100, false), icons::VOLUME[3]);
+        assert_eq!(volume_icon(100, true), icons::MUTE);
+    }
+}
