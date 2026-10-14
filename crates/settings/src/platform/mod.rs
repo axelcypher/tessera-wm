@@ -21,6 +21,25 @@ pub fn attach_parent_console() -> bool {
     }
 }
 
+/// The number of names (hard links) of an existing file; `None` if it cannot be determined.
+#[must_use]
+pub fn link_count(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        windows::link_count(path)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| m.nlink())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Brings the window of an already running settings instance to the front. Returns whether
 /// such a window was found.
 #[must_use]
