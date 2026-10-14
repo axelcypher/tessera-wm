@@ -49,13 +49,13 @@ struct Cli {
 /// komorebic `start` / `enable-autostart` flags that Tessera accepts for compatibility.
 #[derive(Debug, Args, Default)]
 struct CompatFlags {
-    /// Accepted for komorebic compatibility: hotkeys are built into Tessera ([hotkeys]).
+    /// Accepted for komorebic compatibility: hotkeys are built into Tessera (`[hotkeys]`).
     #[arg(long)]
     whkd: bool,
-    /// Accepted for komorebic compatibility: hotkeys are built into Tessera ([hotkeys]).
+    /// Accepted for komorebic compatibility: hotkeys are built into Tessera (`[hotkeys]`).
     #[arg(long)]
     ahk: bool,
-    /// Accepted for komorebic compatibility: the built-in bar starts when [bar] enabled = true.
+    /// Accepted for komorebic compatibility: the built-in bar starts when `[bar] enabled = true`.
     #[arg(long)]
     bar: bool,
     /// Accepted for komorebic compatibility; ignored.
