@@ -63,7 +63,7 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
         match (&target, parse_hotkey(&text)) {
             (_, Err(e)) => ctx.error(format!("'{text}': {e}")),
             (CaptureTarget::BindingKey(table, old), Ok(new)) => ctx.rename(table, old, &new),
-            (CaptureTarget::NewBinding(table), Ok(new)) => ctx.set(&table.key(new), Value::String(String::new())),
+            (CaptureTarget::NewBinding(table), Ok(new)) => ctx.add_binding(table, &new),
             (CaptureTarget::Value(path), Ok(new)) => ctx.set(path, Value::String(new)),
         }
     }
@@ -98,31 +98,49 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
             }
             let kp = table.key(key.clone());
             let locked = ctx.locked(&kp);
-            ui.add_enabled_ui(!locked, |ui| {
+            // A binding of which the policy locks a part (e.g. the entry of one application)
+            // can be edited, but not replaced, renamed or removed as a whole.
+            let whole = !ctx.doc.has_locks_inside(&kp);
+            // The key as the user file spells it (`Alt + H`), else as Tessera merges it.
+            let written = ctx.doc.user_path(&kp).last_key().unwrap_or(key).to_owned();
+            ui.add_enabled_ui(whole, |ui| {
                 ui.horizontal(|ui| {
-                    key_field(ui, ctx, CaptureTarget::BindingKey(table.clone(), key.clone()), key, &kp.key("#key"));
+                    key_field(
+                        ui,
+                        ctx,
+                        CaptureTarget::BindingKey(table.clone(), written.clone()),
+                        &written,
+                        &kp.key("#key"),
+                    );
                 });
             });
             ui.add_enabled_ui(!locked, |ui| binding_editor(ui, ctx, &kp, value));
-            ui.add_enabled_ui(!locked, |ui| {
+            ui.add_enabled_ui(whole, |ui| {
                 ui.horizontal(|ui| {
                     if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
                         ctx.reset(&kp);
                     }
-                    let form = hotkeys::binding_form(value);
-                    if let Some(BindingForm::Always(commands)) = &form
-                        && ui.small_button("per app").on_hover_text("Different commands per application").clicked()
-                    {
-                        let per_app = BindingForm::PerApp { default: Some(commands.clone()), apps: Vec::new() };
-                        ctx.set(&kp, hotkeys::binding_value(&per_app));
-                    }
-                    if let Some(BindingForm::PerApp { default: Some(commands), .. }) = &form
-                        && ui
-                            .small_button("same everywhere")
-                            .on_hover_text("Drop the application specific entries")
-                            .clicked()
-                    {
-                        ctx.set(&kp, hotkeys::actions_value(commands));
+                    match hotkeys::binding_form(value) {
+                        Some(BindingForm::Always(commands)) => {
+                            if ui.small_button("per app").on_hover_text("Different commands per application").clicked()
+                            {
+                                let per_app = BindingForm::PerApp { default: Some(commands), apps: Vec::new() };
+                                ctx.set(&kp, hotkeys::binding_value(&per_app));
+                            }
+                        }
+                        Some(BindingForm::PerApp { default, .. }) => {
+                            let button =
+                                ui.add_enabled(default.is_some(), egui::Button::new("same everywhere").small());
+                            let button = button
+                                .on_hover_text("Drop the application specific entries")
+                                .on_disabled_hover_text("Set a command for the other applications first");
+                            if button.clicked()
+                                && let Some(commands) = default
+                            {
+                                ctx.set(&kp, hotkeys::actions_value(&commands));
+                            }
+                        }
+                        None => {}
                     }
                 });
             });
@@ -152,40 +170,49 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
         Some(BindingForm::Always(_)) => generic::actions_editor(ui, ctx, kp, Some(value)),
         Some(BindingForm::PerApp { default, apps }) => {
             ui.vertical(|ui| {
+                let default_path = kp.key("default");
                 ui.horizontal(|ui| {
-                    ui.label("Other applications:");
-                    let mut pass = default.is_none();
-                    if ui.checkbox(&mut pass, "receive the key").changed() {
-                        if pass {
-                            ctx.reset(&kp.key("default"));
-                        } else {
-                            ctx.set(&kp.key("default"), Value::String("retile".into()));
+                    ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
+                        ui.label("Other applications:");
+                        let mut pass = default.is_none();
+                        if ui.checkbox(&mut pass, "receive the key").changed() {
+                            if pass {
+                                ctx.reset(&default_path);
+                            } else {
+                                ctx.set(&default_path, Value::String("retile".into()));
+                            }
                         }
-                    }
+                    });
+                    widgets::status(ui, ctx, &default_path);
                 });
                 if default.is_some() {
-                    let current = ctx.value(&kp.key("default"));
-                    generic::actions_editor(ui, ctx, &kp.key("default"), current.as_ref());
+                    let current = ctx.value(&default_path);
+                    ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
+                        generic::actions_editor(ui, ctx, &default_path, current.as_ref());
+                    });
                 }
                 let apps_path = kp.key("apps");
                 for (exe, entry) in &apps {
                     let ap = apps_path.key(exe.clone());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(exe).monospace());
-                        let mut pass = *entry == AppEntry::Pass;
-                        if ui.checkbox(&mut pass, "receives the key").changed() {
-                            ctx.set(
-                                &ap,
-                                if pass { Value::String("pass".into()) } else { Value::String("retile".into()) },
-                            );
-                        }
-                        if let AppEntry::Run(_) = entry {
-                            let current = ctx.value(&ap);
-                            generic::actions_editor(ui, ctx, &ap, current.as_ref());
-                        }
-                        if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
-                            ctx.reset(&ap);
-                        }
+                        ui.add_enabled_ui(!ctx.locked(&ap), |ui| {
+                            ui.label(RichText::new(exe).monospace());
+                            let mut pass = *entry == AppEntry::Pass;
+                            if ui.checkbox(&mut pass, "receives the key").changed() {
+                                ctx.set(
+                                    &ap,
+                                    if pass { Value::String("pass".into()) } else { Value::String("retile".into()) },
+                                );
+                            }
+                            if let AppEntry::Run(_) = entry {
+                                let current = ctx.value(&ap);
+                                generic::actions_editor(ui, ctx, &ap, current.as_ref());
+                            }
+                            if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
+                                ctx.reset(&ap);
+                            }
+                        });
+                        widgets::status(ui, ctx, &ap);
                     });
                 }
                 ui.horizontal(|ui| {
@@ -280,13 +307,7 @@ pub(crate) fn apply_capture(ctx: &mut Ctx<'_>, capture: &Capture, combo: &str) {
                 ctx.rename(table, old, combo);
             }
         }
-        CaptureTarget::NewBinding(table) => {
-            if ctx.doc.effective_value(&table.key(combo)).is_some() {
-                ctx.error(format!("{combo} is already bound"));
-            } else {
-                ctx.set(&table.key(combo), Value::String(String::new()));
-            }
-        }
+        CaptureTarget::NewBinding(table) => ctx.add_binding(table, combo),
         CaptureTarget::Value(path) => ctx.set(path, Value::String(combo.to_owned())),
     }
 }

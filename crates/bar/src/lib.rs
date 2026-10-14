@@ -15,7 +15,7 @@
 //! | [`cli`] | command line parsing |
 //! | [`format`](mod@format) | `{placeholder}` format strings, precision, sizes and rates, validated strftime clock formats |
 //! | [`text`] | grapheme-ish truncation with an ellipsis, sanitising of untrusted text |
-//! | [`metrics`] | CPU and network delta maths (wrap and reset safe), battery state, uptime |
+//! | [`metrics`] | CPU and network delta maths (wrap and reset safe), battery state, uptime, Wi-Fi, Bluetooth and GPU readings |
 //! | [`sources`] | which data sources a configuration needs, the value store, update → widget kind |
 //! | [`workspaces`] | workspace buttons, layout label, title window, the commands of clicks and scrolling |
 //! | [`widget`] | the widget model: views, change detection, thresholds, tooltips, actions |
@@ -24,6 +24,16 @@
 //! | [`scene`] | the drawing operations of a frame (colours, pills, highlights, text boxes) |
 //! | [`input`] | click matching and wheel accumulation |
 //! | [`monitors`] | display ↔ window manager monitor matching and bar selection |
+//! | [`mailbox`] | the hand-over from the worker threads to the UI thread (coalescing) |
+//! | [`schedule`] | deadlines of the polled sources, clock ticks, pausing, de-duplication |
+//! | [`shell`] | AppBar re-query, topmost and fullscreen decisions, pausing while nobody can see the bar |
+//! | [`connection`] | daemon connection status and its (de-duplicated) log lines |
+//! | [`media`] | media requests, coalescing of session events, session identity |
+//! | [`cmdline`] | quoting and program resolution of custom commands |
+//! | [`popup`] | the calendar and slider popups: their drawing operations and clickable areas |
+//! | [`power`] | the entries of the power menu and how the machine sleeps |
+//! | [`stats`] | self-measurement of the bar's memory and CPU use (`--stats`) |
+//! | [`weather`] | Open-Meteo requests and answers, WMO weather codes, request rate limiting and backoff |
 //!
 //! Data flows in one direction: sources and the window manager produce values, widgets turn
 //! values into views (text spans with a colour role), the layout turns views into boxes, the
@@ -39,13 +49,20 @@
 //! * **IPC thread** — connects to the daemon, fetches the full state (`Request::State`), then
 //!   subscribes on the same connection; reconnects with exponential backoff (0.5 s → 5 s).
 //! * **Command thread** — sends the commands of clicks to the daemon, so that a busy daemon never
-//!   stalls the UI; `exec` runs locally when the daemon is unreachable.
+//!   stalls the UI; every request is bounded by a timeout; `exec` runs locally when the daemon is
+//!   unreachable.
 //! * **Sampler thread** — runs every polling source at its own interval and the clock ticks
 //!   (aligned to the second, or to the minute when the visible format has no seconds). It waits
-//!   on its control channel until the next deadline and never busy-waits. Disk queries and custom
-//!   commands run on short-lived worker threads (at most one in flight per source; custom
-//!   commands are killed with their process tree after 10 s).
-//! * **Audio thread** (only with a `volume` widget) — Core Audio endpoint volume with change
+//!   on its control channel until the next deadline and never busy-waits; it pauses while the
+//!   session is locked or the display is off. Disk queries and custom commands run on
+//!   short-lived worker threads (at most one in flight per source; custom commands are killed
+//!   with their process tree after 10 s).
+//! * **Poller threads** (one per placed `wifi`, `bluetooth`, `brightness`, `gpu` and per
+//!   `weather` place) — sources with expensive or slow state (the WLAN handle, a performance
+//!   counter query, WMI and WinRT objects, HTTPS requests) each run on a thread of their own with
+//!   the same scheduler as the sampler, so a slow reading delays only its own widget. A poller
+//!   starts with the first widget of its kind and stops with the last one.
+//! * **Audio thread** (only with a `volume` or `microphone` widget) — Core Audio endpoint volume with change
 //!   callbacks and default-device tracking.
 //! * **Media thread** (only with a `media` widget) — the WinRT media session, event driven, with
 //!   timeouts on every asynchronous call.
@@ -59,7 +76,10 @@
 //! ## Failure handling
 //!
 //! * The reserved screen space (AppBar registration) is released on every exit path: normal
-//!   exit, `WM_ENDSESSION`, console close and — through the panic hook — any panic on any thread.
+//!   exit, `WM_ENDSESSION`, console close, any panic on any thread (panic hook) and structured
+//!   exceptions no handler caught (unhandled-exception filter).
+//! * The shell's notifications reach the bar even when it runs elevated (UIPI message filter);
+//!   without Explorer the bar stays topmost instead of reserving its band.
 //! * A panic ends the process with exit code 1 so that the supervising daemon restarts the bar
 //!   in a clean state; an invalid configuration change keeps the previous configuration.
 //! * A lost graphics device (driver update, GPU reset) is recreated; text layouts survive.
@@ -67,15 +87,25 @@
 #![warn(missing_docs)]
 
 pub mod cli;
+pub mod cmdline;
+pub mod connection;
 pub mod format;
 pub mod input;
 pub mod layout;
+pub mod mailbox;
+pub mod media;
 pub mod metrics;
 pub mod model;
 pub mod monitors;
+pub mod popup;
+pub mod power;
 pub mod scene;
+pub mod schedule;
+pub mod shell;
 pub mod sources;
+pub mod stats;
 pub mod text;
+pub mod weather;
 pub mod widget;
 pub mod workspaces;
 

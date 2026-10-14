@@ -8,7 +8,7 @@ use tessera_core::StateSnapshot;
 use toml::Value;
 
 use crate::backend::ipc::DaemonStatus;
-use crate::document::{Document, Source};
+use crate::document::{Document, EditError, Source};
 use crate::keypath::KeyPath;
 use crate::packages::Packages;
 use crate::rules::OpenWindow;
@@ -156,8 +156,19 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn rename(&mut self, table: &KeyPath, old: &str, new: &str) {
-        if let Err(e) = self.doc.rename_key(table, old, new) {
-            self.error(e.to_string());
+        match self.doc.rename_key(table, old, new) {
+            Ok(()) => {}
+            Err(EditError::Exists(_)) => self.error(format!("{new} is already bound; change that binding instead")),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Adds a binding without a command; an existing combination is never replaced.
+    pub(crate) fn add_binding(&mut self, table: &KeyPath, combo: &str) {
+        match self.doc.add_binding(table, combo) {
+            Ok(()) => {}
+            Err(EditError::Exists(_)) => self.error(format!("{combo} is already bound; change that binding instead")),
+            Err(e) => self.error(e.to_string()),
         }
     }
 
@@ -216,7 +227,12 @@ pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
             }
             _ => {}
         }
-        if ctx.doc.source(path) == Source::User && !ctx.locked(path) {
+        let partly_locked = ctx.doc.lock_inside(path).is_some();
+        if partly_locked && !ctx.locked(path) {
+            ui.label(RichText::new(format!("{} {}", s::LOCKED, s::PARTLY_LOCKED_LABEL)).color(WARNING))
+                .on_hover_text(s::PARTLY_LOCKED_HINT);
+        }
+        if ctx.doc.source(path) == Source::User && !ctx.locked(path) && !partly_locked {
             let inherited = ctx
                 .doc
                 .inherited_value(path)

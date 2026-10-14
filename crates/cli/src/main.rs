@@ -149,8 +149,8 @@ enum Sub {
     /// Create a configuration and show the next steps (komorebic compatible).
     Quickstart,
     /// Convert a komorebi configuration (komorebi.json, applications.json, whkdrc/komorebi.ahk,
-    /// komorebi.bar.json) into tessera.toml. Files are auto-detected when not given.
-    Migrate(MigrateArgs),
+    /// komorebi.bar.json or a yasb bar) into tessera.toml. Files are auto-detected when not given.
+    Migrate(Box<MigrateArgs>),
     /// Show the log directory, the end of the newest log file, or follow it.
     Log {
         /// Number of lines to print from the newest log file.
@@ -216,6 +216,12 @@ struct MigrateArgs {
     /// komorebi.bar.json.
     #[arg(long)]
     bar: Option<PathBuf>,
+    /// yasb's config.yaml: migrates the yasb bar (instead of komorebi.bar.json).
+    #[arg(long, value_name = "CONFIG.YAML")]
+    yasb: Option<PathBuf>,
+    /// yasb's styles.css (default: styles.css next to config.yaml).
+    #[arg(long, value_name = "STYLES.CSS", requires = "yasb")]
+    yasb_styles: Option<PathBuf>,
     /// Output file (default: the user configuration path).
     #[arg(long)]
     output: Option<PathBuf>,
@@ -500,8 +506,35 @@ fn migration_files(args: &MigrateArgs, komorebi_text: Option<&str>) -> Migration
         applications,
         whkd: pick(&args.whkd, near.whkdrc.clone(), found.whkdrc.clone(), true),
         ahk: pick(&args.ahk, near.ahk.clone(), found.ahk.clone(), true),
-        bar: pick(&args.bar, near.bar_json.clone(), found.bar_json.clone(), !explicit),
+        // A migrated yasb bar replaces komorebi-bar: komorebi.bar.json is only read when given.
+        bar: if args.yasb.is_some() {
+            args.bar.clone().map(|p| (p, GIVEN))
+        } else {
+            pick(&args.bar, near.bar_json.clone(), found.bar_json.clone(), !explicit)
+        },
     }
+}
+
+/// yasb's files: `config.yaml` and its stylesheet (given, or `styles.css` next to it).
+fn yasb_files(args: &MigrateArgs) -> Result<(Option<String>, Option<String>)> {
+    let Some(config) = &args.yasb else { return Ok((None, None)) };
+    let yaml = read_optional(Some(config), "yasb config.yaml", GIVEN)?
+        .with_context(|| format!("{} does not exist", config.display()))?;
+    let styles = match &args.yasb_styles {
+        Some(path) => Some(
+            read_optional(Some(path), "yasb styles.css", GIVEN)?
+                .with_context(|| format!("{} does not exist", path.display()))?,
+        ),
+        None => {
+            let next_to = config.with_file_name("styles.css");
+            if next_to.is_file() {
+                read_optional(Some(&next_to), "yasb styles.css", " (next to config.yaml)")?
+            } else {
+                None
+            }
+        }
+    };
+    Ok((Some(yaml), styles))
 }
 
 fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
@@ -512,8 +545,14 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         None => None,
     };
     let files = migration_files(args, komorebi_json.as_deref());
-    if komorebi_json.is_none() && files.whkd.is_none() && files.ahk.is_none() && files.applications.is_empty() {
-        bail!("no komorebi configuration found; pass the files with --komorebi/--whkd/--ahk/--applications");
+    let (yasb_config, yasb_styles) = yasb_files(args)?;
+    if komorebi_json.is_none()
+        && files.whkd.is_none()
+        && files.ahk.is_none()
+        && files.applications.is_empty()
+        && yasb_config.is_none()
+    {
+        bail!("no komorebi configuration found; pass the files with --komorebi/--whkd/--ahk/--applications/--yasb");
     }
     let custom_layouts = match (&komorebi_json, &files.komorebi) {
         (Some(text), Some((path, _))) => read_custom_layouts(text, path.parent().unwrap_or(Path::new("."))),
@@ -544,13 +583,20 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
         whkdrc,
         ahk,
         bar_json,
+        yasb_config,
+        yasb_styles,
         custom_layouts,
+    };
+    let origin = match (input.yasb_config.is_some(), input.komorebi_json.is_some() || input.whkdrc.is_some()) {
+        (true, true) => "komorebi and yasb",
+        (true, false) => "yasb",
+        (false, _) => "komorebi",
     };
     let (config, report) = migrate(&input);
     let body = config.to_minimal_toml().context("cannot serialize the migrated configuration")?;
     let text = format!(
         "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
-         # Migrated from komorebi by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
+         # Migrated from {origin} by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );
     let path = args.output.clone().unwrap_or_else(paths::config_file);

@@ -7,6 +7,8 @@
 //! loss; [`Device`] and every [`Surface`] are recreated after `D2DERR_RECREATE_TARGET` or
 //! `DXGI_ERROR_DEVICE_REMOVED/RESET`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
 use tessera_config::BarConfig;
@@ -33,11 +35,12 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_TRIMMING_GRANULARITY_NONE,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -51,6 +54,7 @@ use windows::core::{BOOL, Interface, PCWSTR, Result};
 
 use super::util::{from_wide, wide};
 use crate::format::Span;
+use crate::scene::Align;
 
 /// Whether an error means the device (and everything created from it) must be recreated.
 pub(crate) fn is_device_lost(e: &windows::core::Error) -> bool {
@@ -145,7 +149,8 @@ impl Device {
 pub(crate) struct Surface {
     swapchain: IDXGISwapChain1,
     // The composition target and visual must stay alive while the window shows the content.
-    target: IDCompositionTarget,
+    // The target is released explicitly (before the final commit) when the surface is dropped.
+    target: Option<IDCompositionTarget>,
     visual: IDCompositionVisual,
     dcomp: IDCompositionDevice,
     d3d: ID3D11Device,
@@ -183,12 +188,15 @@ impl Surface {
         let swapchain = create_swapchain(&device.factory, &device.d3d, width, height)?;
         // SAFETY: valid devices and window; the created objects are owned by the result.
         let (target, visual, dc, brush) = unsafe {
-            // A window can be bound to one target only. The target of a surface dropped just
-            // before is released with the next commit, so commit once and retry.
+            // A window can be bound to one target only. Every surface releases its target and
+            // commits its own device when it is dropped (also the surfaces of a lost device,
+            // which are dropped before the device), so the window is free here. If it is not
+            // (another device still composes it), the error is returned and the caller retries
+            // later instead of drawing into a target that is not shown (P4-N8).
             let target = match device.dcomp.CreateTargetForHwnd(hwnd, true) {
                 Err(e) if e.code() == DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED => {
-                    device.dcomp.Commit()?;
-                    device.dcomp.CreateTargetForHwnd(hwnd, true)?
+                    tracing::debug!("the window is still composed by a previous device");
+                    return Err(e);
                 }
                 other => other?,
             };
@@ -205,7 +213,7 @@ impl Surface {
         };
         let surface = Self {
             swapchain,
-            target,
+            target: Some(target),
             visual,
             dcomp: device.dcomp.clone(),
             d3d: device.d3d.clone(),
@@ -290,14 +298,25 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        // Unbind the content from the window and commit, so that a surface created later for
-        // the same window does not find it still composed.
-        // SAFETY: plain COM calls on live objects owned by `self`.
-        let detached = unsafe { self.target.SetRoot(None::<&IDCompositionVisual>).and_then(|()| self.dcomp.Commit()) };
-        if let Err(e) = detached {
-            tracing::debug!("detaching the composition visual failed: {e}");
+        // Unbind the content, release the target and only then commit: the window is free for
+        // a target of another device only after the release was committed on this device.
+        if let Some(target) = self.target.take() {
+            // SAFETY: plain COM call on a live object owned by `self`.
+            if let Err(e) = unsafe { target.SetRoot(None::<&IDCompositionVisual>) } {
+                tracing::debug!("detaching the composition visual failed: {e}");
+            }
+            drop(target);
+        }
+        // SAFETY: plain COM call on a live device.
+        if let Err(e) = unsafe { self.dcomp.Commit() } {
+            tracing::debug!("committing the released composition target failed: {e}");
         }
     }
+}
+
+/// Whether a surface error means "try again later" rather than a broken configuration.
+pub(crate) fn is_retryable(e: &windows::core::Error) -> bool {
+    e.code() == DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED
 }
 
 /// Font families and the text format of the bar.
@@ -307,6 +326,23 @@ pub(crate) struct Fonts {
     format: IDWriteTextFormat,
     trimming_sign: IDWriteInlineObject,
     icon_family: Vec<u16>,
+    /// Size of the text format.
+    size: f32,
+    collection: Option<IDWriteFontCollection>,
+    /// Widget fonts that were looked up: the family to use (`None`: not installed, the bar's
+    /// text font is used).
+    families: RefCell<HashMap<String, Option<Vec<u16>>>>,
+}
+
+/// The font of a widget's text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextStyle<'a> {
+    /// Text font (`None`: the bar's).
+    pub(crate) family: Option<&'a str>,
+    /// Size of text and icons.
+    pub(crate) size: f32,
+    /// Text weight (400 normal).
+    pub(crate) weight: u16,
 }
 
 fn system_fonts(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection> {
@@ -379,34 +415,110 @@ impl Fonts {
             let trimming_sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
             (format, trimming_sign)
         };
-        Ok(Self { dwrite: dwrite.clone(), format, trimming_sign, icon_family: wide(&icon_family) })
+        Ok(Self {
+            dwrite: dwrite.clone(),
+            format,
+            trimming_sign,
+            icon_family: wide(&icon_family),
+            size,
+            collection,
+            families: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// The family name to use for a widget font (checked once whether it is installed).
+    fn family(&self, name: &str) -> Option<Vec<u16>> {
+        let mut families = self.families.borrow_mut();
+        families
+            .entry(name.to_owned())
+            .or_insert_with(|| {
+                let installed = has_family(self.collection.as_ref(), name.trim());
+                if !installed {
+                    tracing::info!("font '{name}' of a widget is not installed; using the bar's font");
+                }
+                installed.then(|| wide(name.trim()))
+            })
+            .clone()
     }
 
     /// Lays out a cell's spans (icon spans in the icon font) and returns the layout with its
     /// natural width in DIPs.
-    pub(crate) fn layout(&self, spans: &[Span], height: f32) -> Result<(IDWriteTextLayout, f32)> {
+    pub(crate) fn layout(
+        &self,
+        spans: &[Span],
+        height: f32,
+        style: &TextStyle<'_>,
+    ) -> Result<(IDWriteTextLayout, f32)> {
         let mut text: Vec<u16> = Vec::new();
-        let mut icon_ranges = Vec::new();
+        let (mut icon_ranges, mut text_ranges) = (Vec::new(), Vec::new());
         for span in spans {
             let start = text.len();
             text.extend(span.text.encode_utf16());
-            if span.icon && text.len() > start {
-                icon_ranges.push(DWRITE_TEXT_RANGE {
+            if text.len() > start {
+                let range = DWRITE_TEXT_RANGE {
                     startPosition: u32::try_from(start).unwrap_or(u32::MAX),
                     length: u32::try_from(text.len() - start).unwrap_or(0),
-                });
+                };
+                if span.icon { icon_ranges.push(range) } else { text_ranges.push(range) }
             }
         }
-        // SAFETY: `text` and the family name outlive the calls; the ranges lie within `text`.
+        let family = style.family.and_then(|f| self.family(f));
+        let size = if style.size.is_finite() { style.size.clamp(4.0, 72.0) } else { self.size };
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::try_from(text.len()).unwrap_or(u32::MAX) };
+        // SAFETY: `text` and the family names outlive the calls; the ranges lie within `text`.
         unsafe {
             let layout = self.dwrite.CreateTextLayout(&text, &self.format, 100_000.0, height.max(1.0))?;
             for range in icon_ranges {
                 layout.SetFontFamilyName(PCWSTR(self.icon_family.as_ptr()), range)?;
             }
+            if (size - self.size).abs() > f32::EPSILON {
+                layout.SetFontSize(size, all)?;
+            }
+            for range in text_ranges {
+                if let Some(family) = &family {
+                    layout.SetFontFamilyName(PCWSTR(family.as_ptr()), range)?;
+                }
+                if style.weight != 400 {
+                    layout.SetFontWeight(DWRITE_FONT_WEIGHT(i32::from(style.weight.clamp(1, 999))), range)?;
+                }
+            }
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&raw mut metrics)?;
             let width = metrics.widthIncludingTrailingWhitespace;
             Ok((layout, if width.is_finite() { width.max(0.0).ceil() } else { 0.0 }))
+        }
+    }
+
+    /// Lays out a popup label in a box of `width × height` DIPs (vertically centred).
+    pub(crate) fn label(
+        &self,
+        text: &str,
+        size: f32,
+        bold: bool,
+        icon: bool,
+        (width, height): (f32, f32),
+        align: Align,
+    ) -> Result<IDWriteTextLayout> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: u32::try_from(wide.len()).unwrap_or(u32::MAX) };
+        let size = if size.is_finite() { size.clamp(4.0, 72.0) } else { self.size };
+        let alignment = match align {
+            Align::Leading => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Trailing => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        // SAFETY: `wide` and the family name outlive the calls; the range covers `wide`.
+        unsafe {
+            let layout = self.dwrite.CreateTextLayout(&wide, &self.format, width.max(1.0), height.max(1.0))?;
+            layout.SetFontSize(size, all)?;
+            if icon {
+                layout.SetFontFamilyName(PCWSTR(self.icon_family.as_ptr()), all)?;
+            }
+            if bold {
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, all)?;
+            }
+            layout.SetTextAlignment(alignment)?;
+            Ok(layout)
         }
     }
 

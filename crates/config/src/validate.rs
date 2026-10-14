@@ -310,23 +310,37 @@ fn bar(c: &mut Checker, cfg: &Config) {
     c.range_f("bar.padding", f64::from(b.padding), 0.0, 200.0);
     c.range_f("bar.widget_spacing", f64::from(b.widget_spacing), 0.0, 100.0);
     c.range_f("bar.widget_padding", f64::from(b.widget_padding), 0.0, 100.0);
-    for (section, list) in [("left", &b.left), ("center", &b.center), ("right", &b.right)] {
-        for (i, name) in list.iter().enumerate() {
-            if b.widget(name).is_none() {
-                if b.widgets.contains_key(name) {
-                    c.error(format!("bar.widgets.{name}.type"), format!("widget '{name}' needs a type"));
-                } else {
-                    let kinds: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.name()).collect();
-                    c.error(
-                        format!("bar.{section}[{i}]"),
-                        format!(
-                            "unknown widget '{name}' (define [bar.widgets.{name}] or use one of: {})",
-                            kinds.join(", ")
-                        ),
-                    );
+    let sections = |c: &mut Checker, base: &str, lists: [(&str, Option<&Vec<String>>); 3]| {
+        for (section, list) in lists {
+            for (i, name) in list.into_iter().flatten().enumerate() {
+                if b.widget(name).is_some() || b.widgets.contains_key(name) {
+                    // A table without a type is reported with the widget tables below.
+                    continue;
                 }
+                let kinds: Vec<&str> = WidgetKind::ALL.iter().map(|k| k.name()).collect();
+                c.error(
+                    format!("{base}.{section}[{i}]"),
+                    format!(
+                        "unknown widget '{name}' (define [bar.widgets.{name}] or use one of: {})",
+                        kinds.join(", ")
+                    ),
+                );
             }
         }
+    };
+    sections(c, "bar", [("left", Some(&b.left)), ("center", Some(&b.center)), ("right", Some(&b.right))]);
+    for (i, o) in b.overrides.iter().enumerate() {
+        let base = format!("bar.overrides[{i}]");
+        if let Some(h) = o.height {
+            c.range_i(&format!("{base}.height"), i64::from(h), 16, 200);
+        }
+        if let Some(p) = o.padding {
+            c.range_f(&format!("{base}.padding"), f64::from(p), 0.0, 200.0);
+        }
+        if matches!(&o.monitors, crate::bar::BarMonitors::List(l) if l.is_empty()) {
+            c.warn(format!("{base}.monitors"), "an empty list selects no monitor; this entry has no effect");
+        }
+        sections(c, &base, [("left", o.left.as_ref()), ("center", o.center.as_ref()), ("right", o.right.as_ref())]);
     }
     for (name, w) in &b.widgets {
         let base = format!("bar.widgets.{name}");
@@ -338,7 +352,7 @@ fn bar(c: &mut Checker, cfg: &Config) {
             c.error(format!("{base}.command"), "custom widgets need a command");
         }
         if let Some(ms) = w.interval_ms {
-            let min = if kind == WidgetKind::Custom { 1_000 } else { 100 };
+            let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
         }
         for (k, v) in [("warning", w.warning), ("critical", w.critical)] {
@@ -346,8 +360,54 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 100.0);
             }
         }
+        for (k, v, max) in [
+            ("font_size", w.font_size, 72.0),
+            ("padding", w.padding, 100.0),
+            ("margin", w.margin, 100.0),
+            ("corner_radius", w.corner_radius, 100.0),
+            ("border_width", w.border_width, 20.0),
+        ] {
+            if let Some(v) = v {
+                let min = if k == "font_size" { 4.0 } else { 0.0 };
+                c.range_f(&format!("{base}.{k}"), f64::from(v), min, max);
+            }
+        }
+        for (i, item) in w.menu.iter().flatten().enumerate() {
+            let crate::bar::PowerMenuItem::Entry(e) = item else { continue };
+            let path = format!("{base}.menu[{i}]");
+            match (&e.action, &e.command) {
+                (Some(_), Some(_)) => c.error(path, "an entry has either an action or a command, not both"),
+                (None, None) => c.error(path, "an entry needs an action or a command"),
+                (None, Some(_)) if e.label.as_deref().is_none_or(|l| l.trim().is_empty()) => {
+                    c.error(path, "an entry with a command needs a label");
+                }
+                _ => {}
+            }
+        }
+        if kind == WidgetKind::Weather {
+            match (w.latitude, w.longitude, w.location.as_deref().map(str::trim)) {
+                (Some(lat), Some(lon), None) => {
+                    c.range_f(&format!("{base}.latitude"), lat, -90.0, 90.0);
+                    c.range_f(&format!("{base}.longitude"), lon, -180.0, 180.0);
+                }
+                (None, None, Some(l)) if !l.is_empty() => {}
+                (_, _, Some(_)) if w.latitude.is_some() || w.longitude.is_some() => {
+                    c.error(format!("{base}.location"), "give either location or latitude and longitude, not both")
+                }
+                _ => c.error(
+                    base.clone(),
+                    "the weather widget needs a place: location = \"Berlin\" or latitude and longitude",
+                ),
+            }
+        }
+        if w.menu.is_some() && kind != WidgetKind::Power {
+            c.warn(format!("{base}.menu"), "only the power widget has a menu; this option is ignored");
+        }
+        if w.font_family.as_deref().is_some_and(|f| f.trim().is_empty()) {
+            c.error(format!("{base}.font_family"), "must not be empty (remove it to use bar.font_family)");
+        }
         if !b.referenced_widgets().any(|r| r == name) {
-            c.warn(base, "widget is defined but not placed in bar.left, bar.center or bar.right");
+            c.warn(base, "widget is defined but not placed in bar.left, bar.center, bar.right or an override");
         }
     }
 }
@@ -612,6 +672,32 @@ mod tests {
         assert!(e[0].contains("command"), "{e:?}");
         let w = warnings("[bar.widgets.weather]\ntype = \"custom\"\ncommand = \"curl wttr.in\"");
         assert!(w[0].contains("not placed"), "{w:?}");
+        // Widgets placed only by an override are placed; overrides are checked like [bar].
+        let text = "[bar.widgets.weather]\ntype = \"custom\"\ncommand = \"curl wttr.in\"\n\
+                    [[bar.overrides]]\nmonitors = [1]\nright = [\"weather\", \"nope\"]\nheight = 5\n\
+                    [[bar.overrides]]\nmonitors = []";
+        let e = errors(text);
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("bar.overrides[0].height") && e[1].contains("bar.overrides[0].right[1]"), "{e:?}");
+        let w = warnings(text);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("bar.overrides[1].monitors"), "{w:?}");
+        // Power menu entries.
+        let e = errors(
+            "[bar.widgets.power]\nmenu = [{ action = \"lock\", command = \"retile\" }, { label = \"x\" }, { command = \"retile\" }]",
+        );
+        assert_eq!(e.len(), 3, "{e:?}");
+        // The weather widget needs a place and a slow interval.
+        let e = errors("[bar.widgets.weather]\ninterval_ms = 1000");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e.iter().any(|m| m.contains("needs a place")) && e.iter().any(|m| m.contains("interval_ms")), "{e:?}");
+        assert!(errors("[bar.widgets.weather]\nlocation = \"Berlin\"").is_empty());
+        assert!(errors("[bar.widgets.weather]\nlatitude = 52.5\nlongitude = 13.4").is_empty());
+        assert_eq!(errors("[bar.widgets.weather]\nlatitude = 95.0\nlongitude = 13.4").len(), 1);
+        assert_eq!(errors("[bar.widgets.weather]\nlatitude = 1.0\nlocation = \"x\"").len(), 1);
+        // Style options have ranges.
+        let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
+        assert_eq!(e.len(), 4, "{e:?}");
     }
 
     #[test]

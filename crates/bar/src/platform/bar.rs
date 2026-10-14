@@ -10,12 +10,13 @@ use tessera_config::bar::BarPosition;
 use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos, ShowWindow,
+    DestroyWindow, HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
-use super::gfx::{Device, Fonts, Surface};
+use super::gfx::{Device, Fonts, Surface, TextStyle};
 use super::tooltip::{Tool, Tooltip};
 use super::{appbar, render, system, window};
 use crate::format::Span;
@@ -27,6 +28,7 @@ use crate::layout::{
 use crate::model::BarModel;
 use crate::monitors::MonitorTarget;
 use crate::scene;
+use crate::shell::{Fullscreen, requery_moves, wants_topmost};
 
 /// A laid out cell text.
 #[derive(Debug)]
@@ -45,6 +47,8 @@ struct CachedText {
 pub(crate) struct Bar {
     pub(crate) hwnd: HWND,
     pub(crate) target: MonitorTarget,
+    /// The effective configuration on this monitor (`[bar]` with its overrides applied).
+    pub(crate) cfg: BarConfig,
     pub(crate) model: BarModel,
     /// The view changed since the last frame.
     pub(crate) dirty: bool,
@@ -66,8 +70,12 @@ pub(crate) struct Bar {
     /// Cell boxes of the last frame (DIPs).
     boxes: Vec<CellBox>,
     tooltip: Option<Tooltip>,
-    /// Hidden because a fullscreen application covers the monitor.
-    fullscreen_hidden: bool,
+    /// Hidden while a fullscreen application covers the monitor.
+    fullscreen: Fullscreen,
+    /// The widget under the mouse.
+    hovered: Option<usize>,
+    /// `WM_MOUSELEAVE` was requested for the current visit of the mouse.
+    tracking: bool,
 }
 
 impl Bar {
@@ -75,11 +83,11 @@ impl Bar {
     pub(crate) fn create(
         instance: HINSTANCE,
         target: MonitorTarget,
-        cfg: &BarConfig,
+        cfg: BarConfig,
         model: BarModel,
     ) -> windows::core::Result<Self> {
         let reserve = cfg.reserve_space;
-        let topmost = !reserve;
+        let topmost = wants_topmost(reserve, true);
         let dpi = target.dpi;
         let height = bar_height_px(cfg.height, dpi);
         let initial = bar_rect(target.rect, cfg.position, height, margin_px(cfg.margin, dpi));
@@ -88,6 +96,7 @@ impl Bar {
         let mut bar = Self {
             hwnd,
             target,
+            cfg,
             model,
             dirty: true,
             clicks: ClickTracker::default(),
@@ -102,15 +111,18 @@ impl Bar {
             texts: Vec::new(),
             boxes: Vec::new(),
             tooltip: None,
-            fullscreen_hidden: false,
+            fullscreen: Fullscreen::default(),
+            hovered: None,
+            tracking: false,
         };
-        bar.register(cfg);
-        system::apply_backdrop(hwnd, cfg.backdrop, scene::is_dark(cfg.background), cfg.corner_radius > 0.0);
+        bar.register();
+        let c = &bar.cfg;
+        system::apply_backdrop(hwnd, c.backdrop, scene::is_dark(c.background), c.corner_radius > 0.0);
         match Tooltip::new(hwnd, instance, dpi) {
             Ok(t) => bar.tooltip = Some(t),
             Err(e) => tracing::debug!("tooltips are unavailable: {e}"),
         }
-        bar.place(cfg, true);
+        bar.place(true);
         // SAFETY: our own window; shown without activation.
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         tracing::info!(monitor = %bar.target.id, index = bar.target.index, rect = ?bar.rect, "bar created");
@@ -118,18 +130,39 @@ impl Bar {
     }
 
     /// Registers the window as an AppBar if it reserves space or wants fullscreen notifications.
-    fn register(&self, cfg: &BarConfig) {
-        if (cfg.reserve_space || cfg.hide_on_fullscreen) && !appbar::register(self.hwnd) {
+    /// A bar whose band cannot be reserved (no Explorer, e.g. with another shell) becomes topmost
+    /// so that windows do not cover it (P4-N9); a later successful registration (Explorer
+    /// started and broadcast `TaskbarCreated`) makes it a normal AppBar again.
+    fn register(&mut self) {
+        let wanted = self.cfg.reserve_space || self.cfg.hide_on_fullscreen;
+        let registered = wanted && appbar::register(self.hwnd);
+        if wanted && !registered {
             tracing::warn!(
                 monitor = %self.target.id,
-                "the shell refused the AppBar registration (is Explorer running?); the bar does not reserve space"
+                "the shell refused the AppBar registration (is Explorer running?); the bar does not reserve space \
+                 and stays above other windows"
             );
+        }
+        self.set_topmost(wants_topmost(self.reserve, registered));
+    }
+
+    /// Changes the z-order band of the window.
+    fn set_topmost(&mut self, topmost: bool) {
+        if topmost == self.topmost {
+            return;
+        }
+        self.topmost = topmost;
+        let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: our own window; only the z-order changes.
+        if let Err(e) = unsafe { SetWindowPos(self.hwnd, Some(after), 0, 0, 0, 0, flags) } {
+            tracing::debug!("cannot change the z-order of the bar: {e}");
         }
     }
 
     /// Whether the bar is shown (not hidden for a fullscreen application).
     pub(crate) const fn visible(&self) -> bool {
-        !self.fullscreen_hidden
+        !self.fullscreen.hidden()
     }
 
     /// Physical pixels per DIP.
@@ -137,20 +170,21 @@ impl Bar {
         dpi_scale(self.target.dpi)
     }
 
-    /// Positions the window for `cfg` on its monitor. With `force`, the band is requested from
-    /// the shell again even if it did not change. Returns whether the window moved or resized.
-    pub(crate) fn place(&mut self, cfg: &BarConfig, force: bool) -> bool {
+    /// Positions the window on its monitor. With `force`, the band is requested from the shell
+    /// again even if it did not change. Returns whether the window moved or resized.
+    pub(crate) fn place(&mut self, force: bool) -> bool {
         let dpi = self.target.dpi;
-        let height = bar_height_px(cfg.height, dpi);
-        let margin = margin_px(cfg.margin, dpi);
+        let position = self.cfg.position;
+        let height = bar_height_px(self.cfg.height, dpi);
+        let margin = margin_px(self.cfg.margin, dpi);
         let rect = if self.reserve && appbar::is_registered(self.hwnd) {
-            let band = reserved_band(self.target.rect, cfg.position, height, margin);
+            let band = reserved_band(self.target.rect, position, height, margin);
             let granted = match self.granted_band {
                 // Requesting the same band again would make the shell broadcast a work area
                 // change, which would come back here: skip it.
                 Some(granted) if !force && self.requested_band == Some(band) => granted,
                 _ => {
-                    let answer = appbar::set_pos(self.hwnd, cfg.position, band);
+                    let answer = appbar::set_pos(self.hwnd, position, band);
                     let granted = usable_band(band, answer, self.target.rect);
                     if granted != answer {
                         tracing::warn!(?answer, ?band, "the shell granted an unusable band; using the requested one");
@@ -160,10 +194,10 @@ impl Bar {
                     granted
                 }
             };
-            window_in_band(granted, cfg.position, height, margin)
+            window_in_band(granted, position, height, margin)
         } else {
             let area = if self.target.work_area.is_empty() { self.target.rect } else { self.target.work_area };
-            bar_rect(area, cfg.position, height, margin)
+            bar_rect(area, position, height, margin)
         };
         self.move_to(rect)
     }
@@ -208,31 +242,60 @@ impl Bar {
 
     /// Re-queries the shell after `ABN_POSCHANGED`. Only when the granted band changed is the
     /// band set again, so that AppBars notifying each other converge instead of ping-ponging.
-    pub(crate) fn requery(&mut self, cfg: &BarConfig) -> bool {
+    pub(crate) fn requery(&mut self) -> bool {
         if !self.reserve || !appbar::is_registered(self.hwnd) {
             return false;
         }
-        let Some(band) = self.requested_band else { return self.place(cfg, true) };
-        let answer = appbar::query_pos(self.hwnd, cfg.position, band);
-        if Some(usable_band(band, answer, self.target.rect)) == self.granted_band {
+        let Some(band) = self.requested_band else { return self.place(true) };
+        let answer = appbar::query_pos(self.hwnd, self.cfg.position, band);
+        if !requery_moves(band, self.granted_band, answer, self.target.rect) {
             return false;
         }
-        self.place(cfg, true)
+        self.place(true)
     }
 
     /// Registers again after `TaskbarCreated`. Explorer sends it after a restart (its AppBar
     /// list is gone) but also when it only recreated the taskbar (the registration survived and
     /// a second `ABM_NEW` would fail), so the old registration is removed first.
-    pub(crate) fn reregister(&mut self, cfg: &BarConfig) {
+    pub(crate) fn reregister(&mut self) {
         appbar::unregister(self.hwnd);
         self.requested_band = None;
         self.granted_band = None;
-        self.register(cfg);
-        self.place(cfg, true);
+        self.register();
+        // The shell's fullscreen state is unknown after a restart.
+        if let Some(hidden) = self.fullscreen.reset() {
+            self.show(hidden);
+        }
+        self.place(true);
+    }
+
+    /// Whether a bar for `new` needs a new window (settings baked into the window: style,
+    /// AppBar registration, backdrop).
+    pub(crate) fn needs_new_window(&self, new: &BarConfig) -> bool {
+        let old = &self.cfg;
+        old.position != new.position
+            || old.reserve_space != new.reserve_space
+            || old.hide_on_fullscreen != new.hide_on_fullscreen
+            || old.backdrop != new.backdrop
+            || (old.corner_radius > 0.0) != (new.corner_radius > 0.0)
+    }
+
+    /// Applies a changed effective configuration that does not need a new window (see
+    /// [`Bar::needs_new_window`]): new widgets and a new position. Returns whether anything
+    /// changed (the new widgets must then be refreshed).
+    pub(crate) fn set_config(&mut self, cfg: BarConfig) -> bool {
+        if cfg == self.cfg {
+            return false;
+        }
+        let (model, _) = BarModel::new(&cfg);
+        self.cfg = cfg;
+        self.set_model(model);
+        self.place(false);
+        true
     }
 
     /// Moves the bar to a (possibly changed) monitor. Returns whether anything changed.
-    pub(crate) fn retarget(&mut self, target: MonitorTarget, cfg: &BarConfig) -> bool {
+    pub(crate) fn retarget(&mut self, target: MonitorTarget) -> bool {
         if target == self.target {
             return false;
         }
@@ -241,7 +304,7 @@ impl Bar {
         if dpi_changed && let Some(tooltip) = &mut self.tooltip {
             tooltip.set_dpi(self.target.dpi);
         }
-        self.place(cfg, false);
+        self.place(false);
         if dpi_changed {
             self.resize_surface();
         }
@@ -252,6 +315,7 @@ impl Bar {
     /// Replaces the widgets (configuration change) and forgets the cached text layouts.
     pub(crate) fn set_model(&mut self, model: BarModel) {
         self.model = model;
+        self.hovered = None;
         self.texts.clear();
         self.boxes.clear();
         self.clicks.reset();
@@ -264,12 +328,8 @@ impl Bar {
         self.dirty = true;
     }
 
-    /// Hides or shows the bar for a fullscreen application.
-    pub(crate) fn set_fullscreen_hidden(&mut self, hidden: bool) {
-        if hidden == self.fullscreen_hidden {
-            return;
-        }
-        self.fullscreen_hidden = hidden;
+    /// Hides or shows the window for a fullscreen application.
+    fn show(&mut self, hidden: bool) {
         tracing::debug!(monitor = %self.target.id, hidden, "fullscreen application");
         // SAFETY: our own window, never activated.
         unsafe {
@@ -281,15 +341,76 @@ impl Bar {
                 }
             }
         }
+        if !hidden {
+            // Changes that arrived while the bar was hidden were not drawn.
+            self.dirty = true;
+        }
     }
 
-    /// Shows the bar again if it is hidden for a fullscreen application that no longer covers
-    /// its monitor. A safety net for a missed `ABN_FULLSCREENAPP` (e.g. the application
-    /// crashed); called on refreshes, and only does work while the bar is hidden.
-    pub(crate) fn recheck_fullscreen(&mut self) {
-        if self.fullscreen_hidden && !system::foreground_is_fullscreen_on(self.hwnd) {
-            self.set_fullscreen_hidden(false);
+    /// Handles `ABN_FULLSCREENAPP` (see [`Fullscreen`]).
+    pub(crate) fn fullscreen_notice(&mut self, opening: bool) {
+        let covered = opening && system::foreground_is_fullscreen_on(self.hwnd);
+        if let Some(hidden) = self.fullscreen.notice(opening, covered) {
+            self.show(hidden);
         }
+    }
+
+    /// Re-checks the fullscreen visibility: while a fullscreen notice is active in both
+    /// directions, otherwise only to show a bar whose closing notice was missed (P4-N7). Only
+    /// does work while a notice is active or the bar is hidden.
+    pub(crate) fn recheck_fullscreen(&mut self) {
+        if !self.fullscreen.needs_rechecks() {
+            return;
+        }
+        let covered = system::foreground_is_fullscreen_on(self.hwnd);
+        if let Some(hidden) = self.fullscreen.recheck(covered) {
+            self.show(hidden);
+        }
+    }
+
+    /// Whether the fullscreen state needs further re-checks.
+    pub(crate) const fn fullscreen_pending(&self) -> bool {
+        self.fullscreen.needs_rechecks()
+    }
+
+    /// The mouse moved to the physical client x coordinate (`WM_MOUSEMOVE`). Returns whether
+    /// the bar must be redrawn (a widget with a hover colour was entered or left).
+    pub(crate) fn hover(&mut self, x: i32) -> bool {
+        if !self.tracking {
+            let mut track = TRACKMOUSEEVENT {
+                // The structure is 24 bytes; the cast cannot truncate.
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: a valid structure for our own window.
+            self.tracking = unsafe { TrackMouseEvent(&raw mut track) }.is_ok();
+        }
+        let widget = self.widget_at(x);
+        self.set_hovered(widget)
+    }
+
+    /// The mouse left the window (`WM_MOUSELEAVE`).
+    pub(crate) fn hover_leave(&mut self) -> bool {
+        self.tracking = false;
+        self.set_hovered(None)
+    }
+
+    fn set_hovered(&mut self, widget: Option<usize>) -> bool {
+        if widget == self.hovered {
+            return false;
+        }
+        let has_hover = |w: Option<usize>, bar: &Self| {
+            w.and_then(|w| bar.model.widgets().get(w))
+                .is_some_and(|w| scene::widget_style(&bar.cfg, w.config()).hover_background.is_some())
+        };
+        let redraw = has_hover(self.hovered, self) || has_hover(widget, self);
+        self.hovered = widget;
+        if redraw {
+            self.dirty = true;
+        }
+        redraw
     }
 
     /// The `(widget, cell)` under the physical client x coordinate.
@@ -300,6 +421,23 @@ impl Bar {
     /// The widget whose span contains the physical client x coordinate.
     pub(crate) fn widget_at(&self, x: i32) -> Option<usize> {
         layout::hit_test_widget(&self.boxes, layout::px_to_dip(x, self.target.dpi))
+    }
+
+    /// The window rectangle (screen pixels).
+    pub(crate) const fn screen_rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The screen rectangle of a widget's cells (the full height of the bar).
+    pub(crate) fn widget_screen_rect(&self, widget: usize) -> Option<Rect> {
+        let scale = self.scale();
+        let mut cells = self.boxes.iter().filter(|b| b.widget == widget);
+        let first = cells.next()?;
+        let (left, right) = cells.fold((first.x, first.right()), |(l, r), b| (l.min(b.x), r.max(b.right())));
+        // Bounded by the window width; the casts cannot overflow.
+        #[allow(clippy::cast_possible_truncation)]
+        let px = |v: f32| (v * scale).round() as i32;
+        Some(Rect::new(self.rect.x + px(left), self.rect.y, (px(right) - px(left)).max(1), self.rect.height))
     }
 
     /// The screen point a menu of `widget` is anchored at: below (top bar) or above (bottom
@@ -326,10 +464,18 @@ impl Bar {
             let cells = &widget.view().cells;
             slot.truncate(cells.len());
             slot.resize_with(cells.len(), || None);
+            // The style is fixed for a model (a configuration change replaces the model and
+            // clears the cache), so the spans and the height identify a layout.
+            let c = widget.config();
+            let style = TextStyle {
+                family: c.font_family.as_deref(),
+                size: c.font_size.unwrap_or(self.cfg.font_size),
+                weight: c.font_weight.map_or(400, |w| w.0),
+            };
             for (cached, cell) in slot.iter_mut().zip(cells) {
                 let fresh = cached.as_ref().is_some_and(|t| t.spans == cell.spans && t.height == height);
                 if !fresh {
-                    let (layout, width) = fonts.layout(&cell.spans, height)?;
+                    let (layout, width) = fonts.layout(&cell.spans, height, &style)?;
                     *cached = Some(CachedText { spans: cell.spans.clone(), height, layout, width });
                 }
             }
@@ -339,8 +485,8 @@ impl Bar {
 
     /// Draws the bar if it is dirty and visible. Device loss is returned to the caller, which
     /// recreates the device for all bars.
-    pub(crate) fn render(&mut self, device: &Device, fonts: &Fonts, cfg: &BarConfig) -> windows::core::Result<()> {
-        if !self.dirty || self.fullscreen_hidden {
+    pub(crate) fn render(&mut self, device: &Device, fonts: &Fonts) -> windows::core::Result<()> {
+        if !self.dirty || self.fullscreen.hidden() {
             return Ok(());
         }
         let scale = self.scale();
@@ -352,18 +498,22 @@ impl Bar {
         }
         self.update_texts(fonts, height)?;
 
-        let (texts, model) = (&self.texts, &self.model);
+        let (texts, model, cfg) = (&self.texts, &self.model, &self.cfg);
         let text_width = |wi: usize, ci: usize| {
             texts.get(wi).and_then(|cells| cells.get(ci)).and_then(Option::as_ref).map_or(0.0, |t| t.width)
         };
         let shrinkable = |wi: usize, ci: usize| {
             model.widgets().get(wi).and_then(|w| w.view().cells.get(ci)).is_some_and(|c| c.shrinkable)
         };
+        let styles: Vec<scene::WidgetStyle> =
+            model.widgets().iter().map(|w| scene::widget_style(cfg, w.config())).collect();
         let items = model.layout_items(|wi, ci| {
-            scene::cell_widths(text_width(wi, ci), cfg.widget_padding, cfg.font_size, shrinkable(wi, ci))
+            let (padding, size) =
+                styles.get(wi).map_or((cfg.widget_padding, cfg.font_size), |s| (s.padding, s.font_size));
+            scene::cell_widths(text_width(wi, ci), padding, size, shrinkable(wi, ci))
         });
         let boxes = arrange(&items, &LayoutParams { width, padding: cfg.padding, spacing: cfg.widget_spacing });
-        let ops = scene::build(cfg, model, &boxes, width, height, scale);
+        let ops = scene::build(cfg, model, &boxes, width, height, scale, self.hovered);
         let layout_of =
             |wi: usize, ci: usize| texts.get(wi).and_then(|c| c.get(ci)).and_then(Option::as_ref).map(|t| &t.layout);
         if let Some(surface) = &self.surface {

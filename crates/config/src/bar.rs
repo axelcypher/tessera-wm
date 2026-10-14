@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tessera_core::{Color, Sides};
 
-use crate::hotkey::Actions;
+use tessera_core::Command;
 
 /// Edge of the monitor the bar is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
@@ -19,7 +19,88 @@ pub enum BarPosition {
     Bottom,
 }
 
-/// Which monitors show a bar.
+/// A monitor in a [`BarMonitors`] list: its index, or a name.
+///
+/// A name matches a monitor whose `[[monitors]]` entry has that `name`, whose model name (as
+/// shown by `tesserac monitor-information`, e.g. `"DELL U2720Q"`) contains it, or whose device
+/// id equals it; case is ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum BarMonitor {
+    /// Monitor index (as in `tesserac state`).
+    Index(usize),
+    /// Monitor name.
+    Name(String),
+}
+
+impl<'de> Deserialize<'de> for BarMonitor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = BarMonitor;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a monitor index (0, 1, ...) or a monitor name")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<BarMonitor, E> {
+                usize::try_from(v)
+                    .map(BarMonitor::Index)
+                    .map_err(|_| E::custom(format!("monitor index {v} is too large")))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<BarMonitor, E> {
+                u64::try_from(v)
+                    .map_err(|_| E::custom(format!("invalid monitor index {v} (indices start at 0)")))
+                    .and_then(|v| self.visit_u64(v))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitor, E> {
+                if v.trim().is_empty() {
+                    return Err(E::custom("a monitor name must not be empty"));
+                }
+                Ok(BarMonitor::Name(v.to_owned()))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// What a bar knows about a monitor when it matches [`BarMonitors`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MonitorFacts<'a> {
+    /// The window manager's monitor index.
+    pub index: usize,
+    /// The primary monitor.
+    pub primary: bool,
+    /// The model name, e.g. `"DELL U2720Q"`.
+    pub model: &'a str,
+    /// The name given in a `[[monitors]]` entry.
+    pub alias: Option<&'a str>,
+    /// The device id.
+    pub id: &'a str,
+}
+
+impl BarMonitor {
+    /// Whether this entry selects the monitor.
+    #[must_use]
+    pub fn matches(&self, m: &MonitorFacts<'_>) -> bool {
+        match self {
+            Self::Index(i) => *i == m.index,
+            Self::Name(name) => {
+                let name = name.trim().to_lowercase();
+                !name.is_empty()
+                    && (m.alias.is_some_and(|a| a.to_lowercase() == name)
+                        || m.model.to_lowercase().contains(&name)
+                        || m.id.to_lowercase() == name)
+            }
+        }
+    }
+}
+
+/// Which monitors show a bar (or which monitors a `[[bar.overrides]]` entry applies to).
 ///
 /// Deserialization is implemented by hand so that a typo gets a precise message instead of
 /// "data did not match any variant of untagged enum".
@@ -28,8 +109,8 @@ pub enum BarPosition {
 pub enum BarMonitors {
     /// `"all"` or `"primary"`.
     Keyword(BarMonitorKeyword),
-    /// Monitor indices.
-    List(Vec<usize>),
+    /// Monitor indices and names.
+    List(Vec<BarMonitor>),
 }
 
 impl<'de> Deserialize<'de> for BarMonitors {
@@ -40,7 +121,7 @@ impl<'de> Deserialize<'de> for BarMonitors {
             type Value = BarMonitors;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("\"all\", \"primary\" or a list of monitor indices")
+                f.write_str("\"all\", \"primary\" or a list of monitor indices and names")
             }
 
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitors, E> {
@@ -48,15 +129,15 @@ impl<'de> Deserialize<'de> for BarMonitors {
                     "all" => Ok(BarMonitors::Keyword(BarMonitorKeyword::All)),
                     "primary" => Ok(BarMonitors::Keyword(BarMonitorKeyword::Primary)),
                     other => Err(E::custom(format!(
-                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices such as [0, 1])"
+                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices and names such as [0, \"DELL U2720Q\"])"
                     ))),
                 }
             }
 
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<BarMonitors, A::Error> {
                 let mut list = Vec::new();
-                while let Some(i) = seq.next_element::<usize>()? {
-                    list.push(i);
+                while let Some(m) = seq.next_element::<BarMonitor>()? {
+                    list.push(m);
                 }
                 Ok(BarMonitors::List(list))
             }
@@ -83,28 +164,486 @@ impl Default for BarMonitors {
 }
 
 impl BarMonitors {
-    /// Whether the monitor with the given index (and primary flag) gets a bar.
+    /// A list of monitor indices.
+    #[must_use]
+    pub fn indices(indices: impl IntoIterator<Item = usize>) -> Self {
+        Self::List(indices.into_iter().map(BarMonitor::Index).collect())
+    }
+
+    /// Whether the monitor with the given index (and primary flag) is selected; names in the
+    /// list never match (see [`BarMonitors::matches`]).
     #[must_use]
     pub fn includes(&self, index: usize, primary: bool) -> bool {
+        self.matches(&MonitorFacts { index, primary, ..MonitorFacts::default() })
+    }
+
+    /// Whether the monitor is selected.
+    #[must_use]
+    pub fn matches(&self, m: &MonitorFacts<'_>) -> bool {
         match self {
             Self::Keyword(BarMonitorKeyword::All) => true,
-            Self::Keyword(BarMonitorKeyword::Primary) => primary,
-            Self::List(v) => v.contains(&index),
+            Self::Keyword(BarMonitorKeyword::Primary) => m.primary,
+            Self::List(v) => v.iter().any(|e| e.matches(m)),
         }
     }
 }
 
-/// System backdrop material behind the bar (Windows 11).
+/// Settings of the bars on some monitors (`[[bar.overrides]]`). Every option that is given
+/// replaces the `[bar]` option on the monitors selected by `monitors`; when several entries
+/// select a monitor, later entries win.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarOverride {
+    /// The monitors these settings apply to (default: every monitor).
+    pub monitors: BarMonitors,
+    /// Monitor edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<BarPosition>,
+    /// Height in logical pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Space around the bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<Sides>,
+    /// Horizontal padding inside the bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f32>,
+    /// Widgets on the left side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Vec<String>>,
+    /// Widgets in the centre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<Vec<String>>,
+    /// Widgets on the right side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<Vec<String>>,
+}
+
+impl BarOverride {
+    /// Applies the given options to `bar`.
+    pub fn apply(&self, bar: &mut BarConfig) {
+        if let Some(v) = self.position {
+            bar.position = v;
+        }
+        if let Some(v) = self.height {
+            bar.height = v;
+        }
+        if let Some(v) = self.margin {
+            bar.margin = v;
+        }
+        if let Some(v) = self.padding {
+            bar.padding = v;
+        }
+        for (src, dst) in [(&self.left, &mut bar.left), (&self.center, &mut bar.center), (&self.right, &mut bar.right)]
+        {
+            if let Some(v) = src {
+                dst.clone_from(v);
+            }
+        }
+    }
+}
+
+/// Material behind the bar's (translucent) background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Backdrop {
     /// An opaque or alpha blended background colour only.
     #[default]
     None,
-    /// Blurred, tinted acrylic material.
+    /// Blur of what is behind the bar (Windows 10 and 11).
+    Blur,
+    /// Blurred acrylic material with noise (Windows 10 1803 and newer).
     Acrylic,
-    /// Mica material (tinted with the desktop wallpaper).
+    /// Mica material (Windows 11 22H2 and newer). Windows shows mica's inactive appearance for
+    /// windows that are never activated, such as the bar: see docs/bar.md.
     Mica,
+}
+
+/// A font weight: 1–1000 (400 normal, 700 bold) or a name (`thin`, `extra-light`, `light`,
+/// `normal`/`regular`, `medium`, `semi-bold`, `bold`, `extra-bold`, `black`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct FontWeight(pub u16);
+
+impl FontWeight {
+    /// Normal (regular) text.
+    pub const NORMAL: Self = Self(400);
+    /// Bold text.
+    pub const BOLD: Self = Self(700);
+
+    /// The weight of a CSS-like name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(Self(match name.trim().to_ascii_lowercase().replace(['_', ' '], "-").as_str() {
+            "thin" | "hairline" => 100,
+            "extra-light" | "ultra-light" => 200,
+            "light" => 300,
+            "normal" | "regular" => 400,
+            "medium" => 500,
+            "semi-bold" | "demi-bold" => 600,
+            "bold" => 700,
+            "extra-bold" | "ultra-bold" => 800,
+            "black" | "heavy" => 900,
+            _ => return None,
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for FontWeight {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = FontWeight;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a font weight from 1 to 1000 or a name such as \"bold\"")
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<FontWeight, E> {
+                u16::try_from(v)
+                    .ok()
+                    .filter(|w| (1..=1000).contains(w))
+                    .map(FontWeight)
+                    .ok_or_else(|| E::custom(format!("font weight {v} is out of range (1 to 1000)")))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<FontWeight, E> {
+                self.visit_i64(i64::try_from(v).unwrap_or(i64::MAX))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<FontWeight, E> {
+                FontWeight::from_name(v).ok_or_else(|| {
+                    E::custom(format!(
+                        "unknown font weight \"{v}\" (expected 1 to 1000 or thin, extra-light, light, normal, medium, semi-bold, bold, extra-bold, black)"
+                    ))
+                })
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for FontWeight {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "FontWeight".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Font weight: 1 to 1000 (400 normal, 700 bold) or a name",
+            "anyOf": [
+                { "type": "integer", "minimum": 1, "maximum": 1000 },
+                { "enum": ["thin", "extra-light", "light", "normal", "regular", "medium", "semi-bold", "bold", "extra-bold", "black"] }
+            ]
+        })
+    }
+}
+
+/// A built-in action of the bar, usable in the `on_*` options of a widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BarAction {
+    /// Switch between `format` and `alt_format`.
+    ToggleAlt,
+    /// Open (or close) the widget's popup: the calendar of a clock, the slider of volume,
+    /// microphone and brightness, the menu of the power widget.
+    Popup,
+    /// Mute or unmute (volume, microphone).
+    ToggleMute,
+    /// Raise the level (volume, microphone, brightness) by one step.
+    Increase,
+    /// Lower the level by one step.
+    Decrease,
+    /// Play or pause the media session.
+    PlayPause,
+    /// Next track.
+    NextTrack,
+    /// Previous track.
+    PreviousTrack,
+    /// Sample the widget's source now (custom commands, weather).
+    Refresh,
+}
+
+impl BarAction {
+    /// All actions.
+    pub const ALL: [Self; 9] = [
+        Self::ToggleAlt,
+        Self::Popup,
+        Self::ToggleMute,
+        Self::Increase,
+        Self::Decrease,
+        Self::PlayPause,
+        Self::NextTrack,
+        Self::PreviousTrack,
+        Self::Refresh,
+    ];
+
+    /// The name used in the configuration.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ToggleAlt => "toggle-alt",
+            Self::Popup => "popup",
+            Self::ToggleMute => "toggle-mute",
+            Self::Increase => "increase",
+            Self::Decrease => "decrease",
+            Self::PlayPause => "play-pause",
+            Self::NextTrack => "next-track",
+            Self::PreviousTrack => "previous-track",
+            Self::Refresh => "refresh",
+        }
+    }
+
+    /// Looks up an action by name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.name() == name.trim())
+    }
+}
+
+/// One action of an `on_*` option: a built-in bar action or a Tessera command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetAction {
+    /// A built-in action ([`BarAction`]).
+    Bar(BarAction),
+    /// A window manager command (any `tesserac` command, including `exec`).
+    Command(Command),
+}
+
+impl WidgetAction {
+    /// Parses a built-in action name or a command.
+    ///
+    /// # Errors
+    ///
+    /// The command parser's message when the text is neither.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match BarAction::from_name(text) {
+            Some(a) => Ok(Self::Bar(a)),
+            None => Command::parse(text).map(Self::Command).map_err(|e| e.message),
+        }
+    }
+}
+
+impl std::fmt::Display for WidgetAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bar(a) => f.write_str(a.name()),
+            Self::Command(c) => write!(f, "{c}"),
+        }
+    }
+}
+
+/// The value of an `on_*` option: one action or a list run in order.
+///
+/// (De)serialized by hand: strings are parsed as [`WidgetAction`]s so that the command parser's
+/// error ("unknown command 'focuss' (did you mean 'focus'?)") reaches the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WidgetActions {
+    /// A single action.
+    One(WidgetAction),
+    /// Several actions, run in order (an empty list does nothing).
+    Many(Vec<WidgetAction>),
+}
+
+impl WidgetActions {
+    /// The actions in order.
+    #[must_use]
+    pub fn actions(&self) -> &[WidgetAction] {
+        match self {
+            Self::One(a) => std::slice::from_ref(a),
+            Self::Many(v) => v,
+        }
+    }
+}
+
+impl From<Command> for WidgetActions {
+    fn from(c: Command) -> Self {
+        Self::One(WidgetAction::Command(c))
+    }
+}
+
+impl From<BarAction> for WidgetActions {
+    fn from(a: BarAction) -> Self {
+        Self::One(WidgetAction::Bar(a))
+    }
+}
+
+impl Serialize for WidgetActions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::One(a) => serializer.serialize_str(&a.to_string()),
+            Self::Many(v) => serializer.collect_seq(v.iter().map(ToString::to_string)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WidgetActions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WidgetActions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an action such as \"popup\" or \"focus left\", or an array of actions")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<WidgetActions, E> {
+                WidgetAction::parse(v).map(WidgetActions::One).map_err(E::custom)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<WidgetActions, A::Error> {
+                let mut actions = Vec::new();
+                while let Some(text) = seq.next_element::<String>()? {
+                    let action = WidgetAction::parse(&text).map_err(|e| {
+                        serde::de::Error::custom(format!("action {} of the list: {e}", actions.len() + 1))
+                    })?;
+                    actions.push(action);
+                }
+                Ok(WidgetActions::Many(actions))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for WidgetActions {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "WidgetActions".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let names: Vec<&str> = BarAction::ALL.iter().map(|a| a.name()).collect();
+        let command = generator.subschema_for::<Command>();
+        let one = schemars::json_schema!({
+            "anyOf": [ { "enum": names }, command ]
+        });
+        schemars::json_schema!({
+            "description": "A built-in bar action (toggle-alt, popup, toggle-mute, increase, decrease, play-pause, next-track, previous-track, refresh) or a Tessera command, or an array of them",
+            "anyOf": [ one, { "type": "array", "items": one } ]
+        })
+    }
+}
+
+/// A built-in entry of the power menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerAction {
+    /// Lock the workstation.
+    Lock,
+    /// Sleep (on Modern Standby devices: turn the display off, which lets Windows go to standby).
+    Sleep,
+    /// Hibernate.
+    Hibernate,
+    /// Sign out.
+    SignOut,
+    /// Restart (asks first by default).
+    Restart,
+    /// Shut down (asks first by default).
+    ShutDown,
+    /// Turn the display off.
+    DisplayOff,
+    /// A separator line.
+    Separator,
+}
+
+impl PowerAction {
+    /// All actions.
+    pub const ALL: [Self; 8] = [
+        Self::Lock,
+        Self::Sleep,
+        Self::Hibernate,
+        Self::SignOut,
+        Self::Restart,
+        Self::ShutDown,
+        Self::DisplayOff,
+        Self::Separator,
+    ];
+
+    /// The name used in the configuration.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Sleep => "sleep",
+            Self::Hibernate => "hibernate",
+            Self::SignOut => "sign-out",
+            Self::Restart => "restart",
+            Self::ShutDown => "shut-down",
+            Self::DisplayOff => "display-off",
+            Self::Separator => "separator",
+        }
+    }
+}
+
+/// An entry of the power menu given as a table.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PowerMenuEntry {
+    /// The text of the entry (default: the action's English name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// A built-in action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<PowerAction>,
+    /// Command(s) to run instead of a built-in action (any `tesserac` command, e.g. `exec`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::hotkey::Actions>,
+    /// Ask before running the entry (default: only restart and shut down ask).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+}
+
+/// An entry of the power menu: a built-in action by name, or a table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PowerMenuItem {
+    /// A built-in action with its default label (`"lock"`, `"sleep"`, ...).
+    Action(PowerAction),
+    /// An entry with its own label, action or command.
+    Entry(PowerMenuEntry),
+}
+
+impl<'de> Deserialize<'de> for PowerMenuItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PowerMenuItem;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a power action such as \"lock\" or a table { label, action, command, confirm }")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<PowerMenuItem, E> {
+                PowerAction::ALL.into_iter().find(|a| a.name() == v).map(PowerMenuItem::Action).ok_or_else(|| {
+                    let names: Vec<&str> = PowerAction::ALL.iter().map(|a| a.name()).collect();
+                    E::custom(format!("unknown power action \"{v}\" (expected one of: {})", names.join(", ")))
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<PowerMenuItem, A::Error> {
+                PowerMenuEntry::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(PowerMenuItem::Entry)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// First day of the week in the calendar popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WeekStart {
+    /// Monday (ISO 8601).
+    #[default]
+    Monday,
+    /// Sunday.
+    Sunday,
+    /// Saturday.
+    Saturday,
 }
 
 /// Built-in widget types.
@@ -145,11 +684,25 @@ pub enum WidgetKind {
     Separator,
     /// Lock / sleep / restart / shut down menu.
     Power,
+    /// Input volume and mute state of the default recording device.
+    Microphone,
+    /// Wi-Fi network and signal quality.
+    Wifi,
+    /// Bluetooth radio state and connected devices.
+    Bluetooth,
+    /// Brightness of the built-in display.
+    Brightness,
+    /// GPU utilisation.
+    Gpu,
+    /// Current weather from Open-Meteo (opt-in, needs a location).
+    Weather,
+    /// A button that shows the hidden notification area icons.
+    Tray,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 24] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -167,6 +720,13 @@ impl WidgetKind {
         Self::Text,
         Self::Separator,
         Self::Power,
+        Self::Microphone,
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::Brightness,
+        Self::Gpu,
+        Self::Weather,
+        Self::Tray,
     ];
 
     /// The kebab-case name.
@@ -190,6 +750,13 @@ impl WidgetKind {
             Self::Text => "text",
             Self::Separator => "separator",
             Self::Power => "power",
+            Self::Microphone => "microphone",
+            Self::Wifi => "wifi",
+            Self::Bluetooth => "bluetooth",
+            Self::Brightness => "brightness",
+            Self::Gpu => "gpu",
+            Self::Weather => "weather",
+            Self::Tray => "tray",
         }
     }
 
@@ -206,9 +773,23 @@ impl WidgetKind {
             Self::Clock => Some(1_000),
             Self::Cpu | Self::Memory | Self::Network => Some(2_000),
             Self::Battery | Self::Disk | Self::Uptime => Some(30_000),
-            Self::Volume | Self::Media | Self::KeyboardLayout => Some(1_000),
-            Self::Custom => Some(10_000),
-            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power => None,
+            Self::Volume | Self::Microphone | Self::Media | Self::KeyboardLayout => Some(1_000),
+            Self::Custom | Self::Wifi | Self::Bluetooth => Some(10_000),
+            Self::Brightness | Self::Gpu => Some(5_000),
+            Self::Weather => Some(1_800_000),
+            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power | Self::Tray => {
+                None
+            }
+        }
+    }
+
+    /// Shortest accepted `interval_ms`.
+    #[must_use]
+    pub const fn min_interval_ms(self) -> u64 {
+        match self {
+            Self::Custom | Self::Wifi | Self::Bluetooth | Self::Brightness => 1_000,
+            Self::Weather => 600_000,
+            _ => 100,
         }
     }
 }
@@ -252,21 +833,21 @@ pub struct WidgetConfig {
     /// Tooltip text shown on hover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
-    /// Command(s) run on a left click.
+    /// Action(s) on a left click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_click: Option<Actions>,
-    /// Command(s) run on a right click.
+    pub on_click: Option<WidgetActions>,
+    /// Action(s) on a right click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_right_click: Option<Actions>,
-    /// Command(s) run on a middle click.
+    pub on_right_click: Option<WidgetActions>,
+    /// Action(s) on a middle click.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_middle_click: Option<Actions>,
-    /// Command(s) run when scrolling up over the widget.
+    pub on_middle_click: Option<WidgetActions>,
+    /// Action(s) when scrolling up over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_scroll_up: Option<Actions>,
-    /// Command(s) run when scrolling down over the widget.
+    pub on_scroll_up: Option<WidgetActions>,
+    /// Action(s) when scrolling down over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_scroll_down: Option<Actions>,
+    pub on_scroll_down: Option<WidgetActions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<f32>,
@@ -282,6 +863,85 @@ pub struct WidgetConfig {
     /// Network widget: interface name (default: all interfaces).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// Workspaces widget: format of the focused workspace (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_format: Option<String>,
+    /// Workspaces widget: format of workspaces with windows (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub populated_format: Option<String>,
+    /// Workspaces widget: format of empty workspaces (default: `format`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_format: Option<String>,
+    /// Icons per state for `{icon}`: per layout name for `layout`, per workspace name for
+    /// `workspaces`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icons: Option<BTreeMap<String, String>>,
+    /// Workspaces, layout and title widgets: text shown while the window manager is not running
+    /// (`""` hides the widget).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline_label: Option<String>,
+    /// Text font of this widget (default: `bar.font_family`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Text and icon size of this widget (default: `bar.font_size`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
+    /// Text weight of this widget (default: normal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<FontWeight>,
+    /// Horizontal padding inside the widget's cells (default: `bar.widget_padding`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<f32>,
+    /// Extra space on both sides of the widget, outside its background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f32>,
+    /// Corner radius of the widget's background (default: `bar.widget_corner_radius`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<f32>,
+    /// Width of a border around the widget's background (default: none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<f32>,
+    /// Colour of the widget's border (default: `bar.border_color`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<Color>,
+    /// Background while the mouse is over the widget (default: `bar.widget_hover_background`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover_background: Option<Color>,
+    /// Clock: first day of the week in the calendar popup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_start: Option<WeekStart>,
+    /// Clock: show ISO week numbers in the calendar popup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week_numbers: Option<bool>,
+    /// Volume, microphone, brightness: percentage points per scroll step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u8>,
+    /// Power widget: the entries of the menu (default: lock, sleep, sign out, restart, shut down).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Vec<PowerMenuItem>>,
+    /// Weather widget: latitude of the place in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    /// Weather widget: longitude of the place in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    /// Weather widget: a place name, looked up once (instead of latitude and longitude).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub units: Option<WeatherUnits>,
+}
+
+/// Units of the weather widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WeatherUnits {
+    /// °C and km/h.
+    #[default]
+    Metric,
+    /// °F and mph.
+    Imperial,
 }
 
 impl WidgetConfig {
@@ -347,6 +1007,9 @@ pub struct BarConfig {
     pub widget_background: Option<Color>,
     /// Corner radius of widget pills.
     pub widget_corner_radius: f32,
+    /// Background of a widget while the mouse is over it (none = no hover effect).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widget_hover_background: Option<Color>,
     /// Widgets on the left side, by name.
     pub left: Vec<String>,
     /// Widgets in the centre, by name.
@@ -355,6 +1018,9 @@ pub struct BarConfig {
     pub right: Vec<String>,
     /// Widget instances (`[bar.widgets.<name>]`).
     pub widgets: BTreeMap<String, WidgetConfig>,
+    /// Settings for some monitors (`[[bar.overrides]]`): own sections, position, height, ...
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<BarOverride>,
 }
 
 impl Default for BarConfig {
@@ -385,6 +1051,7 @@ impl Default for BarConfig {
             widget_padding: 8.0,
             widget_background: None,
             widget_corner_radius: 6.0,
+            widget_hover_background: None,
             left: vec!["workspaces".into(), "layout".into(), "title".into()],
             center: vec!["clock".into()],
             right: vec![
@@ -397,14 +1064,30 @@ impl Default for BarConfig {
                 "power".into(),
             ],
             widgets: BTreeMap::new(),
+            overrides: Vec::new(),
         }
     }
 }
 
 impl BarConfig {
-    /// All widget names referenced by the three sections.
+    /// All widget names referenced by the three sections and by the sections of the overrides.
     pub fn referenced_widgets(&self) -> impl Iterator<Item = &str> {
-        self.left.iter().chain(&self.center).chain(&self.right).map(String::as_str)
+        let overrides = self
+            .overrides
+            .iter()
+            .flat_map(|o| [&o.left, &o.center, &o.right].into_iter().flatten().flat_map(|v| v.iter()));
+        self.left.iter().chain(&self.center).chain(&self.right).chain(overrides).map(String::as_str)
+    }
+
+    /// The effective configuration of the bar on a monitor: `[bar]` with every override that
+    /// selects the monitor applied in order. The result has no overrides.
+    #[must_use]
+    pub fn for_monitor(&self, monitor: &MonitorFacts<'_>) -> Self {
+        let mut bar = Self { overrides: Vec::new(), ..self.clone() };
+        for o in self.overrides.iter().filter(|o| o.monitors.matches(monitor)) {
+            o.apply(&mut bar);
+        }
+        bar
     }
 
     /// Effective configuration of a referenced widget (default config for built-in names).
@@ -440,11 +1123,16 @@ mod tests {
     fn monitor_selection_errors_are_precise() {
         let parse = |v: &str| toml::from_str::<BarConfig>(&format!("monitors = {v}"));
         assert_eq!(parse("\"primary\"").unwrap().monitors, BarMonitors::Keyword(BarMonitorKeyword::Primary));
-        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::List(vec![0, 2]));
+        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::indices([0, 2]));
+        assert_eq!(
+            parse("[1, \"DELL\"]").unwrap().monitors,
+            BarMonitors::List(vec![BarMonitor::Index(1), BarMonitor::Name("DELL".into())])
+        );
         let err = parse("\"primry\"").unwrap_err().to_string();
         assert!(err.contains("unknown monitor selection \"primry\""), "{err}");
         let err = parse("[-1]").unwrap_err().to_string();
-        assert!(!err.contains("untagged"), "{err}");
+        assert!(!err.contains("untagged") && err.contains("indices start at 0"), "{err}");
+        assert!(parse("[\" \"]").unwrap_err().to_string().contains("must not be empty"));
     }
 
     #[test]
@@ -452,6 +1140,120 @@ mod tests {
         assert!(BarMonitors::default().includes(3, false));
         assert!(BarMonitors::Keyword(BarMonitorKeyword::Primary).includes(0, true));
         assert!(!BarMonitors::Keyword(BarMonitorKeyword::Primary).includes(1, false));
-        assert!(BarMonitors::List(vec![1]).includes(1, false));
+        assert!(BarMonitors::indices([1]).includes(1, false));
+        let dell = MonitorFacts { index: 2, primary: false, model: "DELL U2720Q", alias: Some("Side"), id: "DISP#1" };
+        let by = |m: BarMonitor| BarMonitors::List(vec![m]).matches(&dell);
+        assert!(by(BarMonitor::Name("dell".into())), "substring of the model, any case");
+        assert!(by(BarMonitor::Name("side".into())), "the [[monitors]] name");
+        assert!(by(BarMonitor::Name("disp#1".into())), "the device id");
+        assert!(!by(BarMonitor::Name("LG".into())));
+        assert!(!by(BarMonitor::Name("Sid".into())), "aliases match exactly");
+        assert!(by(BarMonitor::Index(2)) && !by(BarMonitor::Index(0)));
+        assert!(!BarMonitors::List(vec![BarMonitor::Name("dell".into())]).includes(2, false), "no names known");
+    }
+
+    #[test]
+    fn widget_actions_mix_bar_actions_and_commands() {
+        let parse = |v: &str| toml::from_str::<WidgetConfig>(&format!("on_click = {v}")).map(|w| w.on_click);
+        assert_eq!(parse("\"popup\"").unwrap(), Some(BarAction::Popup.into()));
+        assert_eq!(parse("\"retile\"").unwrap(), Some(Command::Retile.into()));
+        let many = parse("[\"toggle-alt\", \"exec calc.exe\"]").unwrap().unwrap();
+        assert_eq!(
+            many.actions(),
+            [WidgetAction::Bar(BarAction::ToggleAlt), WidgetAction::Command(Command::Exec("calc.exe".into()))]
+        );
+        assert_eq!(parse("[]").unwrap(), Some(WidgetActions::Many(vec![])));
+        let err = parse("\"focuss left\"").unwrap_err().to_string();
+        assert!(err.contains("unknown command") && !err.contains("untagged"), "{err}");
+        let err = parse("[\"popup\", \"nope\"]").unwrap_err().to_string();
+        assert!(err.contains("action 2 of the list"), "{err}");
+        // Round trip.
+        let w = WidgetConfig { on_click: Some(many), ..WidgetConfig::default() };
+        let text = toml::to_string(&w).unwrap();
+        assert_eq!(toml::from_str::<WidgetConfig>(&text).unwrap(), w, "{text}");
+        // Built-in names never shadow a window manager command.
+        for a in BarAction::ALL {
+            assert!(Command::parse(a.name()).is_err(), "{} is also a command", a.name());
+        }
+    }
+
+    #[test]
+    fn power_menu_entries() {
+        let w: WidgetConfig = toml::from_str(
+            r#"menu = ["lock", { action = "sleep", label = "Energie sparen" }, "separator",
+                       { label = "Firmware", command = "exec shutdown /r /fw /t 0", confirm = true }]"#,
+        )
+        .unwrap();
+        let menu = w.menu.clone().unwrap();
+        assert_eq!(menu[0], PowerMenuItem::Action(PowerAction::Lock));
+        assert!(matches!(&menu[1], PowerMenuItem::Entry(e) if e.label.as_deref() == Some("Energie sparen")));
+        assert!(matches!(&menu[3], PowerMenuItem::Entry(e) if e.confirm == Some(true) && e.command.is_some()));
+        let err = toml::from_str::<WidgetConfig>("menu = [\"reboot\"]").unwrap_err().to_string();
+        assert!(err.contains("unknown power action \"reboot\""), "{err}");
+        let err = toml::from_str::<WidgetConfig>("menu = [{ lable = \"x\" }]").unwrap_err().to_string();
+        assert!(err.contains("lable"), "{err}");
+        let text = toml::to_string(&w).unwrap();
+        assert_eq!(toml::from_str::<WidgetConfig>(&text).unwrap(), w, "{text}");
+    }
+
+    #[test]
+    fn font_weights() {
+        let parse = |v: &str| toml::from_str::<WidgetConfig>(&format!("font_weight = {v}")).map(|w| w.font_weight);
+        assert_eq!(parse("600").unwrap(), Some(FontWeight(600)));
+        assert_eq!(parse("\"Bold\"").unwrap(), Some(FontWeight::BOLD));
+        assert_eq!(parse("\"semi_bold\"").unwrap(), Some(FontWeight(600)));
+        assert!(parse("0").unwrap_err().to_string().contains("out of range"));
+        assert!(parse("\"fat\"").unwrap_err().to_string().contains("unknown font weight"));
+        let w = WidgetConfig { font_weight: Some(FontWeight(300)), ..WidgetConfig::default() };
+        assert_eq!(toml::to_string(&w).unwrap().trim(), "font_weight = 300");
+    }
+
+    #[test]
+    fn overrides_survive_the_minimal_toml_round_trip() {
+        let mut cfg = crate::Config::default();
+        cfg.bar.overrides.push(BarOverride {
+            monitors: BarMonitors::List(vec![BarMonitor::Name("LG".into()), BarMonitor::Index(2)]),
+            height: Some(24),
+            right: Some(vec![]),
+            ..BarOverride::default()
+        });
+        cfg.bar.overrides.push(BarOverride { position: Some(BarPosition::Bottom), ..BarOverride::default() });
+        let text = cfg.to_minimal_toml().unwrap();
+        assert!(text.contains("[[bar.overrides]]"), "{text}");
+        assert_eq!(crate::parse_str(&text, "test").unwrap(), cfg, "{text}");
+    }
+
+    #[test]
+    fn overrides_apply_in_order_to_the_selected_monitors() {
+        let bar: BarConfig = toml::from_str(
+            r#"
+            left = ["workspaces"]
+            right = ["clock"]
+            [[overrides]]
+            monitors = [1]
+            position = "bottom"
+            height = 24
+            right = []
+            [[overrides]]
+            monitors = ["LG"]
+            height = 40
+            "#,
+        )
+        .unwrap();
+        let facts = |index, model| MonitorFacts { index, model, ..MonitorFacts::default() };
+        let main = bar.for_monitor(&facts(0, "DELL"));
+        assert_eq!((main.position, main.height, main.right.len()), (BarPosition::Top, 32, 1));
+        assert!(main.overrides.is_empty());
+        let second = bar.for_monitor(&facts(1, "DELL"));
+        assert_eq!((second.position, second.height), (BarPosition::Bottom, 24));
+        assert!(second.right.is_empty());
+        assert_eq!(second.left, ["workspaces"], "options that are not given are kept");
+        let lg = bar.for_monitor(&facts(1, "LG Ultrafine"));
+        assert_eq!((lg.position, lg.height), (BarPosition::Bottom, 40), "the later entry wins");
+        assert_eq!(
+            bar.referenced_widgets().collect::<Vec<_>>(),
+            ["workspaces", "clock", "clock"],
+            "center keeps its default"
+        );
     }
 }
