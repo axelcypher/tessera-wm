@@ -1,8 +1,9 @@
 //! Razer Chroma SDK REST API.
 //!
-//! 1. `POST http://localhost:54235/razer/chromasdkapp` with the application info creates a
-//!    session. The reply holds `sessionid` and `uri`, which points at another port on
-//!    localhost and is used exactly as returned (only loopback URIs are accepted).
+//! 1. `POST http://localhost:54235/razer/chromasdk` with the application info creates a
+//!    session (if that path answers 404, `/razer/chromasdkapp` is tried; see
+//!    [`SESSION_PATHS`]). The reply holds `sessionid` and `uri`, which points at another port
+//!    on localhost and is used exactly as returned (only loopback URIs are accepted).
 //! 2. `PUT {uri}/{device}` with `{"effect":"CHROMA_CUSTOM…","param":…}` sets the colours of one
 //!    device category; colours are `0x00BBGGRR` integers. Reply: `{"result":0}` (any other
 //!    value is a Windows-style error code).
@@ -24,6 +25,12 @@
 //! Razer's samples wait a moment after creating a session before effects show; to be robust
 //! against effects sent too early being ignored, the colours are sent again once per second
 //! during the first three seconds of a session even if they did not change.
+//!
+//! **Uncertainties** (this backend is tested against a mock only): the session path (see
+//! above), the exact heartbeat timeout of Synapse (documented as 15 s; 5 s is used) and the
+//! result codes, which follow Razer's documentation of Windows error codes. Shutdown deletes the
+//! session, which hands the devices back to Synapse's own lighting rather than leaving them
+//! dark; while Tessera runs, `all_off` shows black.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -42,8 +49,12 @@ use crate::spec::{DeviceSpec, RAZER_DEVICES};
 use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
 use crate::{ConnectionState, DeviceStatus};
 
-/// The Chroma SDK REST endpoint that creates sessions.
-pub(crate) const DEFAULT_URL: &str = "http://localhost:54235/razer/chromasdkapp";
+/// The local Chroma SDK REST service.
+pub(crate) const DEFAULT_SDK: &str = "http://localhost:54235";
+/// Paths that create a session, tried in this order until one does not answer 404:
+/// `/razer/chromasdk` is the path of Razer's REST documentation and samples,
+/// `/razer/chromasdkapp` a variant this client also accepts.
+pub(crate) const SESSION_PATHS: [&str; 2] = ["/razer/chromasdk", "/razer/chromasdkapp"];
 /// Unchanged colours are re-sent this many times after a session starts.
 const WARMUP_REFRESHES: u32 = 3;
 const WARMUP_INTERVAL: Duration = Duration::from_secs(1);
@@ -311,12 +322,25 @@ impl Backend for Razer {
             uri: Option<String>,
             result: Option<i64>,
         }
-        let base = Url::parse(&ctx.timing.razer_url)?;
+        let sdk = Url::parse(&ctx.timing.razer_sdk)?;
         let mut client = HttpClient::new(ctx.timing.connect, ctx.timing.io, Service::Razer);
         let specs = ctx.specs();
         let devices: Vec<RazerDevice> =
             RAZER_DEVICES.into_iter().filter(|d| specs.iter().any(|s| s.razer == Some(*d))).collect();
-        let response = client.request(Method::Post, &base, Some(&app_info(&devices)), ctx.stop_flag())?;
+        let info = app_info(&devices);
+        let mut attempt = None;
+        for path in SESSION_PATHS {
+            let url = sdk.with_path(path);
+            let response = client.request(Method::Post, &url, Some(&info), ctx.stop_flag())?;
+            let not_found = response.status == 404;
+            attempt = Some((url, response));
+            if !not_found {
+                break;
+            }
+        }
+        let Some((base, response)) = attempt else {
+            return Err(WorkerError::Failed("no Chroma SDK session endpoint is configured".into()));
+        };
         if response.status != 200 {
             return Err(WorkerError::Failed(format!(
                 "the Chroma SDK at {base} answered with HTTP status {}",

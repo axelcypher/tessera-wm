@@ -85,6 +85,11 @@ impl Url {
         net::peer(&self.host, self.port)
     }
 
+    /// The same host and port with another path (which must start with `/`).
+    pub(crate) fn with_path(&self, path: &str) -> Self {
+        Self { host: self.host.clone(), port: self.port, path: path.into() }
+    }
+
     /// Appends a path segment.
     pub(crate) fn join(&self, segment: &str) -> Self {
         let base = self.path.trim_end_matches('/');
@@ -370,12 +375,15 @@ pub(crate) struct HttpClient {
     service: Service,
     /// Open connection and the authority it belongs to.
     conn: Option<(String, TcpStream)>,
+    /// Reused request buffer.
     request: Vec<u8>,
+    /// Reused receive buffer.
+    response: Vec<u8>,
 }
 
 impl HttpClient {
     pub(crate) fn new(connect_timeout: Duration, io_timeout: Duration, service: Service) -> Self {
-        Self { connect_timeout, io_timeout, service, conn: None, request: Vec::new() }
+        Self { connect_timeout, io_timeout, service, conn: None, request: Vec::new(), response: Vec::new() }
     }
 
     /// Sends a request with an optional JSON body and reads the response.
@@ -436,15 +444,16 @@ impl HttpClient {
             };
             return Err(Failure { error, retryable: true });
         }
-        let mut input = Input {
-            reader: &mut stream,
-            buf: Vec::new(),
-            pos: 0,
-            deadline: Instant::now() + 2 * self.io_timeout,
-            received: false,
-        };
+        let mut buf = std::mem::take(&mut self.response);
+        buf.clear();
+        let deadline = Instant::now() + 2 * self.io_timeout;
+        let mut input = Input { reader: &mut stream, buf, pos: 0, deadline, received: false };
         let result = read_response(&mut input);
         let received = input.received;
+        // Keep the buffer for the next request unless an unusually large response grew it.
+        if input.buf.capacity() <= 64 * 1024 {
+            self.response = input.buf;
+        }
         match result {
             Ok((response, reusable)) => {
                 if reusable {
@@ -510,6 +519,7 @@ mod tests {
         assert_eq!((u.host.as_str(), u.port, u.path.as_str()), ("localhost", 54235, "/razer/chromasdkapp"));
         assert!(u.is_loopback());
         assert_eq!(u.join("keyboard").to_string(), "http://localhost:54235/razer/chromasdkapp/keyboard");
+        assert_eq!(u.with_path("/razer/chromasdk").to_string(), "http://localhost:54235/razer/chromasdk");
         let u = Url::parse("HTTP://WLED.local").unwrap();
         assert_eq!((u.host.as_str(), u.port, u.path.as_str()), ("wled.local", 80, "/"));
         assert!(!u.is_loopback());

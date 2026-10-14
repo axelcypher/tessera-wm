@@ -151,7 +151,7 @@ fn disabled_configurations_open_no_sockets() {
         ])
     };
     let mut timing = fast_timing();
-    timing.razer_url = format!("http://127.0.0.1:{port}/razer/chromasdkapp");
+    timing.razer_sdk = format!("http://127.0.0.1:{port}");
     let managers = [
         // RGB disabled as a whole.
         config(json!({ "enabled": false, "openrgb": { "host": "127.0.0.1", "port": port }, "devices": devices(true) })),

@@ -29,7 +29,7 @@ fn chroma(uri: impl Fn(u16) -> String + Send + Sync + 'static) -> (HttpMock, Htt
 
 fn razer_manager(sdk_port: u16, devices: Value) -> DeviceManager {
     let mut timing = fast_timing();
-    timing.razer_url = format!("http://127.0.0.1:{sdk_port}/razer/chromasdkapp");
+    timing.razer_sdk = format!("http://127.0.0.1:{sdk_port}");
     let cfg = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }));
     DeviceManager::with_timing(&cfg, timing)
 }
@@ -57,7 +57,8 @@ fn session_effects_heartbeat_and_delete() {
         session.find("PUT", "/chromasdk/keyboard").pop()
     });
 
-    // Session creation.
+    // Session creation: the documented path answers 404 on this mock, the variant works.
+    assert_eq!(sdk.find("POST", "/razer/chromasdk").len(), 1);
     let posts = sdk.find("POST", "/razer/chromasdkapp");
     assert_eq!(posts.len(), 1);
     let info = body(&posts[0]);
@@ -162,7 +163,7 @@ fn a_changed_device_set_replaces_the_session_after_the_old_one_ended() {
     let sessions = Arc::new(AtomicU32::new(0));
     let (p, n) = (port.clone(), sessions.clone());
     let server = HttpMock::start(move |r| match (r.method.as_str(), r.path.as_str()) {
-        ("POST", "/razer/chromasdkapp") => {
+        ("POST", "/razer/chromasdk") => {
             let id = n.fetch_add(1, Ordering::SeqCst) + 1;
             let uri = format!("http://127.0.0.1:{}/session{id}", p.load(Ordering::SeqCst));
             (200, format!(r#"{{"sessionid":{id},"uri":"{uri}"}}"#))
@@ -174,7 +175,7 @@ fn a_changed_device_set_replaces_the_session_after_the_old_one_ended() {
     let keyboard = json!({ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" });
     let mouse = json!({ "name": "Mouse", "backend": "razer", "razer_device": "mouse" });
     let mut timing = fast_timing();
-    timing.razer_url = format!("http://127.0.0.1:{}/razer/chromasdkapp", server.port());
+    timing.razer_sdk = format!("http://127.0.0.1:{}", server.port());
     let cfg = |devices: Value| {
         config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }))
     };
@@ -192,9 +193,11 @@ fn a_changed_device_set_replaces_the_session_after_the_old_one_ended() {
     });
     let log: Vec<String> = server.requests().into_iter().map(|r| format!("{} {}", r.method, r.path)).collect();
     let deleted = log.iter().position(|r| r == "DELETE /session1").unwrap();
-    let created = log.iter().rposition(|r| r == "POST /razer/chromasdkapp").unwrap();
+    let created = log.iter().rposition(|r| r == "POST /razer/chromasdk").unwrap();
     assert!(deleted < created, "{log:?}");
-    let info = body(&server.find("POST", "/razer/chromasdkapp")[1]);
+    // The documented session path answered right away; the variant was never tried.
+    assert!(server.find("POST", "/razer/chromasdkapp").is_empty());
+    let info = body(&server.find("POST", "/razer/chromasdk")[1]);
     assert_eq!(info["device_supported"], json!(["keyboard", "mouse"]));
     drop(m);
     assert_eq!(server.find("DELETE", "/session2").len(), 1);

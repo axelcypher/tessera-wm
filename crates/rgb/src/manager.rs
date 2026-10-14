@@ -131,12 +131,15 @@ impl DeviceManager {
     pub fn update_config(&mut self, config: &RgbConfig) {
         let plan = spec::plan(config);
         // Keep the workers whose connection is unchanged; retire the others first, so that a
-        // replacement talking to the same peer can wait for its predecessor to finish.
+        // replacement talking to the same peer can wait for its predecessor to finish. A worker
+        // whose thread ended unexpectedly (it cannot, short of a bug) is replaced as well.
         let (kept, removed): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
             .into_iter()
-            .partition(|w| plan.workers.iter().any(|p| p.key == *w.handle.key()));
+            .partition(|w| !w.handle.is_finished() && plan.workers.iter().any(|p| p.key == *w.handle.key()));
         for worker in removed {
-            info!("{}: removed from the configuration", worker.handle.key().label());
+            if !worker.handle.is_finished() {
+                info!("{}: removed from the configuration", worker.handle.key().label());
+            }
             worker.handle.shared.request_stop();
             self.retiring.push(worker.handle);
         }

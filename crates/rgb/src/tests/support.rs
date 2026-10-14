@@ -31,7 +31,7 @@ pub(crate) fn fast_timing() -> Timing {
         enumerate_debounce: Duration::from_millis(20),
         predecessor: Duration::from_secs(2),
         shutdown: Duration::from_secs(3),
-        razer_url: crate::razer::DEFAULT_URL.into(),
+        razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
     }
 }

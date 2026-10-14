@@ -69,8 +69,8 @@ pub(crate) struct Timing {
     pub predecessor: Duration,
     /// Bound for joining all workers on shutdown.
     pub shutdown: Duration,
-    /// Razer Chroma SDK REST endpoint.
-    pub razer_url: String,
+    /// Razer Chroma SDK REST service (`http://host:port`).
+    pub razer_sdk: String,
     /// WLED HTTP port (for `/json/info`).
     pub wled_http_port: u16,
 }
@@ -91,7 +91,7 @@ impl Default for Timing {
             enumerate_debounce: Duration::from_millis(250),
             predecessor: Duration::from_secs(3),
             shutdown: Duration::from_secs(3),
-            razer_url: crate::razer::DEFAULT_URL.into(),
+            razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
         }
     }
