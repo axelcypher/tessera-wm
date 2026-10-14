@@ -619,6 +619,13 @@ mod properties {
         }
 
         #[test]
+        fn migrated_documents_are_valid(doc in komorebi_doc()) {
+            let (cfg, report) = komorebi_only(&doc);
+            let errors: Vec<_> = validate(&cfg).into_iter().filter(|d| d.severity == Severity::Error).collect();
+            prop_assert!(errors.is_empty(), "{:?}\n{}\n{}", errors, doc, report.to_markdown());
+        }
+
+        #[test]
         fn migrated_monitors_are_valid(workspaces in prop::collection::vec(workspace(), 0..6), serial in "[A-Z0-9]{4,10}") {
             let doc = serde_json::json!({
                 "display_index_preferences": {"0": serial},
