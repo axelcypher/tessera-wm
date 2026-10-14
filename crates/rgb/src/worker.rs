@@ -73,6 +73,8 @@ pub(crate) struct Timing {
     pub razer_sdk: String,
     /// WLED HTTP port (for `/json/info`).
     pub wled_http_port: u16,
+    /// Nanoleaf: UDP port of external control (60222; tests use a mock).
+    pub nanoleaf_stream_port: u16,
 }
 
 impl Default for Timing {
@@ -93,6 +95,7 @@ impl Default for Timing {
             shutdown: Duration::from_secs(3),
             razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
+            nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
         }
     }
 }
@@ -141,6 +144,10 @@ pub(crate) enum Sink {
     Wled,
     /// One Razer device category.
     Razer(RazerDevice),
+    /// All panels of a Nanoleaf controller.
+    Nanoleaf,
+    /// A Govee light (one colour).
+    Govee,
 }
 
 /// Something the manager renders: a device with a known LED count.
@@ -189,6 +196,8 @@ pub(crate) enum Discovered {
     Wled(u32),
     /// Razer devices whose last update failed, with the reason.
     Razer(Vec<(RazerDevice, String)>),
+    /// The panels of a Nanoleaf controller (in LED order).
+    Nanoleaf(Arc<[crate::nanoleaf::Panel]>),
 }
 
 /// Targets and statuses derived from specs, link and discovered state.
@@ -206,6 +215,8 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         }
         WorkerKey::Wled { .. } => crate::wled::derive(specs, link, discovered),
         WorkerKey::Razer { .. } => crate::razer::derive(specs, link, discovered),
+        WorkerKey::Nanoleaf { .. } => crate::nanoleaf::derive(specs, link, discovered),
+        WorkerKey::Govee { .. } => crate::govee::derive(specs, link),
     }
 }
 
@@ -929,6 +940,8 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::OpenRgb { host, port } => run(crate::openrgb::OpenRgb::new(host, port), ctx),
         WorkerKey::Wled { host, port } => run(crate::wled::Wled::new(host, port), ctx),
         WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
+        WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
+        WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
     }
 }
 
@@ -1024,16 +1037,13 @@ mod tests {
             let spec = DeviceSpec {
                 index: 0,
                 name: "Ghost".into(),
-                placement: Placement {
-                    rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-                    layout: Default::default(),
-                    reverse: false,
-                },
+                placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), Default::default(), false),
                 calibration: Calibration::NEUTRAL,
                 matcher: "nothing".into(),
                 zone: None,
                 led_count: None,
                 razer: None,
+                token: None,
             };
             let mut ctx = ctx(WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 }, vec![spec]);
             let blob = TestController::new("Strip", &[("A", 3)]).encode(3);

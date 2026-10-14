@@ -1,10 +1,13 @@
 //! The `[wallpaper]` and `[rgb]` sections: animated wallpapers and RGB device control.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tessera_core::Color;
 
 /// A wallpaper or effect parameter value.
@@ -86,6 +89,113 @@ impl ParamValue {
     }
 }
 
+/// A local time of day with minute precision, written `"HH:MM"` (`"00:00"` to `"24:00"`;
+/// `"24:00"` is the end of the day).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct TimeOfDay {
+    minutes: u16,
+}
+
+impl TimeOfDay {
+    /// Minutes in a day.
+    pub const DAY: u16 = 24 * 60;
+
+    /// The time `hours:minutes` (`None` outside `00:00..=24:00`).
+    #[must_use]
+    pub const fn new(hours: u16, minutes: u16) -> Option<Self> {
+        if minutes >= 60 || hours > 24 || (hours == 24 && minutes != 0) {
+            return None;
+        }
+        Some(Self { minutes: hours * 60 + minutes })
+    }
+
+    /// Minutes since midnight (`0..=1440`).
+    #[must_use]
+    pub const fn minutes(self) -> u16 {
+        self.minutes
+    }
+}
+
+impl fmt::Display for TimeOfDay {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02}:{:02}", self.minutes / 60, self.minutes % 60)
+    }
+}
+
+impl FromStr for TimeOfDay {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let err = || format!("invalid time of day '{s}' (expected HH:MM between 00:00 and 24:00, e.g. \"07:30\")");
+        let (h, m) = s.trim().split_once(':').ok_or_else(err)?;
+        let digits = |p: &str| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+        if !digits(h) || m.len() != 2 || !digits(m) {
+            return Err(err());
+        }
+        let (h, m) = (h.parse().map_err(|_| err())?, m.parse().map_err(|_| err())?);
+        Self::new(h, m).ok_or_else(err)
+    }
+}
+
+impl Serialize for TimeOfDay {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for TimeOfDay {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for TimeOfDay {
+    fn schema_name() -> Cow<'static, str> {
+        "TimeOfDay".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
+            "type": "string",
+            "pattern": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$|^\\s*24:00\\s*$"
+        })
+    }
+}
+
+/// One entry of `[[wallpaper.schedule]]`: which wallpaper (or rotating playlist) to show,
+/// optionally only at certain times of the day and on one monitor. The first entry that
+/// matches a monitor and the current time decides; without a match, `[[wallpaper.monitors]]`
+/// and `default` apply.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperSchedule {
+    /// Monitor index this entry applies to (every monitor when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<usize>,
+    /// Start of the daily time range (local time, inclusive). Needs `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<TimeOfDay>,
+    /// End of the daily time range (exclusive). May be earlier than `from` for a range across
+    /// midnight (`from = "22:00"`, `to = "06:00"`). Needs `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<TimeOfDay>,
+    /// The wallpaper to show (or use `playlist`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<String>,
+    /// Wallpapers shown in turn, each for `interval_minutes` (or use `wallpaper`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playlist: Vec<String>,
+    /// How long each playlist entry is shown, in minutes. Switches happen on the local clock
+    /// (with 60: on the full hour), so every monitor and every restart agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_minutes: Option<u32>,
+    /// Shuffle the playlist (a different order in every round, the same on every monitor).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shuffle: bool,
+}
+
 /// Wallpaper assignment for one monitor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -110,12 +220,19 @@ pub struct WallpaperConfig {
     pub fps: u32,
     /// Internal render resolution relative to the monitor (0.1–1.0).
     pub render_scale: f32,
+    /// Upper limit of the internal render height in pixels (0 = no limit). Larger monitors
+    /// render at a lower internal resolution and are scaled up (a 4K monitor renders at 1080p
+    /// with the default), which keeps the GPU load of soft, shader-generated wallpapers
+    /// independent of the monitor resolution.
+    pub max_render_height: u32,
     /// Render one wallpaper spanning all monitors instead of one per monitor.
     pub span: bool,
     /// Wallpaper used for monitors without an explicit assignment.
     pub default: String,
     /// Explicit wallpaper assignments per monitor.
     pub monitors: Vec<WallpaperMonitor>,
+    /// Time-of-day schedules and rotating playlists (the first matching entry wins).
+    pub schedule: Vec<WallpaperSchedule>,
     /// Parameter overrides per wallpaper name.
     pub params: BTreeMap<String, BTreeMap<String, ParamValue>>,
     /// Additional directories searched for wallpaper packages.
@@ -138,9 +255,11 @@ impl Default for WallpaperConfig {
             enabled: false,
             fps: 30,
             render_scale: 1.0,
+            max_render_height: 1080,
             span: false,
             default: "aurora".into(),
             monitors: Vec::new(),
+            schedule: Vec::new(),
             params: BTreeMap::new(),
             directories: Vec::new(),
             pause_on_fullscreen: true,
@@ -161,6 +280,8 @@ pub enum RgbSource {
     Effect,
     /// Sample the live wallpaper (SignalRGB-wallpaper style sync).
     Wallpaper,
+    /// Sample what the monitor shows (screen ambience; DXGI desktop duplication).
+    Screen,
     /// Turn all LEDs off.
     Off,
 }
@@ -175,6 +296,11 @@ pub enum RgbBackend {
     Wled,
     /// Razer Chroma via the local Chroma SDK REST service.
     Razer,
+    /// Nanoleaf panels (Light Panels, Canvas, Shapes, Elements, Lines) via the local
+    /// OpenAPI and its UDP streaming mode; every panel is one LED.
+    Nanoleaf,
+    /// A Govee light with "LAN Control" enabled (Govee LAN API, UDP); one colour per light.
+    Govee,
 }
 
 /// Razer Chroma device categories.
@@ -208,6 +334,11 @@ pub enum LedLayout {
     Vertical,
     /// Around the edge of the rectangle (e.g. a monitor backlight), clockwise from top-left.
     Ring,
+    /// On the ellipse inscribed in the rectangle (fans, round lamps), clockwise from the top;
+    /// `rotation` moves the first LED.
+    Circle,
+    /// At the positions listed in `leds` (relative to the rectangle).
+    Custom,
 }
 
 /// One RGB device placed on the effect canvas.
@@ -222,19 +353,23 @@ pub struct RgbDevice {
     /// Drive this device.
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// Host of a WLED controller or OpenRGB server.
+    /// Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// Port of a WLED controller or OpenRGB server (default: the backend's standard port).
+    /// Port of the device or OpenRGB server (default: the backend's standard port).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// OpenRGB: controller name to match (defaults to `name`).
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
-    /// WLED: number of LEDs (queried from the controller when omitted).
+    /// WLED: number of LEDs (queried from the controller when omitted). Govee: number of
+    /// points sampled and averaged into the light's single colour (default 1, the centre).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_count: Option<u32>,
     /// Razer: device category.
@@ -255,6 +390,15 @@ pub struct RgbDevice {
     /// How the LEDs are laid out within the rectangle.
     #[serde(default)]
     pub layout: LedLayout,
+    /// `layout = "custom"`: the position of every LED in LED order, `[x, y]` relative to the
+    /// rectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the
+    /// list sample the centre of the rectangle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leds: Vec<[f32; 2]>,
+    /// Rotates the LED positions clockwise around the centre of the rectangle, in degrees
+    /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f32,
     /// Reverse the LED order.
     #[serde(default)]
     pub reverse: bool,
@@ -283,6 +427,10 @@ const fn gamma() -> f32 {
 }
 const fn white() -> Color {
     Color::WHITE
+}
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// Connection to an OpenRGB SDK server.
@@ -321,7 +469,8 @@ pub struct RgbConfig {
     pub effect: String,
     /// Parameter overrides of the effect.
     pub effect_params: BTreeMap<String, ParamValue>,
-    /// Monitor whose wallpaper is sampled when `source = "wallpaper"`.
+    /// Monitor whose wallpaper (`source = "wallpaper"`) or picture (`source = "screen"`) is
+    /// sampled.
     pub sample_monitor: usize,
     /// Turn LEDs off while the session is locked or the displays sleep.
     pub off_when_idle: bool,
@@ -371,5 +520,29 @@ mod tests {
             toml::from_str("[params.aurora]\nspeed = 2\ntint = \"#ff8800\"\nv = [1, 0.5]\n").unwrap();
         assert_eq!(cfg.params["aurora"]["speed"], ParamValue::Number(2.0));
         assert_eq!(cfg.params["aurora"]["v"], ParamValue::List(vec![1.0, 0.5]));
+    }
+
+    #[test]
+    fn times_of_day() {
+        let t = |s: &str| s.parse::<TimeOfDay>();
+        assert_eq!(t("07:30").map(TimeOfDay::minutes), Ok(450));
+        assert_eq!(t(" 7:05 ").map(TimeOfDay::minutes), Ok(425));
+        assert_eq!(t("00:00").map(TimeOfDay::minutes), Ok(0));
+        assert_eq!(t("24:00").map(TimeOfDay::minutes), Ok(1440));
+        for bad in ["24:01", "25:00", "7:5", "07:60", "0730", "", "07:30:00", "-1:00", "+7:00", "ab:cd"] {
+            let e = t(bad).unwrap_err();
+            assert!(e.contains("HH:MM"), "{bad}: {e}");
+        }
+        assert_eq!(TimeOfDay::new(7, 5).unwrap().to_string(), "07:05");
+        let schedule: WallpaperSchedule =
+            toml::from_str("from = \"22:00\"\nto = \"06:00\"\nplaylist = [\"a\", \"b\"]\ninterval_minutes = 30\n")
+                .unwrap();
+        assert_eq!(schedule.from, TimeOfDay::new(22, 0));
+        assert_eq!(schedule.to.map(|t| t.to_string()), Some("06:00".into()));
+        assert_eq!(toml::to_string(&schedule).unwrap().lines().next(), Some("from = \"22:00\""));
+        let err = toml::from_str::<WallpaperSchedule>("from = \"25:00\"").unwrap_err().to_string();
+        assert!(err.contains("invalid time of day '25:00'"), "{err}");
+        let schema = serde_json::to_string(&schemars::schema_for!(TimeOfDay)).unwrap();
+        assert!(schema.contains("HH:MM"), "{schema}");
     }
 }

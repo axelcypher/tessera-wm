@@ -13,6 +13,7 @@ pub(crate) enum Service {
     OpenRgb,
     Wled,
     Razer,
+    Nanoleaf,
 }
 
 impl Service {
@@ -21,6 +22,7 @@ impl Service {
             Self::OpenRgb => "is the OpenRGB SDK server enabled?",
             Self::Wled => "is the WLED controller online?",
             Self::Razer => "is Razer Synapse with Chroma Connect (the Chroma SDK) running?",
+            Self::Nanoleaf => "is the Nanoleaf controller online?",
         }
     }
 }

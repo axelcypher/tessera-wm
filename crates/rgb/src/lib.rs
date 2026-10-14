@@ -90,9 +90,11 @@
 #![warn(missing_docs)]
 
 mod color;
+mod govee;
 mod http;
 mod manager;
 mod mapping;
+mod nanoleaf;
 mod net;
 mod openrgb;
 mod razer;

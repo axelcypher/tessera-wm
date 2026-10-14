@@ -114,7 +114,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
     if let Some(n) = leds {
         out.targets.push(Target {
             name: spec.name.clone(),
-            placement: spec.placement,
+            placement: spec.placement.clone(),
             calibration: spec.calibration,
             led_count: n as usize,
             geometry: Arc::new(AutoGeometry::Line),
@@ -352,12 +352,13 @@ mod tests {
         let mut spec = DeviceSpec {
             index: 3,
             name: "Strip".into(),
-            placement: Placement { rect: Rect::new(0.0, 0.0, 1.0, 1.0), layout: Default::default(), reverse: false },
+            placement: Placement::new(Rect::new(0.0, 0.0, 1.0, 1.0), Default::default(), false),
             calibration: Calibration::NEUTRAL,
             matcher: String::new(),
             zone: None,
             led_count: Some(30),
             razer: None,
+            token: None,
         };
         let link = Link { state: ConnectionState::Connected, error: None };
         let d = derive(std::slice::from_ref(&spec), &link, &Discovered::Wled(60));
