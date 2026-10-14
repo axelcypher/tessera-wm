@@ -13,6 +13,8 @@ permissions:
   contents: read
 
 env:
+  # The toolchain the code is verified with; new compiler lints are adopted deliberately.
+  RUST_TOOLCHAIN: "1.97.0"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
@@ -24,7 +26,9 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
 
       - name: Determine the version
