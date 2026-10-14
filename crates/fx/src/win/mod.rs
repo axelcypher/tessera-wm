@@ -73,6 +73,14 @@ impl Platform for WinPlatform {
     }
 }
 
+/// The internal compiler process (`tessera-fx --compile-shader <target>`): compiles the source
+/// on stdin and writes the result to stdout. The service starts it to compile package shaders
+/// under a time and memory limit.
+#[must_use]
+pub fn compile_child(target: &str) -> ExitCode {
+    compile::compile_child(target)
+}
+
 /// Attaches to the console of the parent process (if there is one), so that `--help` output is
 /// visible although release builds use the GUI subsystem.
 pub fn attach_console() {

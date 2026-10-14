@@ -343,7 +343,7 @@ fn internal_shader<T>(
     create: impl Fn(&[u8]) -> Result<T, GpuError>,
 ) -> Result<T, GpuError> {
     let compile = || {
-        cache.compile(source, target, None).map_err(|e| match e {
+        cache.compile(source, target, None, false).map_err(|e| match e {
             CompileError::Shader(m) | CompileError::Other(m) => GpuError::Failed(format!("built-in shader: {m}")),
         })
     };
