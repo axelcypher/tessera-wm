@@ -1,0 +1,202 @@
+# Running Tessera
+
+`tessera.exe` is the window manager itself: it watches the desktop, arranges windows, registers
+the hotkeys, shows the tray icon and starts the bar (`tessera-bar.exe`) and the wallpaper/RGB
+service (`tessera-fx.exe`). `tesserac.exe` is the command line client that talks to it.
+
+This page covers starting and stopping, what Tessera does to your windows, crash recovery,
+elevation, multiple monitors, files and logs, and the known limits.
+
+## Starting and stopping
+
+```text
+tesserac start            start Tessera in the background (returns once it answers)
+tesserac stop             stop it; every window is restored
+tesserac ping             is it running (and is its window manager responsive)?
+tesserac autostart enable start Tessera at login (per user, no administrator rights needed)
+```
+
+`tesserac start` launches `tessera.exe` detached from the terminal: closing the terminal does
+not stop Tessera, and programs started with the `exec` command never inherit that terminal.
+You can also start `tessera.exe` directly:
+
+| Option | Meaning |
+|---|---|
+| `--config <file>` / `-c` | Use another configuration file instead of `%USERPROFILE%\.config\tessera\tessera.toml`. |
+| `--clean` | Do not restore the window arrangement of the previous run. |
+| `--no-companions` | Do not start the bar and the wallpaper/RGB service. |
+| `--foreground` | Stay attached to the terminal and log to it. Ctrl+C or closing the terminal stops Tessera (and restores the windows). |
+
+Only one instance runs per user session; a second start reports "already running" (exit code
+2).
+
+`tesserac autostart enable` writes the value `Tessera` under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. `disable` removes it, `status` shows it.
+
+Tessera stops cleanly when you sign out or shut down: the session end is handled before any
+other pending notification, all windows are made visible and opaque again and the arrangement is
+saved, all within the few seconds Windows allows.
+
+### The tray icon
+
+Double-clicking the icon opens the settings. The context menu offers: pause, reload
+the configuration, open the configuration file (a commented default is created if there is
+none), open the settings, open the log folder, restart the bar and the FX service, and quit.
+The tooltip shows the version, whether Tessera is paused and the active hotkey mode. The icon
+comes back on its own when Explorer restarts.
+
+## What Tessera does to windows
+
+Tessera never sends messages to other applications' windows and waits for them. Moves and
+resizes are asynchronous (`SetWindowPos` with `SWP_ASYNCWINDOWPOS`), showing and hiding uses
+`ShowWindowAsync`, and the few calls that make Windows send messages to the target (changing
+the transparency style, restore placement) run on a separate worker thread. A hung application
+therefore cannot freeze window management; at worst its own transparency changes late.
+
+**Hiding windows of inactive workspaces** (`[general] window_hiding`):
+
+- `hide` (default): `SW_HIDE`. Windows of inactive workspaces disappear from the taskbar. Every
+  state change is unambiguous, which makes this the most robust mode.
+- `minimize`: windows stay in the taskbar; restoring one from the taskbar switches to its
+  workspace. If you minimize a window within a few milliseconds of a workspace switch, Windows
+  reports exactly the same thing as Tessera's own minimize, so that minimize may be taken for
+  Tessera's.
+
+komorebi's default, "cloak", depends on undocumented shell COM interfaces whose identifiers and
+layouts change between Windows builds. Tessera only uses documented APIs.
+
+**Invisible borders.** Windows 10 and 11 windows have an invisible resize border of several
+pixels. Tessera measures it per window (DWM extended frame bounds) so that the *visible* frames
+line up with the configured gaps. The measurement is skipped while a window is hidden,
+minimized or still maximized and done again after it is shown.
+
+**Focus.** Windows only lets the foreground application change the foreground window. Tessera
+uses the documented input trick (a synthetic zero mouse move) so that focus commands and
+`focus-follows-mouse` work reliably. With `mouse_follows_focus` (default on) the cursor moves to
+where the focused window is going, even while it is still moving there.
+
+**Maximized and fullscreen windows.** A window you maximize through its title bar stays
+maximized; Tessera tiles it again when you restore it. A window that covers its whole monitor
+without a frame — games in borderless mode, video players, a browser in fullscreen mode — is
+left exactly as it is (no position, border or transparency) until it leaves fullscreen.
+
+**Borders** (`[border]`): `implementation = "system"` uses the Windows 11 DWM border colour
+(zero overhead, width fixed by Windows); `"overlay"` draws a transparent click-through window
+around the focused window (any width, works on Windows 10, scales with the monitor DPI).
+
+**Transparency** (`[transparency]`) makes unfocused windows translucent with layered window
+attributes. Windows that use layering themselves (colour keys, per-pixel alpha) are left alone.
+
+**Hotkeys** are registered with `RegisterHotKey`. Bindings whose commands are all incremental
+(focus, move, resize, cycling, padding) repeat while the keys are held; everything else fires
+once per press. A combination another program already holds is reported once (tray
+notification and log) and Tessera keeps running without it.
+
+## Crash recovery
+
+Tessera is built so that a window can never stay hidden or translucent because Tessera stopped
+unexpectedly:
+
+1. **Internal errors** inside the window manager are caught. Tessera undoes everything it did
+   to windows (shows hidden windows, removes transparency, borders and stack bars), starts the
+   window manager again from the current desktop and shows a notification. After more than
+   three internal errors within ten minutes it stops instead, again with all windows restored.
+2. **Process crashes** (killed from the Task Manager, power loss of the process, an error on the
+   UI thread): Tessera keeps a recovery list (`%LOCALAPPDATA%\Tessera\recovery.json`) of the
+   windows it currently hides and the windows it made translucent, each with its *identity*
+   (window handle, executable, process id and process start time). It is updated immediately
+   whenever that set changes. The next start shows those windows again and resets their
+   transparency — but only if the identity still matches. Window handles are reused by
+   Windows; after a reboot or once an application restarted, a handle from the list can belong
+   to an unrelated, intentionally hidden window, which is left alone.
+3. **The session** (`session.json`, the arrangement of windows on monitors and workspaces) is
+   saved at most every five seconds and on exit. After a restart Tessera puts the windows back
+   on their workspaces — again only windows whose identity matches. `--clean` or
+   `[daemon] restore_session = false` start from scratch.
+
+If the window manager thread stops responding, `tesserac ping` reports an error after ten
+seconds instead of claiming that Tessera is healthy, and the tray menu's *Quit* or
+`taskkill /im tessera.exe` followed by `tesserac start` recovers everything as described above.
+
+## Elevated applications
+
+Windows prevents a normal process from moving the windows of an elevated (administrator)
+process. Tessera recognises such windows and leaves them unmanaged instead of fighting with
+them. To manage them too, run Tessera elevated (for example with a scheduled task "run with
+highest privileges" at logon). The tray icon then keeps working across Explorer restarts.
+
+## Monitors, DPI and sleep
+
+- Monitors are identified by their device and serial number. Connecting, disconnecting and
+  rearranging monitors is debounced (half a second) and then applied in one step: windows of a
+  removed monitor move to the remaining ones and return when it comes back, with their
+  workspaces.
+- Moving a window between monitors with different scaling is followed by a short fix-up once
+  the application has rescaled itself.
+- After sleep, hibernation or unlocking the session the monitor configuration is checked again.
+- Changing the scaling or the taskbar of a monitor re-arranges its windows.
+
+## Virtual desktops
+
+Windows' virtual desktops cloak the windows of the desktops that are not shown. Tessera treats a
+cloaked window like a hidden one: it is released from the layout when it moves to another
+virtual desktop and managed again when it comes back. Tessera's own workspaces are the
+recommended way to organise windows; mixing both works, but the arrangement of windows on other
+virtual desktops is not kept.
+
+## Bar and FX companions
+
+With `[daemon] start_bar` / `start_fx` (default on) Tessera starts `tessera-bar.exe` when
+`[bar] enabled = true`, and `tessera-fx.exe` when wallpapers or RGB are enabled. Both run next to
+`tessera.exe`, follow the same configuration file and exit when Tessera exits. A companion that
+crashes is restarted after 1 s, then 2 s, 4 s … up to one minute; a run of a minute resets the
+delay. A companion that exits normally stays stopped until the configuration changes or you
+choose *Restart bar and FX* in the tray menu. Tessera learns about a companion's exit from the
+operating system; it does not poll.
+
+## Files
+
+| Path | Content |
+|---|---|
+| `%USERPROFILE%\.config\tessera\tessera.toml` | Your configuration (`TESSERA_CONFIG_HOME` overrides the directory). Reloaded automatically when saved (`[daemon] watch_config`). |
+| `%ProgramData%\Tessera\defaults.toml`, `policy.toml` | Machine defaults and locked settings for managed environments (see the configuration documentation). |
+| `%LOCALAPPDATA%\Tessera\session.json` | Window arrangement of the last run. |
+| `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera (crash recovery). |
+| `%LOCALAPPDATA%\Tessera\quicksave.json` | `quick-save` / `quick-load`. |
+| `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
+
+`TESSERA_DATA_HOME` moves everything under `%LOCALAPPDATA%\Tessera`. `tesserac paths` prints the
+locations in use and `tesserac log` shows the end of the newest log file. The log level is
+`[daemon] log_level` (`error`, `warn`, `info`, `debug`, `trace`).
+
+State files are written atomically (a temporary file renamed over the old one) by a background
+thread, so a slow or busy disk never delays window management. The session file is flushed to
+the disk; the recovery list only matters until the next reboot and is not.
+
+## Resource use
+
+Tessera does nothing while nothing happens on the desktop: it sleeps until a desktop
+notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
+windows that vanished without a notification. Location change notifications are only
+subscribed for processes that own managed windows. Handling an unrelated desktop notification
+costs well under a microsecond; a change of a managed window, including publishing the new
+state to the bar, roughly 20 µs.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| A hotkey does nothing | Another program holds the combination; the tray notification and the log name it. Choose another binding. |
+| A window is not tiled | `tesserac state` shows whether it is managed; elevated windows need an elevated Tessera; add a rule with `action = "manage"` for unusual windows. |
+| A window keeps fighting its position | Add a rule with `action = "float"` for it, or report the application. |
+| The configuration has an error | Tessera keeps the last valid configuration and shows a notification; `tesserac check` lists every problem. |
+| Windows are still hidden after a crash | Start Tessera again: it shows them. If Tessera cannot start, `tesserac stop` is not needed — the recovery list is applied by the next start. |
+
+## Known limits
+
+- Windows of elevated processes need an elevated Tessera (see above).
+- Windows' virtual desktops are supported only as described above.
+- Applications that enforce their own size (fixed-size dialogs, some games) may not fill their
+  tile; give them a `float` rule.
+- Minimize hiding cannot tell a user minimize from Tessera's own within a few milliseconds of a
+  workspace switch (see *Hiding windows*).
