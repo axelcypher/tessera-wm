@@ -173,8 +173,11 @@ Only the JSON format is supported (convert `applications.yaml` with komorebic fi
 | `# comment`, trailing ` # comment` | — | A `#` inside quotes is part of the command. |
 | `.shell` | — | Selects the shell for the conversion above. |
 | `.pause <keys>` | `"<keys>" = "toggle-pause"` | Approximated: whkd suspended its hotkeys, Tessera pauses window management (its hotkeys stay active). |
-| other `.` directives | — | Skipped. |
-| application specific blocks `keys [ Proc : cmd ... ]` | `[hotkeys.bindings."keys"]` with `default` and `apps` | `Proc : ignore` becomes `"pass"` (the application receives the keys); `Default` becomes `default`. |
+| `.pause_hook <command>` | appended to the pause binding: `["toggle-pause", "exec ..."]` | Approximated (reported): runs after toggle-pause with every press of the pause key, as in whkd. Without `.pause` it is reported and has no effect, as in whkd. |
+| commands that use `$wshell` | `exec pwsh ... "$wshell = New-Object -ComObject wscript.shell; ..."` | Approximated (reported): whkd ran all commands in one PowerShell in which it had defined `$wshell`; Tessera starts a new PowerShell per key press, so the command defines it first. `focus-app <exe>` is a faster way to focus an application. |
+| other `.` directives | — | Skipped and reported by name. |
+| application specific blocks `keys [ Proc : cmd ... ]` | `[hotkeys.bindings."keys"]` with `default` and `apps` | The names are kept: whkd compares them with the *file description* of the focused executable (`Google Chrome`, `Windows Terminal`; the file name without `.exe` when it has none), and Tessera's `apps` entries match the file description too (and the executable name, see [configuration.md](configuration.md#application-specific-bindings)). `Default` becomes `default`. |
+| `Proc : Ignore` | `"Proc" = "pass"` | Approximated (reported): whkd swallowed the keys in that application (nothing ran, the application did not receive them either); Tessera passes them to the application. Write `"Proc" = []` to swallow them. |
 | lines that restart or reload whkd | — | Not needed (Tessera reloads its hotkeys with the configuration). |
 | unknown keys or commands | — | Skipped with the line number. |
 

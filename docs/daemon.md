@@ -128,7 +128,11 @@ seconds instead of claiming that Tessera is healthy, and the tray menu's *Quit* 
 Windows prevents a normal process from moving the windows of an elevated (administrator)
 process. Tessera recognises such windows and leaves them unmanaged instead of fighting with
 them. To manage them too, run Tessera elevated (for example with a scheduled task "run with
-highest privileges" at logon). The tray icon then keeps working across Explorer restarts.
+highest privileges" at logon). The tray icon then keeps working across Explorer restarts. An
+elevated Tessera still starts programs — `exec` commands, the bar, the wallpaper/RGB service,
+the settings application — with your normal rights, as children of the Windows shell, because
+the configuration file that asks for them is writable by unelevated processes (see
+[configuration.md](configuration.md#running-elevated)).
 
 ## Monitors, DPI and sleep
 
@@ -194,7 +198,7 @@ state to the bar, roughly 20 µs.
 | A hotkey does nothing | Another program holds the combination; the tray notification and the log name it. Choose another binding. |
 | A window is not tiled | `tesserac state` shows whether it is managed; elevated windows need an elevated Tessera; add a rule with `action = "manage"` for unusual windows. |
 | A window keeps fighting its position | Add a rule with `action = "float"` for it, or report the application. |
-| The configuration has an error | Tessera keeps the last valid configuration and shows a notification; `tesserac check` lists every problem. |
+| The configuration has an error | Tessera keeps the last valid configuration and shows a notification; `tesserac check` lists every problem. At startup it applies what it can and keeps the machine policy enforceable (see [configuration.md](configuration.md#when-a-file-cannot-be-applied)). |
 | Windows are still hidden after a crash | Start Tessera again: it shows them. If Tessera cannot start, `tesserac stop` is not needed — the recovery list is applied by the next start. |
 
 ## Known limits
