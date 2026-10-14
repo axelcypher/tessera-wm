@@ -70,9 +70,10 @@ const MAX_EXTERNAL_TEXT: usize = 512;
 pub const VOLUME_STEP: i8 = 2;
 
 /// Section of the bar a widget is placed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Section {
     /// Left aligned.
+    #[default]
     Left,
     /// Centred.
     Center,

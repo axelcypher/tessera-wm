@@ -23,7 +23,9 @@
 //!    widest first ("water filling"), down to their minimum width. The renderer draws truncated
 //!    text with an ellipsis.
 //! 4. If it still does not fit, cells are dropped: centre cells from the end, then right cells
-//!    from the inside (start of the section), then left cells from the end.
+//!    from the inside (start of the section), then left cells from the end. The space the
+//!    dropped cells free is given back to the truncated cells (step 3 is repeated from the
+//!    natural widths), so that no space stays unused while a cell is truncated.
 
 use tessera_config::bar::BarPosition;
 use tessera_core::{Rect, Sides};
@@ -123,7 +125,7 @@ pub fn px_to_dip(px: i32, dpi: u32) -> f32 {
 }
 
 /// One cell to lay out.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LayoutItem {
     /// Index of the widget in the bar.
     pub widget: usize,
@@ -237,6 +239,18 @@ fn water_fill(slots: &mut [Slot], excess: f32) -> f32 {
         absorbed += s.width - w;
         s.width = w;
     }
+    // Rounding down took up to one DIP too much from every truncated cell: hand whole DIPs back
+    // (in input order) so that less than one DIP stays unused while a cell is truncated.
+    let mut spare = absorbed - excess;
+    for s in slots.iter_mut().filter(|s| s.visible && s.item.shrinkable && s.width < s.item.natural) {
+        if spare < 1.0 {
+            break;
+        }
+        let grown = (s.width + 1.0).min(s.item.natural);
+        spare -= grown - s.width;
+        absorbed -= grown - s.width;
+        s.width = grown;
+    }
     (excess - absorbed).max(0.0)
 }
 
@@ -277,6 +291,15 @@ pub fn arrange(items: &[LayoutItem], params: &LayoutParams) -> Vec<CellBox> {
                 break;
             }
             slots[i].visible = false;
+        }
+        // The dropped cells freed space that the truncated cells (all at their minimum by now)
+        // must get back: truncate once more, starting from the natural widths.
+        for s in &mut slots {
+            s.width = s.item.natural;
+        }
+        let excess = needed(&slots, spacing) - avail;
+        if excess > 0.0 {
+            water_fill(&mut slots, excess);
         }
     }
 
@@ -606,6 +629,11 @@ mod tests {
             let used: f32 = boxes.iter().map(|b| b.width).sum::<f32>()
                 + boxes.len().saturating_sub(1) as f32 * params.spacing.max(0.0);
             assert!(used <= avail + 3.0 * eps + params.spacing, "too wide: {ctx}");
+            // No space stays unused while a cell is truncated (whole DIPs: less than one DIP
+            // may stay free).
+            if boxes.iter().any(|b| b.truncated) {
+                assert!(avail - used < 1.0 + 1e-3, "{} DIPs unused although a cell is truncated: {ctx}", avail - used);
+            }
             // When everything fits naturally, nothing is truncated or dropped.
             let total: f32 = items.iter().map(|i| i.natural).sum::<f32>()
                 + (items.len() + 2).saturating_sub(1) as f32 * params.spacing;
