@@ -58,9 +58,21 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
     Server { service, runtime: Some(runtime) }
 }
 
-/// A raw client that uses the standard library (no timeouts, no identity check).
+/// A raw client that uses the standard library (no identity check). Like every pipe client it
+/// retries while all server instances are busy (`ERROR_PIPE_BUSY`): the server creates the next
+/// instance only after it accepted the previous connection.
 fn raw(server: &Server) -> std::fs::File {
-    std::fs::OpenOptions::new().read(true).write(true).open(endpoint(&server.service)).unwrap()
+    const PIPE_BUSY: i32 = 231;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(endpoint(&server.service)) {
+            Ok(file) => return file,
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("cannot open the pipe: {e}"),
+        }
+    }
 }
 
 #[test]
