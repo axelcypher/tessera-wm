@@ -194,7 +194,7 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 if let Some(op) = widgets::element_buttons(ui, i, len) {
                     widgets::apply_element_op(ctx, &path, i, op);
                 }
-                if ui.small_button("⧉").on_hover_text("Duplicate").clicked() {
+                if ui.small_button("📋").on_hover_text("Duplicate").clicked() {
                     ctx.insert(&path, i + 1, rule.clone());
                 }
             });

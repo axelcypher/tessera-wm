@@ -40,7 +40,7 @@ pub const OPEN_LOGS: &str = "Open logs";
 pub const IMPORT_KOMOREBI: &str = "Import from komorebi…";
 pub const RELOAD_FROM_DISK: &str = "Reload from disk";
 pub const QUIT: &str = "Quit";
-pub const UNSAVED: &str = "● unsaved changes";
+pub const UNSAVED: &str = "⏺ unsaved changes";
 pub const NEW_FILE: &str = "new file (created on save)";
 
 // Daemon status.
@@ -56,6 +56,8 @@ pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 // Field status.
 pub const LOCKED: &str = "🔒";
 pub const LOCKED_HINT: &str = "Locked by your administrator";
+pub const LOCKED_LABEL: &str = "locked";
+pub const MACHINE_LABEL: &str = "admin default";
 pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
 pub const RESET: &str = "↺";

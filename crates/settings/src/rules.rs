@@ -300,7 +300,7 @@ fn matcher_text(v: &Value) -> String {
     }
 }
 
-/// A one line description of a rule, e.g. `firefox.exe → workspace web, float`.
+/// A one line description of a rule, e.g. `firefox.exe ▶ workspace web, float`.
 #[must_use]
 pub fn summary(rule: &Table) -> String {
     let mut conditions = Vec::new();
@@ -326,7 +326,7 @@ pub fn summary(rule: &Table) -> String {
         effects.push("sticky".into());
     }
     let what = if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") };
-    let summary = if effects.is_empty() { what } else { format!("{what} → {}", effects.join(", ")) };
+    let summary = if effects.is_empty() { what } else { format!("{what} ▶ {}", effects.join(", ")) };
     match rule.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
         Some(name) => format!("{name}: {summary}"),
         None => summary,
@@ -496,7 +496,7 @@ mod tests {
         let t = draft.to_table(firefox);
         assert_eq!(t["title"]["contains"].as_str(), Some("Library"));
         assert_eq!(matching_windows(&t, &windows).unwrap(), vec![2]);
-        assert!(summary(&t).starts_with("firefox.exe & title contains \"Library\" → float"), "{}", summary(&t));
+        assert!(summary(&t).starts_with("firefox.exe & title contains \"Library\" ▶ float"), "{}", summary(&t));
     }
 
     #[test]

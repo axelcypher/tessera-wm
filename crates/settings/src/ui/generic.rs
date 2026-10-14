@@ -23,7 +23,8 @@ fn is_simple(node: Node<'_>) -> bool {
     match node.kind() {
         Kind::Bool | Kind::Integer { .. } | Kind::Number { .. } | Kind::String | Kind::Enum { .. } | Kind::Any => true,
         Kind::Optional(inner) => is_simple(inner),
-        Kind::Array(items) => is_simple(items) && !matches!(items.non_null().kind(), Kind::Array(_)),
+        // Lists are blocks of their own: a multi-line cell would stretch the grid rows.
+        Kind::Array(_) => false,
         Kind::Union(alts) => {
             alts.iter().all(|a| !matches!(a.kind(), Kind::Object { .. })) || node.type_name().is_some()
         }
@@ -87,12 +88,10 @@ pub(crate) fn field(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
 
 fn render_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, parent: &KeyPath, nodes: &[(KeyPath, Node<'_>)]) {
     let mut pending: Vec<&(KeyPath, Node<'_>)> = Vec::new();
-    let mut grid_no = 0;
-    let flush = |ui: &mut Ui, ctx: &mut Ctx<'_>, pending: &mut Vec<&(KeyPath, Node<'_>)>, grid_no: &mut usize| {
-        if pending.is_empty() {
-            return;
-        }
-        widgets::grid(ui, (parent, *grid_no), |ui| {
+    let flush = |ui: &mut Ui, ctx: &mut Ctx<'_>, pending: &mut Vec<&(KeyPath, Node<'_>)>| {
+        let Some(first) = pending.first() else { return };
+        // Every field is shown once per page, so the first field identifies the grid.
+        widgets::grid(ui, (parent, &first.0, "fields"), |ui| {
             for (path, node) in pending.iter() {
                 let text = label_of(path);
                 let description = node.description().map(str::to_owned);
@@ -101,18 +100,17 @@ fn render_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, parent: &KeyPath, nodes: &[(Key
                 });
             }
         });
-        *grid_no += 1;
         pending.clear();
     };
     for entry in nodes {
         if is_simple(entry.1) {
             pending.push(entry);
         } else {
-            flush(ui, ctx, &mut pending, &mut grid_no);
+            flush(ui, ctx, &mut pending);
             compound(ui, ctx, &entry.0, entry.1);
         }
     }
-    flush(ui, ctx, &mut pending, &mut grid_no);
+    flush(ui, ctx, &mut pending);
 }
 
 /// Options of an enumeration, including custom layouts for layout fields.
@@ -243,11 +241,11 @@ pub(crate) fn actions_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
     let commands = current.map(crate::hotkeys::actions).unwrap_or_default();
     ui.vertical(|ui| {
         if commands.len() <= 1 {
-            let mut text = commands.first().cloned().unwrap_or_default();
+            let text = commands.first().cloned().unwrap_or_default();
             ui.horizontal(|ui| {
                 widgets::edit_command(ui, ctx, path, &text, 260.0);
                 if ui.small_button("➕").on_hover_text("Run another command after this one").clicked() {
-                    text.push_str("");
+                    // A placeholder the user replaces (it is valid, so nothing turns red).
                     ctx.set(path, crate::hotkeys::actions_value(&[text.clone(), "retile".into()]));
                 }
             });
@@ -302,6 +300,16 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
             });
         }
         Kind::Optional(inner) => compound(ui, ctx, path, inner),
+        Kind::Array(items) if is_simple(items) => {
+            // A labelled list of simple values.
+            ui.horizontal(|ui| {
+                widgets::label(ui, ctx, path, &title, description.as_deref());
+                widgets::status(ui, ctx, path);
+            });
+            ui.indent((path, "list"), |ui| {
+                ui.add_enabled_ui(!ctx.locked(path), |ui| list_editor(ui, ctx, path, items));
+            });
+        }
         Kind::Array(items) => {
             egui::CollapsingHeader::new(header).id_salt(path).default_open(true).show(ui, |ui| {
                 if let Some(d) = &description {

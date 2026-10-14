@@ -45,7 +45,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str, buffer_key: &KeyPath) {
     let mut text = ctx.state.buffers.get(buffer_key).cloned().unwrap_or_else(|| current.to_owned());
     let parsed = parse_hotkey(&text);
-    let mut edit = egui::TextEdit::singleline(&mut text).desired_width(150.0).font(egui::TextStyle::Monospace);
+    let mut edit = egui::TextEdit::singleline(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
     if parsed.is_err() {
         edit = edit.text_color(widgets::ERROR);
     }

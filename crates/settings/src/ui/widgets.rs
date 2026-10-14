@@ -205,11 +205,13 @@ pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
                 if let Some(v) = ctx.doc.user_value(path) {
                     hint.push_str(&format!("\nYour file sets {}, which is ignored.", value::display_short(v)));
                 }
-                ui.label(s::LOCKED).on_hover_text(hint);
+                ui.label(RichText::new(format!("{} {}", s::LOCKED, s::LOCKED_LABEL)).color(WARNING))
+                    .on_hover_text(hint);
             }
             Source::Machine => {
                 let file = ctx.doc.layers().defaults_file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                ui.label(RichText::new(s::MACHINE).weak()).on_hover_text(format!("{} ({file}).", s::MACHINE_HINT));
+                ui.label(RichText::new(format!("{} {}", s::MACHINE, s::MACHINE_LABEL)).weak())
+                    .on_hover_text(format!("{} ({file}).", s::MACHINE_HINT));
             }
             _ => {}
         }

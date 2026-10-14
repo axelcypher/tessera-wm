@@ -101,7 +101,7 @@ struct App {
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("● {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
+            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
         }
         Some(DaemonStatus::NotRunning) => {
             ui.label(RichText::new(format!("○ {}", s::DAEMON_NOT_RUNNING)).weak());
@@ -413,8 +413,12 @@ impl App {
                 self.doc.redo();
             }
             ui.separator();
-            ui.label(RichText::new(self.path.display().to_string()).weak())
-                .on_hover_text("The edited configuration file");
+            let name = self
+                .path
+                .file_name()
+                .map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+            ui.label(RichText::new(name).weak())
+                .on_hover_text(format!("The edited configuration file:\n{}", self.path.display()));
             if !self.doc.disk().exists() {
                 ui.label(RichText::new(s::NEW_FILE).italics());
             } else if dirty {

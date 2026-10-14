@@ -197,6 +197,7 @@ fn monitor_entry(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             }
         });
     });
+    ui.label(RichText::new("Matched by (all given criteria must match; none = position in the list):").weak());
     generic::section(ui, ctx, &p.key("match"), &[]);
     generic::fields(ui, ctx, p, &["work_area_offset"]);
     workspaces(ui, ctx, &p.key("workspaces"));
