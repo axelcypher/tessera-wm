@@ -121,6 +121,7 @@ left to right, komorebi uses the Windows enumeration order (approximated).
 | `slow_application_identifiers` | `options = ["slow-start"]` |
 | `border_overflow_applications` | `options = ["border-overflow"]` (no effect) |
 | `transparency_ignore_rules` | `transparency = false` |
+| `remove_titlebar_applications` | `titlebar = false` |
 
 An identifier `{ "kind": ..., "id": ..., "matching_strategy": ... }` becomes a condition on
 `exe` (`Exe`), `class` (`Class`), `title` (`Title`) or `path` (`Path`). A list of identifiers

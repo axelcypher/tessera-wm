@@ -403,6 +403,7 @@ combined.
 | `slot` | integer |  | Preferred container index within the layout (0 = main position). |
 | `sticky` | bool |  | Keep the window visible on every workspace of its monitor (floating). |
 | `title` | matcher |  | Condition on the window title. |
+| `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
 | `transparency` | bool |  | Allow unfocused-window transparency for this window. |
 | `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
 

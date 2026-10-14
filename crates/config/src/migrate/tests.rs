@@ -245,6 +245,17 @@ fn rules_are_converted() {
 }
 
 #[test]
+fn remove_titlebar_applications_become_titlebar_rules() {
+    let json = r#"{ "remove_titlebar_applications": [ { "kind": "Exe", "id": "WindowsTerminal.exe", "matching_strategy": "Equals" } ] }"#;
+    let (cfg, report) = migrate(&MigrationInput { komorebi_json: Some(json.into()), ..MigrationInput::default() });
+    let rule = cfg.rules.iter().find(|r| r.exe == Some(Matcher::Equals("WindowsTerminal.exe".into()))).unwrap();
+    assert_eq!(rule.titlebar, Some(false));
+    assert_eq!(rule.action, None, "only the title bar is affected");
+    let text = report.to_markdown();
+    assert!(text.contains("titlebar = false"), "{text}");
+}
+
+#[test]
 fn applications_json() {
     let (cfg, report) = full();
     let one = cfg.rules.iter().find(|r| r.name.as_deref() == Some("1Password")).unwrap();

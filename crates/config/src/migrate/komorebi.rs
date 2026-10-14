@@ -895,4 +895,12 @@ fn rule_lists(top: &mut Obj<'_>, cfg: &mut Config, report: &mut MigrationReport)
         cfg,
         "transparency = false",
     );
+    rule_list(
+        "remove_titlebar_applications",
+        top.get("remove_titlebar_applications"),
+        report,
+        |r| r.titlebar = Some(false),
+        cfg,
+        "titlebar = false",
+    );
 }
