@@ -42,7 +42,7 @@ const COMPANION_POLL_MS: u64 = 2_000;
 /// More panics than this within [`PANIC_WINDOW_MS`] stop the daemon.
 const MAX_PANICS: usize = 3;
 const PANIC_WINDOW_MS: u64 = 10 * 60_000;
-/// Upper bound of messages handled before effects are flushed.
+/// Upper bound of messages handled before timers are checked.
 const MAX_BATCH: usize = 256;
 
 /// Name of the manager thread (the panic hook restores windows for panics on this thread).
@@ -244,6 +244,7 @@ impl<P: Platform> Manager<P> {
         self.monitors = self.platform.monitors();
         let now = self.now();
         self.wm.handle_event(Event::MonitorsChanged(self.monitors.clone()), now);
+        self.flush();
 
         let previous: Option<SessionState> = match store::load_json(&self.options.session_file) {
             Ok(s) => s,
@@ -270,6 +271,7 @@ impl<P: Platform> Manager<P> {
                     .filter_map(|w| self.platform.window_info(w).map(|i| (w, i)))
                     .collect();
                 let orphans = self.wm.restore_session(session, &alive);
+                self.flush();
                 tracing::info!(
                     restored = self.wm.managed_windows().count(),
                     orphans = orphans.len(),
@@ -293,6 +295,7 @@ impl<P: Platform> Manager<P> {
             {
                 let now = self.now();
                 self.wm.handle_event(Event::WindowShown(info), now);
+                self.flush();
             }
         }
 
@@ -383,18 +386,23 @@ impl<P: Platform> Manager<P> {
                     }
                 },
             };
+            // The core requires the effects of every input to be applied before the next input
+            // is handled (window information is gathered when an input is processed).
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 if let Some(m) = first {
                     self.handle(m);
+                    self.flush();
                 }
                 for _ in 0..MAX_BATCH {
                     match rx.try_recv() {
-                        Ok(m) => self.handle(m),
+                        Ok(m) => {
+                            self.handle(m);
+                            self.flush();
+                        }
                         Err(_) => break,
                     }
                 }
                 self.fire_timers();
-                self.flush();
             }));
             if outcome.is_err() {
                 self.recover_from_panic();
@@ -451,11 +459,12 @@ impl<P: Platform> Manager<P> {
         }
     }
 
-    /// Fires every due timer.
+    /// Fires every due timer (applying the effects of each).
     pub fn fire_timers(&mut self) {
         let now = self.now();
         while let Some(key) = self.timers.pop_due(now) {
             self.on_timer(key);
+            self.flush();
         }
     }
 
@@ -571,6 +580,8 @@ impl<P: Platform> Manager<P> {
             self.sync_tray();
         }
         for command in press.commands {
+            // Each command sees the effects of the previous one.
+            self.flush();
             match self.run_command(&command) {
                 Ok(_) => {}
                 // Commands from hotkeys commonly have nothing to act on (e.g. no window).

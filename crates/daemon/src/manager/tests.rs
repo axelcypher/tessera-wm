@@ -280,8 +280,10 @@ fn startup_manages_existing_windows_and_registers_hotkeys() {
     let mut m = env.manager(d);
     m.start();
     assert!(m.wm().is_managed(a) && m.wm().is_managed(b));
-    let positions = m.platform.applied.iter().filter(|e| matches!(e, Effect::Position { .. })).count();
-    assert_eq!(positions, 2, "both windows are tiled");
+    let ra = m.platform.windows[&a].info.rect;
+    let rb = m.platform.windows[&b].info.rect;
+    assert!(ra.width > 800 && rb.width > 800 && ra.x + ra.width <= 1920 && rb.x + rb.width <= 1920, "{ra:?} {rb:?}");
+    assert_eq!(ra.intersection_area(&rb), 0);
     assert_eq!(m.platform.hotkeys.len(), 3);
     assert_eq!(m.platform.watched, vec![1001, 1002]);
     assert!(m.platform.tray.tooltip.starts_with("Tessera"));

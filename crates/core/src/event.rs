@@ -91,7 +91,7 @@ pub struct Stackbar {
 }
 
 /// An operation the platform layer must perform. Effects are emitted in the order they must be
-/// applied: positions, then shows, then hides, then focus.
+/// applied; see the "Effects" section of [`crate::wm`] for the exact order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     /// Move/resize a window to a visible frame rectangle.
@@ -128,7 +128,8 @@ pub enum Effect {
     Minimize(WindowId),
     /// Maximize a window natively.
     Maximize(WindowId),
-    /// Restore a minimized or maximized window.
+    /// Restore a minimized or maximized window. A hidden window must stay hidden: the restore is
+    /// applied when the window is shown again.
     Restore(WindowId),
     /// Ask a window to close.
     Close(WindowId),

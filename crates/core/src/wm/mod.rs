@@ -18,10 +18,34 @@
 //!
 //! # Calling contract
 //!
-//! Feed any number of events and commands, then call [`WindowManager::take_effects`] and apply
-//! the effects in order. Batching several events before taking effects is supported and gives
-//! the same result as taking effects after each one. Window information in events must be
-//! gathered when the event is processed (see [`Event`]).
+//! 1. Feed **one** event or command ([`WindowManager::handle_event`],
+//!    [`WindowManager::execute`]).
+//! 2. Call [`WindowManager::take_effects`] and apply the effects in the order given.
+//! 3. Repeat. The window information carried by the next event must be gathered *after* the
+//!    effects of the previous step were applied (see [`Event`]).
+//!
+//! `take_effects` is cheap when nothing changed (a dirty flag skips reconciliation), so calling
+//! it after every input costs nothing. Feeding several inputs before taking effects is not
+//! part of the contract: the handlers judge notifications against the state that was last
+//! applied, and a command whose effects are still pending changes what "applied" means. The
+//! handlers are nevertheless written to fail safe in that situation (a notification that agrees
+//! with the last applied state is never mistaken for a user action), and the property tests
+//! exercise batched notifications.
+//!
+//! # Effects
+//!
+//! Effects are emitted in the order they must be applied:
+//!
+//! 1. effects of the handled input itself: native state changes requested by commands and
+//!    rules ([`Effect::Restore`], [`Effect::Maximize`], [`Effect::Minimize`], [`Effect::Close`]),
+//!    [`Effect::Recheck`] requests and positions of floating windows;
+//! 2. the reconciliation diff: positions of tiled windows, then shows, then hides, then focus,
+//!    then decorations (borders, transparency, stackbars);
+//! 3. [`Effect::StateChanged`] last.
+//!
+//! [`Effect::Restore`] ends the native maximized or minimized state of a window. It must not
+//! make a hidden window visible: platforms defer it until the window is shown (the Windows
+//! daemon restores hidden windows as part of the next [`Effect::Show`]).
 
 mod commands;
 mod events;
@@ -50,6 +74,10 @@ pub use monitors::assign_monitors;
 const PENDING_TTL_MS: u64 = 2_500;
 /// Size of the most-recently-used focus history.
 const FOCUS_HISTORY: usize = 64;
+/// Extra time after which a slow-start window is managed even if its recheck was lost.
+const SLOW_START_GRACE_MS: u64 = 2_000;
+/// Upper bound of the resize step (the configuration validator enforces the same range).
+const MAX_RESIZE_DELTA: i32 = 2_000;
 /// Resize deltas smaller than this (in pixels) are treated as noise when a drag ends.
 const DRAG_NOISE_PX: i32 = 3;
 
@@ -125,8 +153,12 @@ struct MinimizedFrom {
 /// Progress of the `slow-start` delay of a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SlowStart {
-    /// A recheck is scheduled; activation events must not shortcut it.
-    Waiting,
+    /// A recheck is scheduled; activation events must not shortcut it. If the recheck never
+    /// arrives (lost by the platform), the window becomes eligible at `deadline_ms`.
+    Waiting {
+        /// When the delay is considered over even without the recheck.
+        deadline_ms: u64,
+    },
     /// The delay has passed; the window may be managed.
     Done,
 }
@@ -216,6 +248,9 @@ pub struct WindowManager {
     /// Newly managed windows that were placed on an inactive workspace and have not been hidden
     /// yet; their activation events are stale.
     placed_hidden: BTreeSet<WindowId>,
+    /// Windows Tessera asked to leave the native maximized state, with the expiry of the request:
+    /// until then, reports that still say "maximized" are stale.
+    unmaximizing: BTreeMap<WindowId, u64>,
     paused: bool,
     focus_follows_mouse: bool,
     mouse_follows_focus: bool,
@@ -253,7 +288,7 @@ impl WindowManager {
             mouse_follows_focus: settings.general.mouse_follows_focus,
             cross_monitor_move: settings.general.cross_monitor_move,
             new_window: settings.general.new_window,
-            resize_delta: settings.general.resize_delta,
+            resize_delta: settings.general.resize_delta.clamp(1, MAX_RESIZE_DELTA),
             settings,
             rules,
             monitors: Vec::new(),
@@ -266,6 +301,7 @@ impl WindowManager {
             unmanaged: BTreeSet::new(),
             slow_start: BTreeMap::new(),
             placed_hidden: BTreeSet::new(),
+            unmaximizing: BTreeMap::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -390,7 +426,7 @@ impl WindowManager {
         self.mouse_follows_focus = settings.general.mouse_follows_focus;
         self.cross_monitor_move = settings.general.cross_monitor_move;
         self.new_window = settings.general.new_window;
-        self.resize_delta = settings.general.resize_delta;
+        self.resize_delta = settings.general.resize_delta.clamp(1, MAX_RESIZE_DELTA);
         self.settings = settings;
         for id in self.windows.keys().copied().collect::<Vec<_>>() {
             if let Some(m) = self.windows.get_mut(&id) {
@@ -638,6 +674,7 @@ impl WindowManager {
     fn expire_pending(&mut self) {
         let now = self.now_ms;
         self.pending.retain(|_, p| p.expires_ms >= now);
+        self.unmaximizing.retain(|_, expires| *expires >= now);
     }
 
     fn note_focus(&mut self, w: WindowId) {
@@ -647,16 +684,13 @@ impl WindowManager {
     }
 
     /// Removes a window from wherever it lives (tree, sticky list, scratchpad). The registry
-    /// entry is kept.
+    /// entry is kept. A native maximization marker is dropped without touching the window (see
+    /// [`Self::detach_for_move`]).
     fn detach(&mut self, w: WindowId) -> Option<Location> {
         let loc = self.locate(w)?;
         match loc {
             Location::Tiled { monitor, workspace, .. } | Location::Floating { monitor, workspace, .. } => {
                 if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
-                    if ws.maximized == Some(w) {
-                        // Leaving the workspace ends a native maximization.
-                        self.effects.push(Effect::Restore(w));
-                    }
                     ws.remove_window(w);
                 }
             }
@@ -673,6 +707,30 @@ impl WindowManager {
         Some(loc)
     }
 
+    /// Like [`Self::detach`], for windows Tessera moves somewhere else: a natively maximized
+    /// window is restored first, because it would otherwise stay maximized at its new place.
+    fn detach_for_move(&mut self, w: WindowId) -> Option<Location> {
+        let maximized = self
+            .locate(w)
+            .and_then(|l| l.workspace())
+            .and_then(|(mi, wi)| self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)))
+            .is_some_and(|ws| ws.maximized == Some(w));
+        let loc = self.detach(w);
+        if maximized {
+            self.restore_native(w);
+        }
+        loc
+    }
+
+    /// Asks the platform to end the native maximization of a window. Until the platform reports
+    /// the restored state (or the expectation expires), reports that still say "maximized" are
+    /// treated as stale.
+    fn restore_native(&mut self, w: WindowId) {
+        self.effects.push(Effect::Restore(w));
+        self.unmaximizing.insert(w, self.now_ms + PENDING_TTL_MS);
+        self.applied.remove(&w);
+    }
+
     /// Forgets a window that no longer exists or is no longer managed.
     fn forget(&mut self, w: WindowId) {
         self.detach(w);
@@ -684,6 +742,7 @@ impl WindowManager {
         self.pending.remove(&w);
         self.slow_start.remove(&w);
         self.placed_hidden.remove(&w);
+        self.unmaximizing.remove(&w);
         self.focus_history.retain(|x| *x != w);
         for d in &mut self.detached {
             for ws in &mut d.blueprint.workspaces {
@@ -718,8 +777,19 @@ impl WindowManager {
     }
 
     fn expect_show(&mut self, w: WindowId) {
+        // Showing a minimized window restores it (the platform uses SW_SHOWNOACTIVATE), which
+        // is reported as a restore; a hidden window reports a show. Expecting the wrong event
+        // would leave an expectation behind that swallows a later genuine notification.
+        let flags = self.windows.get(&w).map(|m| m.info.flags).unwrap_or_default();
         match self.settings.general.window_hiding {
-            HidingBehaviour::Hide => self.expect(w, PendingKind::Show),
+            HidingBehaviour::Hide => {
+                if flags.minimized {
+                    self.expect(w, PendingKind::Restore);
+                }
+                if !flags.visible || !flags.minimized {
+                    self.expect(w, PendingKind::Show);
+                }
+            }
             HidingBehaviour::Minimize => self.expect(w, PendingKind::Restore),
         }
     }
@@ -794,9 +864,14 @@ impl WindowManager {
         if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) {
             match self.slow_start.get(&w) {
                 Some(SlowStart::Done) => {}
-                Some(SlowStart::Waiting) => return false,
+                Some(SlowStart::Waiting { deadline_ms }) if self.now_ms >= *deadline_ms => {
+                    tracing::debug!(window = %info.describe(), "slow-start recheck did not arrive; managing now");
+                }
+                Some(SlowStart::Waiting { .. }) => return false,
                 None => {
-                    self.slow_start.insert(w, SlowStart::Waiting);
+                    let delay = self.settings.general.slow_start_delay_ms;
+                    let deadline_ms = self.now_ms + delay.saturating_mul(2) + SLOW_START_GRACE_MS;
+                    self.slow_start.insert(w, SlowStart::Waiting { deadline_ms });
                     self.effects
                         .push(Effect::Recheck { window: w, delay_ms: self.settings.general.slow_start_delay_ms });
                     return false;
@@ -812,6 +887,15 @@ impl WindowManager {
             .insert(w, ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None });
         self.known_visible.insert(w, visible);
         self.place_new(&info, &outcome, floating);
+        if info.flags.maximized && visible {
+            match self.locate(w) {
+                // Tiled windows that open maximized (browsers and editors remember the state)
+                // are tiled like every other window.
+                Some(Location::Tiled { .. }) => self.restore_native(w),
+                // Floating windows keep their state; it is tracked like a later maximization.
+                _ => self.update_info(&info),
+            }
+        }
         self.changed("window-managed");
         true
     }
@@ -821,10 +905,12 @@ impl WindowManager {
         use crate::rules::{MonitorRef, WorkspaceRef};
         let monitor = match &outcome.monitor {
             Some(MonitorRef::Index(i)) => Some(*i).filter(|i| *i < self.monitors.len()),
-            Some(MonitorRef::Name(n)) => self.monitors.iter().position(|m| {
-                m.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(n))
-                    || m.info.name.to_lowercase().contains(&n.to_lowercase())
-            }),
+            // An exact alias wins over a substring of another monitor's name.
+            Some(MonitorRef::Name(n)) => self
+                .monitors
+                .iter()
+                .position(|m| m.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(n)))
+                .or_else(|| self.monitors.iter().position(|m| m.info.name.to_lowercase().contains(&n.to_lowercase()))),
             None => None,
         };
         if outcome.monitor.is_some() && monitor.is_none() {

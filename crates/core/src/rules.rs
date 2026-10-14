@@ -246,10 +246,15 @@ impl Geometry {
     /// Resolves the geometry relative to a work area. The result is clamped into the area.
     #[must_use]
     pub fn resolve(&self, area: Rect) -> Rect {
+        // Saturating arithmetic: rule values come from user configuration.
         let width = self.width.resolve(area.width).max(1);
         let height = self.height.resolve(area.height).max(1);
-        let x = self.x.map_or(area.x + (area.width - width) / 2, |x| area.x + x.resolve(area.width));
-        let y = self.y.map_or(area.y + (area.height - height) / 2, |y| area.y + y.resolve(area.height));
+        let x = self.x.map_or(area.x.saturating_add(area.width.saturating_sub(width) / 2), |x| {
+            area.x.saturating_add(x.resolve(area.width))
+        });
+        let y = self.y.map_or(area.y.saturating_add(area.height.saturating_sub(height) / 2), |y| {
+            area.y.saturating_add(y.resolve(area.height))
+        });
         Rect::new(x, y, width, height).clamped_into(&area)
     }
 }

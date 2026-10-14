@@ -99,6 +99,7 @@ impl WindowManager {
         let focused_id = infos.get(self.focused_monitor).map(|i| i.id.clone());
         let default_layout = self.settings.layout.default.clone();
         let mut displaced: Vec<WindowId> = Vec::new();
+        let mut restore: Vec<WindowId> = Vec::new();
         for (ii, ci) in order {
             let Some(mut m) = old.get_mut(ii).and_then(Option::take) else { continue };
             let cfg = ci.and_then(|i| self.settings.monitors.get(i)).cloned();
@@ -126,6 +127,7 @@ impl WindowManager {
                 // Workspaces that are no longer configured: move their windows to the last one.
                 while m.workspaces.len() > wanted.len() {
                     if let Some(mut extra) = m.workspaces.pop() {
+                        restore.extend(extra.maximized.take());
                         let (containers, floating) = extra.drain();
                         let last = m.workspaces.len() - 1;
                         if let Some(target) = m.workspaces.get_mut(last) {
@@ -150,6 +152,11 @@ impl WindowManager {
             focused_id.and_then(|id| self.monitors.iter().position(|m| m.info.id == id)).unwrap_or(0);
         for w in displaced {
             self.forget(w);
+        }
+        for w in restore {
+            if self.windows.contains_key(&w) {
+                self.restore_native(w);
+            }
         }
     }
 
@@ -247,15 +254,20 @@ impl WindowManager {
             focused_workspace: m.focused_workspace,
             workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
         };
+        let mut maximized = Vec::new();
         let contents: Vec<(Vec<Container>, Vec<WindowId>)> = m
             .workspaces
             .iter_mut()
             .map(|ws| {
+                maximized.extend(ws.maximized.take());
                 let (containers, floating) = ws.drain();
                 (containers, floating.into_iter().map(|f| f.id).collect())
             })
             .collect();
         self.migrate_to_fallback(&m.info.id, contents);
+        for w in maximized {
+            self.restore_native(w);
+        }
         // User-minimized windows keep pointing at the old monitor id; they are restored to the
         // fallback monitor if it never comes back (see `restore_minimized`).
         self.detached.retain(|d| d.blueprint.id != blueprint.id);
@@ -370,6 +382,7 @@ impl WindowManager {
                 ws.configured_layout = bw.layout.clone();
                 ws
             };
+            let kept_maximized = ws.maximized;
             let (existing_containers, existing_floating) = ws.drain();
             ws.name.clone_from(&bw.name);
             ws.layout = bw.layout.clone();
@@ -387,6 +400,7 @@ impl WindowManager {
             ws.floating.extend(existing_floating);
             ws.set_focused(bw.focused);
             ws.monocle = bw.monocle && !ws.containers().is_empty();
+            ws.maximized = kept_maximized.filter(|w| ws.contains(*w));
             workspaces.push(ws);
         }
         // Keep extra configured workspaces that the blueprint does not know about.
@@ -410,7 +424,7 @@ impl WindowManager {
         if !is_origin {
             return false;
         }
-        self.detach(w);
+        self.detach_for_move(w);
         if let Some(m) = self.windows.get_mut(&w) {
             m.origin = None;
         }

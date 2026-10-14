@@ -505,6 +505,20 @@ impl Monitor {
     pub fn workspace_by_name(&self, name: &str) -> Option<usize> {
         self.workspaces.iter().position(|w| w.name.eq_ignore_ascii_case(name))
     }
+
+    /// `name`, or `name (2)`, `name (3)`, … if another workspace of this monitor (other than
+    /// the one at index `skip`) already uses it. Keeps workspace names unique per monitor when
+    /// workspaces move between monitors.
+    #[must_use]
+    pub fn unique_workspace_name(&self, name: &str, skip: Option<usize>) -> String {
+        let taken = |candidate: &str| {
+            self.workspaces.iter().enumerate().any(|(i, w)| Some(i) != skip && w.name.eq_ignore_ascii_case(candidate))
+        };
+        if !taken(name) {
+            return name.to_owned();
+        }
+        (2..).map(|n| format!("{name} ({n})")).find(|c| !taken(c)).unwrap_or_else(|| name.to_owned())
+    }
 }
 
 #[cfg(test)]

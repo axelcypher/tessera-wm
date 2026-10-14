@@ -121,7 +121,7 @@ impl WindowManager {
                 return Ok(());
             }
             C::ResizeDelta(px) => {
-                self.resize_delta = (*px).clamp(1, 2000);
+                self.resize_delta = (*px).clamp(1, super::MAX_RESIZE_DELTA);
                 self.changed("settings");
                 return Ok(());
             }
@@ -432,7 +432,7 @@ impl WindowManager {
             }
             C::SendToScratchpad => {
                 let w = self.focused()?.window();
-                self.detach(w);
+                self.detach_for_move(w);
                 if let Some(m) = self.windows.get_mut(&w) {
                     m.origin = None;
                 }
@@ -733,10 +733,10 @@ impl WindowManager {
         let mi = self.monitor_for_rect(&rect).unwrap_or(self.focused_monitor);
         let d = scale_i32(self.resize_delta, self.scale_for(mi));
         let moved = match dir {
-            Direction::Left => Rect { x: rect.x - d, ..rect },
-            Direction::Right => Rect { x: rect.x + d, ..rect },
-            Direction::Up => Rect { y: rect.y - d, ..rect },
-            Direction::Down => Rect { y: rect.y + d, ..rect },
+            Direction::Left => Rect { x: rect.x.saturating_sub(d), ..rect },
+            Direction::Right => Rect { x: rect.x.saturating_add(d), ..rect },
+            Direction::Up => Rect { y: rect.y.saturating_sub(d), ..rect },
+            Direction::Down => Rect { y: rect.y.saturating_add(d), ..rect },
         };
         self.queue_position(w, moved);
         Ok(())
@@ -918,15 +918,15 @@ impl WindowManager {
             let amount = sign * per_edge;
             match edge {
                 Direction::Left => {
-                    r.x -= amount;
-                    r.width += amount;
+                    r.x = r.x.saturating_sub(amount);
+                    r.width = r.width.saturating_add(amount);
                 }
-                Direction::Right => r.width += amount,
+                Direction::Right => r.width = r.width.saturating_add(amount),
                 Direction::Up => {
-                    r.y -= amount;
-                    r.height += amount;
+                    r.y = r.y.saturating_sub(amount);
+                    r.height = r.height.saturating_add(amount);
                 }
-                Direction::Down => r.height += amount,
+                Direction::Down => r.height = r.height.saturating_add(amount),
             }
         }
         r.width = r.width.max(100);
@@ -947,7 +947,7 @@ impl WindowManager {
                 let width = current.width.clamp(200, (area.width * 4 / 5).max(200));
                 let height = current.height.clamp(150, (area.height * 4 / 5).max(150));
                 let rect = area.centered(width, height);
-                self.detach(w);
+                self.detach_for_move(w);
                 self.applied.remove(&w);
                 if let Some(ws) = self.ws_mut(mi, wi) {
                     ws.floating.push(FloatingWindow { id: w, pending_rect: Some(rect) });
@@ -956,7 +956,7 @@ impl WindowManager {
             }
             Focused::Floating { w } => {
                 let Some(Location::Floating { monitor, workspace, .. }) = self.locate(w) else { return Ok(()) };
-                self.detach(w);
+                self.detach_for_move(w);
                 if let Some(ws) = self.ws_mut(monitor, workspace) {
                     let index = if ws.containers().is_empty() { 0 } else { ws.focused_index() + 1 };
                     let at = ws.insert_container(index, Container::new(w));
@@ -976,14 +976,13 @@ impl WindowManager {
         let Some(ws) = self.ws_mut(mi, wi) else { return Ok(()) };
         if ws.maximized == Some(w) {
             ws.maximized = None;
-            self.effects.push(Effect::Restore(w));
-            self.applied.remove(&w);
+            self.restore_native(w);
         } else {
             let previous = ws.maximized.replace(w);
             if let Some(p) = previous {
-                self.effects.push(Effect::Restore(p));
-                self.applied.remove(&p);
+                self.restore_native(p);
             }
+            self.unmaximizing.remove(&w);
             self.effects.push(Effect::Maximize(w));
         }
         self.changed("maximize");
@@ -1006,13 +1005,13 @@ impl WindowManager {
                 let current = self.window_rect(w).unwrap_or_default();
                 let rect =
                     area.centered(current.width.min(area.width * 3 / 5), current.height.min(area.height * 3 / 5));
-                self.detach(w);
+                self.detach_for_move(w);
                 self.applied.remove(&w);
                 self.sticky.push(w);
                 self.queue_position(w, rect);
             }
             Some(Location::Floating { .. } | Location::Scratchpad(_)) => {
-                self.detach(w);
+                self.detach_for_move(w);
                 self.sticky.push(w);
             }
             None => return Err(CommandError::NoFocusedWindow),
@@ -1029,7 +1028,7 @@ impl WindowManager {
             return Err(CommandError::Invalid("the foreground window is minimized or hidden".into()));
         }
         if let Some(Location::Floating { monitor, workspace, .. }) = self.locate(w) {
-            self.detach(w);
+            self.detach_for_move(w);
             if let Some(ws) = self.ws_mut(monitor, workspace) {
                 let at = ws.insert_container(ws.containers().len(), Container::new(w));
                 ws.set_focused(at);
@@ -1068,7 +1067,7 @@ impl WindowManager {
                 Item::Container(c)
             }
             Location::Floating { .. } | Location::Sticky(_) | Location::Scratchpad(_) => {
-                self.detach(w);
+                self.detach_for_move(w);
                 if let Some(m) = self.windows.get_mut(&w) {
                     m.origin = None;
                 }
@@ -1127,14 +1126,15 @@ impl WindowManager {
         let default_layout = self.settings.layout.default.clone();
         let m = &mut self.monitors[src];
         let wi = m.focused_workspace;
-        let ws = m.workspaces.remove(wi);
+        let mut ws = m.workspaces.remove(wi);
         if m.workspaces.is_empty() {
-            let name = format!("{}", wi + 1);
+            let name = m.unique_workspace_name(&format!("{}", wi + 1), None);
             m.workspaces.push(Workspace::new(name, default_layout));
         }
         m.focused_workspace = wi.min(m.workspaces.len() - 1);
         m.last_focused_workspace = None;
         let t = &mut self.monitors[target];
+        ws.name = t.unique_workspace_name(&ws.name, None);
         t.workspaces.push(ws);
         t.last_focused_workspace = Some(t.focused_workspace);
         t.focused_workspace = t.workspaces.len() - 1;
@@ -1157,6 +1157,9 @@ impl WindowManager {
         let (ma, mb) = (&mut left[a], &mut right[0]);
         let (wa, wb) = (ma.focused_workspace, mb.focused_workspace);
         std::mem::swap(&mut ma.workspaces[wa], &mut mb.workspaces[wb]);
+        // Names stay unique per monitor.
+        ma.workspaces[wa].name = ma.unique_workspace_name(&ma.workspaces[wa].name, Some(wa));
+        mb.workspaces[wb].name = mb.unique_workspace_name(&mb.workspaces[wb].name, Some(wb));
         self.request_focus(None, false);
         self.changed("workspace");
         Ok(())
@@ -1250,6 +1253,7 @@ impl WindowManager {
         });
         let mut closed = m.workspaces.remove(wi);
         let target = if target > wi { target - 1 } else { target };
+        let maximized = closed.maximized.take();
         let (containers, floating) = closed.drain();
         if let Some(ws) = m.workspaces.get_mut(target) {
             for c in containers {
@@ -1260,6 +1264,10 @@ impl WindowManager {
         }
         m.focused_workspace = target;
         m.last_focused_workspace = None;
+        if let Some(w) = maximized {
+            // The window joins a tiled workspace: end its native maximization.
+            self.restore_native(w);
+        }
         self.request_focus(None, false);
         self.changed("workspace");
         Ok(())

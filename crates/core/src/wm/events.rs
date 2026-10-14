@@ -4,7 +4,7 @@
 //! reconciliation for the frequent no-op events: our own show/hide echoes, title changes of
 //! unmanaged windows, mouse movement).
 
-use crate::event::{Effect, Event};
+use crate::event::Event;
 use crate::geometry::{Direction, Point, Rect};
 use crate::layout::{LayoutContext, resize};
 use crate::model::{Container, FloatingWindow};
@@ -23,7 +23,7 @@ impl WindowManager {
                 if self.windows.contains_key(&info.id) {
                     return false;
                 }
-                if self.slow_start.get(&info.id) == Some(&SlowStart::Waiting) {
+                if matches!(self.slow_start.get(&info.id), Some(SlowStart::Waiting { .. })) {
                     self.slow_start.insert(info.id, SlowStart::Done);
                 }
                 self.try_manage(info, false)
@@ -57,11 +57,17 @@ impl WindowManager {
     }
 
     /// Stores fresh window information and synchronises the native maximized state.
-    fn update_info(&mut self, info: &WindowInfo) {
+    pub(super) fn update_info(&mut self, info: &WindowInfo) {
         let w = info.id;
+        if !info.flags.maximized {
+            self.unmaximizing.remove(&w);
+        }
+        // A restore Tessera requested has not been applied yet: the report is stale.
+        let maximized = info.flags.maximized && !self.unmaximizing.contains_key(&w);
         let Some(m) = self.windows.get_mut(&w) else { return };
         let rect = m.info.rect;
         m.info = info.clone();
+        m.info.flags.maximized = maximized;
         // Keep the last applied rectangle as the reference; reported rectangles of hidden
         // windows can be stale.
         if info.rect.is_empty() {
@@ -72,7 +78,7 @@ impl WindowManager {
         }
         let Some((mi, wi)) = self.locate(w).and_then(|l| l.workspace()) else { return };
         let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return };
-        match (ws.maximized == Some(w), info.flags.maximized) {
+        match (ws.maximized == Some(w), maximized) {
             (true, false) => {
                 // Restored via the title bar or by dragging: tile it again.
                 ws.maximized = None;
@@ -81,9 +87,9 @@ impl WindowManager {
             }
             (false, true) => {
                 // Maximized natively by the user: stop positioning it until it is restored.
-                if let Some(previous) = ws.maximized.replace(w) {
-                    self.effects.push(Effect::Restore(previous));
-                    self.applied.remove(&previous);
+                let previous = ws.maximized.replace(w);
+                if let Some(previous) = previous {
+                    self.restore_native(previous);
                 }
                 self.changed("maximize");
             }
@@ -156,7 +162,15 @@ impl WindowManager {
         if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == w) {
             fg.flags.visible = false;
         }
-        if self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
+        let user_minimized = self.windows.get(&w).is_some_and(|m| m.minimized.is_some());
+        let hide_mode = self.settings.general.window_hiding == HidingBehaviour::Hide;
+        if hide_mode && !user_minimized && self.known_visible.get(&w) == Some(&false) {
+            // The last state Tessera applied hides this window: this is the echo of our own
+            // hide, even if its expectation expired or the tree changed in the meantime (the
+            // next reconciliation shows the window again if it is wanted).
+            return false;
+        }
+        if user_minimized {
             // We never hide minimized windows, so the application hid it (minimized to tray).
             tracing::debug!(window = %w, "minimized window hid itself; no longer managed");
             self.forget(w);
@@ -166,8 +180,7 @@ impl WindowManager {
         // With minimize-hiding Tessera never hides windows itself, so any hide is the
         // application's doing. With hide-hiding a hide of a window we want hidden is most likely
         // our own (its expectation expired), so it is only recorded.
-        let ours_possible = self.settings.general.window_hiding == HidingBehaviour::Hide;
-        if self.is_desired_visible(w) || !ours_possible {
+        if self.is_desired_visible(w) || !hide_mode {
             // The application hid its own window (closed to tray, multi-window apps).
             tracing::debug!(window = %w, "window hid itself; no longer managed");
             let was_focused = self.focused_window() == Some(w);
@@ -223,10 +236,13 @@ impl WindowManager {
         if !managed || self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             return false;
         }
-        if !self.is_desired_visible(w) {
-            // Users can only minimize visible windows, so this is our own (late) minimize of a
-            // window on an inactive workspace: record it, keep the window where it is.
-            self.known_visible.insert(w, false);
+        if self.settings.general.window_hiding == HidingBehaviour::Minimize
+            && self.known_visible.get(&w) == Some(&false)
+        {
+            // With minimize-hiding the last state Tessera applied minimizes this window: this is
+            // our own (late) minimize, keep the window where it is. With hide-hiding Tessera
+            // never minimizes windows, so the user did (even if the window should not be
+            // visible, e.g. while paused).
             return false;
         }
         let was_focused = self.focused_window() == Some(w);
@@ -297,11 +313,18 @@ impl WindowManager {
     /// Puts a user-minimized window back where it was (by workspace name, then index).
     fn restore_minimized(&mut self, w: WindowId) {
         let Some(from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
-        let mi = self.monitors.iter().position(|m| m.info.id == from.monitor_id).unwrap_or(self.focused_monitor);
-        let wi = self.monitors.get(mi).map_or(0, |m| {
-            m.workspace_by_name(&from.workspace_name)
-                .unwrap_or_else(|| from.workspace.min(m.workspaces.len().saturating_sub(1)))
-        });
+        // The workspace is found by name: on its monitor, then on any monitor (workspaces can be
+        // moved between monitors), finally by index on the original monitor.
+        let original = self.monitors.iter().position(|m| m.info.id == from.monitor_id);
+        let by_name_on = |mi: usize| self.monitors.get(mi).and_then(|m| m.workspace_by_name(&from.workspace_name));
+        let (mi, wi) = original
+            .and_then(|mi| by_name_on(mi).map(|wi| (mi, wi)))
+            .or_else(|| (0..self.monitors.len()).find_map(|mi| by_name_on(mi).map(|wi| (mi, wi))))
+            .unwrap_or_else(|| {
+                let mi = original.unwrap_or(self.focused_monitor);
+                let wi = self.monitors.get(mi).map_or(0, |m| from.workspace.min(m.workspaces.len().saturating_sub(1)));
+                (mi, wi)
+            });
         if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
             if from.floating {
                 ws.floating.push(FloatingWindow { id: w, pending_rect: None });
@@ -332,15 +355,16 @@ impl WindowManager {
             // Stale activation of a window that is no longer visible.
             return false;
         }
-        let title_changed = self.foreground.as_ref().is_none_or(|f| f.id != w || f.title != info.title);
+        // The foreground window or its title changed (the bar shows it).
+        let foreground_changed = self.foreground.as_ref().is_none_or(|f| f.id != w || f.title != info.title);
         self.foreground = Some(info.clone());
-        if title_changed {
+        if foreground_changed {
             self.changed("focus");
         }
         if !self.windows.contains_key(&w) {
             self.try_manage(info, false);
             if !self.windows.contains_key(&w) {
-                return title_changed;
+                return foreground_changed;
             }
         } else {
             self.update_info(&info);
@@ -414,7 +438,7 @@ impl WindowManager {
         if current == Some((tm, tw)) || current.is_none() {
             return;
         }
-        let loc = self.detach(w);
+        let loc = self.detach_for_move(w);
         if let Some(ws) = self.monitors.get_mut(tm).and_then(|m| m.workspaces.get_mut(tw)) {
             match loc {
                 Some(Location::Floating { .. }) => ws.floating.push(FloatingWindow { id: w, pending_rect: None }),
@@ -488,14 +512,16 @@ impl WindowManager {
         if !tiling {
             return;
         }
-        let target_monitor = self.monitor_at(cursor).unwrap_or(mi);
-        // A real resize keeps the opposite edge in place on each axis that changed. A size change
-        // that moves every edge is a move during which the application rescaled itself (DPI
-        // change on another monitor) and must never be interpreted as a resize.
+        // A real resize keeps the opposite edge in place on each axis that changed, and the
+        // window stays (mostly) on its monitor even if the cursor overshoots onto a neighbour.
+        // A size change that moves every edge, or one after which most of the window is on
+        // another monitor, is a move during which the application rescaled itself (DPI change).
+        let still_here = self.monitor_for_rect(&rect).is_none_or(|m| m == mi);
         let resize_edges = match before {
-            Some(before) if target_monitor == mi && !was_maximized => resize_edges(before, rect),
+            Some(before) if still_here && !was_maximized => resize_edges(before, rect),
             _ => None,
         };
+        let target_monitor = self.monitor_at(cursor).unwrap_or(mi);
         if let Some(edges) = resize_edges {
             let (area, _) = self.workspace_geometry(mi, wi);
             let custom = self.custom_layout_for(mi, wi);
@@ -579,7 +605,7 @@ impl WindowManager {
         }
         if let Some(m) = ws.maximized.filter(|m| c.contains(*m)) {
             ws.maximized = None;
-            self.effects.push(Effect::Restore(m));
+            self.restore_native(m);
         }
         Some(c)
     }
