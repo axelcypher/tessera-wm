@@ -103,6 +103,10 @@ fn apply_parts(rule: &mut Rule, kind: &str, id: &str, strategy: &str) -> Result<
 }
 
 /// Converts a komorebi rule: a single identifier or an array of identifiers that must all match.
+///
+/// Rules that cannot work (e.g. an invalid regular expression, which komorebi never matches
+/// either) are returned as errors, so they are reported instead of making the configuration
+/// invalid.
 pub(super) fn convert(v: &Value) -> Result<Rule, String> {
     let mut rule = Rule::default();
     match v {
@@ -116,6 +120,11 @@ pub(super) fn convert(v: &Value) -> Result<Rule, String> {
         }
         other => apply_identifier(&mut rule, other)?,
     }
+    tessera_core::rules::RuleSet::compile(std::slice::from_ref(&rule)).map_err(|e| {
+        let message = e.to_string();
+        let detail = message.split_once(": ").map_or(message.as_str(), |(_, rest)| rest).to_owned();
+        format!("{detail}; the rule was not migrated")
+    })?;
     Ok(rule)
 }
 
@@ -210,6 +219,12 @@ mod tests {
         assert!(matches(&rule, &w));
         let w = WindowInfo { exe: "Code.exe.bak".into(), ..WindowInfo::default() };
         assert!(!matches(&rule, &w));
+    }
+
+    #[test]
+    fn rules_with_invalid_regexes_are_rejected() {
+        let err = convert(&json!({"kind": "Title", "id": "(", "matching_strategy": "Regex"})).unwrap_err();
+        assert!(err.contains("regex") && err.contains("not migrated"), "{err}");
     }
 
     #[test]

@@ -39,8 +39,8 @@ pub use bar::BarConfig;
 pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
 pub use load::{
-    ConfigError, LoadOptions, LoadedConfig, Sources, decode_text, load, load_from, load_from_with, merge_tables,
-    parse_str,
+    ConfigError, LoadOptions, LoadedConfig, Sources, decode_text, load, load_from, load_from_str, load_from_with,
+    merge_tables, parse_str,
 };
 pub use policy::locked_setting_for;
 pub use validate::{Diagnostic, Severity, validate};

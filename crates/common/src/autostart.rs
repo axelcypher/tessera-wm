@@ -22,8 +22,8 @@ mod imp {
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    pub(super) fn enable(name: &str, exe: &Path) -> io::Result<()> {
-        let value = format!("\"{}\"", exe.display());
+    pub(super) fn enable(name: &str, exe: &Path, args: &[&str]) -> io::Result<()> {
+        let value = super::command_line(exe, args);
         let data: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = u32::try_from(data.len() * 2).map_err(|_| io::Error::other("path too long"))?;
         // SAFETY: all strings are NUL terminated and outlive the call; `data` holds `bytes` bytes.
@@ -78,7 +78,7 @@ mod imp {
     use std::io;
     use std::path::Path;
 
-    pub(super) fn enable(_name: &str, _exe: &Path) -> io::Result<()> {
+    pub(super) fn enable(_name: &str, _exe: &Path, _args: &[&str]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "autostart is only supported on Windows"))
     }
 
@@ -91,9 +91,26 @@ mod imp {
     }
 }
 
+/// The registered command line: the quoted program followed by its arguments (quoted when they
+/// contain spaces or quotes, Windows rules).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn command_line(exe: &Path, args: &[&str]) -> String {
+    let mut line = format!("\"{}\"", exe.display());
+    if !args.is_empty() {
+        line.push(' ');
+        line.push_str(&tessera_core::command::join_args(args));
+    }
+    line
+}
+
 /// Registers `exe` to start at login.
 pub fn enable(exe: &Path) -> io::Result<()> {
-    imp::enable(VALUE_NAME, exe)
+    imp::enable(VALUE_NAME, exe, &[])
+}
+
+/// Registers `exe` with arguments (e.g. `--config <file>`) to start at login.
+pub fn enable_with_args(exe: &Path, args: &[&str]) -> io::Result<()> {
+    imp::enable(VALUE_NAME, exe, args)
 }
 
 /// Removes the login registration.
@@ -117,11 +134,21 @@ mod tests {
         // A private value name so that the real registration is never touched.
         let name = format!("TesseraTest{}", std::process::id());
         let exe = Path::new(r"C:\Program Files\Tessera\tessera.exe");
-        imp::enable(&name, exe).unwrap();
+        imp::enable(&name, exe, &[]).unwrap();
         assert_eq!(imp::current(&name).as_deref(), Some(r#""C:\Program Files\Tessera\tessera.exe""#));
         imp::disable(&name).unwrap();
         assert_eq!(imp::current(&name), None);
         imp::disable(&name).unwrap();
+    }
+
+    #[test]
+    fn command_lines_are_quoted() {
+        let exe = Path::new("C:/Tessera/tessera.exe");
+        assert_eq!(command_line(exe, &[]), "\"C:/Tessera/tessera.exe\"");
+        assert_eq!(
+            command_line(exe, &["--config", "C:/My Files/tessera.toml"]),
+            "\"C:/Tessera/tessera.exe\" --config \"C:/My Files/tessera.toml\""
+        );
     }
 
     #[cfg(not(windows))]

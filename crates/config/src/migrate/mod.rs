@@ -71,6 +71,9 @@ pub struct ReportEntry {
 pub struct MigrationReport {
     /// All entries in the order they were recorded.
     pub entries: Vec<ReportEntry>,
+    /// Number of bindings converted from the hotkey file (`None` if no hotkey file was given).
+    /// `Some(0)` means the file yielded nothing and Tessera's default bindings were used.
+    pub hotkey_bindings: Option<usize>,
 }
 
 impl MigrationReport {
@@ -192,6 +195,7 @@ pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {
     if input.whkdrc.is_some() && input.ahk.is_some() {
         report.skipped("komorebi.ahk", "both whkdrc and komorebi.ahk were given; only whkdrc was migrated");
     }
+    report.hotkey_bindings = hotkey_source.map(|_| cfg.hotkeys.bindings.len());
     if let Some(source) = hotkey_source
         && cfg.hotkeys.bindings.is_empty()
     {

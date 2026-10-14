@@ -1,21 +1,31 @@
 //! `tesserac` – the command line client of Tessera.
 //!
 //! Window manager commands use komorebic's syntax (`tesserac focus left`); everything else is a
-//! subcommand (`tesserac state`, `tesserac migrate`, ...). Exit codes: 0 success, 1 error,
-//! 2 usage error, 3 Tessera is not running.
+//! subcommand (`tesserac state`, `tesserac migrate`, ...). komorebic's process level commands are
+//! accepted as well (`start --whkd --bar`, `enable-autostart`, `quickstart`,
+//! `static-config-schema`, `monitor-information`, `visible-windows`, `log`).
+//!
+//! Exit codes: 0 success, 1 error, 2 usage error (unknown command or invalid arguments),
+//! 3 Tessera is not running.
+//!
+//! Output: results go to stdout, status messages and diagnostics to stderr, so that e.g.
+//! `tesserac migrate --dry-run > tessera.toml` produces a clean file.
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod format;
+mod log;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand};
-use tessera_config::migrate::{MigrationInput, ReportLevel, discover, migrate, read_custom_layouts};
-use tessera_config::{Config, DEFAULT_CONFIG_TEMPLATE, paths};
+use clap::{Args, Parser, Subcommand};
+use tessera_config::migrate::{
+    MigrationInput, ReportLevel, applications_paths, discover, discover_near, migrate, read_custom_layouts,
+};
+use tessera_config::{Config, ConfigError, DEFAULT_CONFIG_TEMPLATE, LoadOptions, Severity, Sources, paths};
 use tessera_core::Command;
 use tessera_core::command::{COMMANDS, join_args};
 use tessera_ipc::{Client, ClientError, FxRequest, Request, Response, SERVICE_DAEMON, SERVICE_FX};
@@ -27,7 +37,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
     name = "tesserac",
     version = env!("CARGO_PKG_VERSION"),
     about = "Control the Tessera tiling window manager",
-    long_about = "Control the Tessera tiling window manager.\n\nAny window manager command can be given directly, e.g.\n  tesserac focus left\n  tesserac move-to-workspace 2\n\nRun `tesserac commands` for the full list.",
+    long_about = "Control the Tessera tiling window manager.\n\nAny window manager command can be given directly, e.g.\n  tesserac focus left\n  tesserac move-to-workspace 2\n\nRun `tesserac commands` for the full list.\n\nExit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running.",
     allow_external_subcommands = true,
     arg_required_else_help = true
 )]
@@ -36,16 +46,66 @@ struct Cli {
     command: Sub,
 }
 
+/// komorebic `start` / `enable-autostart` flags that Tessera accepts for compatibility.
+#[derive(Debug, Args, Default)]
+struct CompatFlags {
+    /// Accepted for komorebic compatibility: hotkeys are built into Tessera ([hotkeys]).
+    #[arg(long)]
+    whkd: bool,
+    /// Accepted for komorebic compatibility: hotkeys are built into Tessera ([hotkeys]).
+    #[arg(long)]
+    ahk: bool,
+    /// Accepted for komorebic compatibility: the built-in bar starts when [bar] enabled = true.
+    #[arg(long)]
+    bar: bool,
+    /// Accepted for komorebic compatibility; ignored.
+    #[arg(long)]
+    masir: bool,
+}
+
+impl CompatFlags {
+    fn explain(&self) {
+        if self.whkd || self.ahk {
+            eprintln!(
+                "note: hotkeys are built into Tessera ([hotkeys] in tessera.toml); whkd/AutoHotkey are not started"
+            );
+        }
+        if self.bar {
+            eprintln!("note: Tessera starts its built-in bar when [bar] enabled = true");
+        }
+        if self.masir {
+            eprintln!("note: --masir is not supported and was ignored");
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Sub {
     /// Start Tessera in the background.
     Start {
         /// Use this configuration file instead of the default one.
-        #[arg(long)]
+        #[arg(long, short)]
         config: Option<PathBuf>,
+        /// Enable focus follows mouse after starting (komorebic --ffm).
+        #[arg(long)]
+        ffm: bool,
+        /// Do not restore the window arrangement of the previous run (komorebic --clean-state).
+        #[arg(long, alias = "clean")]
+        clean_state: bool,
+        /// Accepted for komorebic compatibility; Tessera always loads its configuration first.
+        #[arg(long, hide = true)]
+        await_configuration: bool,
+        /// Accepted for komorebic compatibility; Tessera has no TCP interface.
+        #[arg(long, hide = true)]
+        tcp_port: Option<u16>,
+        #[command(flatten)]
+        compat: CompatFlags,
     },
     /// Stop Tessera and restore all windows.
-    Stop,
+    Stop {
+        #[command(flatten)]
+        compat: CompatFlags,
+    },
     /// Check whether Tessera is running.
     Ping,
     /// Print the window manager state.
@@ -75,6 +135,8 @@ enum Sub {
     },
     /// Print the JSON schema of the configuration file.
     Schema,
+    /// Print the JSON schema of the configuration file (komorebic compatible name).
+    StaticConfigSchema,
     /// Write the commented default configuration.
     Init {
         /// Overwrite an existing file.
@@ -84,40 +146,47 @@ enum Sub {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Create a configuration and show the next steps (komorebic compatible).
+    Quickstart,
     /// Convert a komorebi configuration (komorebi.json, applications.json, whkdrc/komorebi.ahk,
     /// komorebi.bar.json) into tessera.toml. Files are auto-detected when not given.
-    Migrate {
-        #[arg(long)]
-        komorebi: Option<PathBuf>,
-        #[arg(long)]
-        applications: Option<PathBuf>,
-        #[arg(long)]
-        whkd: Option<PathBuf>,
-        #[arg(long)]
-        ahk: Option<PathBuf>,
-        #[arg(long)]
-        bar: Option<PathBuf>,
-        /// Output file (default: the user configuration path).
-        #[arg(long)]
-        output: Option<PathBuf>,
-        /// Print the result instead of writing it.
-        #[arg(long)]
-        dry_run: bool,
-        /// Overwrite an existing configuration.
-        #[arg(long)]
-        force: bool,
-    },
-    /// Show the log directory or the end of the newest log file.
+    Migrate(MigrateArgs),
+    /// Show the log directory, the end of the newest log file, or follow it.
     Log {
         /// Number of lines to print from the newest log file.
         #[arg(long, short = 'n')]
         lines: Option<usize>,
+        /// Keep printing new log lines until interrupted (like `tail -f`).
+        #[arg(long, short = 'f')]
+        follow: bool,
     },
     /// Start Tessera automatically at login.
     Autostart {
         #[command(subcommand)]
         action: AutostartAction,
     },
+    /// Start Tessera automatically at login (komorebic compatible).
+    EnableAutostart {
+        /// Start with this configuration file.
+        #[arg(long, short)]
+        config: Option<PathBuf>,
+        /// Accepted for komorebic compatibility: set general.focus_follows_mouse in tessera.toml.
+        #[arg(long)]
+        ffm: bool,
+        #[command(flatten)]
+        compat: CompatFlags,
+    },
+    /// Do not start Tessera at login (komorebic compatible).
+    DisableAutostart,
+    /// Print the connected monitors with the identifiers used by `[monitors.match]`. Works without
+    /// a running Tessera.
+    MonitorInformation {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the windows on the visible workspaces of every monitor as JSON.
+    VisibleWindows,
     /// Control animated wallpapers and RGB devices.
     Fx {
         #[command(subcommand)]
@@ -129,10 +198,45 @@ enum Sub {
     External(Vec<String>),
 }
 
+#[derive(Debug, Args)]
+struct MigrateArgs {
+    /// komorebi.json (default: auto-detected).
+    #[arg(long)]
+    komorebi: Option<PathBuf>,
+    /// applications.json (default: app_specific_configuration_path of komorebi.json, then the
+    /// directory of komorebi.json).
+    #[arg(long)]
+    applications: Option<PathBuf>,
+    /// whkdrc.
+    #[arg(long)]
+    whkd: Option<PathBuf>,
+    /// komorebi.ahk (ignored when a whkdrc is migrated).
+    #[arg(long)]
+    ahk: Option<PathBuf>,
+    /// komorebi.bar.json.
+    #[arg(long)]
+    bar: Option<PathBuf>,
+    /// Output file (default: the user configuration path).
+    #[arg(long)]
+    output: Option<PathBuf>,
+    /// Print the result to stdout instead of writing it.
+    #[arg(long)]
+    dry_run: bool,
+    /// Print the migration report (Markdown) to stderr.
+    #[arg(long)]
+    report: bool,
+    /// Overwrite an existing configuration, and write the result even if it is invalid.
+    #[arg(long)]
+    force: bool,
+}
+
 #[derive(Debug, Subcommand)]
 enum AutostartAction {
+    /// Start Tessera at login.
     Enable,
+    /// Do not start Tessera at login.
     Disable,
+    /// Show whether Tessera starts at login.
     Status,
 }
 
@@ -142,14 +246,19 @@ enum FxAction {
     Status,
     /// Set the wallpaper (on all monitors, or one with --monitor).
     Wallpaper {
+        /// Name of the wallpaper package.
         name: String,
+        /// Only this monitor.
         #[arg(long)]
         monitor: Option<usize>,
     },
     /// List installed wallpapers.
     Wallpapers,
     /// Set the RGB effect.
-    Effect { name: String },
+    Effect {
+        /// Name of the effect package.
+        name: String,
+    },
     /// List installed RGB effects.
     Effects,
     /// List RGB devices.
@@ -160,7 +269,7 @@ enum FxAction {
     Resume,
 }
 
-/// An error that maps to a specific exit code.
+/// An error that maps to exit code 3.
 #[derive(Debug)]
 struct NotRunning(String);
 
@@ -171,6 +280,18 @@ impl std::fmt::Display for NotRunning {
 }
 
 impl std::error::Error for NotRunning {}
+
+/// An error that maps to exit code 2 (unknown command, invalid arguments).
+#[derive(Debug)]
+struct UsageError(String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
 
 fn connect(service: &str) -> Result<Client> {
     Client::connect(service, TIMEOUT).map_err(|e| match e {
@@ -208,30 +329,49 @@ fn print_opt(text: Option<String>) {
     }
 }
 
+/// Parses a window manager command; errors are usage errors with a hint to the command list.
+fn parse_command(line: &str) -> Result<Command> {
+    Command::parse(line).map_err(|e| {
+        let message = e.message.replace("(run `tesserac help` for a list)", "(run `tesserac commands` for the list)");
+        let hint = if message.contains("tesserac commands") {
+            String::new()
+        } else {
+            "\nrun `tesserac commands` for the list of commands".to_owned()
+        };
+        anyhow!(UsageError(format!("{message}{hint}")))
+    })
+}
+
 fn run_external(args: &[String]) -> Result<()> {
-    let line = join_args(args);
-    let command = Command::parse(&line).map_err(|e| anyhow!("{e}"))?;
+    let command = parse_command(&join_args(args))?;
     print_opt(expect_ok(send(&Request::Command { command: command.to_string() })?)?);
     Ok(())
 }
 
-fn cmd_start(config: Option<PathBuf>) -> Result<()> {
+fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFlags) -> Result<()> {
+    compat.explain();
     if Client::connect(SERVICE_DAEMON, Duration::from_millis(200)).is_ok() {
-        println!("Tessera is already running");
+        eprintln!("Tessera is already running");
         return Ok(());
     }
     let exe = tessera_common::process::companion_path("tessera");
-    let config_arg = config.map(|c| c.display().to_string());
+    let config_arg = config.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
     let mut args: Vec<&str> = Vec::new();
     if let Some(c) = &config_arg {
         args.push("--config");
         args.push(c);
     }
+    if clean {
+        args.push("--clean");
+    }
     tessera_common::process::spawn_companion(&exe, &args).with_context(|| format!("cannot start {}", exe.display()))?;
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(100));
         if Client::connect(SERVICE_DAEMON, Duration::from_millis(100)).is_ok() {
-            println!("Tessera started");
+            eprintln!("Tessera started");
+            if ffm {
+                print_opt(expect_ok(send(&Request::Command { command: "focus-follows-mouse enable".into() })?)?);
+            }
             return Ok(());
         }
     }
@@ -260,7 +400,7 @@ fn cmd_check(config: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn cmd_init(force: bool, output: Option<PathBuf>) -> Result<()> {
+fn cmd_init(force: bool, output: Option<PathBuf>) -> Result<PathBuf> {
     let path = output.unwrap_or_else(paths::config_file);
     if path.exists() && !force {
         bail!("{} already exists (use --force to overwrite)", path.display());
@@ -269,135 +409,278 @@ fn cmd_init(force: bool, output: Option<PathBuf>) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&path, DEFAULT_CONFIG_TEMPLATE)?;
-    println!("wrote {}", path.display());
+    eprintln!("wrote {}", path.display());
+    Ok(path)
+}
+
+fn cmd_quickstart() -> Result<()> {
+    let path = paths::config_file();
+    if path.exists() {
+        eprintln!("{} already exists; it was not changed", path.display());
+    } else {
+        cmd_init(false, None)?;
+    }
+    let found = discover();
+    if found.komorebi_json.is_some() || found.whkdrc.is_some() || found.ahk.is_some() {
+        eprintln!("a komorebi configuration was found: convert it with `tesserac migrate` (see docs/migration.md)");
+    }
+    eprintln!(
+        "next steps:\n  1. edit {} (or keep the defaults)\n  2. tesserac check\n  3. tesserac start\n  4. tesserac enable-autostart (optional)",
+        path.display()
+    );
     Ok(())
 }
 
-fn read_optional(path: Option<&Path>, what: &str) -> Result<Option<String>> {
-    match path {
-        Some(p) => {
-            let text = std::fs::read_to_string(p).with_context(|| format!("cannot read {what} {}", p.display()))?;
-            println!("reading {what}: {}", p.display());
-            Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
+/// Reads a komorebi file (UTF-8 or UTF-16).
+fn read_optional(path: Option<&Path>, what: &str, why: &str) -> Result<Option<String>> {
+    let Some(p) = path else { return Ok(None) };
+    let bytes = std::fs::read(p).with_context(|| format!("cannot read {what} {}", p.display()))?;
+    let text = tessera_config::decode_text(&bytes).map_err(|e| anyhow!("{}: {e}", p.display()))?;
+    eprintln!("reading {what}: {}{why}", p.display());
+    Ok(Some(text))
+}
+
+/// Which komorebi files are migrated, and why.
+struct MigrationFiles {
+    komorebi: Option<(PathBuf, &'static str)>,
+    applications: Vec<(PathBuf, &'static str)>,
+    whkd: Option<(PathBuf, &'static str)>,
+    ahk: Option<(PathBuf, &'static str)>,
+    bar: Option<(PathBuf, &'static str)>,
+}
+
+const GIVEN: &str = "";
+const FOUND: &str = " (auto-detected)";
+const NEXT_TO: &str = " (next to komorebi.json)";
+const REFERENCED: &str = " (app_specific_configuration_path)";
+
+/// Resolves the files to migrate: explicit arguments, then the files referenced by or next to
+/// the given komorebi.json, then the standard locations. When komorebi.json was given explicitly,
+/// applications.json and komorebi.bar.json are never taken from the standard locations.
+fn migration_files(args: &MigrateArgs, komorebi_text: Option<&str>) -> MigrationFiles {
+    let found = discover();
+    let explicit = args.komorebi.is_some();
+    let komorebi =
+        args.komorebi.clone().map(|p| (p, GIVEN)).or_else(|| found.komorebi_json.clone().map(|p| (p, FOUND)));
+    let near = komorebi.as_ref().map(|(p, _)| discover_near(p)).unwrap_or_default();
+    let base = komorebi.as_ref().and_then(|(p, _)| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let pick = |given: &Option<PathBuf>, near: Option<PathBuf>, standard: Option<PathBuf>, allow_standard: bool| {
+        given
+            .clone()
+            .map(|p| (p, GIVEN))
+            .or_else(|| near.map(|p| (p, NEXT_TO)))
+            .or_else(|| standard.filter(|_| allow_standard).map(|p| (p, FOUND)))
+    };
+    let applications = if let Some(a) = &args.applications {
+        vec![(a.clone(), GIVEN)]
+    } else {
+        let referenced: Vec<(PathBuf, &str)> = komorebi_text
+            .map(|t| applications_paths(t, &base))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| {
+                let exists = p.is_file();
+                if !exists {
+                    eprintln!("warning: {} (app_specific_configuration_path) does not exist", p.display());
+                }
+                exists
+            })
+            .map(|p| (p, REFERENCED))
+            .collect();
+        if referenced.is_empty() {
+            pick(&None, near.applications_json.clone(), found.applications_json.clone(), !explicit)
+                .into_iter()
+                .collect()
+        } else {
+            referenced
         }
-        None => Ok(None),
+    };
+    MigrationFiles {
+        komorebi,
+        applications,
+        whkd: pick(&args.whkd, near.whkdrc.clone(), found.whkdrc.clone(), true),
+        ahk: pick(&args.ahk, near.ahk.clone(), found.ahk.clone(), true),
+        bar: pick(&args.bar, near.bar_json.clone(), found.bar_json.clone(), !explicit),
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
-fn cmd_migrate(
-    komorebi: Option<PathBuf>,
-    applications: Option<PathBuf>,
-    whkd: Option<PathBuf>,
-    ahk: Option<PathBuf>,
-    bar: Option<PathBuf>,
-    output: Option<PathBuf>,
-    dry_run: bool,
-    force: bool,
-) -> Result<()> {
-    let found = discover();
-    let komorebi = komorebi.or(found.komorebi_json);
-    let applications = applications.or(found.applications_json);
-    let whkd = whkd.or(found.whkdrc);
-    let ahk = ahk.or(found.ahk);
-    let bar = bar.or(found.bar_json);
-    let komorebi_json = read_optional(komorebi.as_deref(), "komorebi.json")?;
-    if komorebi_json.is_none() && whkd.is_none() && ahk.is_none() && applications.is_none() {
+fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
+    let komorebi_path =
+        args.komorebi.clone().map(|p| (p, GIVEN)).or_else(|| discover().komorebi_json.map(|p| (p, FOUND)));
+    let komorebi_json = match &komorebi_path {
+        Some((p, why)) => read_optional(Some(p), "komorebi.json", why)?,
+        None => None,
+    };
+    let files = migration_files(args, komorebi_json.as_deref());
+    if komorebi_json.is_none() && files.whkd.is_none() && files.ahk.is_none() && files.applications.is_empty() {
         bail!("no komorebi configuration found; pass the files with --komorebi/--whkd/--ahk/--applications");
     }
-    let custom_layouts = match (&komorebi_json, &komorebi) {
-        (Some(text), Some(path)) => read_custom_layouts(text, path.parent().unwrap_or(Path::new("."))),
+    let custom_layouts = match (&komorebi_json, &files.komorebi) {
+        (Some(text), Some((path, _))) => read_custom_layouts(text, path.parent().unwrap_or(Path::new("."))),
         _ => Default::default(),
     };
+    let mut applications = Vec::new();
+    for (path, why) in &files.applications {
+        applications.extend(read_optional(Some(path), "applications.json", why)?);
+    }
+    let whkdrc = match &files.whkd {
+        Some((p, why)) => read_optional(Some(p), "whkdrc", why)?,
+        None => None,
+    };
+    let ahk = match (&files.ahk, &whkdrc) {
+        (Some((p, why)), None) => read_optional(Some(p), "komorebi.ahk", why)?,
+        _ => None,
+    };
+    let bar_json = match &files.bar {
+        Some((p, why)) => read_optional(Some(p), "komorebi.bar.json", why)?,
+        None => None,
+    };
+    let hotkey_file = files.whkd.as_ref().filter(|_| whkdrc.is_some()).or(files.ahk.as_ref()).map(|(p, _)| p.clone());
+    let mut applications = applications.into_iter();
     let input = MigrationInput {
         komorebi_json,
-        applications_json: read_optional(applications.as_deref(), "applications.json")?,
-        whkdrc: read_optional(whkd.as_deref(), "whkdrc")?,
-        ahk: if whkd.is_some() { None } else { read_optional(ahk.as_deref(), "komorebi.ahk")? },
-        bar_json: read_optional(bar.as_deref(), "komorebi.bar.json")?,
+        applications_json: applications.next(),
+        extra_applications_json: applications.collect(),
+        whkdrc,
+        ahk,
+        bar_json,
         custom_layouts,
-        extra_applications_json: Vec::new(),
     };
     let (config, report) = migrate(&input);
-    let diagnostics = tessera_config::validate(&config);
     let body = config.to_minimal_toml().context("cannot serialize the migrated configuration")?;
     let text = format!(
         "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
          # Migrated from komorebi by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );
-    // The result must be loadable.
-    tessera_config::parse_str(&text, "migrated configuration").map_err(|e| anyhow!("internal error: {e}"))?;
-    if dry_run {
-        println!("{text}");
-        println!("{}", report.to_markdown());
-    } else {
-        let path = output.unwrap_or_else(paths::config_file);
-        if path.exists() && !force {
-            bail!("{} already exists (use --force to overwrite or --output to choose another file)", path.display());
-        }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&path, &text)?;
-        let report_path = path.with_extension("migration-report.md");
-        std::fs::write(&report_path, report.to_markdown())?;
-        println!("wrote {}", path.display());
-        println!("wrote {}", report_path.display());
-    }
-    println!(
+    let path = args.output.clone().unwrap_or_else(paths::config_file);
+    // Validate exactly what `tesserac check` would see after writing: the machine defaults and
+    // policy are applied on top of the migrated file.
+    let errors: Vec<String> =
+        match tessera_config::load_from_str(&Sources::standard(Some(&path)), &text, &LoadOptions::standard()) {
+            Ok(loaded) => {
+                for w in loaded.warnings.iter().filter(|w| w.severity == Severity::Warning) {
+                    eprintln!("{w}");
+                }
+                Vec::new()
+            }
+            Err(ConfigError::Invalid(diagnostics)) => diagnostics.iter().map(ToString::to_string).collect(),
+            Err(e) => vec![e.to_string()],
+        };
+    eprintln!(
         "migrated: {}, approximated: {}, skipped: {}",
         report.count(ReportLevel::Migrated),
         report.count(ReportLevel::Approximated),
         report.count(ReportLevel::Skipped)
     );
-    for d in diagnostics {
-        println!("{d}");
+    if args.report {
+        eprintln!("{}", report.to_markdown());
     }
-    if input_has_hotkeys(&config) {
-        println!(
+    match (report.hotkey_bindings, &hotkey_file) {
+        (Some(0), Some(file)) => eprintln!(
+            "warning: {} produced no hotkey bindings; Tessera's default bindings were used instead (see the report)",
+            file.display()
+        ),
+        (Some(_), _) => eprintln!(
             "hotkeys were migrated: stop whkd/AutoHotkey before starting Tessera, or set [hotkeys] enabled = false"
+        ),
+        (None, _) => {}
+    }
+    for e in &errors {
+        eprintln!("{e}");
+    }
+    if args.dry_run {
+        print!("{text}");
+        if !errors.is_empty() {
+            bail!("the migrated configuration is invalid (see the errors above)");
+        }
+        return Ok(());
+    }
+    if !errors.is_empty() && !args.force {
+        bail!("the migrated configuration is invalid and was not written (fix the errors above, or use --force)");
+    }
+    if path.exists() && !args.force {
+        bail!("{} already exists (use --force to overwrite or --output to choose another file)", path.display());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, &text)?;
+    let report_path = path.with_extension("migration-report.md");
+    std::fs::write(&report_path, report.to_markdown())?;
+    eprintln!("wrote {}", path.display());
+    eprintln!("wrote {} (read it: it lists everything that was approximated or skipped)", report_path.display());
+    if !errors.is_empty() {
+        bail!(
+            "the configuration was written with --force but is invalid; Tessera will not load it until the errors are fixed"
         );
     }
     Ok(())
 }
 
-fn input_has_hotkeys(config: &Config) -> bool {
-    !config.hotkeys.bindings.is_empty()
+fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
+    let exe = tessera_common::process::companion_path("tessera");
+    let config = config.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
+    let args: Vec<&str> = config.as_deref().map(|c| vec!["--config", c]).unwrap_or_default();
+    tessera_common::autostart::enable_with_args(&exe, &args)?;
+    println!("Tessera starts at login ({})", exe.display());
+    Ok(())
 }
 
-fn cmd_log(lines: Option<usize>) -> Result<()> {
-    let dir = paths::log_dir();
-    let newest = std::fs::read_dir(&dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
-        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-    match (lines, newest) {
-        (Some(n), Some(entry)) => {
-            let text = std::fs::read_to_string(entry.path())?;
-            let all: Vec<&str> = text.lines().collect();
-            for line in &all[all.len().saturating_sub(n)..] {
-                println!("{line}");
-            }
-        }
-        (Some(_), None) => bail!("no log files in {}", dir.display()),
-        (None, newest) => {
-            println!("{}", dir.display());
-            if let Some(e) = newest {
-                println!("newest: {}", e.path().display());
-            }
-        }
+fn cmd_monitor_information(json: bool) -> Result<()> {
+    let mut monitors = tessera_common::display::monitors();
+    // The order used by [[monitors]] entries without `match`: left to right, then top to bottom.
+    monitors.sort_by_key(|m| (m.rect.x, m.rect.y, m.id.clone()));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&monitors)?);
+        return Ok(());
+    }
+    if monitors.is_empty() {
+        eprintln!("no monitors found (monitor information is only available on Windows)");
+        return Ok(());
+    }
+    for (i, m) in monitors.iter().enumerate() {
+        println!("Monitor {i}{}: {}", if m.primary { " (primary)" } else { "" }, m.name);
+        println!("  id:        {}", m.id);
+        println!("  serial:    {}", if m.serial.is_empty() { "-" } else { &m.serial });
+        println!(
+            "  position:  {},{} {}x{} (work area {}x{})",
+            m.rect.x, m.rect.y, m.rect.width, m.rect.height, m.work_area.width, m.work_area.height
+        );
+        println!("  scale:     {}%", m.dpi * 100 / 96);
+        let matcher = if m.serial.is_empty() { format!("id = {:?}", m.id) } else { format!("serial = {:?}", m.serial) };
+        println!("  tessera:   [[monitors]] match = {{ {matcher} }}");
     }
     Ok(())
 }
 
+fn visible_windows(state: &tessera_core::StateSnapshot) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for m in &state.monitors {
+        let mut list = Vec::new();
+        if let Some(ws) = m.workspaces.get(m.focused_workspace) {
+            for (ci, c) in ws.containers.iter().enumerate() {
+                if ws.monocle && ci != ws.focused_container {
+                    continue;
+                }
+                list.extend(c.windows.get(c.focused).cloned());
+            }
+            list.extend(ws.floating.iter().cloned());
+        }
+        out.insert(m.id.clone(), serde_json::to_value(list).unwrap_or_default());
+    }
+    serde_json::Value::Object(out)
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Sub::Start { config } => cmd_start(config),
-        Sub::Stop => {
+        Sub::Start { config, ffm, clean_state, await_configuration: _, tcp_port, compat } => {
+            if tcp_port.is_some() {
+                eprintln!("note: --tcp-port is not supported (use the named pipe, see docs/ipc.md)");
+            }
+            cmd_start(config, ffm, clean_state, &compat)
+        }
+        Sub::Stop { compat: _ } => {
             print_opt(expect_ok(send(&Request::Command { command: "stop".into() })?)?);
             Ok(())
         }
@@ -412,6 +695,13 @@ fn run(cli: Cli) -> Result<()> {
             }
             Response::State { state } => {
                 print!("{}", format::state_tree(&state));
+                Ok(())
+            }
+            other => expect_ok(other).map(print_opt),
+        },
+        Sub::VisibleWindows => match send(&Request::State)? {
+            Response::State { state } => {
+                println!("{}", serde_json::to_string_pretty(&visible_windows(&state))?);
                 Ok(())
             }
             other => expect_ok(other).map(print_opt),
@@ -440,22 +730,17 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Sub::Check { config } => cmd_check(config),
-        Sub::Schema => {
+        Sub::Schema | Sub::StaticConfigSchema => {
             println!("{}", Config::json_schema());
             Ok(())
         }
-        Sub::Init { force, output } => cmd_init(force, output),
-        Sub::Migrate { komorebi, applications, whkd, ahk, bar, output, dry_run, force } => {
-            cmd_migrate(komorebi, applications, whkd, ahk, bar, output, dry_run, force)
-        }
-        Sub::Log { lines } => cmd_log(lines),
+        Sub::Init { force, output } => cmd_init(force, output).map(drop),
+        Sub::Quickstart => cmd_quickstart(),
+        Sub::Migrate(args) => cmd_migrate(&args),
+        Sub::Log { lines, follow } => log::cmd_log(lines, follow),
         Sub::Autostart { action } => {
             match action {
-                AutostartAction::Enable => {
-                    let exe = tessera_common::process::companion_path("tessera");
-                    tessera_common::autostart::enable(&exe)?;
-                    println!("Tessera starts at login ({})", exe.display());
-                }
+                AutostartAction::Enable => cmd_autostart_enable(None)?,
                 AutostartAction::Disable => {
                     tessera_common::autostart::disable()?;
                     println!("autostart disabled");
@@ -467,6 +752,19 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Sub::EnableAutostart { config, ffm, compat } => {
+            compat.explain();
+            if ffm {
+                eprintln!("note: set general.focus_follows_mouse = true in tessera.toml to enable focus follows mouse");
+            }
+            cmd_autostart_enable(config)
+        }
+        Sub::DisableAutostart => {
+            tessera_common::autostart::disable()?;
+            println!("autostart disabled");
+            Ok(())
+        }
+        Sub::MonitorInformation { json } => cmd_monitor_information(json),
         Sub::Fx { action } => {
             let request = match action {
                 FxAction::Status => FxRequest::Status,
@@ -504,7 +802,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
-            if e.downcast_ref::<NotRunning>().is_some() { ExitCode::from(3) } else { ExitCode::FAILURE }
+            if e.downcast_ref::<NotRunning>().is_some() {
+                ExitCode::from(3)
+            } else if e.downcast_ref::<UsageError>().is_some() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -528,5 +832,77 @@ mod tests {
         let cli = Cli::try_parse_from(["tesserac", "focus-named-workspace", "my web"]).unwrap();
         let Sub::External(args) = cli.command else { panic!("expected an external command") };
         assert_eq!(Command::parse(&join_args(&args)).unwrap(), Command::FocusNamedWorkspace("my web".into()));
+    }
+
+    #[test]
+    fn komorebic_process_commands_are_accepted() {
+        for args in [
+            &["tesserac", "start", "--whkd", "--bar", "--ffm", "--clean-state", "--await-configuration"][..],
+            &["tesserac", "start", "-c", "x.toml", "--ahk", "--masir", "--tcp-port", "4000"],
+            &["tesserac", "stop", "--whkd", "--bar"],
+            &["tesserac", "enable-autostart", "--config", "x.toml", "--whkd", "--bar", "--ffm"],
+            &["tesserac", "disable-autostart"],
+            &["tesserac", "quickstart"],
+            &["tesserac", "static-config-schema"],
+            &["tesserac", "monitor-information"],
+            &["tesserac", "visible-windows"],
+            &["tesserac", "log", "--follow"],
+            &["tesserac", "log", "-f", "-n", "20"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert!(!matches!(cli.command, Sub::External(_)), "{args:?} is a subcommand");
+        }
+    }
+
+    #[test]
+    fn parse_errors_are_usage_errors_with_a_hint() {
+        let err = parse_command("fokus left").unwrap_err();
+        assert!(err.downcast_ref::<UsageError>().is_some());
+        let text = err.to_string();
+        assert!(text.contains("did you mean 'focus'") && text.contains("tesserac commands"), "{text}");
+        let text = parse_command("zzzzzz").unwrap_err().to_string();
+        assert!(text.contains("tesserac commands") && !text.contains("tesserac help"), "{text}");
+    }
+
+    #[test]
+    fn visible_windows_follow_stacks_and_monocle() {
+        use tessera_core::snapshot::{ContainerSnapshot, MonitorSnapshot, WindowSnapshot, WorkspaceSnapshot};
+        let w = |id: u64| WindowSnapshot {
+            id: tessera_core::WindowId(id),
+            title: format!("w{id}"),
+            exe: "a.exe".into(),
+            class: "c".into(),
+        };
+        let ws = WorkspaceSnapshot {
+            index: 0,
+            name: "1".into(),
+            layout: tessera_core::Layout::Bsp,
+            monocle: false,
+            tiling: true,
+            focused_container: 1,
+            containers: vec![
+                ContainerSnapshot { windows: vec![w(1), w(2)], focused: 1 },
+                ContainerSnapshot { windows: vec![w(3)], focused: 0 },
+            ],
+            floating: vec![w(4)],
+        };
+        let mut state = tessera_core::StateSnapshot::default();
+        state.monitors.push(MonitorSnapshot {
+            index: 0,
+            id: "MON0".into(),
+            name: "m".into(),
+            alias: None,
+            rect: tessera_core::Rect::new(0, 0, 10, 10),
+            work_area: tessera_core::Rect::new(0, 0, 10, 10),
+            dpi: 96,
+            focused_workspace: 0,
+            workspaces: vec![ws.clone()],
+        });
+        let ids = |v: &serde_json::Value| -> Vec<String> {
+            v["MON0"].as_array().unwrap().iter().map(|w| w["title"].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(ids(&visible_windows(&state)), vec!["w2", "w3", "w4"]);
+        state.monitors[0].workspaces[0].monocle = true;
+        assert_eq!(ids(&visible_windows(&state)), vec!["w3", "w4"]);
     }
 }

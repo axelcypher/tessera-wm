@@ -67,9 +67,11 @@ fn clamp_i32(v: i64, min: i32, max: i32) -> i32 {
 }
 
 fn parse_layout(name: &str, report: &mut MigrationReport, ctx: &str) -> Option<Layout> {
+    // Custom layouts are referenced with `custom_layout`; Tessera's `custom:<name>` syntax is not a
+    // komorebi layout name.
     match name.parse::<Layout>() {
-        Ok(l) => Some(l),
-        Err(_) => {
+        Ok(l) if !matches!(l, Layout::Custom(_)) => Some(l),
+        _ => {
             report.skipped(SRC, format!("{ctx}: unknown layout '{name}'; using the default layout"));
             None
         }

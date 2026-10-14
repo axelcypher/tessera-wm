@@ -514,6 +514,7 @@ fn hotkey_files_without_bindings_keep_the_defaults() {
     let (cfg, report) =
         migrate(&MigrationInput { ahk: Some("!t::MsgBox(\"x\")\n".into()), ..MigrationInput::default() });
     assert!(!cfg.hotkeys.bindings.is_empty(), "Tessera's default bindings are used");
+    assert_eq!(report.hotkey_bindings, Some(0));
     let md = report.to_markdown();
     assert!(md.contains("no hotkey could be migrated") && md.contains("MsgBox"), "{md}");
 }

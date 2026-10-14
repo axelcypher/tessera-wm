@@ -385,6 +385,22 @@ pub fn load_from(sources: &Sources) -> Result<LoadedConfig, ConfigError> {
 
 /// Loads and validates the configuration from explicit sources with explicit options.
 pub fn load_from_with(sources: &Sources, options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
+    let user_text = read_file(&sources.user)?;
+    load_layers(sources, user_text, options)
+}
+
+/// Validates `user_text` as if it were the content of `sources.user`, together with the machine
+/// files of `sources` (exactly what loading the written file would report). Used to check a
+/// configuration before it is written, e.g. by `tesserac migrate`.
+pub fn load_from_str(sources: &Sources, user_text: &str, options: &LoadOptions) -> Result<LoadedConfig, ConfigError> {
+    load_layers(sources, Some(user_text.trim_start_matches('\u{feff}').to_owned()), options)
+}
+
+fn load_layers(
+    sources: &Sources,
+    user_text: Option<String>,
+    options: &LoadOptions,
+) -> Result<LoadedConfig, ConfigError> {
     let mut merged = toml::Table::new();
     let mut files = Vec::new();
     let mut load_warnings = Vec::new();
@@ -398,7 +414,6 @@ pub fn load_from_with(sources: &Sources, options: &LoadOptions) -> Result<Loaded
         files.push(path.clone());
     }
 
-    let user_text = read_file(&sources.user)?;
     let user_file_exists = user_text.is_some();
     let mut user_table = toml::Table::new();
     if let Some(text) = user_text {
