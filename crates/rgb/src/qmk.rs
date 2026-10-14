@@ -15,6 +15,13 @@
 //! returns to its own effect on `E3` and on its own after a short time without frames
 //! (`TESSERA_RGB_TIMEOUT`, 2.5 s by default), so a crashed or stopped Tessera never leaves the
 //! keyboard frozen. Tessera repeats the frame every [`KEEPALIVE`] while nothing changes.
+//!
+//! Keyboards with SignalRGB's QMK module (SRGBmods/QMK_Community_Module, protocol 1.0.x) work
+//! too, so they need no new firmware: `22` (protocol version, reply `22 1 0 x`), `27` (LED count,
+//! reply `27 n`), `25`/`26` (SignalRGB mode on/off: off reloads the keyboard's saved effect) and
+//! `24 index n (r g b)×n` (at most nine LEDs, no reply). That module reports no LED positions
+//! (they come from the keyboard's `keyboard.json`, see `layout_file`) and has no timeout, so
+//! Tessera always switches the mode off when it stops.
 
 use std::fmt;
 use std::io;
@@ -49,6 +56,12 @@ pub(crate) const MAX_LEDS: u16 = 1024;
 pub(crate) const KEEPALIVE: Duration = Duration::from_millis(1000);
 /// How long to wait for the reply to a request.
 const REPLY_TIMEOUT: Duration = Duration::from_millis(300);
+
+const SRGB_PROTOCOL_VERSION: u8 = 0x22;
+const SRGB_STREAM: u8 = 0x24;
+const SRGB_ENABLE: u8 = 0x25;
+const SRGB_DISABLE: u8 = 0x26;
+const SRGB_TOTAL_LEDS: u8 = 0x27;
 
 const HELLO: u8 = 0xE0;
 const LED_INFO: u8 = 0xE1;
@@ -128,6 +141,117 @@ pub(crate) fn release() -> Report {
     let mut r = [0; REPORT_LEN];
     r[0] = RELEASE;
     r
+}
+
+/// Which firmware module a keyboard has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    /// Tessera's module (`firmware/qmk/tessera_rgb.c`).
+    Tessera,
+    /// SignalRGB's module.
+    SignalRgb,
+}
+
+/// A SignalRGB request without arguments (version, LED count, mode on/off).
+pub(crate) fn srgb_command(command: u8) -> Report {
+    let mut r = [0; REPORT_LEN];
+    r[0] = command;
+    r
+}
+
+/// The SignalRGB protocol version from the reply to `22`, if it is one Tessera speaks (1.x).
+pub(crate) fn parse_srgb_version(r: &Report) -> Option<[u8; 3]> {
+    (r[0] == SRGB_PROTOCOL_VERSION && r[1] == 1).then(|| [r[1], r[2], r[3]])
+}
+
+/// The LED count from the reply to `27`.
+pub(crate) fn parse_srgb_total(r: &Report) -> Option<u8> {
+    (r[0] == SRGB_TOTAL_LEDS).then_some(r[1])
+}
+
+/// SignalRGB's stream report for the LEDs `start..start + colors.len()` (at most [`PER_PACKET`]).
+pub(crate) fn srgb_stream(start: u8, colors: &[Rgb]) -> Report {
+    let colors = &colors[..colors.len().min(PER_PACKET)];
+    let mut r = [0; REPORT_LEN];
+    r[0] = SRGB_STREAM;
+    r[1] = start;
+    r[2] = u8::try_from(colors.len()).unwrap_or(0);
+    for (i, c) in colors.iter().enumerate() {
+        r[3 + i * 3..6 + i * 3].copy_from_slice(c);
+    }
+    r
+}
+
+/// The LED positions of a QMK `keyboard.json` / `info.json` (`rgb_matrix.layout`, in LED order,
+/// QMK units). QMK reads these files leniently, so comments and trailing commas are accepted.
+pub(crate) fn layout_points(text: &str) -> Result<Vec<[f32; 2]>, String> {
+    let json: serde_json::Value =
+        serde_json::from_str(&strict_json(text)).map_err(|e| format!("it is not valid JSON: {e}"))?;
+    let layout = json
+        .pointer("/rgb_matrix/layout")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("it has no rgb_matrix.layout (if the keyboard defines g_led_config in C, use layout = \"custom\")")?;
+    layout
+        .iter()
+        .enumerate()
+        .map(|(i, led)| {
+            let coord = |k: &str| led.get(k).and_then(serde_json::Value::as_f64);
+            match (coord("x"), coord("y")) {
+                #[allow(clippy::cast_possible_truncation)]
+                (Some(x), Some(y)) => Ok([x as f32, y as f32]),
+                _ => Err(format!("LED {i} of rgb_matrix.layout has no x/y")),
+            }
+        })
+        .collect()
+}
+
+/// Removes `//` and `/* */` comments and trailing commas outside of strings.
+fn strict_json(text: &str) -> String {
+    drop_trailing_commas(&drop_comments(text))
+}
+
+/// Calls `f` for every character outside of a string literal, which decides what to keep; the
+/// characters of strings are kept as they are. `f` gets the remaining characters and returns
+/// how many it consumed (at least one) and what to emit.
+fn outside_strings(text: &str, mut f: impl FnMut(&[char]) -> (usize, Option<char>)) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut in_string) = (0, false);
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string || c == '"' {
+            out.push(c);
+            if in_string && c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = !in_string;
+            }
+            i += 1;
+            continue;
+        }
+        let (consumed, emit) = f(&chars[i..]);
+        out.extend(emit);
+        i += consumed.max(1);
+    }
+    out
+}
+
+fn drop_comments(text: &str) -> String {
+    outside_strings(text, |rest| match rest {
+        ['/', '/', ..] => (rest.iter().position(|c| *c == '\n').unwrap_or(rest.len()), None),
+        ['/', '*', ..] => (rest.windows(2).position(|w| w == ['*', '/']).map_or(rest.len(), |p| p + 2), Some(' ')),
+        [c, ..] => (1, Some(*c)),
+        [] => (1, None),
+    })
+}
+
+fn drop_trailing_commas(text: &str) -> String {
+    outside_strings(text, |rest| match rest {
+        [',', tail @ ..] if matches!(tail.iter().find(|c| !c.is_whitespace()), Some(']' | '}')) => (1, None),
+        [c, ..] => (1, Some(*c)),
+        [] => (1, None),
+    })
 }
 
 /// A raw HID interface on the system.
@@ -226,8 +350,10 @@ impl HidBus for SystemBus {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Keyboard {
     pub label: String,
-    /// LED positions in LED order (QMK units, y down).
-    pub points: Vec<[f32; 2]>,
+    pub protocol: Protocol,
+    pub led_count: usize,
+    /// LED positions in LED order (QMK units, y down); `None`: unknown (a row).
+    pub points: Option<Vec<[f32; 2]>>,
 }
 
 /// Computes the target and the status of the (single) configured keyboard.
@@ -238,13 +364,14 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
         Discovered::Qmk(k) => Some(k),
         _ => None,
     };
-    if let Some(k) = keyboard.filter(|k| !k.points.is_empty()) {
+    if let Some(k) = keyboard.filter(|k| k.led_count > 0) {
+        let geometry = k.points.as_deref().map_or(AutoGeometry::Line, AutoGeometry::points);
         out.targets.push(Target {
             name: spec.name.clone(),
             placement: spec.placement.clone(),
             calibration: spec.calibration,
-            led_count: k.points.len(),
-            geometry: Arc::new(AutoGeometry::points(&k.points)),
+            led_count: k.led_count,
+            geometry: Arc::new(geometry),
             sink: Sink::Qmk,
         });
     }
@@ -254,7 +381,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             name: spec.name.clone(),
             backend: RgbBackend::Qmk,
             state: link.state,
-            led_count: keyboard.map(|k| u32::try_from(k.points.len()).unwrap_or(u32::MAX)),
+            led_count: keyboard.map(|k| u32::try_from(k.led_count).unwrap_or(u32::MAX)),
             error: link.error.clone(),
         },
     });
@@ -265,6 +392,9 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
 pub(crate) struct Session {
     link: Box<dyn HidLink>,
     label: String,
+    protocol: Protocol,
+    /// SignalRGB: its mode is switched on.
+    mode_on: bool,
     /// Colours last sent per LED (`None` until the first frame).
     sent: Option<Vec<Rgb>>,
     last_send: Option<Instant>,
@@ -287,14 +417,19 @@ impl Qmk {
         Self { matcher }
     }
 
-    /// Opens the first matching keyboard that answers the handshake.
-    fn connect(&self, bus: &dyn HidBus) -> Result<(Box<dyn HidLink>, Keyboard), WorkerError> {
+    /// Opens the first matching keyboard that answers the handshake. `layout`: LED positions from
+    /// the configured `layout_file` (used for keyboards with SignalRGB's module).
+    fn connect(
+        &self,
+        bus: &dyn HidBus,
+        layout: Option<&[[f32; 2]]>,
+    ) -> Result<(Box<dyn HidLink>, Keyboard), WorkerError> {
         let all = bus.devices().map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
         let candidates: Vec<&HidDevice> =
             all.iter().filter(|d| self.matcher.as_deref().is_none_or(|m| d.matches(m))).collect();
         let mut problems = Vec::new();
         for device in &candidates {
-            match handshake(bus, device) {
+            match handshake(bus, device, layout) {
                 Ok(found) => return Ok(found),
                 Err(e) => {
                     debug!("QMK keyboard {}: {e}", device.label());
@@ -305,8 +440,8 @@ impl Qmk {
         let wanted = self.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         Err(WorkerError::Failed(if problems.is_empty() {
             format!(
-                "no QMK keyboard{wanted} with raw HID found – is it connected, and is Tessera's RGB module in its \
-                 firmware (see docs/rgb.md)?"
+                "no QMK keyboard{wanted} with raw HID found – is it connected, and is Tessera's (or SignalRGB's) RGB \
+                 module in its firmware (see docs/rgb.md)?"
             )
         } else {
             format!("no QMK keyboard{wanted} answered: {}", problems.join("; "))
@@ -315,6 +450,12 @@ impl Qmk {
 
     /// Sends the LEDs whose colours differ from `sent` (all of them if `all`), packet by packet.
     fn send_colors(session: &mut Session, colors: &[Rgb], all: bool) -> Result<(), WorkerError> {
+        let label = session.label.clone();
+        let failed = |e: io::Error| WorkerError::Failed(format!("cannot send to {label}: {e}"));
+        if session.protocol == Protocol::SignalRgb && !session.mode_on {
+            session.link.write(&srgb_command(SRGB_ENABLE)).map_err(failed)?;
+            session.mode_on = true;
+        }
         let previous = session.sent.as_deref().filter(|p| p.len() == colors.len());
         for (chunk, part) in colors.chunks(PER_PACKET).enumerate() {
             let start = chunk * PER_PACKET;
@@ -322,11 +463,15 @@ impl Qmk {
             if unchanged && !all {
                 continue;
             }
-            let start = u16::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?;
-            session
-                .link
-                .write(&set_leds(start, part))
-                .map_err(|e| WorkerError::Failed(format!("cannot send to {}: {e}", session.label)))?;
+            let report = match session.protocol {
+                Protocol::Tessera => {
+                    set_leds(u16::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?, part)
+                }
+                Protocol::SignalRgb => {
+                    srgb_stream(u8::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?, part)
+                }
+            };
+            session.link.write(&report).map_err(failed)?;
         }
         session.sent = Some(colors.to_vec());
         session.last_send = Some(Instant::now());
@@ -334,12 +479,48 @@ impl Qmk {
     }
 }
 
-/// Opens `device`, checks the protocol and reads the LED positions.
-fn handshake(bus: &dyn HidBus, device: &HidDevice) -> Result<(Box<dyn HidLink>, Keyboard), String> {
+/// Opens `device`, finds out which firmware module it has and reads the LED positions.
+fn handshake(
+    bus: &dyn HidBus,
+    device: &HidDevice,
+    layout: Option<&[[f32; 2]]>,
+) -> Result<(Box<dyn HidLink>, Keyboard), String> {
     let mut link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
     link.write(&hello()).map_err(|e| format!("cannot send to it: {e}"))?;
-    let hello = request(link.as_mut(), parse_hello)?
-        .ok_or_else(|| "no answer – Tessera's RGB module is not in its firmware".to_owned())?;
+    if let Some(hello) = request(link.as_mut(), parse_hello)? {
+        return tessera_keyboard(link, device, hello);
+    }
+    link.write(&srgb_command(SRGB_PROTOCOL_VERSION)).map_err(|e| format!("cannot send to it: {e}"))?;
+    if request(link.as_mut(), parse_srgb_version)?.is_some() {
+        link.write(&srgb_command(SRGB_TOTAL_LEDS)).map_err(|e| format!("cannot send to it: {e}"))?;
+        let count = request(link.as_mut(), parse_srgb_total)?
+            .ok_or_else(|| "its SignalRGB module did not report its LED count".to_owned())?;
+        if count == 0 {
+            return Err("its SignalRGB module reports no LEDs".into());
+        }
+        let points = match layout {
+            Some(points) if points.len() == usize::from(count) => Some(points.to_vec()),
+            Some(points) => {
+                return Err(format!(
+                    "layout_file lists {} LEDs, but the keyboard has {count}: is it the keyboard.json of this keyboard?",
+                    points.len()
+                ));
+            }
+            None => None,
+        };
+        let keyboard =
+            Keyboard { label: device.label(), protocol: Protocol::SignalRgb, led_count: usize::from(count), points };
+        return Ok((link, keyboard));
+    }
+    Err("no answer – neither Tessera's nor SignalRGB's RGB module is in its firmware".into())
+}
+
+/// Completes the handshake with Tessera's module: checks the version and reads the positions.
+fn tessera_keyboard(
+    mut link: Box<dyn HidLink>,
+    device: &HidDevice,
+    hello: Hello,
+) -> Result<(Box<dyn HidLink>, Keyboard), String> {
     if hello.version != PROTOCOL_VERSION {
         return Err(format!(
             "its firmware module speaks protocol {} (this Tessera speaks {PROTOCOL_VERSION}): update the module",
@@ -361,7 +542,9 @@ fn handshake(bus: &dyn HidBus, device: &HidDevice) -> Result<(Box<dyn HidLink>, 
         points.extend(batch.iter().map(|p| [f32::from(p.x), f32::from(p.y)]));
     }
     points.truncate(usize::from(hello.led_count));
-    Ok((link, Keyboard { label: device.label(), points }))
+    let keyboard =
+        Keyboard { label: device.label(), protocol: Protocol::Tessera, led_count: points.len(), points: Some(points) };
+    Ok((link, keyboard))
 }
 
 /// Reads reports until `parse` accepts one or [`REPLY_TIMEOUT`] passes (other reports, e.g. VIA
@@ -384,15 +567,37 @@ fn request<T>(link: &mut dyn HidLink, parse: impl Fn(&Report) -> Option<T>) -> R
     }
 }
 
+/// Largest `layout_file` read.
+const MAX_LAYOUT_FILE: u64 = 4 << 20;
+
+/// Reads the LED positions of the configured `layout_file`.
+fn read_layout_file(path: &str) -> Result<Vec<[f32; 2]>, WorkerError> {
+    let failed = |e: String| WorkerError::Failed(format!("layout_file '{path}': {e}"));
+    let size = std::fs::metadata(path).map_err(|e| failed(e.to_string()))?.len();
+    if size > MAX_LAYOUT_FILE {
+        return Err(failed(format!("{size} bytes is too large for a keyboard.json")));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| failed(e.to_string()))?;
+    let points = layout_points(&text).map_err(failed)?;
+    if points.is_empty() {
+        return Err(failed("its rgb_matrix.layout is empty".into()));
+    }
+    Ok(points)
+}
+
 impl Backend for Qmk {
     type Session = Session;
 
     fn open(&mut self, ctx: &mut Ctx) -> Result<Session, WorkerError> {
         let bus = ctx.timing.qmk_bus.clone();
-        let (link, keyboard) = self.connect(bus.0.as_ref())?;
-        let label = keyboard.label.clone();
+        let layout = match ctx.specs().first().and_then(|s| s.layout_file.clone()) {
+            Some(path) => Some(read_layout_file(&path)?),
+            None => None,
+        };
+        let (link, keyboard) = self.connect(bus.0.as_ref(), layout.as_deref())?;
+        let (label, protocol) = (keyboard.label.clone(), keyboard.protocol);
         ctx.set_discovered(Discovered::Qmk(Arc::new(keyboard)));
-        Ok(Session { link, label, sent: None, last_send: None })
+        Ok(Session { link, label, protocol, mode_on: false, sent: None, last_send: None })
     }
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
@@ -423,8 +628,13 @@ impl Backend for Qmk {
     }
 
     fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {
-        // The keyboard shows its own effect again.
-        if let Err(e) = session.link.write(&release()) {
+        // The keyboard shows its own effect again (SignalRGB's module has no timeout: without
+        // this it would keep the last frame).
+        let report = match session.protocol {
+            Protocol::Tessera => release(),
+            Protocol::SignalRgb => srgb_command(SRGB_DISABLE),
+        };
+        if let Err(e) = session.link.write(&report) {
             debug!("{}: cannot give the LEDs back: {e}", session.label);
         }
     }
@@ -458,6 +668,34 @@ mod tests {
         assert_eq!(&r[4..7], &[0, 1, 2]);
         assert_eq!(&r[28..31], &[8, 9, 10]);
         assert_eq!(release()[0], 0xE3);
+    }
+
+    #[test]
+    fn signalrgb_reports() {
+        assert_eq!(&srgb_command(0x22)[..2], &[0x22, 0]);
+        let mut v = [0; REPORT_LEN];
+        v[..4].copy_from_slice(&[0x22, 1, 0, 6]);
+        assert_eq!(parse_srgb_version(&v), Some([1, 0, 6]));
+        v[1] = 2;
+        assert_eq!(parse_srgb_version(&v), None, "another major version");
+        let mut t = [0; REPORT_LEN];
+        t[..2].copy_from_slice(&[0x27, 87]);
+        assert_eq!(parse_srgb_total(&t), Some(87));
+        let colors: Vec<Rgb> = (0..12u8).map(|i| [i, i, i]).collect();
+        let r = srgb_stream(9, &colors);
+        assert_eq!(&r[..3], &[0x24, 9, 9], "nine LEDs at most (the module refuses ten)");
+        assert_eq!(&r[3..6], &[0, 0, 0]);
+        assert_eq!(&r[27..30], &[8, 8, 8]);
+    }
+
+    #[test]
+    fn layout_files_are_read_leniently() {
+        let text = r#"{ "rgb_matrix": { "layout": [ {"x": 1, "y": 2}, {"x": 3.5, "y": 4}, ], }, // end
+        /* tail */ }"#;
+        assert_eq!(layout_points(text), Ok(vec![[1.0, 2.0], [3.5, 4.0]]));
+        assert!(layout_points(r#"{"rgb_matrix": {}}"#).unwrap_err().contains("no rgb_matrix.layout"));
+        assert!(layout_points(r#"{"rgb_matrix": {"layout": [{"x": 1}]}}"#).unwrap_err().contains("LED 0"));
+        assert_eq!(strict_json(r#"{"a": "x // y, ]", "b": [1,],}"#), r#"{"a": "x // y, ]", "b": [1]}"#);
     }
 
     #[test]

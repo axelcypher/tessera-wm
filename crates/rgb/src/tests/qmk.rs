@@ -22,6 +22,12 @@ struct Keyboard {
     points: Vec<(u8, u8)>,
     /// Whether it has the module in its firmware.
     module: bool,
+    /// It has SignalRGB's module instead of Tessera's.
+    signalrgb: bool,
+    /// SignalRGB: its mode is on.
+    srgb_mode: bool,
+    /// SignalRGB: the mode was switched off (the saved effect reloaded).
+    srgb_disables: usize,
     colors: Vec<Rgb>,
     /// Showing the received colours (direct mode).
     direct: bool,
@@ -47,6 +53,10 @@ impl Keyboard {
     /// The firmware module's reaction to a report.
     fn receive(&mut self, r: &Report) {
         if !self.module {
+            return;
+        }
+        if self.signalrgb {
+            self.receive_signalrgb(r);
             return;
         }
         let count = u16::try_from(self.points.len()).unwrap();
@@ -91,6 +101,37 @@ impl Keyboard {
             0xE3 => {
                 self.direct = false;
                 self.releases += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// SignalRGB's module (SRGBmods/QMK_Community_Module, protocol 1.0.6).
+    fn receive_signalrgb(&mut self, r: &Report) {
+        let mut reply = [0; REPORT_LEN];
+        match r[0] {
+            0x22 => {
+                reply[..4].copy_from_slice(&[0x22, 1, 0, 6]);
+                self.replies.push_back(reply);
+            }
+            0x27 => {
+                reply[..2].copy_from_slice(&[0x27, u8::try_from(self.colors.len()).unwrap()]);
+                self.replies.push_back(reply);
+            }
+            0x25 => self.srgb_mode = true,
+            0x26 => {
+                self.srgb_mode = false;
+                self.srgb_disables += 1;
+            }
+            0x24 => {
+                let (index, n) = (usize::from(r[1]), usize::from(r[2]));
+                assert!(n < 10 && index + n <= self.colors.len(), "the module would refuse {index}+{n}");
+                assert!(self.srgb_mode, "colours streamed before the SignalRGB mode was switched on");
+                for i in 0..n {
+                    self.colors[index + i].copy_from_slice(&r[3 + i * 3..6 + i * 3]);
+                }
+                self.direct = true;
+                self.set_reports += 1;
             }
             _ => {}
         }
@@ -228,4 +269,75 @@ fn a_keyboard_without_the_module_is_reported() {
         (s.state == ConnectionState::Failed).then_some(s.error)
     });
     assert!(error.unwrap_or_default().contains("no QMK keyboard matching 'corne'"));
+}
+
+fn signalrgb_keyboard(leds: usize) -> Arc<Mutex<Keyboard>> {
+    let kb = Keyboard::new(leds);
+    kb.lock().unwrap().signalrgb = true;
+    kb
+}
+
+#[test]
+fn a_keyboard_with_signalrgbs_module_is_driven_without_new_firmware() {
+    let kb = signalrgb_keyboard(12);
+    let mut m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), kb.clone())]), json!({}));
+    wait_for("the keyboard to show a frame", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(2));
+        let k = kb.lock().unwrap();
+        (k.direct && k.colors.iter().any(|c| *c != [0; 3])).then_some(())
+    });
+    assert_eq!(status(&m, "Keyboard").led_count, Some(12));
+    // Without a layout file the LEDs form a row: red grows along it.
+    let colors = kb.lock().unwrap().colors.clone();
+    assert!(colors[0][0] < colors[11][0], "{colors:?}");
+    // Stopping switches SignalRGB's mode off (the module has no timeout of its own).
+    m.shutdown();
+    let k = kb.lock().unwrap();
+    assert!(!k.srgb_mode && k.srgb_disables >= 1, "the SignalRGB mode stayed on");
+}
+
+#[test]
+fn the_layout_file_places_the_leds_of_a_signalrgb_keyboard() {
+    let dir = std::env::temp_dir().join(format!("tessera-qmk-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("keyboard.json");
+    // LED 0 sits on the right, LED 3 on the left (QMK's leniency: comments, trailing commas).
+    std::fs::write(
+        &file,
+        r#"{
+            // a split keyboard, "//" inside strings stays
+            "keyboard_name": "test // board",
+            "rgb_matrix": {
+                "layout": [
+                    {"matrix": [0, 3], "x": 224, "y": 32, "flags": 4},
+                    {"matrix": [0, 2], "x": 150, "y": 32, "flags": 4},
+                    {"matrix": [0, 1], "x": 75, "y": 32, "flags": 4}, /* thumb */
+                    {"matrix": [0, 0], "x": 0, "y": 32, "flags": 4},
+                ],
+            },
+        }"#,
+    )
+    .unwrap();
+    let kb = signalrgb_keyboard(4);
+    let path = file.to_string_lossy().into_owned();
+    let mut m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), kb.clone())]), json!({ "layout_file": path }));
+    wait_for("the keyboard to show a frame", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(2));
+        kb.lock().unwrap().direct.then_some(())
+    });
+    let colors = kb.lock().unwrap().colors.clone();
+    assert!(colors[0][0] > colors[3][0], "LED 0 is on the right and must be redder: {colors:?}");
+    m.shutdown();
+
+    // A file of another keyboard (other LED count) is refused with a clear message.
+    let other = signalrgb_keyboard(10);
+    let m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), other)]), json!({ "layout_file": file.to_string_lossy() }));
+    let error = wait_for("the failure", T, || {
+        let s = status(&m, "Keyboard");
+        (s.state == ConnectionState::Failed).then_some(s.error)
+    });
+    assert!(error.unwrap_or_default().contains("lists 4 LEDs, but the keyboard has 10"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

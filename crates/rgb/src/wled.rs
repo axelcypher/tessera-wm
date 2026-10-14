@@ -360,6 +360,7 @@ mod tests {
             razer: None,
             token: None,
             hid_match: None,
+            layout_file: None,
         };
         let link = Link { state: ConnectionState::Connected, error: None };
         let d = derive(std::slice::from_ref(&spec), &link, &Discovered::Wled(60));

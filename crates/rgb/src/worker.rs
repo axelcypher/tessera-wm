@@ -950,7 +950,7 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
         WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
         WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
-        WorkerKey::Qmk { matcher } => run(crate::qmk::Qmk::new(matcher), ctx),
+        WorkerKey::Qmk { matcher, .. } => run(crate::qmk::Qmk::new(matcher), ctx),
     }
 }
 
@@ -1054,6 +1054,7 @@ mod tests {
                 razer: None,
                 token: None,
                 hid_match: None,
+                layout_file: None,
             };
             let mut ctx = ctx(WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 }, vec![spec]);
             let blob = TestController::new("Strip", &[("A", 3)]).encode(3);

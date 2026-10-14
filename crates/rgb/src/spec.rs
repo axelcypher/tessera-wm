@@ -49,6 +49,8 @@ pub(crate) struct DeviceSpec {
     pub token: Option<Token>,
     /// QMK: the configured `match` text (without the fallback to the name).
     pub hid_match: Option<String>,
+    /// QMK: the keyboard's `keyboard.json` (LED positions for SignalRGB's module).
+    pub layout_file: Option<String>,
 }
 
 impl DeviceSpec {
@@ -64,6 +66,7 @@ impl DeviceSpec {
             razer: d.razer_device,
             token: d.token.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| Token(t.to_owned())),
             hid_match: d.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_lowercase),
+            layout_file: d.layout_file.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned),
         }
     }
 }
@@ -97,8 +100,9 @@ pub(crate) enum WorkerKey {
     Nanoleaf { host: String, port: u16, token: Token },
     /// One Govee light.
     Govee { host: String, port: u16 },
-    /// One QMK keyboard (`match` text, or the first keyboard with the module).
-    Qmk { matcher: Option<String> },
+    /// One QMK keyboard (`match` text, or the first keyboard with a module); the layout file is
+    /// part of the key, so changing it reconnects.
+    Qmk { matcher: Option<String>, layout_file: Option<String> },
 }
 
 impl WorkerKey {
@@ -118,6 +122,7 @@ impl WorkerKey {
     pub(crate) fn same_peer(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
+            (Self::Qmk { matcher: m1, .. }, Self::Qmk { matcher: m2, .. }) => m1 == m2,
             (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
                 h1 == h2 && p1 == p2
             }
@@ -145,8 +150,8 @@ impl WorkerKey {
             Self::Razer { .. } => "Razer Chroma SDK".into(),
             Self::Nanoleaf { host, port, .. } => format!("Nanoleaf {}", crate::net::peer(host, *port)),
             Self::Govee { host, port } => format!("Govee light {}", crate::net::peer(host, *port)),
-            Self::Qmk { matcher: Some(m) } => format!("QMK keyboard '{m}'"),
-            Self::Qmk { matcher: None } => "QMK keyboard".into(),
+            Self::Qmk { matcher: Some(m), .. } => format!("QMK keyboard '{m}'"),
+            Self::Qmk { matcher: None, .. } => "QMK keyboard".into(),
         }
     }
 }
@@ -312,8 +317,8 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
             RgbBackend::Qmk => {
-                let key = WorkerKey::Qmk { matcher: spec.hid_match.clone() };
-                if let Some(other) = single.iter().find(|w| w.key == key) {
+                let key = WorkerKey::Qmk { matcher: spec.hid_match.clone(), layout_file: spec.layout_file.clone() };
+                if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
                     let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
                     plan.statuses.push((index, failed(d, message)));
                     continue;

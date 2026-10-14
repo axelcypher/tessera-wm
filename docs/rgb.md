@@ -8,7 +8,7 @@ shared, animated picture. Six backends are supported:
 |------------|----------------------------------------------------------------|-----------------------------|
 | `openrgb`  | everything [OpenRGB](https://openrgb.org) supports (hundreds of devices, among them many Corsair, Logitech, ASUS, MSI and Gigabyte products, RAM sticks and fan controllers) | OpenRGB SDK server (TCP)  |
 | `wled`     | [WLED](https://kno.wled.ge) LED controllers                     | realtime UDP + JSON API     |
-| `qmk`      | QMK keyboards with Tessera's firmware module; every key individually, at its real position | raw HID (USB) |
+| `qmk`      | QMK keyboards with Tessera's firmware module (or SignalRGB's); every key individually, at its real position | raw HID (USB) |
 | `razer`    | Razer devices through Synapse's Chroma SDK                     | Chroma SDK REST API (HTTP)  |
 | `nanoleaf` | Nanoleaf Light Panels, Canvas, Shapes, Elements and Lines; every panel is one LED | Nanoleaf OpenAPI (HTTP) + UDP streaming |
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
@@ -215,6 +215,7 @@ One table per device. Keys that only apply to some backends are marked.
 | `port`         | integer         | –            | **wled**: realtime UDP port (default `21324`). **nanoleaf**: OpenAPI port (default `16021`). **govee**: LAN API port (default `4003`). **openrgb**: server port (default: `[rgb.openrgb] port`). |
 | `token`        | string          | –            | **nanoleaf** (required): the auth token of the local API (see [Nanoleaf panels](#nanoleaf-panels)). Never shown in the status or the log. |
 | `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. |
+| `layout_file`  | string          | –            | **qmk**: path of the keyboard's `keyboard.json` (or `info.json`) in your QMK sources. Gives the key positions of keyboards with SignalRGB's firmware module (see [A QMK keyboard](#a-qmk-keyboard)). |
 | `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). |
 | `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). |
 | `razer_device` | string          | –            | **razer** (required): `keyboard`, `mouse`, `mousepad`, `headset`, `keypad` or `chromalink`. |
@@ -371,6 +372,29 @@ y = 0.55
 width = 0.7
 height = 0.35
 ```
+
+**Keyboards with SignalRGB's QMK module** work without new firmware: Tessera recognises the
+module on its own (it tries its own module first, then SignalRGB's protocol 1.0.x). That module
+does not tell where its LEDs are, so point `layout_file` at the keyboard's `keyboard.json` (or
+`info.json`) in your QMK sources — its `rgb_matrix.layout` has the key positions. With QMK MSYS
+the sources are usually in `%USERPROFILE%\qmk_firmware`:
+
+```toml
+[[rgb.devices]]
+name = "Keyboard"
+backend = "qmk"
+layout_file = 'C:\Users\you\qmk_firmware\keyboards\vendor\board\keyboard.json'
+x = 0.15
+y = 0.55
+width = 0.7
+height = 0.35
+```
+
+Without `layout_file` the keys form a row. A file whose LED count differs from the keyboard's
+is refused (it belongs to another keyboard). SignalRGB must not run at the same time. The
+SignalRGB module has no timeout of its own: Tessera switches its mode off whenever it stops,
+but after a crash of `tessera-fx` the keyboard keeps the last colours until it is unplugged or
+Tessera runs again. Keyboards with more than 255 LEDs need Tessera's module.
 
 While Tessera sends colours, the keyboard shows them instead of its own effect. When Tessera
 stops (or crashes) the keyboard returns to its own effect, at the latest after 2.5 s without a

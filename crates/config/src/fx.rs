@@ -365,6 +365,11 @@ pub struct RgbDevice {
     /// Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// QMK: path of the keyboard's `keyboard.json` (or `info.json`) in the QMK sources; its
+    /// `rgb_matrix.layout` gives the LED positions of keyboards with SignalRGB's firmware module,
+    /// which does not report them (Tessera's module does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_file: Option<String>,
     /// OpenRGB: controller name to match (defaults to `name`). QMK: text matched against the
     /// keyboard's manufacturer and product name, or `vid:pid` in hex (e.g. `"feed:6060"`); without
     /// it, the first keyboard with Tessera's RGB module is used.

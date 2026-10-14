@@ -788,6 +788,7 @@ mod tests {
             razer: None,
             token: None,
             hid_match: None,
+            layout_file: None,
         }
     }
 

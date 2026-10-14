@@ -540,6 +540,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
                  POST http://<host>:16021/api/v1/new; see docs/rgb.md)",
             );
         }
+        if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
+            c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
+        }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
         }
