@@ -84,8 +84,8 @@ impl DeviceManager {
 
     /// Samples the canvas for every LED and hands the frame to the device workers.
     ///
-    /// `sample(x, y)` returns the linear RGB colour (`0.0..=1.0`) of the canvas at normalized
-    /// coordinates. `brightness` (`0.0..=1.0`) is applied on top of the configured global and
+    /// `sample(x, y)` returns the sRGB colour (`0.0..=1.0` per channel, as shown on screen) of
+    /// the canvas at normalized coordinates (`0.0..=1.0`, origin top-left). `brightness` (`0.0..=1.0`) is applied on top of the configured global and
     /// per-device brightness, followed by gamma and white point calibration. Never blocks.
     pub fn render(&mut self, sample: &dyn Fn(f32, f32) -> [f32; 3], brightness: f32) {
         let _ = (sample, brightness);
