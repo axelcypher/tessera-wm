@@ -44,6 +44,8 @@ struct Desktop {
     tray: TrayStatus,
     /// Makes the next `window_info` call panic (simulates an internal error).
     explode: Arc<AtomicBool>,
+    /// The daemon runs elevated.
+    elevated: bool,
 }
 
 struct FakeChild(Arc<Mutex<Option<i32>>>);
@@ -134,7 +136,7 @@ impl Platform for Desktop {
         self.cursor
     }
     fn elevated(&self) -> bool {
-        false
+        self.elevated
     }
     fn configure(&mut self, _settings: &WmSettings) {}
     fn apply(&mut self, effect: &Effect) {
@@ -256,7 +258,13 @@ const BASE_CONFIG: &str = "[daemon]\nwatch_config = false\n[hotkeys]\nenabled = 
 
 fn ipc(m: &mut Manager<Desktop>, request: Request) -> Response {
     let (reply, mut rx) = tokio::sync::oneshot::channel();
-    m.handle(Msg::Ipc(IpcCall { request, reply }));
+    m.handle(Msg::Ipc(IpcCall { request, peer: tessera_ipc::Peer::unknown(), reply }));
+    rx.try_recv().expect("the manager answers synchronously")
+}
+
+fn ipc_from(m: &mut Manager<Desktop>, request: Request, peer: tessera_ipc::Peer) -> Response {
+    let (reply, mut rx) = tokio::sync::oneshot::channel();
+    m.handle(Msg::Ipc(IpcCall { request, peer, reply }));
     rx.try_recv().expect("the manager answers synchronously")
 }
 
@@ -934,6 +942,87 @@ fn broken_user_configuration_falls_back_to_defaults() {
     assert!(error.is_some());
     assert_eq!(loaded.config, Config::default());
     assert!(loaded.files.contains(&env.dir.join("tessera.toml")), "the broken file is still watched");
+}
+
+#[test]
+fn policy_locked_settings_cannot_be_changed_at_runtime() {
+    let env = Env::new("locked");
+    env.write_config(BASE_CONFIG);
+    let mut loaded = env.loaded();
+    loaded.locked_keys = vec!["general.focus_follows_mouse".into(), "layout.container_padding".into()];
+    let (tx, _) = broadcast::channel(16);
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let mut m = Manager::new(d, loaded, env.options(), tx, None).unwrap();
+    m.start();
+    for text in [
+        "toggle-focus-follows-mouse",
+        "focus-follows-mouse enable",
+        "container-padding 0 0 30",
+        "adjust-container-padding increase 5",
+    ] {
+        let Response::Error { message } = command(&mut m, text) else { panic!("{text} must be refused") };
+        assert!(message.contains("locked by the machine policy"), "{message}");
+    }
+    assert!(!m.platform.ffm, "focus follows mouse stays off");
+    // Hotkeys go through the same check.
+    assert!(m.run_command(&Command::ToggleFocusFollowsMouse).is_err());
+    // Other settings and commands still work.
+    assert!(matches!(command(&mut m, "resize-delta 30"), Response::Ok { .. }));
+    assert!(matches!(command(&mut m, "toggle-pause"), Response::Ok { .. }));
+    // A reload without policy lifts the lock.
+    m.reload().unwrap();
+    assert!(matches!(command(&mut m, "toggle-focus-follows-mouse"), Response::Ok { .. }));
+    assert!(m.platform.ffm);
+}
+
+#[test]
+fn elevated_daemon_refuses_privileged_commands_from_unelevated_clients() {
+    let env = Env::new("elevated");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    d.elevated = true;
+    let mut m = env.manager(d);
+    m.start();
+    let medium =
+        tessera_ipc::Peer { pid: Some(42), elevated: Some(false), integrity: Some(tessera_ipc::Integrity::Medium) };
+    let high = tessera_ipc::Peer { pid: Some(43), elevated: Some(true), integrity: Some(tessera_ipc::Integrity::High) };
+    let path = env.dir.join("layout.json").display().to_string();
+    for text in ["exec notepad.exe", "reload-configuration", &format!("save \"{path}\""), &format!("load \"{path}\"")] {
+        for peer in [medium, tessera_ipc::Peer::unknown()] {
+            let Response::Error { message } = ipc_from(&mut m, Request::Command { command: text.into() }, peer) else {
+                panic!("{text} must be refused for {peer:?}")
+            };
+            assert!(message.contains("elevated"), "{message}");
+        }
+    }
+    assert!(m.platform.execs.is_empty());
+    assert!(!env.dir.join("layout.json").exists());
+    // Harmless commands are allowed from unelevated clients.
+    assert!(matches!(
+        ipc_from(&mut m, Request::Command { command: "toggle-pause".into() }, medium),
+        Response::Ok { .. }
+    ));
+    // Elevated clients may do everything.
+    assert!(matches!(
+        ipc_from(&mut m, Request::Command { command: "exec notepad.exe".into() }, high),
+        Response::Ok { .. }
+    ));
+    assert_eq!(m.platform.execs, vec!["notepad.exe".to_owned()]);
+    assert!(matches!(
+        ipc_from(&mut m, Request::Command { command: format!("save \"{path}\"") }, high),
+        Response::Ok { .. }
+    ));
+    // A daemon that is not elevated does not restrict anything.
+    let mut d = Desktop::with_monitors(1);
+    d.add(1, "a.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(matches!(
+        ipc_from(&mut m, Request::Command { command: "exec calc.exe".into() }, medium),
+        Response::Ok { .. }
+    ));
 }
 
 // ------------------------------------------------------------------------------------------------

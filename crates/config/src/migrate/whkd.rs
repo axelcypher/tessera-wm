@@ -1,6 +1,7 @@
 //! `whkdrc` → `[hotkeys]`.
 
 use tessera_core::Command;
+use tessera_core::command::tokenize;
 
 use super::MigrationReport;
 use crate::Config;
@@ -17,6 +18,7 @@ pub(super) enum Shell {
 }
 
 impl Shell {
+    /// A command line that runs `command` in this shell without a window.
     pub(super) fn exec(self, command: &str) -> String {
         let escaped = command.replace('"', "\\\"");
         match self {
@@ -27,14 +29,44 @@ impl Shell {
     }
 }
 
-/// Removes a trailing `# comment` that is preceded by whitespace.
-fn strip_comment(s: &str) -> &str {
-    s.find(" #").map_or(s, |i| &s[..i]).trim_end()
+/// Removes a trailing `# comment`: a `#` at the start or preceded by whitespace, outside of
+/// single or double quotes.
+pub(super) fn strip_comment(s: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut prev_space = true;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') if prev_space => return s[..i].trim_end(),
+            (None, _) => {}
+        }
+        prev_space = c.is_whitespace();
+    }
+    s.trim_end()
+}
+
+/// Characters that make a command line need a shell (pipes, redirection, variables, ...).
+const SHELL_SYNTAX: &[char] = &['|', '&', ';', '<', '>', '$', '(', ')', '{', '}', '`', '%', '@', '*', '?'];
+
+/// Returns the command line to `exec` directly when `raw` is a plain program invocation
+/// (`wt.exe`, `"C:\Program Files\app.exe" --flag`): no shell is started then, which is faster and
+/// never shows a console window.
+fn direct_program(raw: &str) -> Option<String> {
+    if raw.contains(SHELL_SYNTAX) {
+        return None;
+    }
+    let tokens = tokenize(raw).ok()?;
+    let program = tokens.first()?;
+    let lower = program.to_ascii_lowercase();
+    let is_program = lower.ends_with(".exe") || lower.ends_with(".com");
+    is_program.then(|| raw.trim().to_owned())
 }
 
 /// Converts the command part of a binding into Tessera commands.
 pub(super) fn convert_command(raw: &str, shell: Shell) -> Result<Option<Vec<Command>>, String> {
-    let raw = raw.trim();
+    let raw = strip_comment(raw.trim()).trim();
     if raw.contains("whkd") {
         // Restarting or reloading whkd is not needed: Tessera reloads its hotkeys automatically.
         return Ok(None);
@@ -45,14 +77,16 @@ pub(super) fn convert_command(raw: &str, shell: Shell) -> Result<Option<Vec<Comm
     if all_komorebic {
         let mut out = Vec::new();
         for p in parts {
-            out.push(Command::parse(strip_comment(p)).map_err(|e| format!("'{p}': {e}"))?);
+            out.push(Command::parse(p).map_err(|e| format!("'{p}': {e}"))?);
         }
         return Ok(Some(out));
     }
-    let cmd = Command::parse(&format!("exec {}", shell.exec(raw))).map_err(|e| e.to_string())?;
+    let line = direct_program(raw).unwrap_or_else(|| shell.exec(raw));
+    let cmd = Command::parse(&format!("exec {line}")).map_err(|e| e.to_string())?;
     Ok(Some(vec![cmd]))
 }
 
+/// Adds a binding (reporting duplicates and invalid key combinations).
 pub(super) fn insert_binding(
     cfg: &mut Config,
     report: &mut MigrationReport,
@@ -91,11 +125,25 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
         }
         let lineno = n + 1;
         if let Some(rest) = line.strip_prefix(".shell") {
-            shell = match strip_comment(rest).trim() {
+            shell = match rest.trim() {
                 "cmd" => Shell::Cmd,
                 "powershell" => Shell::WindowsPowershell,
                 _ => Shell::Pwsh,
             };
+            continue;
+        }
+        if let Some(keys) = line.strip_prefix(".pause") {
+            let keys = keys.trim();
+            if !keys.is_empty() {
+                report.approximated(
+                    SRC,
+                    format!(
+                        "line {lineno}: '.pause {keys}' suspended whkd's hotkeys; it is bound to toggle-pause, which \
+                         pauses window management (Tessera's hotkeys stay active)"
+                    ),
+                );
+                insert_binding(cfg, report, SRC, keys, vec![Command::TogglePause]);
+            }
             continue;
         }
         if line.starts_with('.') {
@@ -143,5 +191,56 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
                 .approximated(SRC, format!("line {lineno}: '{}' manages whkd itself and is not needed", keys.trim())),
             Err(e) => report.skipped(SRC, format!("line {lineno}: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str) -> (Config, MigrationReport) {
+        let mut cfg = Config::default();
+        let mut report = MigrationReport::default();
+        migrate(text, &mut cfg, &mut report);
+        (cfg, report)
+    }
+
+    #[test]
+    fn comments_outside_quotes_only() {
+        assert_eq!(strip_comment("komorebic focus left # comment"), "komorebic focus left");
+        assert_eq!(strip_comment("# whole line"), "");
+        assert_eq!(strip_comment("echo \"a # b\" # c"), "echo \"a # b\"");
+        assert_eq!(strip_comment("echo 'a # b'"), "echo 'a # b'");
+        assert_eq!(strip_comment("echo a#b"), "echo a#b", "a # inside a word is not a comment");
+    }
+
+    #[test]
+    fn whkd_hash_inside_command() {
+        // N7: `#` inside a quoted argument must not cut the command.
+        let (cfg, report) = run("alt + t : komorebic focus-named-workspace \"C# dev\" # the C# workspace\n");
+        assert_eq!(
+            cfg.hotkeys.bindings["alt+t"].commands()[0],
+            Command::FocusNamedWorkspace("C# dev".into()),
+            "{}",
+            report.to_markdown()
+        );
+    }
+
+    #[test]
+    fn plain_programs_are_executed_directly() {
+        let (cfg, _) = run(
+            "alt + return : wt.exe\nalt + e : \"C:\\Program Files\\App\\app.exe\" --new\nalt + p : Get-Process | Out-File x\n",
+        );
+        let b = &cfg.hotkeys.bindings;
+        assert_eq!(b["alt+enter"].commands()[0].to_string(), "exec wt.exe");
+        assert!(b["alt+e"].commands()[0].to_string().starts_with("exec \"C:\\Program Files\\App\\app.exe\""));
+        assert!(b["alt+p"].commands()[0].to_string().starts_with("exec pwsh -NoProfile -WindowStyle Hidden -Command"));
+    }
+
+    #[test]
+    fn pause_directive_is_bound_to_toggle_pause() {
+        let (cfg, report) = run(".pause alt + shift + p\n");
+        assert_eq!(cfg.hotkeys.bindings["alt+shift+p"].commands()[0], Command::TogglePause);
+        assert!(report.to_markdown().contains("suspended whkd's hotkeys"));
     }
 }

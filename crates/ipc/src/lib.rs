@@ -1,31 +1,47 @@
 //! # tessera-ipc
 //!
 //! The protocol spoken between Tessera processes (`tessera` daemon, `tesserac` CLI, the bar,
-//! the FX service and the settings UI) and its transport.
+//! the FX service and the settings UI) and its transport. `docs/ipc.md` is the complete protocol
+//! reference with examples.
 //!
-//! * Transport: Windows named pipes (`\\.\pipe\tessera-<service>-<session>`), restricted to the
-//!   current user (DACL with the user SID, medium integrity label, remote clients rejected).
-//!   On other platforms (development and tests) Unix domain sockets with mode `0600` are used.
-//! * Framing: one JSON document per line. Lines longer than [`MAX_MESSAGE_SIZE`] are rejected.
+//! * Transport: Windows named pipes (`\\.\pipe\tessera-<service>-<session>-<user SID>`),
+//!   restricted to the current user (DACL with the user SID, medium integrity label, remote
+//!   clients rejected). Clients connect with `SECURITY_IDENTIFICATION` quality of service (the
+//!   server cannot impersonate them) and verify that the server runs as the same user. On other
+//!   platforms (development and tests) Unix domain sockets with mode `0600` are used.
+//! * Framing: one JSON document per line. Requests are limited to [`MAX_REQUEST_SIZE`]; larger
+//!   requests are answered with an error and the connection is closed. Responses and
+//!   notifications are limited to [`MAX_MESSAGE_SIZE`].
 //! * Every request gets exactly one response. A `subscribe` request is answered with `ok` and
 //!   then turns the connection into a stream of [`Notification`]s.
+//! * Timeouts: the server closes connections that send no complete request within
+//!   [`ServeOptions::first_request_timeout`] or stay idle longer than
+//!   [`ServeOptions::idle_timeout`] (subscriptions excepted). Clients give up on a response after
+//!   [`DEFAULT_IO_TIMEOUT`].
+
+#![warn(missing_docs)]
 
 mod client;
 #[cfg(windows)]
 mod security;
 mod server;
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use tessera_core::StateSnapshot;
 
-pub use client::{Client, ClientError, Subscription};
-pub use server::{Reply, serve};
+pub use client::{Client, ClientError, DEFAULT_IO_TIMEOUT, Subscription};
+pub use server::{Reply, serve, serve_with_options, serve_with_peer};
 
 /// Protocol version; bumped on incompatible changes.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Upper bound for a single message.
+/// Upper bound for a single response or notification.
 pub const MAX_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
+
+/// Upper bound for a single request (a command line or a query is a few hundred bytes).
+pub const MAX_REQUEST_SIZE: usize = 64 * 1024;
 
 /// Service name of the window manager daemon.
 pub const SERVICE_DAEMON: &str = "wm";
@@ -37,9 +53,15 @@ pub const SERVICE_FX: &str = "fx";
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Request {
     /// Execute a command (see `tesserac help`). The text is parsed by the daemon.
-    Command { command: String },
+    Command {
+        /// The command line, e.g. `focus left`.
+        command: String,
+    },
     /// Answer a `tesserac query` question.
-    Query { what: String },
+    Query {
+        /// The query key, e.g. `focused-workspace-name`.
+        what: String,
+    },
     /// Return the complete state.
     State,
     /// Turn this connection into a notification stream.
@@ -54,13 +76,16 @@ pub enum Request {
 pub enum FxRequest {
     /// Show a wallpaper package on one monitor (or all monitors when `monitor` is `None`).
     SetWallpaper {
+        /// Monitor index, or `None` for every monitor.
         monitor: Option<usize>,
+        /// Name of the wallpaper package.
         name: String,
     },
     /// List installed wallpaper packages.
     ListWallpapers,
     /// Switch the RGB effect.
     SetEffect {
+        /// Name of the effect package.
         name: String,
     },
     /// List installed effect packages.
@@ -69,12 +94,14 @@ pub enum FxRequest {
     ListDevices,
     /// Pause or resume rendering.
     SetPaused {
+        /// `true` pauses, `false` resumes.
         paused: bool,
     },
     /// Status overview.
     Status,
     /// Turn this connection into a notification stream.
     Subscribe,
+    /// Health check.
     Ping,
 }
 
@@ -82,39 +109,55 @@ pub enum FxRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "kebab-case")]
 pub enum Response {
+    /// The request succeeded.
     Ok {
+        /// Optional human readable details.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// The request failed.
     Error {
+        /// What went wrong.
         message: String,
     },
+    /// The complete window manager state.
     State {
+        /// The state.
         state: Box<StateSnapshot>,
     },
+    /// A text answer (queries).
     Text {
+        /// The answer.
         text: String,
     },
+    /// A structured answer (FX service lists and status).
     Json {
+        /// The answer.
         value: serde_json::Value,
     },
+    /// Answer to `ping`.
     Pong {
+        /// Version of the answering process.
         version: String,
+        /// Its protocol version ([`PROTOCOL_VERSION`]).
         protocol: u32,
     },
 }
 
 impl Response {
+    /// `{"status":"ok"}`.
     #[must_use]
     pub const fn ok() -> Self {
         Self::Ok { message: None }
     }
 
+    /// An error response.
     #[must_use]
     pub fn error(message: impl Into<String>) -> Self {
         Self::Error { message: message.into() }
     }
 
+    /// The answer to `ping`.
     #[must_use]
     pub fn pong() -> Self {
         Self::Pong { version: env!("CARGO_PKG_VERSION").to_owned(), protocol: PROTOCOL_VERSION }
@@ -125,6 +168,9 @@ impl Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notification {
     /// What happened (`focus`, `workspace`, `layout`, `window-managed`, `monitors`, ...).
+    ///
+    /// The server itself sends `lagged` (with `data = {"skipped": n}`) when a subscriber was too
+    /// slow and `n` notifications were dropped; the subscriber should then request the full state.
     pub event: String,
     /// The window manager state after the change (empty for FX notifications).
     #[serde(default)]
@@ -134,12 +180,102 @@ pub struct Notification {
     pub data: Option<serde_json::Value>,
 }
 
+/// Name of the notification the server sends when a subscriber lagged behind.
+pub const EVENT_LAGGED: &str = "lagged";
+
+/// Mandatory integrity level of a process (Windows).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Integrity {
+    /// Untrusted (anonymous).
+    Untrusted,
+    /// Low (sandboxed processes, e.g. browser renderers).
+    Low,
+    /// Medium (normal user processes).
+    Medium,
+    /// High (elevated processes).
+    High,
+    /// System (services) and above.
+    System,
+}
+
+impl Integrity {
+    /// Classifies a mandatory label RID (`SECURITY_MANDATORY_*_RID`).
+    #[must_use]
+    pub const fn from_rid(rid: u32) -> Self {
+        match rid {
+            0..0x1000 => Self::Untrusted,
+            0x1000..0x2000 => Self::Low,
+            0x2000..0x3000 => Self::Medium,
+            0x3000..0x4000 => Self::High,
+            _ => Self::System,
+        }
+    }
+}
+
+/// Identity of the process on the other end of a server connection. Fields are `None` when they
+/// cannot be determined (e.g. the client exited, or querying it was denied).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Peer {
+    /// Process id of the client.
+    pub pid: Option<u32>,
+    /// Whether the client runs elevated (Windows: `TokenElevation`; Unix: uid 0).
+    pub elevated: Option<bool>,
+    /// The client's mandatory integrity level (Windows only).
+    pub integrity: Option<Integrity>,
+}
+
+impl Peer {
+    /// A peer about which nothing is known.
+    #[must_use]
+    pub const fn unknown() -> Self {
+        Self { pid: None, elevated: None, integrity: None }
+    }
+
+    /// Whether the client is known to run elevated (unknown counts as not elevated).
+    #[must_use]
+    pub const fn is_elevated(&self) -> bool {
+        matches!(self.elevated, Some(true))
+    }
+}
+
+/// Timeouts and limits of a server (see [`serve_with_options`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeOptions {
+    /// A new connection must deliver its first complete request within this time.
+    pub first_request_timeout: Duration,
+    /// A connection that is not subscribed is closed after this long without a complete request.
+    pub idle_timeout: Duration,
+    /// Requests longer than this are answered with an error and the connection is closed.
+    pub max_request_size: usize,
+}
+
+/// Default of [`ServeOptions::first_request_timeout`].
+pub const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Default of [`ServeOptions::idle_timeout`].
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            first_request_timeout: FIRST_REQUEST_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
+            max_request_size: MAX_REQUEST_SIZE,
+        }
+    }
+}
+
 /// The address of a service for the current user session.
+///
+/// On Windows the pipe name contains the session id and the user SID, so that processes of other
+/// users (e.g. started with "Run as different user" in the same session) never collide with it.
 #[must_use]
 pub fn endpoint(service: &str) -> String {
     #[cfg(windows)]
     {
-        format!(r"\\.\pipe\tessera-{service}-{}", security::session_id())
+        match security::current_user_sid() {
+            Ok(sid) => format!(r"\\.\pipe\tessera-{service}-{}-{sid}", security::session_id()),
+            Err(_) => format!(r"\\.\pipe\tessera-{service}-{}", security::session_id()),
+        }
     }
     #[cfg(not(windows))]
     {
@@ -148,6 +284,15 @@ pub fn endpoint(service: &str) -> String {
         let uid = unsafe { libc_getuid() };
         dir.join(format!("tessera-{service}-{uid}.sock")).display().to_string()
     }
+}
+
+/// The Win32 error code inside an `HRESULT` built with `HRESULT_FROM_WIN32` (`0x8007xxxx`), if
+/// it is one. (`windows::core::Error` converts to `io::Error` with the raw `HRESULT`, which yields
+/// wrong messages and error kinds.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn win32_code_of_hresult(hr: i32) -> Option<i32> {
+    let bits = hr as u32;
+    if bits & 0xFFFF_0000 == 0x8007_0000 { Some((bits & 0xFFFF) as i32) } else { None }
 }
 
 #[cfg(not(windows))]
@@ -183,5 +328,30 @@ mod tests {
     #[test]
     fn endpoints_differ_per_service() {
         assert_ne!(endpoint(SERVICE_DAEMON), endpoint(SERVICE_FX));
+    }
+
+    #[test]
+    fn hresults_map_to_win32_codes() {
+        // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+        assert_eq!(win32_code_of_hresult(0x8007_0002_u32 as i32), Some(2));
+        // HRESULT_FROM_WIN32(ERROR_PIPE_BUSY)
+        assert_eq!(win32_code_of_hresult(0x8007_00E7_u32 as i32), Some(231));
+        // E_FAIL is not a Win32 error.
+        assert_eq!(win32_code_of_hresult(0x8000_4005_u32 as i32), None);
+        assert_eq!(win32_code_of_hresult(0), None);
+    }
+
+    #[test]
+    fn integrity_levels() {
+        assert_eq!(Integrity::from_rid(0x0000), Integrity::Untrusted);
+        assert_eq!(Integrity::from_rid(0x1000), Integrity::Low);
+        assert_eq!(Integrity::from_rid(0x2000), Integrity::Medium);
+        assert_eq!(Integrity::from_rid(0x2100), Integrity::Medium, "medium plus");
+        assert_eq!(Integrity::from_rid(0x3000), Integrity::High);
+        assert_eq!(Integrity::from_rid(0x4000), Integrity::System);
+        assert_eq!(Integrity::from_rid(0x5000), Integrity::System, "protected process");
+        assert!(Integrity::Medium < Integrity::High);
+        assert!(!Peer::unknown().is_elevated());
+        assert!(Peer { elevated: Some(true), ..Peer::unknown() }.is_elevated());
     }
 }

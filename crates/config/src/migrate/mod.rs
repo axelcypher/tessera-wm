@@ -3,29 +3,42 @@
 //! Converts `komorebi.json` (static configuration, including custom layout files),
 //! `applications.json` (application specific configuration), `whkdrc` or `komorebi.ahk`
 //! (hotkeys) and `komorebi.bar.json` into a Tessera [`Config`]. Every decision is recorded in a
-//! [`MigrationReport`] so users can see exactly what was converted, approximated or skipped.
+//! [`MigrationReport`] so users can see exactly what was converted, approximated or skipped:
+//! every key of every JSON object is either converted or reported, and every hotkey line that
+//! cannot be converted is listed. `docs/migration.md` contains the complete mapping table.
 
 mod ahk;
 mod applications;
 mod bar;
 mod komorebi;
 mod rules;
+mod theme;
 mod whkd;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::Config;
+use serde_json::{Map, Value};
+
+use crate::bar::{BarMonitorKeyword, BarMonitors};
 use crate::paths::home_dir;
+use crate::{Config, DEFAULT_CONFIG_TEMPLATE};
 
 /// Contents of the komorebi files to migrate.
 #[derive(Debug, Clone, Default)]
 pub struct MigrationInput {
+    /// `komorebi.json`.
     pub komorebi_json: Option<String>,
+    /// `applications.json` (the file named by `app_specific_configuration_path`).
     pub applications_json: Option<String>,
+    /// Further application files, when `app_specific_configuration_path` lists several.
+    pub extra_applications_json: Vec<String>,
+    /// `whkdrc`.
     pub whkdrc: Option<String>,
+    /// `komorebi.ahk` (ignored when `whkdrc` is given).
     pub ahk: Option<String>,
+    /// `komorebi.bar.json`.
     pub bar_json: Option<String>,
     /// Custom layout files referenced by `komorebi.json`, keyed by the path as written there.
     pub custom_layouts: BTreeMap<String, String>,
@@ -45,15 +58,22 @@ pub enum ReportLevel {
 /// One line of the migration report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportEntry {
+    /// What happened.
     pub level: ReportLevel,
+    /// The komorebi file the entry is about (`komorebi.json`, `whkdrc`, ...).
     pub source: &'static str,
+    /// Human readable description.
     pub message: String,
 }
 
 /// What happened during a migration.
 #[derive(Debug, Clone, Default)]
 pub struct MigrationReport {
+    /// All entries in the order they were recorded.
     pub entries: Vec<ReportEntry>,
+    /// Number of bindings converted from the hotkey file (`None` if no hotkey file was given).
+    /// `Some(0)` means the file yielded nothing and Tessera's default bindings were used.
+    pub hotkey_bindings: Option<usize>,
 }
 
 impl MigrationReport {
@@ -105,38 +125,221 @@ impl MigrationReport {
     }
 }
 
+/// A JSON object whose keys are tracked: every key that was not read is reported by
+/// [`Obj::finish`], so nothing is dropped silently.
+pub(crate) struct Obj<'a> {
+    map: &'a Map<String, Value>,
+    ctx: String,
+    used: BTreeSet<String>,
+    /// Keys whose value has an unexpected type (reported by [`Obj::finish`]).
+    invalid: Vec<String>,
+}
+
+impl<'a> Obj<'a> {
+    pub(crate) fn new(map: &'a Map<String, Value>, ctx: impl Into<String>) -> Self {
+        Self { map, ctx: ctx.into(), used: BTreeSet::new(), invalid: Vec::new() }
+    }
+
+    fn path(&self, key: &str) -> String {
+        if self.ctx.is_empty() { key.to_owned() } else { format!("{}.{key}", self.ctx) }
+    }
+
+    /// Reads a key (and marks it as handled).
+    pub(crate) fn get(&mut self, key: &str) -> Option<&'a Value> {
+        self.used.insert(key.to_owned());
+        self.map.get(key)
+    }
+
+    /// Reads a key and converts its value; a value of the wrong type is reported (as `expected`)
+    /// instead of being dropped silently.
+    pub(crate) fn typed<T>(
+        &mut self,
+        key: &str,
+        expected: &str,
+        convert: impl FnOnce(&'a Value) -> Option<T>,
+    ) -> Option<T> {
+        let value = self.get(key)?;
+        let converted = convert(value);
+        if converted.is_none() && !value.is_null() {
+            let path = self.path(key);
+            self.invalid.push(format!(
+                "option '{path}' has an unsupported value {value} (expected {expected}); it was not migrated"
+            ));
+        }
+        converted
+    }
+
+    pub(crate) fn bool(&mut self, key: &str) -> Option<bool> {
+        self.typed(key, "true or false", Value::as_bool)
+    }
+
+    pub(crate) fn int(&mut self, key: &str) -> Option<i64> {
+        self.typed(key, "an integer", Value::as_i64)
+    }
+
+    pub(crate) fn uint(&mut self, key: &str) -> Option<u64> {
+        self.typed(key, "a non-negative integer", Value::as_u64)
+    }
+
+    pub(crate) fn float(&mut self, key: &str) -> Option<f64> {
+        self.typed(key, "a number", Value::as_f64)
+    }
+
+    pub(crate) fn str(&mut self, key: &str) -> Option<&'a str> {
+        self.typed(key, "a string", Value::as_str)
+    }
+
+    pub(crate) fn object(&mut self, key: &str) -> Option<&'a Map<String, Value>> {
+        self.typed(key, "an object", Value::as_object)
+    }
+
+    /// Marks a key as handled and returns whether it is present.
+    pub(crate) fn take(&mut self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// Marks every key as handled (the caller reported the object as a whole).
+    pub(crate) fn mark_all(&mut self) {
+        self.used.extend(self.map.keys().cloned());
+    }
+
+    /// Reports every key that was not handled and every value of an unexpected type.
+    pub(crate) fn finish(self, source: &'static str, report: &mut MigrationReport) {
+        for message in &self.invalid {
+            report.skipped(source, message.clone());
+        }
+        for key in self.map.keys().filter(|k| !self.used.contains(*k)) {
+            let path = self.path(key);
+            report.skipped(source, format!("option '{path}' has no Tessera equivalent and was not migrated"));
+        }
+    }
+}
+
+/// The hotkeys of the commented default configuration (used when a hotkey file yields none).
+fn template_hotkeys() -> crate::HotkeySettings {
+    crate::parse_str(DEFAULT_CONFIG_TEMPLATE, "template").map(|c| c.hotkeys).unwrap_or_default()
+}
+
 /// Converts komorebi configuration into a Tessera configuration.
 #[must_use]
 pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {
     let mut cfg = Config::default();
     let mut report = MigrationReport::default();
-    if let Some(text) = &input.komorebi_json {
-        komorebi::migrate(text, &input.custom_layouts, &mut cfg, &mut report);
-    }
-    if let Some(text) = &input.applications_json {
+    let applications_given = input.applications_json.is_some() || !input.extra_applications_json.is_empty();
+    let facts = input
+        .komorebi_json
+        .as_ref()
+        .map(|text| komorebi::migrate(text, &input.custom_layouts, applications_given, &mut cfg, &mut report));
+    for text in input.applications_json.iter().chain(&input.extra_applications_json) {
         applications::migrate(text, &mut cfg, &mut report);
     }
-    match (&input.whkdrc, &input.ahk) {
-        (Some(text), _) => whkd::migrate(text, &mut cfg, &mut report),
-        (None, Some(text)) => ahk::migrate(text, &mut cfg, &mut report),
-        (None, None) => {}
-    }
+    let hotkey_source = match (&input.whkdrc, &input.ahk) {
+        (Some(text), _) => {
+            whkd::migrate(text, &mut cfg, &mut report);
+            Some("whkdrc")
+        }
+        (None, Some(text)) => {
+            ahk::migrate(text, &mut cfg, &mut report);
+            Some("komorebi.ahk")
+        }
+        (None, None) => None,
+    };
     if input.whkdrc.is_some() && input.ahk.is_some() {
         report.skipped("komorebi.ahk", "both whkdrc and komorebi.ahk were given; only whkdrc was migrated");
     }
-    if let Some(text) = &input.bar_json {
-        bar::migrate(text, &mut cfg, &mut report);
+    report.hotkey_bindings = hotkey_source.map(|_| cfg.hotkeys.bindings.len());
+    if let Some(source) = hotkey_source
+        && cfg.hotkeys.bindings.is_empty()
+    {
+        cfg.hotkeys = template_hotkeys();
+        report.skipped(
+            source,
+            "no hotkey could be migrated; Tessera's default bindings are used instead (see `tesserac init`)",
+        );
     }
+    let bar_migrated = input.bar_json.as_ref().is_some_and(|text| bar::migrate(text, &mut cfg, &mut report));
+    reconcile_bar(
+        &mut cfg,
+        &mut report,
+        bar_migrated,
+        facts.is_some_and(|f| f.top_offset),
+        input.komorebi_json.is_some(),
+    );
     (cfg, report)
+}
+
+/// Makes sure the built-in bar is not enabled silently next to another bar.
+///
+/// * A migrated `komorebi.bar.json` enables the bar; top offsets that komorebi reserved for the
+///   bar are reduced by the bar height (Tessera's bar reserves its own space).
+/// * Without a bar configuration but with a top work area offset another bar (yasb, komorebi-bar
+///   with a separate configuration, ...) is assumed and the built-in bar is disabled.
+/// * Otherwise the built-in bar keeps its default (enabled) and the report says so.
+fn reconcile_bar(cfg: &mut Config, report: &mut MigrationReport, bar_migrated: bool, top_offset: bool, komorebi: bool) {
+    const SRC: &str = "komorebi.bar.json";
+    if bar_migrated {
+        if top_offset && cfg.bar.position == crate::bar::BarPosition::Top {
+            let height = i32::try_from(cfg.bar.height).unwrap_or(i32::MAX);
+            let global = &mut cfg.general.global_work_area_offset.top;
+            if matches!(cfg.bar.monitors, BarMonitors::Keyword(BarMonitorKeyword::All)) {
+                // The bar is on every monitor: take its height from the global offset first.
+                let from_global = (*global).clamp(0, height);
+                *global -= from_global;
+                let rest = height - from_global;
+                for m in &mut cfg.monitors {
+                    m.work_area_offset.top = m.work_area_offset.top.saturating_sub(rest).max(0);
+                }
+            } else {
+                // Only some monitors show the bar: compensate on those monitors (offsets add up).
+                let global = *global;
+                for (i, m) in cfg.monitors.iter_mut().enumerate() {
+                    if cfg.bar.monitors.includes(i, false) {
+                        let total = global.saturating_add(m.work_area_offset.top);
+                        let wanted = total.saturating_sub(height).max(0);
+                        m.work_area_offset.top = wanted.saturating_sub(global);
+                    }
+                }
+            }
+            report.approximated(
+                SRC,
+                format!(
+                    "the top work area offsets of the monitors with a bar were reduced by the bar height ({height} px): \
+                     Tessera's bar reserves its own space"
+                ),
+            );
+        }
+        return;
+    }
+    if !komorebi {
+        return;
+    }
+    if top_offset {
+        cfg.bar.enabled = false;
+        report.approximated(
+            SRC,
+            "bar.enabled = false: komorebi.json reserves space at the top (work_area_offset), so another bar is assumed. \
+             To use Tessera's bar, set [bar] enabled = true and remove the offset",
+        );
+    } else {
+        report.approximated(
+            SRC,
+            "Tessera's built-in bar is enabled (its default); set [bar] enabled = false if you use another bar",
+        );
+    }
 }
 
 /// Locations of komorebi files found on this machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiscoveredFiles {
+    /// `komorebi.json`.
     pub komorebi_json: Option<PathBuf>,
+    /// `applications.json`.
     pub applications_json: Option<PathBuf>,
+    /// `whkdrc`.
     pub whkdrc: Option<PathBuf>,
+    /// `komorebi.ahk`.
     pub ahk: Option<PathBuf>,
+    /// `komorebi.bar.json`.
     pub bar_json: Option<PathBuf>,
 }
 
@@ -162,12 +365,54 @@ pub fn discover() -> DiscoveredFiles {
     }
 }
 
+/// Looks for the companion files of an explicitly given `komorebi.json` in its directory.
+#[must_use]
+pub fn discover_near(komorebi_json: &Path) -> DiscoveredFiles {
+    let dir = komorebi_json.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    DiscoveredFiles {
+        komorebi_json: existing(komorebi_json.to_path_buf()),
+        applications_json: existing(dir.join("applications.json")),
+        whkdrc: existing(dir.join("whkdrc")),
+        ahk: existing(dir.join("komorebi.ahk")),
+        bar_json: existing(dir.join("komorebi.bar.json")),
+    }
+}
+
+/// Resolves a path written in a komorebi file: expands `$Env:USERPROFILE`, `%USERPROFILE%`,
+/// `$HOME` and `~`, and makes relative paths relative to `base` (the directory of the file).
+#[must_use]
+pub fn resolve_path(raw: &str, base: &Path) -> PathBuf {
+    let expanded = expand_home(raw.trim());
+    let path = PathBuf::from(&expanded);
+    if path.is_absolute()
+        || expanded.starts_with('\\')
+        || expanded.get(1..3) == Some(":\\")
+        || expanded.get(1..3) == Some(":/")
+    {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+/// The files named by `app_specific_configuration_path` (a string or an array of strings),
+/// resolved against the directory of `komorebi.json`.
+#[must_use]
+pub fn applications_paths(komorebi_json: &str, base: &Path) -> Vec<PathBuf> {
+    let Ok(value) = serde_json::from_str::<Value>(komorebi_json) else { return Vec::new() };
+    match value.get("app_specific_configuration_path") {
+        Some(Value::String(s)) => vec![resolve_path(s, base)],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(|s| resolve_path(s, base)).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Reads the custom layout files referenced by a `komorebi.json`, resolving relative paths
 /// against `base` and expanding `$Env:USERPROFILE` / `%USERPROFILE%`.
 #[must_use]
 pub fn read_custom_layouts(komorebi_json: &str, base: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(komorebi_json) else { return out };
+    let Ok(value) = serde_json::from_str::<Value>(komorebi_json) else { return out };
     let mut paths = Vec::new();
     for m in value.get("monitors").and_then(|v| v.as_array()).into_iter().flatten() {
         for ws in m.get("workspaces").and_then(|v| v.as_array()).into_iter().flatten() {
@@ -180,9 +425,9 @@ pub fn read_custom_layouts(komorebi_json: &str, base: &Path) -> BTreeMap<String,
         }
     }
     for raw in paths {
-        let expanded = expand_home(&raw);
-        let path = if Path::new(&expanded).is_absolute() { PathBuf::from(&expanded) } else { base.join(&expanded) };
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(bytes) = std::fs::read(resolve_path(&raw, base))
+            && let Ok(text) = crate::decode_text(&bytes)
+        {
             out.insert(raw, text);
         }
     }
@@ -191,7 +436,17 @@ pub fn read_custom_layouts(komorebi_json: &str, base: &Path) -> BTreeMap<String,
 
 fn expand_home(raw: &str) -> String {
     let home = home_dir().map(|h| h.display().to_string()).unwrap_or_default();
-    raw.replace("$Env:USERPROFILE", &home).replace("%USERPROFILE%", &home).replace("$env:USERPROFILE", &home)
+    let mut s = raw
+        .replace("$Env:USERPROFILE", &home)
+        .replace("$env:USERPROFILE", &home)
+        .replace("%USERPROFILE%", &home)
+        .replace("$HOME", &home);
+    if let Some(rest) = s.strip_prefix('~')
+        && (rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
+        s = format!("{home}{rest}");
+    }
+    s
 }
 
 #[cfg(test)]

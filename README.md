@@ -1,0 +1,106 @@
+# Tessera
+
+A tiling window manager for Windows 10 and 11, with a built-in status bar, animated shader
+wallpapers and RGB device control — configured with one TOML file, compatible with komorebi's
+commands, and able to migrate a komorebi setup in one step.
+
+## Features
+
+* **Tiling:** BSP, columns, rows, vertical/horizontal stacks, ultrawide, grid, scrolling
+  (PaperWM style) and custom column layouts; stacks with tab bars, monocle, floating windows,
+  sticky windows, a scratchpad, workspaces per monitor, layout rules by window count.
+* **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
+* **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,
+  regex): ignore, float or tile windows and give applications a fixed workspace, monitor,
+  position or size.
+* **Multi-monitor:** monitors are identified by serial number, device id or name; hot-plugging
+  restores the windows of a monitor that comes back.
+* **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always
+  restored, the configuration is validated (with line numbers and "did you mean" hints) and
+  hot-reloaded, an invalid configuration is never applied.
+* **Status bar** (`tessera-bar`): workspaces, layout, title, clock, CPU, memory, network,
+  battery, volume, media and custom command widgets.
+* **Animated wallpapers and RGB** (`tessera-fx`): shader wallpapers and OpenRGB, WLED and Razer
+  Chroma devices, optionally synchronized with the wallpaper.
+* **komorebi compatible:** `tesserac` accepts komorebic's commands, and `tesserac migrate`
+  converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk` and
+  `komorebi.bar.json` with a detailed report.
+* **Enterprise ready:** machine wide defaults and a policy whose settings users cannot change —
+  neither in their file nor at runtime.
+* **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
+
+## Quick start
+
+```powershell
+tesserac quickstart      # write a commented %USERPROFILE%\.config\tessera\tessera.toml
+tesserac start
+tesserac focus left      # komorebic syntax
+tesserac commands        # all commands
+```
+
+From komorebi:
+
+```powershell
+tesserac migrate --dry-run --report   # preview
+tesserac migrate                      # write tessera.toml and tessera.migration-report.md
+komorebic stop --whkd                 # stop komorebi and whkd
+tesserac start
+```
+
+Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switch workspace,
+`alt+shift+1..5` move to workspace, `alt+t` float, `alt+shift+f` monocle, `alt+r` resize mode,
+`alt+enter` terminal.
+
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/installation.md](docs/installation.md) | Install, autostart (also elevated), uninstall |
+| [docs/configuration.md](docs/configuration.md) | Every section and key, layering, machine defaults and policy |
+| [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
+| [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
+| [docs/bar.md](docs/bar.md) | The status bar and its widgets |
+| [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers |
+| [docs/rgb.md](docs/rgb.md) | RGB device control |
+
+## Command line
+
+| | |
+|---|---|
+| `tesserac start` / `stop` | Start Tessera in the background / stop it and restore all windows |
+| `tesserac <command>` | Run a window manager command (`tesserac commands` lists them) |
+| `tesserac state [--json]`, `query <key>`, `visible-windows` | Inspect the state |
+| `tesserac subscribe` | Print state changes as JSON lines |
+| `tesserac check`, `init`, `quickstart`, `schema`, `paths` | Configuration |
+| `tesserac migrate` | Convert a komorebi configuration |
+| `tesserac monitor-information` | Monitor ids and serial numbers for `[monitors.match]` |
+| `tesserac log [-n N] [--follow]` | Logs |
+| `tesserac enable-autostart` / `disable-autostart` | Start at login |
+| `tesserac fx ...` | Wallpapers and RGB |
+
+Exit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running.
+
+## Building
+
+```powershell
+cargo build --release
+cargo test
+```
+
+The workspace targets Rust 1.89 (edition 2024). The platform independent crates
+(`tessera-core`, `tessera-config`, `tessera-ipc`, and `tesserac` without a running daemon) build
+and test on Linux and macOS as well.
+
+| Crate | Purpose |
+|---|---|
+| `crates/core` | Layouts, rules, commands and the window manager state machine (platform independent) |
+| `crates/config` | `tessera.toml` schema, loading with machine defaults and policy, validation, komorebi migration |
+| `crates/ipc` | The IPC protocol and its named pipe transport |
+| `crates/common` | Logging, single instance, process launching, autostart, monitor enumeration |
+| `crates/daemon` | `tessera.exe` |
+| `crates/cli` | `tesserac.exe` |
+| `crates/bar`, `crates/fx`, `crates/rgb`, `crates/settings` | Status bar, wallpapers/RGB service, RGB device backends, settings application |
+
+## License
+
+MIT

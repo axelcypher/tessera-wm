@@ -12,13 +12,18 @@ use crate::hotkey::Actions;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BarPosition {
+    /// At the top edge.
     #[default]
     Top,
+    /// At the bottom edge.
     Bottom,
 }
 
 /// Which monitors show a bar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// Deserialization is implemented by hand so that a typo gets a precise message instead of
+/// "data did not match any variant of untagged enum".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum BarMonitors {
     /// `"all"` or `"primary"`.
@@ -27,10 +32,47 @@ pub enum BarMonitors {
     List(Vec<usize>),
 }
 
+impl<'de> Deserialize<'de> for BarMonitors {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = BarMonitors;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("\"all\", \"primary\" or a list of monitor indices")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BarMonitors, E> {
+                match v {
+                    "all" => Ok(BarMonitors::Keyword(BarMonitorKeyword::All)),
+                    "primary" => Ok(BarMonitors::Keyword(BarMonitorKeyword::Primary)),
+                    other => Err(E::custom(format!(
+                        "unknown monitor selection \"{other}\" (expected \"all\", \"primary\" or a list of monitor indices such as [0, 1])"
+                    ))),
+                }
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<BarMonitors, A::Error> {
+                let mut list = Vec::new();
+                while let Some(i) = seq.next_element::<usize>()? {
+                    list.push(i);
+                }
+                Ok(BarMonitors::List(list))
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Keyword values of [`BarMonitors`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum BarMonitorKeyword {
+    /// Every monitor.
     All,
+    /// Only the primary monitor.
     Primary,
 }
 
@@ -56,9 +98,12 @@ impl BarMonitors {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Backdrop {
+    /// An opaque or alpha blended background colour only.
     #[default]
     None,
+    /// Blurred, tinted acrylic material.
     Acrylic,
+    /// Mica material (tinted with the desktop wallpaper).
     Mica,
 }
 
@@ -74,25 +119,36 @@ pub enum WidgetKind {
     Title,
     /// Time/date (`format` uses strftime syntax).
     Clock,
+    /// CPU usage in percent.
     Cpu,
+    /// Memory usage.
     Memory,
+    /// Free or used disk space of a drive.
     Disk,
+    /// Network throughput.
     Network,
+    /// Battery level and charging state.
     Battery,
+    /// Output volume (scroll to change, click to mute).
     Volume,
+    /// The current media session (title, play/pause).
     Media,
+    /// The active keyboard layout.
     KeyboardLayout,
+    /// Time since the system started.
     Uptime,
     /// Output of a periodically executed command.
     Custom,
     /// Static text.
     Text,
+    /// A vertical separator line.
     Separator,
     /// Lock / sleep / restart / shut down menu.
     Power,
 }
 
 impl WidgetKind {
+    /// All widget types, in documentation order.
     pub const ALL: [Self; 17] = [
         Self::Workspaces,
         Self::Layout,
@@ -163,6 +219,7 @@ impl WidgetKind {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WidgetConfig {
+    /// Widget type; may be omitted when the widget name is a built-in type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<WidgetKind>,
     /// Format string. Placeholders depend on the widget (see docs/bar.md).
@@ -171,6 +228,7 @@ pub struct WidgetConfig {
     /// Alternative format shown while the widget is toggled with a click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alt_format: Option<String>,
+    /// Refresh interval in milliseconds (default depends on the type).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval_ms: Option<u64>,
     /// Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font).
@@ -185,20 +243,28 @@ pub struct WidgetConfig {
     /// Truncate the text after this many characters.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_length: Option<usize>,
+    /// Text colour (default: `bar.foreground`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub foreground: Option<Color>,
+    /// Background colour (default: `bar.widget_background`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Color>,
+    /// Tooltip text shown on hover.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tooltip: Option<String>,
+    /// Command(s) run on a left click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_click: Option<Actions>,
+    /// Command(s) run on a right click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_right_click: Option<Actions>,
+    /// Command(s) run on a middle click.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_middle_click: Option<Actions>,
+    /// Command(s) run when scrolling up over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_scroll_up: Option<Actions>,
+    /// Command(s) run when scrolling down over the widget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_scroll_down: Option<Actions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
@@ -230,28 +296,41 @@ impl WidgetConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct BarConfig {
+    /// Show the bar (started and supervised by the daemon when `daemon.start_bar` is set).
     pub enabled: bool,
+    /// Monitor edge the bar is attached to.
     pub position: BarPosition,
     /// Height in logical pixels.
     pub height: u32,
+    /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices.
     pub monitors: BarMonitors,
     /// Space around the bar (a non-zero margin gives a floating look).
     pub margin: Sides,
     /// Horizontal padding inside the bar.
     pub padding: f32,
+    /// Corner radius in logical pixels.
     pub corner_radius: f32,
+    /// Border width in logical pixels (0 = no border).
     pub border_width: f32,
+    /// Border colour.
     pub border_color: Color,
+    /// Background colour (the alpha channel controls transparency).
     pub background: Color,
+    /// Default text colour.
     pub foreground: Color,
     /// Highlight colour (focused workspace, active elements).
     pub accent: Color,
     /// Colour of de-emphasized content (empty workspaces).
     pub muted: Color,
+    /// Colour of values above a widget's warning threshold.
     pub warning_color: Color,
+    /// Colour of values above a widget's critical threshold.
     pub critical_color: Color,
+    /// System backdrop material behind the bar.
     pub backdrop: Backdrop,
+    /// Text font family.
     pub font_family: String,
+    /// Text font size in points.
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,
@@ -259,16 +338,22 @@ pub struct BarConfig {
     pub reserve_space: bool,
     /// Hide the bar while a fullscreen application runs on its monitor.
     pub hide_on_fullscreen: bool,
+    /// Space between widgets in logical pixels.
     pub widget_spacing: f32,
     /// Horizontal padding of each widget.
     pub widget_padding: f32,
     /// Background of widget "pills" (none = transparent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widget_background: Option<Color>,
+    /// Corner radius of widget pills.
     pub widget_corner_radius: f32,
+    /// Widgets on the left side, by name.
     pub left: Vec<String>,
+    /// Widgets in the centre, by name.
     pub center: Vec<String>,
+    /// Widgets on the right side, by name.
     pub right: Vec<String>,
+    /// Widget instances (`[bar.widgets.<name>]`).
     pub widgets: BTreeMap<String, WidgetConfig>,
 }
 
@@ -349,6 +434,17 @@ mod tests {
         assert_eq!(bar.widget("cpu").unwrap().0, WidgetKind::Cpu);
         assert!(bar.widget("unknown").is_none());
         assert!(WidgetKind::ALL.iter().all(|k| WidgetKind::from_name(k.name()) == Some(*k)));
+    }
+
+    #[test]
+    fn monitor_selection_errors_are_precise() {
+        let parse = |v: &str| toml::from_str::<BarConfig>(&format!("monitors = {v}"));
+        assert_eq!(parse("\"primary\"").unwrap().monitors, BarMonitors::Keyword(BarMonitorKeyword::Primary));
+        assert_eq!(parse("[0, 2]").unwrap().monitors, BarMonitors::List(vec![0, 2]));
+        let err = parse("\"primry\"").unwrap_err().to_string();
+        assert!(err.contains("unknown monitor selection \"primry\""), "{err}");
+        let err = parse("[-1]").unwrap_err().to_string();
+        assert!(!err.contains("untagged"), "{err}");
     }
 
     #[test]

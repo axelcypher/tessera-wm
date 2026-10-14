@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 
 use tessera_config::Hotkey;
 use tessera_core::WindowId;
-use tessera_ipc::{Request, Response};
+use tessera_ipc::{Peer, Request, Response};
 
 /// Kind of a raw desktop notification (a WinEvent on Windows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -73,6 +73,9 @@ pub enum TrayCommand {
 pub struct IpcCall {
     /// The request.
     pub request: Request,
+    /// The process that sent it (used to refuse privileged commands from unelevated clients
+    /// while the daemon runs elevated).
+    pub peer: Peer,
     /// Where the response goes.
     pub reply: tokio::sync::oneshot::Sender<Response>,
 }

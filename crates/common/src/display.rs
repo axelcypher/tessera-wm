@@ -240,6 +240,21 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn monitors_are_enumerated() {
+        for m in monitors() {
+            assert!(!m.id.is_empty());
+            assert!(m.dpi > 0);
+            assert!(m.rect.width > 0 && m.rect.height > 0, "{m:?}");
+            assert_eq!(
+                m.rect.intersection(&m.work_area),
+                Some(m.work_area),
+                "the work area lies inside the monitor: {m:?}"
+            );
+        }
+    }
+
     #[test]
     fn edid_serials() {
         let mut edid = vec![0u8; 128];

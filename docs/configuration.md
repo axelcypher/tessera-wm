@@ -1,0 +1,731 @@
+# Configuration reference
+
+Tessera is configured with one [TOML](https://toml.io) file. This page describes where the file
+lives, how machine wide defaults and policies are layered on top of it, and every section and key.
+
+* **Location:** `%USERPROFILE%\.config\tessera\tessera.toml`. Set `TESSERA_CONFIG_HOME` to use
+  another directory; `tesserac paths` prints all locations.
+* **Start from the template:** `tesserac init` writes a fully commented configuration with every
+  default. `tesserac migrate` converts a komorebi configuration (see [migration.md](migration.md)).
+* **Validate:** `tesserac check` parses all layers, validates them and prints warnings, the files
+  that were loaded and the keys locked by the machine policy. Errors name the file, line and
+  column, e.g. `unknown command 'focuss' (did you mean 'focus'?)`.
+* **Hot reload:** with `[daemon] watch_config = true` (the default) the configuration is reloaded
+  when any of its files is saved — also files that did not exist when Tessera started. An
+  invalid configuration is never applied: the running configuration stays active and the error is
+  shown as a notification and logged.
+* **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json`
+  enables completion and validation in editors with a TOML language server (Even Better TOML,
+  taplo). `tesserac schema` prints the same JSON schema.
+* **Encoding:** UTF-8 (with or without byte order mark). Files saved as UTF-16 — the default of
+  Windows PowerShell 5 `Out-File` and Notepad's "Unicode" — are decoded as well; other encodings
+  are rejected with a message that says how to fix them.
+* Every key is optional. Unknown keys are errors (typos never pass silently).
+
+## Contents
+
+- [Layers: defaults, user file and policy](#layers-defaults-user-file-and-policy)
+- [Machine defaults and policy (administrators)](#machine-defaults-and-policy)
+- [`[daemon]`](#daemon) · [`[general]`](#general) · [`[layout]`](#layout) · [`[layouts.<name>]`](#layouts) ·
+  [`[border]`](#border) · [`[transparency]`](#transparency) · [`[animation]`](#animation) ·
+  [`[stackbar]`](#stackbar) · [`[scratchpad]`](#scratchpad) · [`[[monitors]]`](#monitors) ·
+  [`[[rules]]`](#rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
+  [`[rgb]`](#rgb)
+- [Value types](#value-types)
+- [Examples](#examples)
+
+## Layers: defaults, user file and policy
+
+The configuration is assembled from up to four layers, lowest precedence first:
+
+| Layer | File | Purpose |
+|---|---|---|
+| Built-in defaults | — | The values listed on this page. |
+| Machine defaults | `C:\ProgramData\Tessera\defaults.toml` | Company or machine wide defaults; users can override them. |
+| User file | `%USERPROFILE%\.config\tessera\tessera.toml` | The user's settings. |
+| Machine policy | `C:\ProgramData\Tessera\policy.toml` | Settings users cannot change. |
+
+Every file is first checked on its own, so errors point to the right file and line. The layers are
+then merged:
+
+* **Tables are merged key by key.** A layer only replaces the keys it sets: a policy with
+  `[general] focus_follows_mouse = false` leaves all other `[general]` keys to the user.
+* **Every other value — including arrays — is replaced as a whole** by the higher layer
+  (`default_workspaces`, `[[monitors]]`, `[[rules]]`, `bar.left`, ...). The policy can switch
+  individual arrays to additive merging, see [`[policy] append`](#additive-arrays-policy-append).
+* **Hotkeys are compared by key combination, not by spelling.** `"Alt + H"` in the user file and
+  `"alt+h"` in the policy are the same binding; the policy's binding wins and `tesserac check`
+  reports the override.
+* The merged result is validated once more. Any error makes the whole configuration invalid (the
+  previous configuration stays active).
+
+## Machine defaults and policy
+
+Administrators can provide machine wide files in `C:\ProgramData\Tessera`:
+
+* `defaults.toml` — defaults below the user file (same format as `tessera.toml`).
+* `policy.toml` — settings above the user file. Every key set in the policy is **locked**.
+
+### Where the files are read from
+
+The directory is resolved with the Windows shell (`SHGetKnownFolderPath(FOLDERID_ProgramData)`),
+**not** from the `%ProgramData%` environment variable, so users cannot point Tessera at another
+directory. (Debug builds honour `TESSERA_MACHINE_HOME` for development and tests; release builds
+ignore it.)
+
+### The files must be protected
+
+`defaults.toml` and `policy.toml` apply to every user of the machine and can contain commands
+(`exec` hotkeys, custom bar widgets). Tessera therefore only applies them when nobody but
+administrators can have written them:
+
+* the file **and** the directory `C:\ProgramData\Tessera` must be owned by `Administrators`,
+  `SYSTEM` or `TrustedInstaller`, and
+* no other user or group may hold a right that changes them: write/append data, delete, change
+  permissions or owner — and for the directory also creating or deleting entries.
+
+A file that fails the check is **ignored** and reported as a warning (log, `tesserac check`).
+Note that a folder created below `C:\ProgramData` inherits "Users: create files / folders" by
+default, so the directory must be created with explicit permissions. With PowerShell (elevated):
+
+```powershell
+$dir = "$env:ProgramData\Tessera"
+New-Item -ItemType Directory -Force $dir | Out-Null
+# Owner Administrators; full control for Administrators and SYSTEM; read for Users; no inheritance.
+icacls $dir /setowner "*S-1-5-32-544" /T /C
+icacls $dir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /C
+Copy-Item .\policy.toml $dir
+icacls "$dir\policy.toml" /setowner "*S-1-5-32-544" /C
+tesserac check     # shows "locked by policy: ..." when the policy is applied
+```
+
+Deploy the same with Group Policy Preferences, Intune or your software distribution; the check
+only looks at the owner and the access control list.
+
+### Locked keys
+
+Every key the policy sets is locked:
+
+* the policy's value wins over the user file (`tesserac check` warns about user values that are
+  overridden), and
+* **commands that would change a locked setting at runtime are refused** — from `tesserac`, the
+  bar and hotkeys alike — with an error such as
+  `'focus-follows-mouse enable' was refused: the setting general.focus_follows_mouse is locked by the machine policy`.
+
+| Locked key | Refused commands |
+|---|---|
+| `general.focus_follows_mouse` | `focus-follows-mouse`, `toggle-focus-follows-mouse` |
+| `general.mouse_follows_focus` | `mouse-follows-focus`, `toggle-mouse-follows-focus` |
+| `general.cross_monitor_move` | `cross-monitor-move-behaviour`, `toggle-cross-monitor-move-behaviour` |
+| `general.new_window` | `toggle-window-container-behaviour` |
+| `general.resize_delta` | `resize-delta` |
+| `layout.container_padding` or `monitors` | `container-padding`, `adjust-container-padding` |
+| `layout.workspace_padding` or `monitors` | `workspace-padding`, `adjust-workspace-padding` |
+| `general.default_workspaces` or `monitors` | `new-workspace`, `close-workspace`, `workspace-name` |
+
+A locked parent table (e.g. a policy that sets the whole `[general]` table) locks all its keys.
+Commands that only arrange windows (`change-layout`, `move`, `toggle-float`, ...) are never
+refused.
+
+### Additive arrays: `[policy] append`
+
+By default an array in the policy replaces the user's array. List arrays in `[policy] append` to
+add the policy's entries **after** the user's entries instead. This section is only allowed in
+`policy.toml`:
+
+```toml
+# C:\ProgramData\Tessera\policy.toml
+[policy]
+append = ["rules"]          # dotted paths of arrays, e.g. "rules", "general.default_workspaces"
+
+# Mandatory rules, in addition to the user's own rules.
+[[rules]]
+name = "Kiosk application stays unmanaged"
+exe = "KioskClient.exe"
+action = "ignore"
+
+[general]
+focus_follows_mouse = false # locked
+
+[hotkeys.bindings]
+"ctrl+alt+p" = "toggle-pause" # this binding is locked; other bindings stay the user's
+```
+
+Policy rules come last, so they take precedence over the user's rules for every attribute they
+set, and an `ignore` action always wins. Appended arrays are not locked (users keep editing their
+own entries). An entry in `append` that the policy does not set, or that is not an array, is
+reported as a warning.
+
+### Running elevated
+
+When Tessera runs elevated (to manage elevated windows, see [installation.md](installation.md)),
+unelevated processes of the same user can still talk to it. Requests from unelevated clients for
+`exec`, `reload-configuration`, `load` and `save` are refused then; run `tesserac` from an elevated
+terminal for these. The user configuration itself stays user writable — protect it like the
+machine files if that is a concern, or put the settings into the policy.
+
+## [daemon]
+
+Process level behaviour.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `log_level` | `"error"` \| `"warn"` \| `"info"` \| `"debug"` \| `"trace"` | `"info"` | Log verbosity (the `TESSERA_LOG` environment variable overrides it). |
+| `log_retention_days` | integer | `7` | Number of daily log files to keep. |
+| `notify_errors` | bool | `true` | Show desktop notifications for configuration errors. |
+| `restore_session` | bool | `true` | Restore the window arrangement after a restart. |
+| `start_bar` | bool | `true` | Start and supervise `tessera-bar` (only if `[bar] enabled = true`). |
+| `start_fx` | bool | `true` | Start and supervise `tessera-fx` (only if wallpaper or RGB is enabled). |
+| `tray_icon` | bool | `true` | Show an icon in the notification area. |
+| `watch_config` | bool | `true` | Reload the configuration automatically when the file changes. |
+
+## [general]
+
+Focus, hiding and placement behaviour.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `cross_monitor_move` | `"insert"` \| `"swap"` \| `"no-op"` | `"insert"` | What moving a container past the edge of a monitor does (default `insert`). |
+| `default_workspaces` | list of string | `["1", "2", "3", "4", "5"]` | Workspace names for monitors that have no `[[monitors]]` entry. |
+| `float_non_resizable` | bool | `true` | Float windows that cannot be resized (dialog-like windows). |
+| `float_override` | bool | `false` | Float all windows that are not matched by a tile/manage rule. |
+| `focus_follows_mouse` | bool | `false` | Focus the window under the mouse cursor (default `false`). |
+| `follow_activation` | bool | `true` | Switch to a window's workspace when it activates itself (e.g. a notification click). |
+| `global_work_area_offset` | `{ left, top, right, bottom }` | `{"bottom": 0, "left": 0, "right": 0, "top": 0}` | Offset applied to the work area of every monitor. |
+| `mouse_follows_focus` | bool | `true` | Move the mouse cursor to the focused window (default `true`). |
+| `new_window` | `"create"` \| `"append"` | `"create"` | Whether new windows get their own container or join the focused stack (default `create`). |
+| `new_window_monitor` | `"focused"` \| `"window"` | `"focused"` | Which monitor a new window without a placement rule is assigned to (default `focused`). |
+| `new_window_position` | `"end"` \| `"after-focused"` \| `"start"` | `"end"` | Position of a newly created container in the layout (default `end`). |
+| `resize_delta` | integer | `50` | Pixels a `resize-edge` command moves an edge. |
+| `slow_start_delay_ms` | integer | `400` | Delay before re-checking windows of applications with the `slow-start` option. |
+| `unmanaged_window_operation` | `"no-op"` \| `"op"` | `"no-op"` | Behaviour of window commands while an unmanaged window (dialog, popup) has the focus. |
+| `window_hiding` | `"hide"` \| `"minimize"` | `"hide"` | How windows on inactive workspaces are hidden (default `hide`). |
+| `workspace_back_and_forth` | bool | `false` | Focusing the already focused workspace switches to the previous one. |
+
+`global_work_area_offset` (and the per-monitor `work_area_offset`) are plain insets in logical
+pixels: `{ top = 40 }` keeps 40 pixels free at the top of every monitor (e.g. for another bar).
+
+## [layout]
+
+Default layout, gaps and layout cycling.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `container_padding` | integer | `8` | Inset applied to every container (the gap between two windows is twice this value). |
+| `cycle` | list of layouts | (see template) | Layouts used by `cycle-layout`. |
+| `default` | layout | `"bsp"` | Layout of workspaces that do not set one. |
+| `scale_with_dpi` | bool | `true` | Scale paddings with the monitor's DPI (values are then logical pixels). |
+| `scrolling_columns` | integer | `2` | Visible columns of the scrolling layout. |
+| `smart_gaps` | bool | `false` | No padding when a workspace shows a single container. |
+| `workspace_padding` | integer | `8` | Inset applied to the work area. |
+
+Layouts: `bsp` (binary space partitioning, alternating splits), `columns`, `rows`,
+`vertical-stack` (main container left, stack right), `right-main-vertical-stack`,
+`horizontal-stack` (main container on top), `ultrawide-vertical-stack` (main container centred),
+`grid`, `scrolling` (a scrolling strip of columns, `scrolling_columns` wide) and
+`custom:<name>` for a [custom layout](#layouts). komorebi's names (`BSP`, `VerticalStack`, ...) are
+accepted too.
+
+## [layouts]
+
+Custom column layouts (komorebi's custom layout model), referenced as `custom:<name>`:
+
+```toml
+[layouts.wide]
+columns = [
+  { kind = "secondary", width = 25, capacity = 2 },
+  { kind = "primary", width = 50 },
+  { kind = "tertiary", split = "horizontal" },
+]
+
+[layout]
+default = "custom:wide"
+```
+
+Each `[layouts.<name>]` has one key, `columns`, a list of columns from left to right:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `capacity` | integer |  | Number of containers a secondary column holds (default 1). Ignored for other kinds. |
+| `kind` | `"primary"` \| `"secondary"` \| `"tertiary"` |  | Role of the column. |
+| `split` | `"horizontal"` \| `"vertical"` | `"horizontal"` | How the containers inside the column are arranged. |
+| `width` | number |  | Width in percent of the work area. Columns without a width share the remaining space. |
+
+A layout needs exactly one `primary` column and at most one `tertiary` column, which takes all
+remaining containers. Widths are between 1 and 100 percent and add up to at most 100.
+
+## [border]
+
+Focus borders. `implementation = "system"` colours the native Windows 11 window border (no extra
+windows, no overhead); `"overlay"` draws an own border window of any width.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `colors` | BorderColors | (see template) | Border colours per window state. |
+| `enabled` | bool | `true` | Draw focus borders (default `true`). |
+| `implementation` | `"system"` \| `"overlay"` | `"system"` | How borders are drawn (default `system`). |
+| `offset` | integer | `0` | Distance between the window and the overlay border (negative values overlap the window). |
+| `style` | `"system"` \| `"rounded"` \| `"square"` | `"system"` | Corner style of overlay borders. |
+| `width` | integer | `3` | Width of overlay borders in logical pixels. |
+
+### [border.colors]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `floating` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f9e2af"` | Focused floating window. |
+| `monocle` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f38ba8"` | Focused window on a workspace in monocle mode. |
+| `single` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Focused window that is alone in its container. |
+| `stack` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#a6e3a1"` | Focused window in a stack. |
+| `unfocused` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#45475a"` | Unfocused windows (system implementation only). |
+
+## [transparency]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `alpha` | integer | `230` | Opacity of unfocused windows (0-255). |
+| `enabled` | bool | `false` | Make unfocused windows transparent (default `false`). |
+
+Rules can exclude windows with `transparency = false`.
+
+## [animation]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `duration_ms` | integer | `160` | Duration of one animation in milliseconds (default 160). |
+| `easing` | `"linear"` \| `"ease-out-cubic"` \| `"ease-in-out-cubic"` \| `"ease-out-quint"` \| `"ease-out-back"` | `"ease-out-cubic"` | Easing curve (default `ease-out-cubic`). |
+| `enabled` | bool | `false` | Animate window movements (default `false`). |
+| `fps` | integer | `60` | Frames per second of animations (default 60). |
+
+## [stackbar]
+
+Tab bars above stacked containers (click a tab to focus the window).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `focused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Background colour of the focused window's tab. |
+| `focused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#1e1e2e"` | Text colour of the focused window's tab. |
+| `font_family` | string | `"Segoe UI Variable Text"` | Font family of the tab titles. |
+| `font_size` | number | `12.0` | Font size of the tab titles. |
+| `height` | integer | `28` | Height in logical pixels. |
+| `mode` | `"never"` \| `"on-stack"` \| `"always"` | `"on-stack"` | When the stackbar is shown (default `on-stack`). |
+| `tab_width` | integer | `180` | Width of each tab in logical pixels. |
+| `unfocused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#313244"` | Background colour of the other tabs. |
+| `unfocused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cdd6f4"` | Text colour of the other tabs. |
+
+## [scratchpad]
+
+The scratchpad is a hidden floating window that `toggle-scratchpad` shows centred on the focused
+monitor (`send-to-scratchpad` puts the focused window there).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `height` | pixels or `"NN%"` | `"60%"` | Height of the scratchpad window (pixels or percent of the work area, default 60%). |
+| `width` | pixels or `"NN%"` | `"60%"` | Width of the scratchpad window (pixels or percent of the work area, default 60%). |
+
+## [[monitors]]
+
+One entry per physical monitor. Entries with a `match` claim the first monitor that matches all
+given criteria; entries without `match` take the remaining monitors **from left to right** (then
+top to bottom). Monitors without an entry get `general.default_workspaces`. `tesserac
+monitor-information` prints the id, serial number and name of every connected monitor.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `match` | MonitorMatch |  | Which physical monitor this entry applies to. Empty = the next unassigned monitor. |
+| `name` | string |  | Alias used to reference this monitor in rules (`monitor = "left"`). |
+| `work_area_offset` | `{ left, top, right, bottom }` | `{"bottom": 0, "left": 0, "right": 0, "top": 0}` | Additional insets of this monitor's work area in logical pixels. |
+| `workspaces` | list of WorkspaceSettings | `[]` | The workspaces of this monitor. |
+
+### match
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `id` | string |  | Substring of the device id / instance path (stable across reboots). |
+| `index` | integer |  | Position index (monitors sorted left to right, then top to bottom). |
+| `name` | string |  | Substring of the monitor's friendly name (e.g. "DELL U2720Q"). |
+| `serial` | string |  | Substring of the monitor serial number. |
+
+Prefer `serial` (or `id`) over `index`: they identify the same monitor regardless of where it is
+placed or in which order Windows enumerates it.
+
+### workspaces
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `container_padding` | integer |  | Container padding in logical pixels (`None` uses `layout.container_padding`). |
+| `flip` | Flip | `{"horizontal": false, "vertical": false}` | Mirroring applied to the layout. |
+| `layout` | layout |  | Layout of the workspace (`None` uses `layout.default`). |
+| `layout_rules` | list of LayoutRule |  | Layouts that apply from a minimum number of containers. |
+| `name` | string | `""` | Workspace name (unique per monitor). |
+| `tiling` | bool | `true` | Whether windows on this workspace are tiled (default true). |
+| `workspace_padding` | integer |  | Workspace padding in logical pixels (`None` uses `layout.workspace_padding`). |
+
+`flip = { horizontal = true }` mirrors the layout. `layout_rules` switch the layout by the number
+of containers:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `layout` | layout |  | Layout used from that number of containers on. |
+| `min_windows` | integer |  | Minimum number of containers for the rule to apply. |
+
+```toml
+[[monitors]]
+name = "main"
+match = { serial = "8ZXMH03" }
+work_area_offset = { top = 0 }
+workspaces = [
+  { name = "code", layout = "ultrawide-vertical-stack" },
+  { name = "web" },
+  { name = "chat", layout = "rows", layout_rules = [{ min_windows = 4, layout = "grid" }] },
+]
+```
+
+## [[rules]]
+
+Rules decide whether and how windows are managed and where they are placed. All conditions of a
+rule must match. Rules are evaluated in order; for every attribute the **last** matching rule that
+sets it wins, except that `action = "ignore"` always wins. Options of all matching rules are
+combined.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
+| `border` | bool |  | Draw focus borders for this window. |
+| `class` | matcher |  | Condition on the window class name. |
+| `enforce` | `"initial"` \| `"always"` |  | When the placement (`workspace`/`monitor`) is applied. |
+| `exe` | matcher |  | Condition on the executable file name, e.g. `firefox.exe`. |
+| `follow` | bool |  | Switch to the target workspace when the window opens there. |
+| `geometry` | Geometry |  | Fixed geometry for floating windows (implies `action = "float"` if no action is set). |
+| `monitor` | name or index |  | Monitor the window is placed on (index or configured monitor name). |
+| `name` | string |  | Optional human readable name, used in logs and the settings UI. |
+| `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
+| `path` | matcher |  | Condition on the full executable path. |
+| `slot` | integer |  | Preferred container index within the layout (0 = main position). |
+| `sticky` | bool |  | Keep the window visible on every workspace of its monitor (floating). |
+| `title` | matcher |  | Condition on the window title. |
+| `transparency` | bool |  | Allow unfocused-window transparency for this window. |
+| `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
+
+### Conditions (matchers)
+
+`exe`, `class`, `title` and `path` take a matcher:
+
+* a string: the value equals the string (case-insensitive), e.g. `exe = "firefox.exe"`;
+* a pattern table with exactly one operator:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `case_sensitive` | bool |  | Compare case-sensitively (default: case-insensitive). |
+| `contains` | string |  | The value contains this string. |
+| `ends_with` | string |  | The value ends with this string. |
+| `equals` | string |  | The value equals this string. |
+| `negate` | bool |  | Inverts the condition. |
+| `regex` | string |  | The value matches this regular expression. |
+| `starts_with` | string |  | The value starts with this string. |
+
+* a list of matchers that must all match, e.g.
+  `title = [{ contains = "Meeting" }, { starts_with = "Zoom", negate = true }]`.
+
+Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-insensitive unless
+`case_sensitive = true`.
+
+### Actions
+
+| `action` | Meaning |
+|---|---|
+| `"ignore"` | Never manage the window. Wins over every other rule. |
+| `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, ...) and tile it. |
+| `"tile"` | Like `manage`. |
+| `"float"` | Manage the window as a floating window. |
+| (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |
+
+### Placement
+
+`workspace` (name or 0-based index) and `monitor` (configured `name` or 0-based index) place a
+window. `enforce = "initial"` (default) applies the placement once, when the window first
+appears; `enforce = "always"` also whenever the window is shown again or changes its title.
+`slot = 0` puts the window into the main position of the layout, `follow = true` switches to the
+target workspace when the window opens there.
+
+### Geometry and sticky windows
+
+`geometry` gives floating windows a fixed size and position relative to the work area:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `height` | pixels or `"NN%"` |  | Window height. |
+| `width` | pixels or `"NN%"` |  | Window width. |
+| `x` | pixels or `"NN%"` |  | Horizontal offset from the left edge of the work area (`None` centres the window). |
+| `y` | pixels or `"NN%"` |  | Vertical offset from the top edge of the work area (`None` centres the window). |
+
+`sticky = true` keeps a floating window visible on every workspace of its monitor.
+
+### Options
+
+| Option | Meaning |
+|---|---|
+| `"layered"` | Manage the window although it has the `WS_EX_LAYERED` style (e.g. Steam). The other heuristics stay active. |
+| `"slow-start"` | Wait `general.slow_start_delay_ms` before managing the application's windows. |
+| `"tray-and-multi-window"`, `"object-name-change"`, `"border-overflow"` | Accepted for komorebi compatibility; Tessera handles these cases for every application. |
+
+## [hotkeys]
+
+Built-in global hotkeys (no whkd or AutoHotkey needed).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `bindings` | table of command or list of commands | `{}` | Key combination → command(s), e.g. `"alt+h" = "focus left"`. |
+| `enabled` | bool | `true` | Register the built-in hotkeys (disable when using whkd/AutoHotkey). |
+| `modes` | table of HotkeyMode | `{}` | Binding modes by name (`[hotkeys.modes.<name>]`). |
+
+### Key combinations
+
+A combination is written as modifiers and one key joined with `+`, case-insensitive, spaces
+allowed: `"alt+h"`, `"Ctrl + Shift + Enter"`, `"win+oem_4"`.
+
+* Modifiers: `alt`, `ctrl` (`control`), `shift`, `win` (`super`, `meta`); left/right variants
+  (`lalt`, `rctrl`, ...) are accepted and mean the same modifier.
+* Keys: `a`–`z`, `0`–`9`, `f1`–`f24`, `numpad0`–`numpad9`, `enter` (`return`), `space`, `tab`,
+  `escape` (`esc`), `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `left`,
+  `up`, `right`, `down`, `printscreen`, `pause`, `numlock`, `scrolllock`, `semicolon` (`oem_1`),
+  `equal` (`oem_plus`), `comma`, `minus`, `period`, `slash` (`oem_2`), `grave` (`oem_3`),
+  `bracketleft` (`oem_4`), `backslash` (`oem_5`), `bracketright` (`oem_6`), `quote` (`oem_7`),
+  `oem_102`, `multiply`, `add`, `subtract`, `decimal`, `divide`, `volume_mute`, `volume_down`,
+  `volume_up`, `media_next`, `media_prev`, `media_stop`, `media_play_pause`.
+* The value is one command or a list of commands executed in order. `tesserac commands` lists all
+  commands; they use komorebic's syntax (a `komorebic` prefix is accepted).
+
+Two bindings with the same combination (in any spelling) are an error, and a binding without
+modifiers is a warning (it blocks typing that key).
+
+### Modes
+
+Binding modes (like i3/sway) activate a set of bindings until an exit key is pressed:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `bindings` | table of command or list of commands | `{}` | Key combination → command(s) while the mode is active. |
+| `enter` | string |  | Hotkey that enters the mode. |
+| `exit` | list of string | `["escape", "enter"]` | Hotkeys that leave the mode (default: escape and enter). |
+| `oneshot` | bool | `false` | Leave the mode after the first command. |
+
+```toml
+[hotkeys.modes.resize]
+enter = "alt+r"
+exit = ["escape", "enter"]
+
+[hotkeys.modes.resize.bindings]
+"h" = "resize-edge left increase"
+"l" = "resize-edge right increase"
+```
+
+A mode's `enter` key must differ from every global binding and from the `enter` key of every
+other mode.
+
+## [bar]
+
+The built-in status bar (`tessera-bar`), started by the daemon when `enabled = true` and
+`daemon.start_bar = true`. Widgets, their format placeholders and styling are described in
+[bar.md](bar.md).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `accent` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Highlight colour (focused workspace, active elements). |
+| `backdrop` | `"none"` \| `"acrylic"` \| `"mica"` | `"none"` | System backdrop material behind the bar. |
+| `background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#1e1e2eee"` | Background colour (the alpha channel controls transparency). |
+| `border_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#45475a"` | Border colour. |
+| `border_width` | number | `0.0` | Border width in logical pixels (0 = no border). |
+| `center` | list of string | `["clock"]` | Widgets in the centre, by name. |
+| `corner_radius` | number | `0.0` | Corner radius in logical pixels. |
+| `critical_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f38ba8"` | Colour of values above a widget's critical threshold. |
+| `enabled` | bool | `true` | Show the bar (started and supervised by the daemon when `daemon.start_bar` is set). |
+| `font_family` | string | `"Segoe UI Variable Text"` | Text font family. |
+| `font_size` | number | `13.0` | Text font size in points. |
+| `foreground` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cdd6f4"` | Default text colour. |
+| `height` | integer | `32` | Height in logical pixels. |
+| `hide_on_fullscreen` | bool | `true` | Hide the bar while a fullscreen application runs on its monitor. |
+| `icon_font_family` | string | `"Segoe Fluent Icons"` | Font used for icon glyphs. |
+| `left` | list of string | `["workspaces", "layout", "title"]` | Widgets on the left side, by name. |
+| `margin` | `{ left, top, right, bottom }` | `{"bottom": 0, "left": 0, "right": 0, "top": 0}` | Space around the bar (a non-zero margin gives a floating look). |
+| `monitors` | `"all"`, `"primary"` or list of indices | `"all"` | Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices. |
+| `muted` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#6c7086"` | Colour of de-emphasized content (empty workspaces). |
+| `padding` | number | `8.0` | Horizontal padding inside the bar. |
+| `position` | `"top"` \| `"bottom"` | `"top"` | Monitor edge the bar is attached to. |
+| `reserve_space` | bool | `true` | Reserve screen space so that windows do not overlap the bar. |
+| `right` | list of string | (see template) | Widgets on the right side, by name. |
+| `warning_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f9e2af"` | Colour of values above a widget's warning threshold. |
+| `widget_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Background of widget "pills" (none = transparent). |
+| `widget_corner_radius` | number | `6.0` | Corner radius of widget pills. |
+| `widget_padding` | number | `8.0` | Horizontal padding of each widget. |
+| `widget_spacing` | number | `6.0` | Space between widgets in logical pixels. |
+| `widgets` | table of WidgetConfig | `{}` | Widget instances (`[bar.widgets.<name>]`). |
+
+### [bar.widgets.<name>]
+
+A widget is referenced by name in `left`, `center` or `right`. Built-in widget types can be used by
+their type name without a `[bar.widgets]` entry (`"clock"`, `"cpu"`, ...); define an entry to
+configure one or to add further instances with `type`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `alt_format` | string |  | Alternative format shown while the widget is toggled with a click. |
+| `background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Background colour (default: `bar.widget_background`). |
+| `command` | string |  | Command line of `custom` widgets (its first output line is shown). |
+| `critical` | number |  | Critical threshold (percent) for cpu/memory/disk/battery. |
+| `foreground` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Text colour (default: `bar.foreground`). |
+| `format` | string |  | Format string. Placeholders depend on the widget (see docs/bar.md). |
+| `hide_empty` | bool |  | Workspaces widget: hide empty, unfocused workspaces. |
+| `icon` | string |  | Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font). |
+| `interface` | string |  | Network widget: interface name (default: all interfaces). |
+| `interval_ms` | integer |  | Refresh interval in milliseconds (default depends on the type). |
+| `label` | string |  | Text of `text` widgets. |
+| `max_length` | integer |  | Truncate the text after this many characters. |
+| `on_click` | command or list of commands |  | Command(s) run on a left click. |
+| `on_middle_click` | command or list of commands |  | Command(s) run on a middle click. |
+| `on_right_click` | command or list of commands |  | Command(s) run on a right click. |
+| `on_scroll_down` | command or list of commands |  | Command(s) run when scrolling down over the widget. |
+| `on_scroll_up` | command or list of commands |  | Command(s) run when scrolling up over the widget. |
+| `path` | string |  | Disk widget: drive or mount path (default `C:\`). |
+| `tooltip` | string |  | Tooltip text shown on hover. |
+| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` |  | Widget type; may be omitted when the widget name is a built-in type. |
+| `warning` | number |  | Warning threshold (percent) for cpu/memory/disk/battery. |
+
+Click and scroll actions take the same commands as hotkeys (a typo is reported with the line).
+
+## [wallpaper]
+
+Animated shader wallpapers rendered by `tessera-fx`; see [wallpapers.md](wallpapers.md) for the
+packages and their parameters.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `audio` | bool | `true` | Capture system audio for audio reactive wallpapers. |
+| `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
+| `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
+| `enabled` | bool | `false` | Show animated wallpapers. |
+| `fps` | integer | `30` | Frames per second (lower = less GPU usage). |
+| `monitors` | list of WallpaperMonitor | `[]` | Explicit wallpaper assignments per monitor. |
+| `params` | table of table of ParamValue | `{}` | Parameter overrides per wallpaper name. |
+| `pause_on_battery` | bool | `true` | Pause while running on battery power. |
+| `pause_on_fullscreen` | bool | `true` | Pause while a fullscreen application is in the foreground. |
+| `pause_on_lock` | bool | `true` | Pause while the session is locked. |
+| `pause_when_covered` | bool | `true` | Pause monitors whose wallpaper is completely covered by windows. |
+| `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
+| `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
+
+### [[wallpaper.monitors]]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `monitor` | integer |  | Monitor index (same order as the window manager). |
+| `params` | table of ParamValue |  | Parameter overrides. |
+| `wallpaper` | string |  | Name of the wallpaper package. |
+
+## [rgb]
+
+RGB device control (OpenRGB, WLED, Razer Chroma) by `tessera-fx`; see [rgb.md](rgb.md).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `brightness` | number | `1.0` | Global brightness (0.0–1.0). |
+| `devices` | list of RgbDevice | `[]` | Explicitly configured devices. |
+| `effect` | string | `"rainbow"` | Effect package used when `source = "effect"`. |
+| `effect_params` | table of ParamValue | `{}` | Parameter overrides of the effect. |
+| `enabled` | bool | `false` | Drive RGB devices. |
+| `fps` | integer | `30` | Update rate of the devices. |
+| `off_when_idle` | bool | `true` | Turn LEDs off while the session is locked or the displays sleep. |
+| `openrgb` | OpenRgbServer | (see template) | Connection to an OpenRGB SDK server. |
+| `sample_monitor` | integer | `0` | Monitor whose wallpaper is sampled when `source = "wallpaper"`. |
+| `source` | `"effect"` \| `"wallpaper"` \| `"off"` | `"effect"` | Where the colours come from. |
+| `workspace_colors` | list of colour (`"#rrggbb"` / `"#rrggbbaa"`) | `[]` | Flash this colour per workspace index when switching workspaces (empty = disabled). |
+
+### [rgb.openrgb]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `auto_add` | bool | `true` | Add every controller of the server automatically (stacked on the canvas). |
+| `enabled` | bool | `true` | Connect to the OpenRGB server. |
+| `host` | string | `"127.0.0.1"` | Host name or address of the server. |
+| `port` | integer | `6742` | TCP port of the server. |
+
+### [[rgb.devices]]
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `backend` | `"openrgb"` \| `"wled"` \| `"razer"` |  | How the device is driven. |
+| `brightness` | number | `1.0` | Per-device brightness multiplier. |
+| `enabled` | bool | `true` | Drive this device. |
+| `gamma` | number | `1.0` | Gamma correction exponent. |
+| `height` | number | `0.1` | Height on the canvas (0.0–1.0). |
+| `host` | string |  | Host of a WLED controller or OpenRGB server. |
+| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` | `"auto"` | How the LEDs are laid out within the rectangle. |
+| `led_count` | integer |  | WLED: number of LEDs (queried from the controller when omitted). |
+| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). |
+| `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
+| `port` | integer |  | Port of a WLED controller or OpenRGB server (default: the backend's standard port). |
+| `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |
+| `reverse` | bool | `false` | Reverse the LED order. |
+| `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
+| `width` | number | `1.0` | Width on the canvas (0.0–1.0). |
+| `x` | number | `0.0` | Position and size on the canvas (0.0–1.0, the canvas covers the wallpaper). |
+| `y` | number | `0.0` | Vertical position on the canvas (0.0–1.0). |
+| `zone` | string |  | OpenRGB: restrict to one zone of the controller. |
+
+## Value types
+
+| Type | Written as |
+|---|---|
+| colour | `"#rrggbb"` or `"#rrggbbaa"` (alpha: `00` transparent – `ff` opaque) |
+| pixels or `"NN%"` | an integer number of logical pixels, or a percentage of the work area such as `"60%"` |
+| `{ left, top, right, bottom }` | inline table of integers; missing sides are 0 |
+| name or index | a string (name) or a 0-based integer index |
+| command | a command line as for `tesserac`, e.g. `"move-to-workspace 2"` or `"exec wt.exe"` |
+
+## Examples
+
+A minimal configuration that changes a few defaults:
+
+```toml
+[general]
+focus_follows_mouse = true
+default_workspaces = ["code", "web", "chat", "media"]
+
+[layout]
+default = "vertical-stack"
+container_padding = 6
+
+[[rules]]
+exe = "Spotify.exe"
+workspace = "media"
+
+[hotkeys.bindings]
+"alt+enter" = "exec wt.exe"
+"alt+b" = "exec \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\""
+```
+
+Two monitors identified by serial number, with a floating picture-in-picture window:
+
+```toml
+[[monitors]]
+name = "left"
+match = { serial = "8ZXMH03" }
+workspaces = [{ name = "code" }, { name = "web" }]
+
+[[monitors]]
+name = "right"
+match = { serial = "GSM5B09" }
+workspaces = [{ name = "chat", layout = "rows" }]
+
+[[rules]]
+title = { contains = "Picture-in-Picture" }
+sticky = true
+geometry = { x = "70%", y = "70%", width = "28%", height = "25%" }
+
+[[rules]]
+exe = "Teams.exe"
+monitor = "right"
+workspace = "chat"
+enforce = "always"
+```
+
+See also: [installation.md](installation.md), [migration.md](migration.md), [ipc.md](ipc.md).

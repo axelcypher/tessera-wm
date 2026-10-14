@@ -114,7 +114,7 @@ unexpectedly:
    on their workspaces — again only windows whose identity matches. `--clean` or
    `[daemon] restore_session = false` start from scratch.
 
-If the window manager thread stops responding, `tesserac ping` reports an error after ten
+If the window manager thread stops responding, `tesserac ping` reports an error after five
 seconds instead of claiming that Tessera is healthy, and the tray menu's *Quit* or
 `taskkill /im tessera.exe` followed by `tesserac start` recovers everything as described above.
 
