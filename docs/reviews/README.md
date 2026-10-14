@@ -55,4 +55,5 @@ abgelegt und begründet die vergebene Note.
   `InitializeXamlDiagnosticsEx`, wie TranslucentTB). Geplant: eine kleine, strikt abgesicherte
   Hilfs-DLL (bei jedem Fehler bleibt die Taskleiste unverändert), Zustände wie TranslucentTB
   (Desktop frei, Fenster maximiert, Startmenü, Suche), Einstellungen in einem Abschnitt
-  `[taskbar]`. Offen: welche Effekte und Zustände genutzt werden.
+  `[taskbar]`. Benötigte Effekte: Acrylic, klar (transparent) und verwischt (Blur), je Zustand
+  wählbar wie in TranslucentTB.
