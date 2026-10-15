@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
-use tessera_config::fx::{MAX_SCENE_LAYERS, Parallax, WallpaperLayer};
+use tessera_config::fx::{MAX_SCENE_LAYERS, MediaFit, MediaKind, Parallax, WallpaperLayer};
 use tessera_config::parallax::{self, Smoothed};
 use toml::{Table, Value};
 
@@ -66,6 +66,9 @@ struct CachedImage {
     preview: Preview,
 }
 
+/// Where the answer of a file dialog arrives (see [crate::platform::pick_file]).
+type PickedFile = Receiver<Result<Option<PathBuf>, String>>;
+
 /// State of the scene editor (not part of the configuration).
 #[derive(Default)]
 pub(crate) struct SceneEditor {
@@ -81,6 +84,8 @@ pub(crate) struct SceneEditor {
     smoothed: Smoothed,
     /// Preview images by path.
     images: HashMap<PathBuf, CachedImage>,
+    /// A file dialog that is open: the key it fills in and where its answer arrives.
+    picking: Option<(KeyPath, PickedFile)>,
 }
 
 impl fmt::Debug for SceneEditor {
@@ -277,13 +282,46 @@ fn background_colors(package: Option<&Package>, scene: &Value) -> (Color32, Colo
     }
 }
 
-/// The live preview: a stand-in for the background with the layers, which follow the pointer
-/// while it is over the preview (and return to the centre when it leaves).
-fn preview(ui: &mut Ui, editor: &mut SceneEditor, scene: &Value, package: Option<&Package>, aspect: f32, base: &Path) {
-    let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, width / aspect), Sense::hover());
-    let painter = ui.painter_at(rect);
-    let (top, bottom) = background_colors(package, scene);
+/// The image or video background of a scene, as the preview shows it.
+struct MediaView {
+    kind: MediaKind,
+    /// The file (absolute).
+    path: PathBuf,
+    fit: MediaFit,
+    color: Color32,
+    /// The area the background fills, in screen pixels (the monitor, or the desktop canvas).
+    area: [f64; 2],
+}
+
+/// The image or video of a scene table (`None` for a package background or without a file).
+fn media_of(scene: &Value, base: &Path, area: [f64; 2]) -> Option<MediaView> {
+    let bg = scene.get("background")?.as_table()?;
+    let (kind, file) = match (bg.get("image").and_then(Value::as_str), bg.get("video").and_then(Value::as_str)) {
+        (Some(f), _) if !f.trim().is_empty() => (MediaKind::Image, f),
+        (_, Some(f)) if !f.trim().is_empty() => (MediaKind::Video, f),
+        _ => return None,
+    };
+    let fit = bg
+        .get("fit")
+        .and_then(Value::as_str)
+        .and_then(|name| match name {
+            "fill" => Some(MediaFit::Cover),
+            "fit" => Some(MediaFit::Contain),
+            other => MediaFit::ALL.iter().find(|(_, n, _)| *n == other).map(|(f, ..)| *f),
+        })
+        .unwrap_or_default();
+    let color = bg
+        .get("color")
+        .and_then(|c| c.clone().try_into::<tessera_core::Color>().ok())
+        .map_or(Color32::BLACK, |c| Color32::from_rgb(c.r, c.g, c.b));
+    let path = Path::new(file.trim());
+    let path = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
+    Some(MediaView { kind, path, fit, color, area })
+}
+
+/// Paints the stand-in background: a gradient in the package's colours with a grid that makes
+/// the motion of the layers against it visible.
+fn paint_stand_in(painter: &egui::Painter, rect: Rect, (top, bottom): (Color32, Color32)) {
     let mut mesh = Mesh::default();
     for (pos, color) in
         [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)]
@@ -293,13 +331,77 @@ fn preview(ui: &mut Ui, editor: &mut SceneEditor, scene: &Value, package: Option
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
-    // A grid on the background makes the motion of the layers against it visible.
     let grid = Stroke::new(1.0_f32, Color32::from_white_alpha(18));
     for i in 1..8 {
         let x = rect.left() + rect.width() * i as f32 / 8.0;
         painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], grid);
         let y = rect.top() + rect.height() * i as f32 / 8.0;
         painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], grid);
+    }
+}
+
+/// Paints an image background with its fit (the same geometry as the renderer,
+/// `tessera_config::media`) over its colour.
+fn paint_image(painter: &egui::Painter, rect: Rect, media: &MediaView, image: &PreviewImage) {
+    painter.rect_filled(rect, 0.0, media.color);
+    let size = [f64::from(image.size[0]), f64::from(image.size[1])];
+    let placed = tessera_config::media::placement(media.fit, size, media.area);
+    // Screen pixels of the area to points of the preview.
+    let k = f64::from(rect.width()) / media.area[0].max(1.0);
+    let at = |x: f64, y: f64, w: f64, h: f64| {
+        Rect::from_min_size(
+            rect.min + Vec2::new((x * k) as f32, (y * k) as f32),
+            Vec2::new((w * k) as f32, (h * k) as f32),
+        )
+    };
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    if tessera_config::media::tiled(media.fit) {
+        let (w, h) = (placed[2].max(1.0), placed[3].max(1.0));
+        let (columns, rows) = ((media.area[0] / w).ceil() as usize, (media.area[1] / h).ceil() as usize);
+        // A tiny picture would need thousands of tiles: the preview stops at a few hundred.
+        for i in 0..(columns * rows).min(400) {
+            let (c, r) = (i % columns.max(1), i / columns.max(1));
+            painter.image(image.texture.id(), at(c as f64 * w, r as f64 * h, w, h), uv, Color32::WHITE);
+        }
+    } else {
+        painter.image(image.texture.id(), at(placed[0], placed[1], placed[2], placed[3]), uv, Color32::WHITE);
+    }
+}
+
+/// The live preview: the background (an image with its fit, or a stand-in for a package or a
+/// video) with the layers, which follow the pointer while it is over the preview (and return to
+/// the centre when it leaves).
+fn preview(
+    ui: &mut Ui,
+    editor: &mut SceneEditor,
+    scene: &Value,
+    package: Option<&Package>,
+    (aspect, area): (f32, [f64; 2]),
+    base: &Path,
+) {
+    let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, width / aspect), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let media = media_of(scene, base, area);
+    let mut pending = Vec::new();
+    let mut problems = Vec::new();
+    match &media {
+        Some(m) if m.kind == MediaKind::Image => match editor.image(ui.ctx(), &m.path) {
+            Preview::Ready(image) => paint_image(&painter, rect, m, image),
+            Preview::Loading(_) => {
+                painter.rect_filled(rect, 0.0, m.color);
+                pending.push("Background: loading…".to_owned());
+            }
+            Preview::Failed(e) => {
+                painter.rect_filled(rect, 0.0, m.color);
+                problems.push(format!("Background: {e}"));
+            }
+        },
+        Some(m) => {
+            paint_stand_in(&painter, rect, (m.color, Color32::from_rgb(0x0b, 0x0d, 0x14)));
+            pending.push("Background: the video plays on the desktop".to_owned());
+        }
+        None => paint_stand_in(&painter, rect, background_colors(package, scene)),
     }
 
     let p = parallax_of(scene);
@@ -315,11 +417,9 @@ fn preview(ui: &mut Ui, editor: &mut SceneEditor, scene: &Value, package: Option
         ui.ctx().request_repaint();
     }
     let position = editor.smoothed.position;
-    let mut problems = Vec::new();
-    // What is not drawn yet, shown in the corner of the preview.
-    let mut pending = Vec::new();
-    // Textures of images no longer used are released.
-    let used: Vec<PathBuf> = layers.iter().map(|l| l.resolve_image(base)).collect();
+    // Textures of images no longer used are released (the background's is kept).
+    let mut used: Vec<PathBuf> = layers.iter().map(|l| l.resolve_image(base)).collect();
+    used.extend(media.as_ref().filter(|m| m.kind == MediaKind::Image).map(|m| m.path.clone()));
     editor.images.retain(|path, _| used.contains(path));
     for (i, layer) in layers.iter().enumerate().take(MAX_SCENE_LAYERS) {
         if layer.image.as_os_str().is_empty() {
@@ -347,10 +447,10 @@ fn preview(ui: &mut Ui, editor: &mut SceneEditor, scene: &Value, package: Option
             Color32::from_white_alpha(200),
         );
     }
-    let caption = if response.hovered() {
-        "Move the mouse over the preview: the layers follow it like on the desktop."
-    } else {
-        "Point at the preview to try the parallax. The background is a stand-in in its colours."
+    let caption = match (response.hovered(), &media) {
+        (true, _) => "Move the mouse over the preview: the layers follow it like on the desktop.",
+        (false, Some(m)) if m.kind == MediaKind::Image => "Point at the preview to try the parallax.",
+        _ => "Point at the preview to try the parallax. The background is a stand-in in its colours.",
     };
     painter.text(
         rect.left_bottom() + Vec2::new(8.0, -6.0),
@@ -573,6 +673,245 @@ fn new_layer_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, list:
     }
 }
 
+/// What a scene's background is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackgroundKind {
+    Package,
+    Image,
+    Video,
+}
+
+impl BackgroundKind {
+    const ALL: [Self; 3] = [Self::Package, Self::Image, Self::Video];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Package => "Wallpaper package",
+            Self::Image => "Image",
+            Self::Video => "Video",
+        }
+    }
+
+    /// The key of the file in the background table.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Package | Self::Image => "image",
+        }
+    }
+}
+
+/// The kind of a scene table's background (a table without `video` counts as an image).
+fn background_kind(scene: &Value) -> BackgroundKind {
+    match scene.get("background") {
+        Some(Value::Table(t)) if t.contains_key("video") => BackgroundKind::Video,
+        Some(Value::Table(_)) => BackgroundKind::Image,
+        _ => BackgroundKind::Package,
+    }
+}
+
+/// The package a scene table renders: its background package, or the fallback of its image or
+/// video (empty without one).
+pub(crate) fn background_package(scene: &Value) -> String {
+    match scene.get("background") {
+        Some(Value::String(name)) => name.trim().to_owned(),
+        Some(Value::Table(t)) => t.get("fallback").and_then(Value::as_str).unwrap_or_default().trim().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// The background table for `kind`, keeping what the current background says: the fit, the
+/// colour and the fallback of a table, and a package becomes the fallback of an image or video
+/// (so switching back loses nothing). Switching to a package uses the fallback, or `default`.
+fn switched_background(current: Option<&Value>, kind: BackgroundKind, default: &str) -> Value {
+    let mut table = Table::new();
+    match current {
+        Some(Value::Table(t)) => {
+            for key in ["fit", "color", "fallback"] {
+                if let Some(v) = t.get(key) {
+                    table.insert(key.into(), v.clone());
+                }
+            }
+            // Image and video keep their file while switching between them.
+            if let Some(file) = t.get("image").or_else(|| t.get("video")) {
+                table.insert(kind.key().into(), file.clone());
+            }
+        }
+        Some(Value::String(name)) if !name.trim().is_empty() => {
+            table.insert("fallback".into(), Value::String(name.clone()));
+        }
+        _ => {}
+    }
+    match kind {
+        BackgroundKind::Package => {
+            let name = table.get("fallback").and_then(Value::as_str).map_or_else(|| default.to_owned(), str::to_owned);
+            Value::String(name)
+        }
+        BackgroundKind::Image | BackgroundKind::Video => {
+            table.entry(kind.key()).or_insert_with(|| Value::String(String::new()));
+            Value::Table(table)
+        }
+    }
+}
+
+/// The file kinds the "Browse…" dialog of an image or a video offers.
+const fn file_kinds(kind: BackgroundKind) -> (&'static str, &'static [&'static str]) {
+    match kind {
+        BackgroundKind::Video => ("Videos", tessera_config::media::VIDEO_EXTENSIONS),
+        BackgroundKind::Package | BackgroundKind::Image => ("Images", tessera_config::media::IMAGE_EXTENSIONS),
+    }
+}
+
+/// Takes the answer of an open file dialog.
+fn take_picked_file(ui: &Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor) {
+    let Some((key, rx)) = editor.picking.as_ref() else { return };
+    match rx.try_recv() {
+        Ok(Ok(Some(path))) => {
+            ctx.set(key, Value::String(path.display().to_string()));
+            editor.picking = None;
+        }
+        Ok(Ok(None)) => editor.picking = None,
+        Ok(Err(e)) => {
+            ctx.error(e);
+            editor.picking = None;
+        }
+        // The dialog is still open: look again in a moment.
+        Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(150)),
+        Err(TryRecvError::Disconnected) => editor.picking = None,
+    }
+}
+
+/// The area a background fills in screen pixels, for the preview: the desktop canvas when
+/// `[wallpaper] span = "desktop"`, otherwise the first monitor (1920 × 1080 without Tessera).
+fn preview_area(ctx: &Ctx<'_>) -> [f64; 2] {
+    let monitors: Vec<tessera_core::Rect> = ctx
+        .live
+        .snapshot
+        .as_ref()
+        .map(|s| s.monitors.iter().map(|m| m.rect).filter(|r| r.width > 0 && r.height > 0).collect())
+        .unwrap_or_default();
+    let desktop = ctx.value(&KeyPath::parse("wallpaper.span")).is_some_and(|v| v.as_str() == Some("desktop"));
+    let rect = if desktop {
+        tessera_core::DesktopCanvas::bounding(monitors.iter().copied()).rect
+    } else {
+        monitors.first().copied().unwrap_or_default()
+    };
+    if rect.width > 0 && rect.height > 0 { [f64::from(rect.width), f64::from(rect.height)] } else { [1920.0, 1080.0] }
+}
+
+/// The background of a scene: a package, or an image or video with its file ("Browse…"), how it
+/// fills the screen, its colour and a fallback package.
+fn background_editor(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    editor: &mut SceneEditor,
+    path: &KeyPath,
+    scene: &Value,
+    packages: &[Package],
+) {
+    let bg = path.key("background");
+    let kind = background_kind(scene);
+    let current = scene.get("background").cloned();
+    widgets::grid(ui, (path, "scene-background"), |ui| {
+        widgets::row(
+            ui,
+            ctx,
+            &bg,
+            "Background",
+            Some(
+                "What is drawn behind the layers: a wallpaper package, or an image or a video (shown at the monitor's \
+                 resolution; with span = \"desktop\" across all monitors).",
+            ),
+            |ui, ctx| {
+                let mut chosen = kind;
+                egui::ComboBox::from_id_salt((&bg, "kind")).selected_text(kind.label()).width(150.0).show_ui(
+                    ui,
+                    |ui| {
+                        for k in BackgroundKind::ALL {
+                            ui.selectable_value(&mut chosen, k, k.label());
+                        }
+                    },
+                );
+                if chosen != kind {
+                    let default =
+                        ctx.value(&KeyPath::parse("wallpaper.default")).and_then(|v| v.as_str().map(str::to_owned));
+                    let default =
+                        default.filter(|d| packages.iter().any(|p| p.name == *d)).unwrap_or_else(|| "aurora".into());
+                    ctx.set(&bg, switched_background(current.as_ref(), chosen, &default));
+                }
+                if kind == BackgroundKind::Package {
+                    package_combo(ui, ctx, &bg, packages, &[]);
+                }
+            },
+        );
+        if kind == BackgroundKind::Package {
+            return;
+        }
+        let table = current.as_ref().and_then(Value::as_table);
+        let file = bg.key(kind.key());
+        let (label, extensions) = file_kinds(kind);
+        let help = match kind {
+            BackgroundKind::Video => {
+                "A video Windows can play (MP4 with H.264 everywhere; HEVC, VP9 or AV1 with their codec extensions). \
+                 It loops without sound and pauses with the wallpaper. Relative paths are relative to the folder of \
+                 tessera.toml."
+            }
+            _ => {
+                "PNG, JPEG, BMP, GIF, TIFF or ICO; WebP, HEIF and AVIF with their codec extensions. Relative paths are \
+                 relative to the folder of tessera.toml."
+            }
+        };
+        widgets::row(ui, ctx, &file, "File", Some(help), |ui, ctx| {
+            let text = table.and_then(|t| t.get(kind.key())).and_then(Value::as_str).unwrap_or_default();
+            widgets::edit_string(ui, ctx, &file, text, "C:\\Users\\me\\Pictures\\lake.jpg");
+            let open = editor.picking.is_some();
+            if ui.add_enabled(!open, egui::Button::new("Browse…")).clicked() {
+                let title = format!("Choose the {} of the scene", label.trim_end_matches('s').to_lowercase());
+                editor.picking = Some((file.clone(), crate::platform::pick_file(&title, label, extensions)));
+            }
+        });
+        let fit = bg.key("fit");
+        widgets::row(
+            ui,
+            ctx,
+            &fit,
+            "Fit",
+            Some("How the picture fills the screen (with span = \"desktop\": all monitors)."),
+            |ui, ctx| {
+                let current = table.and_then(|t| t.get("fit")).and_then(Value::as_str).unwrap_or("cover").to_owned();
+                let options: Vec<(String, Option<String>)> =
+                    MediaFit::ALL.iter().map(|(_, name, doc)| ((*name).to_owned(), Some((*doc).to_owned()))).collect();
+                widgets::edit_enum(ui, ctx, &fit, &current, &options);
+            },
+        );
+        let color = bg.key("color");
+        widgets::row(
+            ui,
+            ctx,
+            &color,
+            "Colour",
+            Some(
+                "Around the picture (contain, center), behind transparent images, and while the picture cannot be shown.",
+            ),
+            |ui, ctx| {
+                let current = table.and_then(|t| t.get("color")).cloned().unwrap_or(Value::String("#000000".into()));
+                widgets::edit_color(ui, ctx, &color, Some(&current));
+            },
+        );
+        let fallback = bg.key("fallback");
+        widgets::row(
+            ui,
+            ctx,
+            &fallback,
+            "Fallback",
+            Some("A wallpaper package shown instead while the file is missing or cannot be decoded."),
+            |ui, ctx| {
+                super::fx::package_combo_with(ui, ctx, &fallback, packages, &[], Some("none: the colour"));
+            },
+        );
+    });
+}
+
 /// The scene editor (a tab of the wallpaper page).
 pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>, packages: &[Package]) {
     let mut editor = std::mem::take(&mut ctx.state.scene);
@@ -659,18 +998,14 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         });
     });
 
-    let background = scene.get("background").and_then(Value::as_str).unwrap_or_default().to_owned();
+    take_picked_file(ui, ctx, editor);
+    // The package that is rendered: the background, or the fallback of an image or video.
+    let background = background_package(&scene);
     let package = packages.iter().find(|p| p.name == background);
-    let aspect = ctx
-        .live
-        .snapshot
-        .as_ref()
-        .and_then(|s| s.monitors.first())
-        .filter(|m| m.rect.width > 0 && m.rect.height > 0)
-        .map_or(16.0 / 9.0, |m| m.rect.width as f32 / m.rect.height as f32);
+    let area = preview_area(ctx);
     let base = config_dir(ctx);
     ui.add_space(4.0);
-    preview(ui, editor, &scene, package, aspect, &base);
+    preview(ui, editor, &scene, package, ((area[0] / area[1]) as f32, area), &base);
     let layers = layers_of(&scene);
     if !locked {
         take_dropped_files(ui, ctx, &path, layers.len(), &base);
@@ -678,16 +1013,15 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
 
     ui.add_enabled_ui(!locked, |ui| {
         ui.add_space(6.0);
-        widgets::grid(ui, "scene-background", |ui| {
-            let p = path.key("background");
-            widgets::row(ui, ctx, &p, "Background", Some("The wallpaper package drawn behind the layers."), |ui, ctx| {
-                package_combo(ui, ctx, &p, packages, &[]);
-            });
+        background_editor(ui, ctx, editor, &path, &scene, packages);
+        let title = if background.is_empty() {
+            "Background parameters (an image or video has none)".to_owned()
+        } else {
+            format!("Background parameters ({background})")
+        };
+        egui::CollapsingHeader::new(title).id_salt((&path, "params")).show(ui, |ui| {
+            params(ui, ctx, &path.key("params"), package);
         });
-        egui::CollapsingHeader::new(format!("Background parameters ({background})")).id_salt((&path, "params")).show(
-            ui,
-            |ui| params(ui, ctx, &path.key("params"), package),
-        );
 
         ui.add_space(4.0);
         ui.label(RichText::new("Parallax").strong());
@@ -769,6 +1103,48 @@ mod tests {
         assert!(valid_name("lake-2") && !valid_name("Lake") && !valid_name("-x") && !valid_name(""));
         assert_eq!(rounded(0.52, 2), Value::Float(0.52));
         assert_eq!(rounded(0.051_234, 3), Value::Float(0.051));
+    }
+
+    /// Switching the kind of a background keeps what can be kept: a package becomes the
+    /// fallback of an image or video and comes back from it; image and video swap their file.
+    #[test]
+    fn backgrounds_switch_between_package_image_and_video() {
+        let scene = |s: &str| toml::from_str::<Table>(s).map(Value::Table).unwrap();
+        let package = scene("background = \"plasma\"");
+        assert_eq!(
+            (background_kind(&package), background_package(&package)),
+            (BackgroundKind::Package, "plasma".into())
+        );
+        let image = switched_background(package.get("background"), BackgroundKind::Image, "aurora");
+        assert_eq!(image, scene("image = \"\"\nfallback = \"plasma\""));
+        let picked =
+            scene("background = { image = \"a.png\", fit = \"tile\", color = \"#123456\", fallback = \"plasma\" }");
+        assert_eq!(background_kind(&picked), BackgroundKind::Image);
+        let video = switched_background(picked.get("background"), BackgroundKind::Video, "aurora");
+        assert_eq!(video, scene("video = \"a.png\"\nfit = \"tile\"\ncolor = \"#123456\"\nfallback = \"plasma\""));
+        let back = switched_background(picked.get("background"), BackgroundKind::Package, "aurora");
+        assert_eq!(back, Value::String("plasma".into()), "the fallback becomes the package again");
+        let plain = scene("background = { video = \"v.mp4\" }");
+        assert_eq!(background_kind(&plain), BackgroundKind::Video);
+        assert_eq!(background_package(&plain), "", "an image or video without fallback renders no package");
+        assert_eq!(
+            switched_background(plain.get("background"), BackgroundKind::Package, "aurora"),
+            Value::String("aurora".into())
+        );
+        // The preview reads the file, the fit (with its aliases) and the colour.
+        let base = Path::new("C:\\cfg");
+        let m = media_of(
+            &scene("background = { image = \"p\\\\lake.jpg\", fit = \"fill\", color = \"#ff0000\" }"),
+            base,
+            [1920.0, 1080.0],
+        )
+        .unwrap();
+        assert_eq!((m.kind, m.fit, m.color), (MediaKind::Image, MediaFit::Cover, Color32::from_rgb(255, 0, 0)));
+        assert_eq!(m.path, base.join("p\\lake.jpg"));
+        assert!(
+            media_of(&package, base, [1.0, 1.0]).is_none()
+                && media_of(&scene("background = { fit = \"tile\" }"), base, [1.0, 1.0]).is_none()
+        );
     }
 
     fn tmpdir(name: &str) -> PathBuf {

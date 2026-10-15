@@ -84,6 +84,35 @@ pub fn show_error(title: &str, text: &str) {
     }
 }
 
+/// Lets the user choose an existing file in the system's "Open" dialog, on a background thread
+/// (the window keeps drawing). The answer arrives on the returned channel: the file, `None`
+/// when cancelled, or why the dialog cannot be shown (always on other platforms).
+#[must_use]
+pub fn pick_file(
+    title: &str,
+    label: &str,
+    extensions: &'static [&'static str],
+) -> std::sync::mpsc::Receiver<Result<Option<std::path::PathBuf>, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (title, label) = (title.to_owned(), label.to_owned());
+    let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+        #[cfg(windows)]
+        let result = windows::open_file_dialog(&title, &label, extensions);
+        #[cfg(not(windows))]
+        let result = {
+            let _ = (title, label, extensions);
+            Err("choosing a file needs Windows; type the path instead".to_owned())
+        };
+        let _ = tx.send(result);
+    });
+    if let Err(e) = spawned {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = tx.send(Err(format!("cannot show the file dialog: {e}")));
+        return rx;
+    }
+    rx
+}
+
 /// Opens a folder or file with the system file manager / default application.
 pub fn open_path(path: &Path) -> io::Result<()> {
     let program = if cfg!(windows) {

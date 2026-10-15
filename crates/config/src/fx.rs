@@ -378,6 +378,226 @@ impl WallpaperLayer {
     }
 }
 
+/// How an image or video fills its area (a monitor, or the desktop canvas with
+/// `span = "desktop"`); see [`crate::media`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaFit {
+    /// Fills the area, keeping the aspect ratio; what does not fit is cut off (Windows: *Fill*).
+    #[default]
+    #[serde(alias = "fill")]
+    Cover,
+    /// The whole picture, keeping the aspect ratio; `color` around it (Windows: *Fit*).
+    #[serde(alias = "fit")]
+    Contain,
+    /// Fills the area exactly; the aspect ratio is not kept (Windows: *Stretch*).
+    Stretch,
+    /// At its own size (one image pixel on one screen pixel), centred; `color` around it
+    /// (Windows: *Center*).
+    Center,
+    /// Repeated at its own size from the top-left corner (Windows: *Tile*).
+    Tile,
+}
+
+impl MediaFit {
+    /// Every mode with its name in the file and an explanation.
+    pub const ALL: [(Self, &'static str, &'static str); 5] = [
+        (Self::Cover, "cover", "fills the area, keeping the aspect ratio; the rest is cut off (alias \"fill\")"),
+        (Self::Contain, "contain", "the whole picture, keeping the aspect ratio; color around it (alias \"fit\")"),
+        (Self::Stretch, "stretch", "fills the area exactly; the aspect ratio is not kept"),
+        (Self::Center, "center", "at its own size, centred; color around it"),
+        (Self::Tile, "tile", "repeated at its own size from the top-left corner"),
+    ];
+
+    /// The name in the file.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        Self::ALL.iter().find(|(f, ..)| *f == self).map_or("cover", |(_, name, _)| name)
+    }
+}
+
+impl JsonSchema for MediaFit {
+    fn schema_name() -> Cow<'static, str> {
+        "MediaFit".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let mut options: Vec<serde_json::Value> = Self::ALL
+            .iter()
+            .map(|(_, name, doc)| serde_json::json!({ "description": doc, "type": "string", "const": name }))
+            .collect();
+        for (alias, of) in [("fill", "cover"), ("fit", "contain")] {
+            let doc = format!("the same as \"{of}\"");
+            options.push(serde_json::json!({ "description": doc, "type": "string", "const": alias }));
+        }
+        json_schema!({ "description": "How an image or video fills its area", "oneOf": options })
+    }
+}
+
+/// An image or video as the background of a scene (`background = { image = "…" }` or
+/// `{ video = "…" }`). Exactly one of `image` and `video` is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaBackground {
+    /// An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF
+    /// or JPEG XL where the codec is installed (decoded with the Windows Imaging Component). At
+    /// most 8192 pixels per side and 128 MiB. Absolute or relative to the folder of
+    /// `tessera.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PathBuf>,
+    /// A video file that Windows can play (MP4 with H.264 everywhere; HEVC, VP9 or AV1 with
+    /// their codec extensions), played in a loop without sound. Absolute or relative to the folder
+    /// of `tessera.toml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<PathBuf>,
+    /// How the picture fills the area: `"cover"` (default), `"contain"`, `"stretch"`,
+    /// `"center"` or `"tile"`.
+    #[serde(default)]
+    pub fit: MediaFit,
+    /// The colour around the picture (`contain`, `center`), behind transparent images, and
+    /// shown while it cannot be shown and there is no `fallback`.
+    #[serde(default = "black")]
+    pub color: Color,
+    /// A wallpaper package shown instead while the image or video cannot be shown (a missing
+    /// file, a missing codec, a damaged file). Without it, `color` is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+}
+
+/// The kind of a media background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaKind {
+    /// A still image.
+    Image,
+    /// A video, played in a loop.
+    Video,
+}
+
+impl MediaBackground {
+    /// An image background with default settings.
+    #[must_use]
+    pub fn image(path: impl Into<PathBuf>) -> Self {
+        Self { image: Some(path.into()), video: None, fit: MediaFit::Cover, color: Color::BLACK, fallback: None }
+    }
+
+    /// A video background with default settings.
+    #[must_use]
+    pub fn video(path: impl Into<PathBuf>) -> Self {
+        Self { image: None, video: Some(path.into()), fit: MediaFit::Cover, color: Color::BLACK, fallback: None }
+    }
+
+    /// The image or the video (the image if both are set, which validation refuses).
+    #[must_use]
+    pub fn source(&self) -> Option<(MediaKind, &Path)> {
+        match (&self.image, &self.video) {
+            (Some(p), _) if !p.as_os_str().is_empty() => Some((MediaKind::Image, p)),
+            (_, Some(p)) if !p.as_os_str().is_empty() => Some((MediaKind::Video, p)),
+            _ => None,
+        }
+    }
+
+    /// The file: absolute, or relative to `base` (the folder of the configuration file).
+    #[must_use]
+    pub fn resolve(&self, base: &Path) -> Option<(MediaKind, PathBuf)> {
+        self.source().map(|(kind, p)| (kind, if p.is_absolute() { p.to_path_buf() } else { base.join(p) }))
+    }
+
+    /// The fallback package, if one is named.
+    #[must_use]
+    pub fn fallback_package(&self) -> Option<&str> {
+        self.fallback.as_deref().map(str::trim).filter(|f| !f.is_empty())
+    }
+}
+
+/// The background of a scene: a wallpaper package (`background = "aurora"`), or an image or a
+/// video (`background = { image = "lake.jpg", fit = "cover" }`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SceneBackground {
+    /// A wallpaper package, by name.
+    Package(String),
+    /// An image or a video.
+    Media(MediaBackground),
+}
+
+impl SceneBackground {
+    /// The wallpaper package that is rendered: the background package, or the media's fallback.
+    #[must_use]
+    pub fn package(&self) -> Option<&str> {
+        match self {
+            Self::Package(name) => Some(name.trim()),
+            Self::Media(m) => m.fallback_package(),
+        }
+    }
+
+    /// The image or video, if the background is one.
+    #[must_use]
+    pub const fn media(&self) -> Option<&MediaBackground> {
+        match self {
+            Self::Package(_) => None,
+            Self::Media(m) => Some(m),
+        }
+    }
+}
+
+impl From<&str> for SceneBackground {
+    fn from(name: &str) -> Self {
+        Self::Package(name.to_owned())
+    }
+}
+
+impl Serialize for SceneBackground {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Package(name) => serializer.serialize_str(name),
+            Self::Media(m) => m.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SceneBackground {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = SceneBackground;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("the name of a wallpaper package, or a table with image or video")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<SceneBackground, E> {
+                Ok(SceneBackground::Package(v.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<SceneBackground, A::Error> {
+                // The table's own errors (unknown keys, wrong types) are reported as they are.
+                MediaBackground::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(SceneBackground::Media)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for SceneBackground {
+    fn schema_name() -> Cow<'static, str> {
+        "SceneBackground".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let media = generator.subschema_for::<MediaBackground>();
+        json_schema!({
+            "description": "The background of a scene: the name of a wallpaper package, or an image or a video",
+            "anyOf": [
+                { "description": "The name of a wallpaper package", "type": "string" },
+                media
+            ]
+        })
+    }
+}
+
 /// A composed wallpaper, `[wallpaper.scenes.<name>]`: a background with image layers on top that
 /// move with the mouse (parallax). The name of a scene is used like a wallpaper name (in
 /// `default`, `[[wallpaper.monitors]]`, schedules and playlists, `tesserac fx wallpaper`); a
@@ -385,10 +605,11 @@ impl WallpaperLayer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WallpaperScene {
-    /// The background: the name of a wallpaper package.
-    pub background: String,
+    /// The background: the name of a wallpaper package, or an image or a video
+    /// (`{ image = "…" }`, `{ video = "…" }` with `fit`, `color`, `fallback`).
+    pub background: SceneBackground,
     /// Parameter overrides of the background package (applied over
-    /// `[wallpaper.params.<background>]`).
+    /// `[wallpaper.params.<background>]`); with an image or video, of its `fallback`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, ParamValue>,
     /// How the layers follow the mouse.
@@ -665,6 +886,9 @@ const fn gamma() -> f32 {
 const fn white() -> Color {
     Color::WHITE
 }
+const fn black() -> Color {
+    Color::BLACK
+}
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
@@ -782,6 +1006,40 @@ mod tests {
         assert!(written(WallpaperSpan::Desktop).contains("span = \"desktop\"\n"));
         let schema = serde_json::to_string(&schemars::schema_for!(WallpaperSpan)).unwrap();
         assert!(schema.contains("\"desktop\"") && schema.contains("boolean"), "{schema}");
+    }
+
+    /// A background is a package name or an image/video table, and is written back the way it
+    /// was read.
+    #[test]
+    fn scene_backgrounds() {
+        let scene = |s: &str| toml::from_str::<WallpaperScene>(s).map(|s| s.background);
+        assert_eq!(scene("background = \"aurora\"").unwrap(), SceneBackground::from("aurora"));
+        let media = scene("background = { video = \"sea.mp4\", fit = \"tile\", color = \"#ff0000\" }").unwrap();
+        let SceneBackground::Media(m) = &media else { panic!("{media:?}") };
+        assert_eq!(m.source(), Some((MediaKind::Video, Path::new("sea.mp4"))));
+        assert_eq!((m.fit, m.color, m.fallback_package()), (MediaFit::Tile, Color::rgb(255, 0, 0), None));
+        assert_eq!(media.package(), None, "nothing to compile without a fallback");
+        let image = MediaBackground::image("a.png");
+        assert_eq!((image.fit, image.color), (MediaFit::Cover, Color::BLACK), "the defaults");
+        assert_eq!(image.resolve(Path::new("C:\\cfg")).map(|(k, _)| k), Some(MediaKind::Image));
+        let written = toml::to_string(&WallpaperScene {
+            background: SceneBackground::Media(MediaBackground::video("sea.mp4")),
+            params: BTreeMap::new(),
+            parallax: Parallax::default(),
+            layers: Vec::new(),
+        })
+        .unwrap();
+        let back: WallpaperScene = toml::from_str(&written).unwrap();
+        assert_eq!(back.background, SceneBackground::Media(MediaBackground::video("sea.mp4")), "{written}");
+        for (name, fit) in [("fill", MediaFit::Cover), ("fit", MediaFit::Contain), ("center", MediaFit::Center)] {
+            let parsed: MediaFit = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(parsed, fit);
+        }
+        assert_eq!(MediaFit::Stretch.as_str(), "stretch");
+        let schema = serde_json::to_string(&schemars::schema_for!(WallpaperScene)).unwrap();
+        for word in ["MediaBackground", "\"fill\"", "\"tile\"", "wallpaper package"] {
+            assert!(schema.contains(word), "{word}: {schema}");
+        }
     }
 
     #[test]

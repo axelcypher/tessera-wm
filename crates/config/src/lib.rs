@@ -19,6 +19,7 @@ pub mod desktop_icons;
 pub mod fx;
 pub mod hotkey;
 mod load;
+pub mod media;
 pub mod migrate;
 pub mod parallax;
 pub mod paths;

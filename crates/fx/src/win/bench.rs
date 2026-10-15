@@ -136,6 +136,118 @@ fn bench_wallpapers(gpu: &Gpu, cache: &ShaderCache, size: (u32, u32)) {
     }
 }
 
+/// CPU time of the whole process so far (all threads, kernel and user).
+fn process_cpu() -> Duration {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut a, mut b, mut kernel, mut user) =
+        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the pseudo handle of this process and four valid output locations.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &raw mut a, &raw mut b, &raw mut kernel, &raw mut user) }.unwrap();
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+/// An image background (4K picture, cover) drawn on a 1080p monitor: the cost of one frame,
+/// which an image only needs when something over it moves.
+fn bench_image(gpu: &Gpu) {
+    use crate::layers::premultiply;
+    use crate::plan::MediaPlan;
+    let (w, h) = (3840u32, 2160u32);
+    let mut rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, (i % 239) as u8, 255]).collect();
+    premultiply(&mut rgba);
+    let srv = gpu.image_texture(w, h, &rgba).unwrap();
+    let plan = MediaPlan {
+        kind: tessera_config::fx::MediaKind::Image,
+        key: (PathBuf::from("bench.png"), None),
+        fit: tessera_config::fx::MediaFit::Cover,
+        color: [0.0, 0.0, 0.0, 1.0],
+    };
+    let c = super::render::media_constants(&plan, [w, h], [1920, 1080], None, false);
+    let target = gpu.render_texture(1920, 1080).unwrap();
+    let m = measure(gpu, |_| gpu.draw_media(&target.rtv, (1920, 1080), &srv, &c).unwrap());
+    println!("{:<10} {:>10.3} {:>10.1}   (4K image, cover, per drawn frame)", "image", m.gpu_ms, m.cpu_us);
+}
+
+/// A 1080p30 H.264 video played for `seconds` like the render thread does (advance and draw at
+/// 30 frames per second): the process' CPU load (decoder included) and the GPU time per frame.
+fn bench_video(gpu: &Gpu, path: &std::path::Path, seconds: u32) {
+    use super::util::Event;
+    use super::video::{VideoPlayer, VideoStatus};
+    use crate::plan::MediaPlan;
+    let mut player = VideoPlayer::open(gpu, path, std::sync::Arc::new(Event::new().unwrap()));
+    let target = gpu.render_texture(1920, 1080).unwrap();
+    let plan = MediaPlan {
+        kind: tessera_config::fx::MediaKind::Video,
+        key: (path.to_path_buf(), None),
+        fit: tessera_config::fx::MediaFit::Cover,
+        color: [0.0, 0.0, 0.0, 1.0],
+    };
+    let mut timer = GpuTimer::new(gpu).unwrap();
+    let start = Instant::now();
+    // Wait for the first frame.
+    while !matches!(player.status(), VideoStatus::Ready { .. }) && start.elapsed() < Duration::from_secs(10) {
+        player.advance(gpu, Instant::now(), true).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (cpu0, wall0) = (process_cpu(), Instant::now());
+    let (mut gpu_ms, mut drawn, mut last) = (0.0, 0u32, 0u64);
+    let interval = Duration::from_nanos(1_000_000_000 / 30);
+    let mut next = Instant::now();
+    while wall0.elapsed() < Duration::from_secs(u64::from(seconds)) {
+        let now = Instant::now();
+        let m = timer.begin(gpu);
+        player.advance(gpu, now, true).unwrap();
+        if let VideoStatus::Ready { srv, size, serial } = player.status()
+            && serial != last
+        {
+            last = serial;
+            let c = super::render::media_constants(&plan, size, [1920, 1080], None, true);
+            gpu.draw_media(&target.rtv, (1920, 1080), &srv, &c).unwrap();
+            drawn += 1;
+        }
+        if let Some(m) = m {
+            timer.end(gpu, m);
+        }
+        gpu.submit();
+        timer.collect(gpu, |ms| gpu_ms += ms).unwrap();
+        next += interval;
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    gpu_ms += wait_gpu(gpu, &mut timer);
+    let (cpu, wall) = (process_cpu() - cpu0, wall0.elapsed());
+    let decoder = player.info().map_or("?", |i| if i.hardware { "GPU" } else { "software" });
+    println!(
+        "video      {:>10.3} {:>10.1}   (1080p30 H.264, decoded on {decoder}: {drawn} frames in {:.1} s, process CPU {:.1} % of one core)",
+        gpu_ms / f64::from(drawn.max(1)),
+        cpu.as_secs_f64() * 1e6 / f64::from(drawn.max(1)),
+        wall.as_secs_f64(),
+        cpu.as_secs_f64() * 100.0 / wall.as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "measures this machine's GPU and video decoder; needs the H.264 encoder of Media Foundation; run with \
+            --release -- --ignored --nocapture"]
+fn bench_media_backgrounds() {
+    let dir = std::env::temp_dir().join(format!("tessera-fx-bench-video-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("bench.mp4");
+    // 4 s of 1080p30 (the encoder needs a few seconds).
+    super::media_tests::write_video(&video, 1920, 1080, 30, 120).unwrap();
+    for hardware in [true, false] {
+        let (cache, cache_dir) = temp_cache(if hardware { "media-hw" } else { "media-warp" });
+        let gpu = if hardware { Gpu::new(&cache).unwrap() } else { Gpu::warp(&cache).unwrap() };
+        println!("\n{} (software: {})", gpu.adapter, gpu.software);
+        println!("{:<10} {:>10} {:>10}", "background", "gpu ms", "cpu us");
+        bench_image(&gpu);
+        bench_video(&gpu, &video, 5);
+        let _ = std::fs::remove_dir_all(cache_dir);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 #[ignore = "measures this machine's GPU; run with --release -- --ignored --nocapture"]
 fn bench_builtin_wallpapers_hardware() {

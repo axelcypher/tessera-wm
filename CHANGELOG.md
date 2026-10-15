@@ -25,8 +25,21 @@ such as `-rc.1`.
   `"monitor"` (the same as `false`). `false` stays the default and `true` keeps its meaning (one
   window over all monitors), so existing files look as before. `[[wallpaper.monitors]]` entries
   have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
+* `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
+  `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
 
 ### Added
+
+* Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
+  WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
+  still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
+  every monitor that shows them, on the GPU where possible (frames stay on the GPU), at most at
+  their own frame rate, and pause with the wallpaper. Fill modes cover/fill, contain/fit,
+  stretch, center and tile, per monitor or across the desktop canvas; layers, parallax and
+  widgets work over them. A missing file, codec or a damaged file shows a fallback package (or
+  a colour) and is reported in the status, the configuration check and a `media-error`
+  notification. The scene editor chooses the file (with a file dialog), the fit, the colour and
+  the fallback and previews images.
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
   its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in

@@ -23,9 +23,12 @@ mod capture;
 mod compile;
 mod desktop;
 mod gpu;
+#[cfg(test)]
+mod media_tests;
 mod render;
 mod ui;
 mod util;
+mod video;
 
 use std::process::ExitCode;
 use std::sync::Arc;

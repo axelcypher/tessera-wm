@@ -74,7 +74,7 @@ impl Fixture {
     }
 
     fn names(&self) -> Vec<String> {
-        self.plan().surfaces.iter().map(|s| s.program.name.clone()).collect()
+        self.plan().surfaces.iter().map(|s| s.program.as_ref().map(|p| p.name.clone()).unwrap_or_default()).collect()
     }
 
     fn status(&mut self) -> Value {
@@ -89,6 +89,11 @@ impl Fixture {
 }
 
 const ENABLED: &str = "[wallpaper]\nenabled = true\n";
+
+/// The program of a surface that shows one.
+fn program(s: &SurfacePlan) -> &Arc<Program> {
+    s.program.as_ref().expect("a program")
+}
 
 fn events(outputs: &Outputs) -> Vec<&str> {
     outputs.notifications.iter().map(|n| n.event.as_str()).collect()
@@ -261,6 +266,59 @@ fn desktop_canvas_follows_the_monitors_and_overrides() {
     assert_eq!(canvases, [false, true]);
 }
 
+/// Image and video backgrounds: the plan carries the file and its fit; a fallback package is
+/// prepared (but does not capture audio); the status describes the background; failures become
+/// `media-error` notifications; the LEDs of a paused picture keep its last frame.
+#[test]
+fn image_and_video_backgrounds() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"photo\"\nspan = \"desktop\"\n\
+         [wallpaper.scenes.photo]\nbackground = { image = \"pictures/lake.jpg\", fit = \"contain\", color = \"#102030\" }\n\
+         [wallpaper.scenes.clip]\nbackground = { video = 'C:\\clips\\sea.mp4', fallback = \"spectrum\" }\n\
+         [wallpaper.scenes.nothing]\nbackground = { fit = \"tile\" }\n\
+         [[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"clip\"\n\
+         [rgb]\nenabled = true\nsource = \"wallpaper\"\n",
+    );
+    let plan = f.plan().clone();
+    let (photo, clip) = (&plan.surfaces[0], &plan.surfaces[1]);
+    let image = photo.media.as_ref().expect("an image");
+    assert_eq!(image.kind, tessera_config::fx::MediaKind::Image);
+    assert_eq!(image.key.0, tessera_config::paths::config_dir().join("pictures").join("lake.jpg"));
+    assert_eq!(image.key.1, None, "the file does not exist (yet)");
+    assert_eq!(image.fit, tessera_config::fx::MediaFit::Contain);
+    assert_eq!(image.color, tessera_core::Color::rgb(0x10, 0x20, 0x30).to_f32());
+    assert!(photo.program.is_none(), "no fallback: nothing to compile");
+    assert_eq!(photo.fps, 30, "at most [wallpaper] fps");
+    assert!(photo.canvas.is_some(), "spanned over the desktop canvas like any background");
+    let video = clip.media.as_ref().expect("a video");
+    assert_eq!(video.kind, tessera_config::fx::MediaKind::Video);
+    assert_eq!(program(clip).name, "spectrum", "the fallback is prepared");
+    assert_eq!(f.service.emitted.audio, Some(false), "an audio fallback does not capture audio while the video plays");
+    // The status describes the backgrounds.
+    let status = f.status();
+    let m = &status["wallpaper"]["monitors"];
+    assert_eq!(m[0]["wallpaper"], Value::Null);
+    assert_eq!(m[0]["scene"], "photo");
+    assert_eq!(
+        (m[0]["background"]["kind"].as_str(), m[0]["background"]["fit"].as_str()),
+        (Some("image"), Some("contain"))
+    );
+    assert_eq!(m[1]["wallpaper"], "spectrum");
+    assert_eq!(m[1]["background"]["kind"], "video");
+    // A failure reported by the render thread is announced.
+    let out = f.input(Input::Media(MediaNotice { path: video.key.0.clone(), error: "no decoder".into() }));
+    assert_eq!(events(&out), ["media-error"]);
+    assert_eq!(out.notifications[0].data.as_ref().unwrap()["message"], "no decoder");
+    // A paused image is not rendered again for the LEDs: they keep its last frame.
+    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
+    assert!(matches!(f.plan().canvas(), Some(CanvasSource::Wallpaper { .. })), "{:?}", f.plan().canvas());
+    // A background that names neither image nor video shows why.
+    f.ok(FxRequest::SetWallpaper { monitor: Some(0), name: "nothing".into() });
+    let nothing = &f.plan().surfaces[0];
+    assert!(nothing.media.is_none());
+    assert!(program(nothing).error().unwrap().contains("names no image, video or package"));
+}
+
 #[test]
 fn manual_pause_and_notifications() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\n[rgb]\nenabled = true\n");
@@ -427,7 +485,7 @@ fn params_resolve_and_update_without_recompiling() {
     let out = f.input(Input::Config(Ok(Box::new(config(&text.replace("speed = 2.0", "speed = 0.5"))))));
     let new = out.plan.unwrap();
     assert_eq!(new.surfaces[0].params[0][0], 0.5);
-    assert!(Arc::ptr_eq(&new.surfaces[0].program, &plan.surfaces[0].program), "same program, no recompilation");
+    assert!(Arc::ptr_eq(program(&new.surfaces[0]), program(&plan.surfaces[0])), "same program, no recompilation");
 
     // A runtime switch to another wallpaper drops the per-monitor params of the old one.
     f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "plasma".into() });
@@ -484,10 +542,10 @@ fn config_reload_and_errors() {
 #[test]
 fn hot_reload_of_user_packages() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"mine\"\n");
-    assert!(f.plan().surfaces[0].program.error().unwrap().contains("no wallpaper named 'mine'"));
+    assert!(program(&f.plan().surfaces[0]).error().unwrap().contains("no wallpaper named 'mine'"));
     f.write_package(PackageKind::Wallpaper, "mine", "", SHADER);
     let out = f.input(Input::PackagesChanged);
-    let first = out.plan.unwrap().surfaces[0].program.clone();
+    let first = program(&out.plan.unwrap().surfaces[0]).clone();
     assert!(first.error().is_none());
     assert_eq!(first.origin, Some(Origin::User));
     assert!(out.watch.is_none(), "the watched directories did not change");
@@ -496,7 +554,7 @@ fn hot_reload_of_user_packages() {
 
     f.write_package(PackageKind::Wallpaper, "mine", "", "// edited\n");
     let out = f.input(Input::PackagesChanged);
-    let second = out.plan.unwrap().surfaces[0].program.clone();
+    let second = program(&out.plan.unwrap().surfaces[0]).clone();
     assert_ne!(second.hash, first.hash);
     assert!(second.source.as_ref().unwrap().text.contains("// edited"));
 
@@ -507,7 +565,7 @@ fn hot_reload_of_user_packages() {
 #[test]
 fn shader_errors_are_reported_once_and_cleared() {
     let mut f = Fixture::new(ENABLED);
-    let hash = f.plan().surfaces[0].program.hash;
+    let hash = program(&f.plan().surfaces[0]).hash;
     let status = |error: Option<&str>, hash| {
         Input::Shader(ShaderStatus {
             kind: PackageKind::Wallpaper,
@@ -569,6 +627,7 @@ fn lists_status_and_devices() {
                 frames: 100,
                 layer_errors: vec!["layers[0]: cannot decode".into()],
                 widgets: Vec::new(),
+                media: None,
             }],
             ..Telemetry::default()
         },
@@ -658,7 +717,7 @@ fn a_covered_sampled_wallpaper_is_rendered_into_the_canvas() {
     let surface = &plan.surfaces[1];
     assert!(surface.paused && !surface.rgb_sample, "the paused surface is not read back");
     assert_eq!(proxy.key, surface.key);
-    assert!(Arc::ptr_eq(&proxy.program, &surface.program), "the same program (compiled once)");
+    assert!(Arc::ptr_eq(&proxy.program, program(surface)), "the same program (compiled once)");
     assert_eq!(proxy.params, surface.params);
     // The wallpaper renders at its own rate (aurora caps it at 20 fps).
     assert_eq!((proxy.fps, proxy.monitor_index, proxy.surface, proxy.region), (20, 1, [1920, 1080], FULL_REGION));
@@ -945,6 +1004,7 @@ fn widgets_are_planned_on_their_monitors() {
                     state: tessera_config::trace::TraceState::Drawing,
                     samples: 400,
                 }],
+                media: None,
             }],
             ..Telemetry::default()
         },

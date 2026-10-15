@@ -239,10 +239,13 @@ impl SharedClock {
 pub enum Showing {
     /// Nothing yet (its first program is still being prepared).
     Nothing,
-    /// A program.
+    /// A program, or a video: it changes by itself.
     Program,
     /// The fallback colour (the program cannot run).
     Fallback,
+    /// A picture that does not change by itself: an image background (or the colour of one that
+    /// cannot be shown). Drawn when needed, like the fallback colour.
+    Still,
 }
 
 /// The scheduling state of one wallpaper surface, as observed by the render thread.
@@ -276,8 +279,8 @@ impl SurfaceFrame {
     pub fn due(&self, now: Instant) -> bool {
         match self.showing {
             Showing::Nothing => false,
-            Showing::Fallback if !self.layered => self.needs_frame,
-            Showing::Fallback | Showing::Program => {
+            Showing::Fallback | Showing::Still if !self.layered => self.needs_frame,
+            Showing::Fallback | Showing::Still | Showing::Program => {
                 self.needs_frame || (!self.paused && self.deadline.is_none_or(|d| now >= d))
             }
         }
@@ -286,7 +289,8 @@ impl SurfaceFrame {
     /// When the surface next needs the render thread (`None` = not until something changes).
     #[must_use]
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
-        let ticking = self.showing == Showing::Program || (self.layered && self.showing == Showing::Fallback);
+        let still = matches!(self.showing, Showing::Fallback | Showing::Still);
+        let ticking = self.showing == Showing::Program || (self.layered && still);
         let animating = ticking && !self.paused;
         if self.showing == Showing::Nothing || !(self.needs_frame || animating) {
             return None;
@@ -755,6 +759,24 @@ mod tests {
         assert_eq!(r.next_due(t0), Some(t0 + MS(2000)));
         r.swap_retry = None;
         assert_eq!(r.next_due(t0), Some(t0));
+    }
+
+    /// A still image is drawn once and then costs nothing; with layers (or widgets) over it the
+    /// surface keeps ticking, but not while paused.
+    #[test]
+    fn still_images_are_drawn_when_needed_only() {
+        let t0 = Instant::now();
+        let later = t0 + MS(33);
+        let mut s = surface(Showing::Still, false, true);
+        assert!(s.due(t0) && s.next_due(t0) == Some(t0), "the first frame");
+        s.needs_frame = false;
+        s.deadline = Some(later);
+        assert!(!s.due(later + MS(10_000)), "nothing more without layers");
+        assert_eq!(s.next_due(t0), None, "no timer at all");
+        s.layered = true;
+        assert!(s.due(later) && s.next_due(t0) == Some(later), "layers look at the cursor");
+        s.paused = true;
+        assert!(!s.due(later) && s.next_due(t0).is_none(), "paused: nothing");
     }
 
     #[test]

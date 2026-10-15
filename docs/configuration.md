@@ -1008,8 +1008,13 @@ A scene's name is used like a wallpaper name (`default`, `[[wallpaper.monitors]]
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `background` | string |  | The wallpaper package drawn behind the layers (not another scene). |
-| `params` | table of ParamValue | `{}` | Parameter overrides of the background, applied over `[wallpaper.params.<background>]`. |
+| `background` | string or table |  | The wallpaper package drawn behind the layers (not another scene), or an image or a video: `{ image = "…" }` or `{ video = "…" }` with the keys below. See [wallpapers.md](wallpapers.md#image-and-video-backgrounds). |
+| `background.image` | path |  | An image (PNG, JPEG, BMP, GIF, TIFF, ICO; WebP, HEIF, AVIF, JPEG XL with their codecs), absolute or relative to the folder of `tessera.toml`. |
+| `background.video` | path |  | A video Windows can play (MP4 with H.264; HEVC, VP9, AV1 with their codec extensions), looped without sound. |
+| `background.fit` | string | `"cover"` | `"cover"` (alias `"fill"`), `"contain"` (alias `"fit"`), `"stretch"`, `"center"` or `"tile"`. |
+| `background.color` | colour | `"#000000"` | Around the picture, behind transparent images, and while it cannot be shown without `fallback`. |
+| `background.fallback` | string |  | A wallpaper package shown while the image or video cannot be shown. |
+| `params` | table of ParamValue | `{}` | Parameter overrides of the background package (with an image or video: of its `fallback`), applied over `[wallpaper.params.<package>]`. |
 | `parallax.strength` | number | `0.03` | Largest shift of a layer at depth 1, as a fraction of the screen size per axis (0–0.25). |
 | `parallax.smoothing` | number | `0.3` | Time constant in seconds with which the layers follow the mouse (0 = immediately; 0–5). |
 | `parallax.invert` | bool | `false` | Move the layers towards the cursor instead of away from it. |

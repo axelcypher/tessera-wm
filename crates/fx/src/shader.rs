@@ -656,6 +656,38 @@ impl DownsampleConstants {
     }
 }
 
+/// Draws an image or video background (`t0`, premultiplied RGBA) over its fill colour: the
+/// texture coordinates of the surface are `uv * transform.xy + transform.zw`
+/// (`tessera_config::media::texture_transform`). Outside 0..1 the fill colour shows, unless the
+/// picture is tiled (`flags.x`; the sampler then wraps). `flags.y` ignores the alpha channel (a
+/// video frame's is undefined).
+pub const MEDIA_PS: &str = r"
+cbuffer Media : register(b0) { float4 transform; float4 fill; float4 flags; };
+Texture2D picture : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 t = uv * transform.xy + transform.zw;
+    float inside = flags.x > 0.5 ? 1.0 : step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+    float4 c = picture.Sample(samp, t);
+    c.a = flags.y > 0.5 ? 1.0 : c.a;
+    c *= inside;
+    return float4(fill.rgb * (1.0 - c.a) + c.rgb, 1.0);
+}
+";
+
+/// Constants of [`MEDIA_PS`] (`cbuffer Media`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MediaConstants {
+    /// Surface `uv` to texture coordinates: `uv * [x, y] + [z, w]`.
+    pub transform: [f32; 4],
+    /// The colour around the picture (straight RGB; alpha unused).
+    pub fill: [f32; 4],
+    /// `x`: the picture repeats (tiles); `y`: ignore the picture's alpha.
+    pub flags: [f32; 4],
+}
+
 /// The most image layers [`COMPOSITE_PS`] draws.
 pub const MAX_LAYERS: usize = 4;
 
@@ -1004,6 +1036,18 @@ mod tests {
         assert_eq!(f.get(a), None, "the oldest entry is forgotten first");
         assert_eq!(f.get(0), Some("0"));
         assert_eq!(f.entries.len(), FAILURE_CACHE_SIZE);
+    }
+
+    #[test]
+    fn media_constants() {
+        assert_eq!(size_of::<MediaConstants>(), 48);
+        let (offsets, size) = hlsl_offsets(&[("float4", 0), ("float4", 0), ("float4", 0)]);
+        let rust = [
+            offset_of!(MediaConstants, transform),
+            offset_of!(MediaConstants, fill),
+            offset_of!(MediaConstants, flags),
+        ];
+        assert_eq!((offsets, size), (rust.to_vec(), 48));
     }
 
     #[test]

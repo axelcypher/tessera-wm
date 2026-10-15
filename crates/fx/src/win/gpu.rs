@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState,
     ID3D11DeviceContext1, ID3D11InputLayout, ID3D11RasterizerState,
 };
+use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ID3D11Multithread};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -51,7 +52,8 @@ use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
-    MAX_LAYERS, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants, VERTEX_TARGET,
+    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants,
+    VERTEX_TARGET,
 };
 use crate::widgets::{Capsule, WidgetDraw};
 
@@ -310,11 +312,18 @@ pub(crate) struct Gpu {
     composite_ps: Option<ID3D11PixelShader>,
     /// `None` if it could not be created: no widgets then.
     trace: Option<TracePipeline>,
+    /// `None` if it could not be created: image and video backgrounds show their fallback.
+    media_ps: Option<ID3D11PixelShader>,
     wrap: ID3D11SamplerState,
     clamp: ID3D11SamplerState,
     frame_cb: ID3D11Buffer,
     downsample_cb: ID3D11Buffer,
     layers_cb: ID3D11Buffer,
+    media_cb: ID3D11Buffer,
+    /// The device was created with Direct3D video support (hardware video decoding).
+    video_support: bool,
+    /// The device is multithread protected (Media Foundation uses it from its threads).
+    video_protected: std::cell::Cell<bool>,
 }
 
 /// The textures of a composite: the background frame and the scene layers.
@@ -459,9 +468,10 @@ fn clear_view_context(device: &ID3D11Device, context: &ID3D11DeviceContext) -> O
     supported.then(|| context.cast::<ID3D11DeviceContext1>().ok()).flatten()
 }
 
-fn create_device(
+fn create_device_with(
     adapter: Option<&IDXGIAdapter>,
     driver: D3D_DRIVER_TYPE,
+    flags: D3D11_CREATE_DEVICE_FLAG,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     let mut device = None;
@@ -474,7 +484,7 @@ fn create_device(
             adapter,
             driver,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_FLAG(0),
+            flags,
             Some(&levels),
             D3D11_SDK_VERSION,
             Some(&raw mut device),
@@ -485,6 +495,25 @@ fn create_device(
     match (device, context) {
         (Some(d), Some(c)) => Ok((d, c)),
         _ => Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
+    }
+}
+
+fn create_device(
+    adapter: Option<&IDXGIAdapter>,
+    driver: D3D_DRIVER_TYPE,
+) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+    create_device_with(adapter, driver, D3D11_CREATE_DEVICE_FLAG(0))
+}
+
+/// Creates the render device with Direct3D video support (hardware decoding of video
+/// backgrounds) where the driver offers it, without it otherwise. Returns whether it has it.
+fn create_render_device(driver: D3D_DRIVER_TYPE) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, bool)> {
+    match create_device_with(None, driver, D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+        Ok((d, c)) => Ok((d, c, true)),
+        Err(e) => {
+            tracing::debug!("no Direct3D video support ({e}); videos are decoded in software");
+            create_device(None, driver).map(|(d, c)| (d, c, false))
+        }
     }
 }
 
@@ -560,16 +589,18 @@ fn create_vertex_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11
 impl Gpu {
     /// Creates a hardware device (feature level 11.0+), falling back to WARP.
     pub(crate) fn new(cache: &ShaderCache) -> Result<Self, GpuError> {
-        let (device, context, warp) = match create_device(None, D3D_DRIVER_TYPE_HARDWARE) {
-            Ok((d, c)) => (d, c, false),
+        let (device, context, warp, video) = match create_render_device(D3D_DRIVER_TYPE_HARDWARE) {
+            Ok((d, c, video)) => (d, c, false, video),
             Err(hw) => {
                 tracing::warn!("no hardware Direct3D 11 device ({hw}); using the WARP software rasterizer");
                 let (d, c) =
                     create_device(None, D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
-                (d, c, true)
+                (d, c, true, false)
             }
         };
-        Self::finish(cache, device, context, warp)
+        let mut gpu = Self::finish(cache, device, context, warp)?;
+        gpu.video_support = video;
+        Ok(gpu)
     }
 
     /// Creates a WARP device (offscreen tests and measurements).
@@ -671,12 +702,24 @@ impl Gpu {
             }
             Err(lost) => return Err(lost),
         };
+        let media_ps = match internal_shader(cache, MEDIA_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b)) {
+            Ok(ps) => Some(ps),
+            Err(GpuError::Failed(e)) => {
+                tracing::error!("image and video backgrounds are unavailable: {e}");
+                None
+            }
+            Err(lost) => return Err(lost),
+        };
         let gpu = Self {
             wrap: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
             clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
             frame_cb: constant_buffer(&device, std::mem::size_of::<FrameConstants>())?,
             downsample_cb: constant_buffer(&device, std::mem::size_of::<DownsampleConstants>())?,
             layers_cb: constant_buffer(&device, std::mem::size_of::<LayerConstants>())?,
+            media_cb: constant_buffer(&device, std::mem::size_of::<MediaConstants>())?,
+            media_ps,
+            video_support: false,
+            video_protected: std::cell::Cell::new(false),
             device,
             context,
             factory,
@@ -1072,6 +1115,90 @@ impl Gpu {
         self.upload(&self.layers_cb, constants)?;
         self.draw(target, (width, height), ps, &self.layers_cb, &self.clamp, textures);
         Ok(())
+    }
+
+    /// Whether image and video backgrounds can be drawn ([`Self::draw_media`]).
+    pub(crate) const fn can_draw_media(&self) -> bool {
+        self.media_ps.is_some()
+    }
+
+    /// Draws an image or video background (`picture`) into `target` ([`MEDIA_PS`]); a tiled
+    /// picture is sampled with wrapping texture coordinates.
+    pub(crate) fn draw_media(
+        &self,
+        target: &ID3D11RenderTargetView,
+        (width, height): (u32, u32),
+        picture: &ID3D11ShaderResourceView,
+        constants: &MediaConstants,
+    ) -> Result<(), GpuError> {
+        let Some(ps) = self.media_ps.as_ref() else {
+            return Err(GpuError::Failed("image and video backgrounds are unavailable".into()));
+        };
+        self.upload(&self.media_cb, constants)?;
+        let sampler = if constants.flags[0] > 0.5 { &self.wrap } else { &self.clamp };
+        let textures = [Some(picture.clone())];
+        self.draw(target, (width, height), ps, &self.media_cb, sampler, &textures);
+        Ok(())
+    }
+
+    /// A 2D texture of this device.
+    pub(crate) fn texture_2d(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D, GpuError> {
+        self.texture(desc)
+    }
+
+    /// Copies `region` of subresource `subresource` of `source` to the top-left corner of
+    /// `dest` (both resources of this device, of the same format), on the GPU.
+    pub(crate) fn copy_region(
+        &self,
+        dest: &ID3D11Resource,
+        source: &ID3D11Resource,
+        subresource: u32,
+        region: &D3D11_BOX,
+    ) {
+        // SAFETY: both resources belong to this device; the box lies within the source (the
+        // caller clamps it to the source's size) and the destination is at least as large.
+        unsafe { self.context.CopySubresourceRegion(dest, 0, 0, 0, 0, source, subresource, Some(region)) };
+    }
+
+    /// Replaces the pixels of `texture` (mip 0) with `pixels`, `pitch` bytes per row.
+    pub(crate) fn update_texture(&self, texture: &ID3D11Texture2D, pixels: &[u8], pitch: usize) {
+        let Ok(resource) = texture.cast::<ID3D11Resource>() else { return };
+        // SAFETY: the caller checked that `pixels` holds a row of `pitch` bytes for every row of
+        // the texture.
+        unsafe {
+            self.context.UpdateSubresource(
+                &resource,
+                0,
+                None,
+                pixels.as_ptr().cast(),
+                u32::try_from(pitch).unwrap_or(u32::MAX),
+                0,
+            );
+        }
+    }
+
+    /// Lends the device to Media Foundation (hardware video decoding): only with Direct3D video
+    /// support, and after the device was made multithread protected (Media Foundation uses its
+    /// context from its own threads). Returns whether the device can be lent.
+    pub(crate) fn protect_for_video(&self) -> bool {
+        if !self.video_support {
+            return false;
+        }
+        if !self.video_protected.get() {
+            match self.context.cast::<ID3D11Multithread>() {
+                Ok(mt) => {
+                    // SAFETY: plain setter on the immediate context's multithread interface; from
+                    // now on every context call takes its lock.
+                    let _ = unsafe { mt.SetMultithreadProtected(true) };
+                    self.video_protected.set(true);
+                }
+                Err(e) => {
+                    tracing::debug!("no multithread protection ({e}); videos are decoded in software");
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Box-filters a region of `source` into `target` (the RGB canvas).

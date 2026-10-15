@@ -15,7 +15,8 @@ effects use the same format and are described in [effects.md](effects.md).
 * [Built-in wallpapers](#built-in-wallpapers) · [When wallpapers pause](#when-wallpapers-pause)
 * [Multiple monitors and span mode](#multiple-monitors-and-span-mode)
 * [Schedules and playlists](#schedules-and-playlists)
-* [Scenes: image layers with parallax](#scenes-image-layers-with-parallax) and the scene editor
+* [Scenes: image layers with parallax](#scenes-image-layers-with-parallax) and the scene editor ·
+  [Image and video backgrounds](#image-and-video-backgrounds)
 * [Commands and configuration](#commands-and-configuration)
 
 ## Five-minute quick start
@@ -700,7 +701,8 @@ monitor shows the wallpaper the entry names.
 
 ## Scenes: image layers with parallax
 
-A *scene* puts up to four images over a background wallpaper, for example a foreground with
+A *scene* puts up to four images over a background (a wallpaper package, an image or a video,
+see [below](#image-and-video-backgrounds)), for example a foreground with
 transparency (a mountain ridge, branches, a skyline) over an animated sky. The images move a
 little with the mouse, and layers that move by different amounts look three-dimensional
 (parallax). A scene has a name and is used wherever a wallpaper name is: as `default`, in
@@ -766,7 +768,7 @@ named like a built-in wallpaper, and `tessera-fx` logs a warning for installed p
 monitor's resolution, so a 4K monitor gets sharp layers over a 1080p shader. While the mouse
 moves, frames are drawn at `[wallpaper] fps`; once the cursor rests and the smoothing has
 settled, only the background's own frames are drawn, and over a background that does not
-change (for now: a package showing the fallback colour) nothing is drawn at all: the surface
+change (an image, or a package showing the fallback colour) nothing is drawn at all: the surface
 then only looks 15 times a second whether the cursor moved (reading the cursor position, no
 GPU work). Layers that cannot move (`strength = 0`, both axes off or every `depth = 0`) do not
 need the cursor: it is not read, and such a surface wakes once a second. The cursor is only read
@@ -782,7 +784,77 @@ check warns about missing files, and `tesserac fx status` names the scene of eac
 samples the picture with its layers; while the wallpaper is paused, the LEDs follow the
 background alone.
 
-The background is a wallpaper package for now; image and video backgrounds are planned.
+### Image and video backgrounds
+
+The background of a scene can be an image or a video instead of a package. Layers, parallax and
+widgets work over it as over a package:
+
+```toml
+[wallpaper]
+enabled = true
+default = "lake"
+span = "desktop"                  # optional: one picture across all monitors
+
+[wallpaper.scenes.lake]
+background = { image = "pictures/lake.jpg", fit = "cover" }
+
+[wallpaper.scenes.sea]
+background = { video = 'D:\Videos\waves.mp4', fallback = "waves" }
+
+[[wallpaper.scenes.sea.layers]]
+image = "pictures/palm.png"
+depth = 1.2
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `image` | | An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF or JPEG XL where Windows has the codec (images are decoded by the Windows Imaging Component). At most 8192 pixels per side and 128 MiB. |
+| `video` | | A video file Windows can play: MP4 with H.264 everywhere; HEVC, VP9 or AV1 with their codec extensions from the Microsoft Store. |
+| `fit` | `"cover"` | `"cover"` (alias `"fill"`): fills the area, keeping the aspect ratio, cut off where it does not fit. `"contain"` (alias `"fit"`): the whole picture, `color` around it. `"stretch"`: fills the area exactly; the aspect ratio is not kept. `"center"`: at its own size (one picture pixel on one screen pixel), centred, `color` around it. `"tile"`: repeated at its own size from the top-left corner. |
+| `color` | `"#000000"` | Around the picture (`contain`, `center`), behind transparent images, and while the picture cannot be shown and there is no `fallback`. |
+| `fallback` | none | A wallpaper package shown while the picture cannot be shown. The scene's `params` are its parameters. |
+
+Set exactly one of `image` and `video`. Paths are absolute or relative to the folder of
+`tessera.toml`.
+
+* **The area** a picture fills is its monitor, or with `span = "desktop"` the whole
+  [desktop canvas](#the-desktop-canvas): the picture is placed once over all monitors, in
+  physical pixels, and every monitor shows its part of it, so a panorama runs across the
+  monitors and a rotated monitor shows the upright part that lies in its rectangle. With
+  `"center"` and `"tile"` one picture pixel is one screen pixel on every monitor; tiles continue
+  across the edges. `[[wallpaper.monitors]]` entries choose the monitors as usual.
+* **Resolution.** Pictures are drawn at the monitor's full resolution; `render_scale` and
+  `max_render_height` only apply to shader packages.
+* **Images** are decoded once on a background thread, kept on the GPU with mipmaps, and drawn only
+  when something changes: an image without moving layers or animating widgets costs nothing at
+  all after its first frame (no timer, no GPU work). Replacing the file loads it again (noticed
+  like the files of layers).
+* **Videos** play in a loop without sound:
+  * One decoder per video file, however many monitors show it: every monitor samples its part of
+    the same frame.
+  * Decoding runs on the GPU where possible (Media Foundation with the render device: frames
+    stay on the GPU and are copied there, never through the CPU); otherwise in software (a driver
+    without Direct3D video support, the software rasterizer), and the frames are uploaded.
+    `tesserac fx status` says which (`decoder`).
+  * Frames are drawn at the video's own rate at most (and at most `[wallpaper] fps`), and only
+    when the decoder delivered a new one.
+  * The video pauses with its monitors (see [When wallpapers pause](#when-wallpapers-pause)): it
+    plays while any monitor that shows it renders. A paused video is not decoded (the decoder
+    sleeps with three frames ready) and continues where it stopped.
+  * Non-square pixels (anamorphic videos) and the padding decoders add (1080 rows decoded as
+    1088) are corrected.
+* **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
+  `color`) is shown instead. The configuration check warns about missing files and unknown file
+  types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,
+  `fit`, `state` = `loading`, `shown`, `playing`, `paused` or `failed`, `size`, `fps`, `decoder`,
+  `error`) and the reason under `error`; a `media-error` notification names the file
+  (`tesserac subscribe --fx`). A video that breaks while it plays keeps its last frame.
+* `[rgb] source = "wallpaper"` samples the picture. While the monitor is paused the LEDs keep its
+  last frame (a paused shader package is rendered for the LEDs instead; a picture is not).
+
+In the settings application the scene editor chooses the kind of background, the file
+(**Browse…**), the fit, the colour and the fallback, and its preview shows an image with its fit
+(see [settings.md](settings.md#scene-editor)).
 
 ## Widgets: an audio trace like a heart monitor
 
@@ -953,7 +1025,8 @@ tesserac fx wallpaper <name> [--monitor N]
 tesserac fx pause | resume               resume also retries shaders stopped for a GPU timeout
                                          and re-enables the GPU after repeated device losses
 tesserac subscribe --fx                  notifications: wallpaper-changed, effect-changed,
-                                         paused, shader-error, gpu-disabled, gpu-enabled
+                                         paused, shader-error, media-error, gpu-disabled,
+                                         gpu-enabled
 ```
 
 `tesserac fx wallpaper`, `tesserac fx effect` and `tesserac fx pause` are **runtime only**: they

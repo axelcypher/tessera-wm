@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
 use tessera_config::RgbConfig;
-use tessera_config::fx::{Parallax, WallpaperLayer};
+use tessera_config::fx::{MediaFit, MediaKind, Parallax, WallpaperLayer};
 use tessera_core::{CanvasView, DesktopCanvas, MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
@@ -101,6 +101,21 @@ impl LayerPlan {
     }
 }
 
+/// An image or video as the background of a scene (see [`tessera_config::media`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaPlan {
+    /// Image or video.
+    pub kind: MediaKind,
+    /// The file (absolute) and its modification time when the plan was made, so that a replaced
+    /// file is loaded again.
+    pub key: ImageKey,
+    /// How the picture fills the surface (or, on the desktop canvas, the canvas).
+    pub fit: MediaFit,
+    /// The colour around the picture and behind transparent images (straight RGBA, 0..1); also
+    /// shown while the picture cannot be shown and there is no fallback program.
+    pub color: [f32; 4],
+}
+
 /// What one surface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfacePlan {
@@ -108,8 +123,12 @@ pub struct SurfacePlan {
     pub key: SurfaceKey,
     /// `monitor_index` passed to the shader.
     pub monitor_index: u32,
-    /// The program to run (the background of a scene).
-    pub program: Arc<Program>,
+    /// The program to run: the wallpaper, the background package of a scene, or the fallback of
+    /// an image or video. `None`: an image or video without a fallback.
+    pub program: Option<Arc<Program>>,
+    /// The image or video of the scene's background (shown instead of the program while it can
+    /// be shown).
+    pub media: Option<Arc<MediaPlan>>,
     /// Image layers over the program (`None` = the program alone).
     pub layers: Option<Arc<LayerPlan>>,
     /// Parameter values.
@@ -454,6 +473,34 @@ pub struct SurfaceTelemetry {
     pub layer_errors: Vec<String>,
     /// The widgets drawn on the surface.
     pub widgets: Vec<WidgetTelemetry>,
+    /// The image or video background.
+    pub media: Option<MediaTelemetry>,
+}
+
+/// The state of an image or video background.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MediaTelemetry {
+    /// `loading`, `shown` (an image), `playing` or `paused` (a video), or `failed` (the fallback
+    /// is shown).
+    pub state: &'static str,
+    /// The size of the picture in pixels, once known.
+    pub size: Option<[u32; 2]>,
+    /// The frame rate of a video.
+    pub fps: Option<f64>,
+    /// How a video is decoded: `hardware` (on the GPU) or `software`.
+    pub decoder: Option<&'static str>,
+    /// Why the picture cannot be shown.
+    pub error: Option<String>,
+}
+
+/// An image or video that cannot be shown (reported once per file version by the render
+/// thread, for the `media-error` notification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaNotice {
+    /// The file.
+    pub path: PathBuf,
+    /// Why.
+    pub error: String,
 }
 
 #[cfg(test)]

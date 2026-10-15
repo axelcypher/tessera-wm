@@ -1712,6 +1712,84 @@
         }
       ]
     },
+    "MediaBackground": {
+      "description": "An image or video as the background of a scene (`background = { image = \"…\" }` or\n`{ video = \"…\" }`). Exactly one of `image` and `video` is set.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "The colour around the picture (`contain`, `center`), behind transparent images, and\nshown while it cannot be shown and there is no `fallback`.",
+          "$ref": "#/$defs/Color",
+          "default": "#000000"
+        },
+        "fallback": {
+          "description": "A wallpaper package shown instead while the image or video cannot be shown (a missing\nfile, a missing codec, a damaged file). Without it, `color` is shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fit": {
+          "description": "How the picture fills the area: `\"cover\"` (default), `\"contain\"`, `\"stretch\"`,\n`\"center\"` or `\"tile\"`.",
+          "$ref": "#/$defs/MediaFit",
+          "default": "cover"
+        },
+        "image": {
+          "description": "An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF\nor JPEG XL where the codec is installed (decoded with the Windows Imaging Component). At\nmost 8192 pixels per side and 128 MiB. Absolute or relative to the folder of\n`tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video": {
+          "description": "A video file that Windows can play (MP4 with H.264 everywhere; HEVC, VP9 or AV1 with\ntheir codec extensions), played in a loop without sound. Absolute or relative to the folder\nof `tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MediaFit": {
+      "description": "How an image or video fills its area",
+      "oneOf": [
+        {
+          "description": "fills the area, keeping the aspect ratio; the rest is cut off (alias \"fill\")",
+          "type": "string",
+          "const": "cover"
+        },
+        {
+          "description": "the whole picture, keeping the aspect ratio; color around it (alias \"fit\")",
+          "type": "string",
+          "const": "contain"
+        },
+        {
+          "description": "fills the area exactly; the aspect ratio is not kept",
+          "type": "string",
+          "const": "stretch"
+        },
+        {
+          "description": "at its own size, centred; color around it",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "repeated at its own size from the top-left corner",
+          "type": "string",
+          "const": "tile"
+        },
+        {
+          "description": "the same as \"cover\"",
+          "type": "string",
+          "const": "fill"
+        },
+        {
+          "description": "the same as \"contain\"",
+          "type": "string",
+          "const": "fit"
+        }
+      ]
+    },
     "MonitorMatch": {
       "description": "Criteria that identify a physical monitor. All given criteria must match.",
       "type": "object",
@@ -2627,6 +2705,18 @@
         }
       ]
     },
+    "SceneBackground": {
+      "description": "The background of a scene: the name of a wallpaper package, or an image or a video",
+      "anyOf": [
+        {
+          "description": "The name of a wallpaper package",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/MediaBackground"
+        }
+      ]
+    },
     "ScratchpadSettings": {
       "description": "Scratchpad window size.",
       "type": "object",
@@ -3033,8 +3123,8 @@
       "type": "object",
       "properties": {
         "background": {
-          "description": "The background: the name of a wallpaper package.",
-          "type": "string"
+          "description": "The background: the name of a wallpaper package, or an image or a video\n(`{ image = \"…\" }`, `{ video = \"…\" }` with `fit`, `color`, `fallback`).",
+          "$ref": "#/$defs/SceneBackground"
         },
         "layers": {
           "description": "Image layers over the background, back to front (at most 4).",
@@ -3055,7 +3145,7 @@
           }
         },
         "params": {
-          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`).",
+          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`); with an image or video, of its `fallback`.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"

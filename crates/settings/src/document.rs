@@ -1115,7 +1115,7 @@ workspace = "chat"
         assert!(out.contains("default = \"lake\"   # calm"), "{out}");
         let cfg = tessera_config::parse_str(&out, "test").unwrap();
         let lake = &cfg.wallpaper.scenes["lake"];
-        assert_eq!(lake.background, "aurora");
+        assert_eq!(lake.background, "aurora".into());
         assert!(lake.parallax.invert && (lake.parallax.strength - 0.05).abs() < 1e-6, "{out}");
         assert_eq!(lake.layers[0].image, std::path::PathBuf::from("C:\\Pictures\\fg.png"));
         assert_eq!((lake.layers[0].depth, lake.layers[0].offset), (-0.5, [0.1, 0.0]));

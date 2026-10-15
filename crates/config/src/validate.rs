@@ -731,6 +731,51 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     }
 }
 
+/// The wallpaper package of a scene (`path` names it in messages): a package, not a scene.
+fn scene_package(c: &mut Checker, w: &crate::fx::WallpaperConfig, name: &str, path: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        c.error(path, "must name a wallpaper package");
+    } else if w.scenes.contains_key(name) {
+        c.error(path, format!("'{name}' is a scene; the background must be a wallpaper package"));
+    }
+}
+
+/// An image or video background (`base` is its path); files relative to `config_dir`.
+fn scene_media(
+    c: &mut Checker,
+    w: &crate::fx::WallpaperConfig,
+    media: &crate::fx::MediaBackground,
+    base: &str,
+    config_dir: &std::path::Path,
+) {
+    use crate::fx::MediaKind;
+    use crate::media::{IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
+    let named = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
+    match (named(&media.image), named(&media.video)) {
+        (true, true) => c.error(base, "set either image or video, not both"),
+        (false, false) => c.error(base, "needs an image or a video: { image = \"…\" } or { video = \"…\" }"),
+        _ => {}
+    }
+    if let Some((kind, path)) = media.resolve(config_dir) {
+        let (key, known) = match kind {
+            MediaKind::Image => ("image", IMAGE_EXTENSIONS),
+            MediaKind::Video => ("video", VIDEO_EXTENSIONS),
+        };
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if !ext.as_deref().is_some_and(|e| known.contains(&e)) {
+            c.warn(format!("{base}.{key}"), format!("not a known {key} type (expected .{})", known.join(", .")));
+        }
+        if !path.is_file() {
+            let instead = media.fallback_package().map_or_else(|| "color".to_owned(), |f| format!("'{f}'"));
+            c.warn(format!("{base}.{key}"), format!("{} does not exist; {instead} is shown instead", path.display()));
+        }
+    }
+    if let Some(fallback) = &media.fallback {
+        scene_package(c, w, fallback, &format!("{base}.fallback"));
+    }
+}
+
 /// `[wallpaper.scenes.*]`; relative image paths are relative to `config_dir`.
 fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir: &std::path::Path) {
     use crate::fx::MAX_SCENE_LAYERS;
@@ -750,14 +795,19 @@ fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir:
                 ),
             );
         }
-        let background = scene.background.trim();
-        if background.is_empty() {
-            c.error(format!("{base}.background"), "must name a wallpaper package");
-        } else if w.scenes.contains_key(background) {
-            c.error(
-                format!("{base}.background"),
-                format!("'{background}' is a scene; the background must be a wallpaper package"),
-            );
+        match &scene.background {
+            crate::fx::SceneBackground::Package(background) => {
+                scene_package(c, w, background, &format!("{base}.background"));
+            }
+            crate::fx::SceneBackground::Media(media) => {
+                scene_media(c, w, media, &format!("{base}.background"), config_dir);
+                if media.fallback_package().is_none() && !scene.params.is_empty() {
+                    c.warn(
+                        format!("{base}.params"),
+                        "an image or video has no parameters; they only apply to a fallback package",
+                    );
+                }
+            }
         }
         let p = &scene.parallax;
         c.range_f(&format!("{base}.parallax.strength"), f64::from(p.strength), 0.0, f64::from(MAX_STRENGTH));
@@ -1281,6 +1331,72 @@ mod tests {
         );
         assert_eq!(w.len(), 3, "{w:#?}");
         assert!(w[0].contains("shuffle") && w[1].contains("span mode") && w[2].contains("never applies"), "{w:#?}");
+    }
+
+    #[test]
+    fn media_backgrounds_are_validated() {
+        use crate::fx::{MediaFit, SceneBackground};
+        let dir = std::env::temp_dir().join(format!("tessera-media-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lake.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("sea.mp4"), b"x").unwrap();
+        let ok = "[wallpaper.scenes.lake]\nbackground = { image = \"lake.jpg\", fit = \"contain\", color = \"#102030\" }\n\
+                  [wallpaper.scenes.sea]\nbackground = { video = \"sea.mp4\", fit = \"fill\", fallback = \"aurora\" }\n\
+                  params = { speed = 2 }\n";
+        let cfg = crate::parse_str(ok, "test").unwrap();
+        let SceneBackground::Media(lake) = &cfg.wallpaper.scenes["lake"].background else { panic!() };
+        assert_eq!((lake.fit, lake.color.to_hex()), (MediaFit::Contain, "#102030".to_owned()));
+        let sea = cfg.wallpaper.scenes["sea"].background.media().unwrap();
+        assert_eq!((sea.fit, sea.fallback_package()), (MediaFit::Cover, Some("aurora")), "fill is cover");
+        assert_eq!(cfg.wallpaper.scenes["sea"].background.package(), Some("aurora"));
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir);
+        assert!(c.out.is_empty(), "{:?}", c.out);
+        // Missing files are warnings: the colour or the fallback is shown.
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir.join("elsewhere"));
+        let w: Vec<String> = c.out.iter().map(ToString::to_string).collect();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(
+            w[0].starts_with("warning: wallpaper.scenes.lake.background.image: ")
+                && w[0].ends_with("color is shown instead")
+        );
+        assert!(
+            w[1].starts_with("warning: wallpaper.scenes.sea.background.video: ")
+                && w[1].ends_with("'aurora' is shown instead")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let bad = "[wallpaper.scenes.a]\nbackground = { image = \"a.png\", video = \"a.mp4\" }\n\
+                   [wallpaper.scenes.b]\nbackground = { fit = \"tile\" }\n\
+                   [wallpaper.scenes.c]\nbackground = { image = \"c.png\", fallback = \"a\" }\n\
+                   [wallpaper.scenes.d]\nbackground = { video = \"d.mp4\", fallback = \" \" }\n";
+        let e = errors(bad);
+        assert_eq!(
+            e,
+            [
+                "error: wallpaper.scenes.a.background: set either image or video, not both",
+                "error: wallpaper.scenes.b.background: needs an image or a video: { image = \"…\" } or { video = \"…\" }",
+                "error: wallpaper.scenes.c.background.fallback: 'a' is a scene; the background must be a wallpaper package",
+                "error: wallpaper.scenes.d.background.fallback: must name a wallpaper package",
+            ]
+        );
+        let w = warnings("[wallpaper.scenes.s]\nbackground = { image = \"s.txt\" }\nparams = { speed = 1 }\n");
+        assert!(
+            w.iter().any(|x| x.contains("s.background.image: not a known image type (expected .png, .jpg")),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|x| x.contains("s.params: an image or video has no parameters")), "{w:?}");
+        let w = warnings("[wallpaper.scenes.s]\nbackground = { video = \"s.gif\" }\n");
+        assert!(w.iter().any(|x| x.contains("not a known video type (expected .mp4")), "{w:?}");
+        // Unknown keys and values are named.
+        let e =
+            crate::parse_str("[wallpaper.scenes.s]\nbackground = { image = \"a.png\", zoom = 2 }\n", "t").unwrap_err();
+        assert!(e.to_string().contains("zoom"), "{e}");
+        let e = crate::parse_str("[wallpaper.scenes.s]\nbackground = { image = \"a.png\", fit = \"crop\" }\n", "t");
+        assert!(e.unwrap_err().to_string().contains("crop"));
+        let e = crate::parse_str("[wallpaper.scenes.s]\nbackground = 3\n", "t").unwrap_err().to_string();
+        assert!(e.contains("the name of a wallpaper package, or a table with image or video"), "{e}");
     }
 
     #[test]

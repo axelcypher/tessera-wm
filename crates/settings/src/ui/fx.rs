@@ -374,9 +374,8 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             let name = ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             // A scene's parameters belong to its background package.
             let package = ctx
-                .value(&wp.key("scenes").key(name.clone()).key("background"))
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_else(|| name.clone());
+                .value(&wp.key("scenes").key(name.clone()))
+                .map_or_else(|| name.clone(), |scene| super::scene::background_package(&scene));
             egui::CollapsingHeader::new(format!("Parameters on this monitor ({name})")).id_salt((&p, "params")).show(
                 ui,
                 |ui| {

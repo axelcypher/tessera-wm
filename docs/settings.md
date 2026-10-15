@@ -126,7 +126,7 @@ the package folders are scanned instead; built-in packages are then listed by na
 ### Scene editor
 
 The **Scenes (parallax)** tab of the Wallpaper page composes a wallpaper from a background (an
-installed wallpaper package) and up to four images on top of it that move with the mouse
+installed wallpaper package, an image or a video) and up to four images on top of it that move with the mouse
 ([wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax)).
 
 * **Scene**: pick a scene, or type a name and press **Add scene**. **Use as the default
@@ -136,9 +136,17 @@ installed wallpaper package) and up to four images on top of it that move with t
   same parallax code as the renderer), including the smoothing. The background is a stand-in in
   the colours of the package (the real shader only runs on the desktop); the grid shows how the
   layers move against it.
-* **Background** and its parameters, **Parallax** (strength in percent of the screen size,
-  smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
-  opacity, size, position; reorder or remove a layer with its ⋯ menu).
+* **Background**: a wallpaper package (with its parameters), an image or a video
+  ([wallpapers.md](wallpapers.md#image-and-video-backgrounds)). For an image or video: the file
+  (type it, or **Browse…** for the Windows file dialog), how it fills the screen (**Fit**:
+  cover, contain, stretch, center, tile), the **Colour** around it and a **Fallback** package
+  for when the file cannot be shown. Switching between the kinds keeps what fits: a package
+  becomes the fallback of an image or video, and comes back from it. The preview shows an image
+  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the first
+  monitor, or of all monitors with `span = "desktop"`; a video is shown as a stand-in.
+* **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
+  horizontal/vertical) and **Layers** (image path, depth, opacity, size, position; reorder or
+  remove a layer with its ⋯ menu).
 * **Images**: type the path of a PNG or JPEG file (absolute, or relative to the folder of
   `tessera.toml`) into the **New layer** row and press **Add layer** (or Enter), or drop image
   files onto the window: each dropped file becomes a new layer. A layer is only added with an
