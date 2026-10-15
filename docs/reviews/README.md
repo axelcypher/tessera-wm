@@ -48,10 +48,12 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
+| 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
@@ -246,7 +248,10 @@ abgelegt und begründet die vergebene Note.
   Review in `44915bc` bearbeitet, nicht nachgeprüft: `GRID_SNAP` bleibt bei 75 ms, weil 60 ms in
   einer Nachmessung mit menschlichem Timing überall Schläge kostet (z. B. Four on the floor
   80 BPM bei −6 dB 54 % → 47 %) und nirgends Fehlbeats spart; der Triolen-Roll ist als Grenze
-  dokumentiert, die Doku-Zahlen sind Bereiche. Die Befunde:
+  dokumentiert, die Doku-Zahlen sind Bereiche. Nachgeprüft in Versuch 5 (8.9; Messung
+  nachvollzogen, die Begründung trägt nur teilweise). Offen aus Versuch 5, niedrig (in Arbeit):
+  P9v5-N1 (Messung ohne Pop und Trap mit menschlichem Timing; bei Trap halbiert 60 ms die
+  Fehlbeats) und P9v5-N2 (einige Doku-Spannen zu eng). Die Befunde aus Versuch 4:
   - P9v4-N1: Im Trap mit Triolen-Hi-Hat-Roll pulst bei 130 BPM ein Hi-Hat kurz vor der 808
     (innerhalb von `GRID_SNAP` = 75 ms; 60 ms würden es beheben). Der CHANGELOG verallgemeinert.
   - P9v4-N2: Mehrere neue Doku-Zahlen gelten nur für das Referenzstück (Fehlbeats unter 100
@@ -278,8 +283,19 @@ abgelegt und begründet die vergebene Note.
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
 - **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
   mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
-  unverändert, keine Lecks über 300 Video-Schleifen. Alle sieben niedrigen Befunde sind nach dem
-  Review in `fc6b4c4` (Doku-Zahlen `8ae1c69`) behoben, nicht nachgeprüft:
+  unverändert, keine Lecks über 300 Video-Schleifen. Versuch 2 (8.9) bestätigt N1–N7 als behoben
+  (Hilfsthread endet nach höchstens 2 s ohne Lecks, Built-ins gleich teuer). Offen aus Versuch 2
+  (in Arbeit):
+  - P11v2-M1 (Mittel, gemessen): Ein Video auf einem nicht erreichbaren Netzlaufwerk lässt den
+    Render-Thread hängen (`path.is_file()` in `video.rs:182` auf dem Render-Thread, durch den
+    Neuversuch aus N3 bei jedem Versuch, bis 21 s pro Prüfung); alle Monitore, Widgets und RGB
+    stehen.
+  - P11v2-N1: Ein Video, das immer an derselben Stelle bricht, wird ohne Backoff neu geöffnet.
+  - P11v2-N2: Beim ersten Laden läuft das vorige Programm mit Parametern und Uhr der neuen Szene.
+  - P11v2-N3: Ab einem Render-Pixel über 3 Leinwandpixeln werden die Sterne dünner; die Doku
+    sagt „density stays the same“.
+
+  Die Befunde aus Versuch 1 (in `fc6b4c4`, Doku-Zahlen `8ae1c69` behoben):
   - N1: Sterne in `aurora`/`nebula` liegen in Zellen aus Render-Pixeln und setzen sich neben
     einem Monitor mit anderer interner Auflösung nicht fort; die Doku verspricht Nahtlosigkeit.
   - N2: Verwerfen eines Video-Players während des Öffnens blockiert den Render-Thread (216 ms
