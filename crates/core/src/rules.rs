@@ -360,11 +360,16 @@ impl Rule {
     /// * `exe` and `path`: the condition has to **name the application**. A negated condition
     ///   (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`,
     ///   `ends_with = ".exe"`, `path contains "\"`) does not. Whether every program satisfies it
-    ///   is tried with two made-up programs installed in the usual folders: a condition both of
-    ///   them satisfy does not name an application.
-    /// * `class` and `title`: any condition counts, negated ones included
-    ///   (`class != "SunAwtFrame"`: every window of the application except its main window),
-    ///   except one that every window satisfies (`regex = ".*"`, tried the same way).
+    ///   is tried with two made-up programs, each installed in every usual place (`Program
+    ///   Files`, `Program Files (x86)`, `WindowsApps`, `AppData\Local`, `AppData\Local\Programs`,
+    ///   `AppData\Roaming`, `C:\Windows`, `System32`, the root of every drive, a network share):
+    ///   a condition both of them satisfy in one place names the place, not an application
+    ///   (`path starts_with "D:\"`).
+    /// * `class` and `title`: a condition that narrows them down counts, but not one that every
+    ///   window satisfies (`regex = ".*"`, tried the same way). A negated condition
+    ///   (`class != "SunAwtFrame"`) counts only in a rule that also names the application by its
+    ///   `exe` or `path` (every window of the application except its main window); without one
+    ///   it holds for almost every window (`class != "Shell_TrayWnd"`, `title != ""`).
     ///
     /// A configured rule overrides an `ignore` of the base layer (the community rules) only if
     /// it covers that rule. An `ignore` of a whole application (`exe = "Zoom.exe"`) gives way to
@@ -500,19 +505,15 @@ impl Field {
     }
 
     /// Values of the property for two made-up programs (`0`: "Probe", `1`: "ZZ9"), the path in
-    /// two usual installation folders each. A condition that accepts a value of both does not
-    /// narrow the property down (see [`Rule::covers`]).
-    const fn probes(self) -> &'static [(u8, &'static str)] {
+    /// every usual place of a program (see [`PROBES`]). A condition that accepts a value of both
+    /// does not narrow the property down (see [`Rule::covers`]).
+    fn probes(self) -> &'static [Probe] {
+        let probes = PROBES.get_or_init(Probes::new);
         match self {
-            Self::Exe => &[(0, "probe.exe"), (1, "zz9.exe")],
-            Self::Class => &[(0, "ProbeWindowClass"), (1, "ZZ9")],
-            Self::Title => &[(0, "Probe"), (1, "ZZ9 window")],
-            Self::Path => &[
-                (0, r"C:\Program Files\Probe\probe.exe"),
-                (1, r"C:\Program Files\ZZ9\zz9.exe"),
-                (0, r"C:\Users\Public\AppData\Local\Probe\probe.exe"),
-                (1, r"C:\Users\Public\AppData\Local\ZZ9\zz9.exe"),
-            ],
+            Self::Exe => &probes.exe,
+            Self::Class => &probes.class,
+            Self::Title => &probes.title,
+            Self::Path => &probes.path,
         }
     }
 
@@ -522,6 +523,78 @@ impl Field {
             Self::Class => &w.class,
             Self::Title => &w.title,
             Self::Path => &w.path,
+        }
+    }
+}
+
+/// A value of a window property of a made-up program, for trying conditions out (see
+/// [`narrows`]).
+#[derive(Debug)]
+struct Probe {
+    /// Which of the two made-up programs (0 or 1).
+    program: usize,
+    value: String,
+    lowered: String,
+}
+
+impl Probe {
+    fn new(program: usize, value: String) -> Self {
+        let lowered = value.to_lowercase();
+        Self { program, value, lowered }
+    }
+}
+
+/// The values of the made-up programs, per property.
+#[derive(Debug)]
+struct Probes {
+    exe: Vec<Probe>,
+    class: Vec<Probe>,
+    title: Vec<Probe>,
+    path: Vec<Probe>,
+}
+
+/// Built once, on first use.
+static PROBES: std::sync::OnceLock<Probes> = std::sync::OnceLock::new();
+
+impl Probes {
+    fn new() -> Self {
+        let both = |a: &str, b: &str| vec![Probe::new(0, a.to_owned()), Probe::new(1, b.to_owned())];
+        // The places programs are installed in (`<name>`: the program's folder, `<exe>`: its
+        // executable): a condition both programs satisfy in one of them names that place, not an
+        // application. The most common first: a broad condition is usually found out after a
+        // few tries; one that names an application tries them all.
+        let mut places: Vec<String> = [
+            r"C:\Program Files\<name>\<exe>",
+            r"C:\Users\Public\AppData\Local\<name>\<exe>",
+            r"C:\Program Files (x86)\<name>\<exe>",
+            r"C:\Users\Public\AppData\Roaming\<name>\<exe>",
+            r"C:\Users\Public\AppData\Local\Programs\<name>\<exe>",
+            r"C:\Program Files\WindowsApps\<name>_1.0.0.0_x64__8wekyb3d8bbwe\<exe>",
+            r"C:\Windows\<exe>",
+            r"C:\Windows\System32\<exe>",
+            r"\\server\share\<name>\<exe>",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        // The root of every drive.
+        places.extend((b'C'..=b'Z').map(|d| format!(r"{}:\<name>\<exe>", char::from(d))));
+        let programs = [("Probe", "probe.exe"), ("ZZ9", "zz9.exe")];
+        // Both programs in one place after the other.
+        let path = places
+            .iter()
+            .flat_map(|place| {
+                programs
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, (name, exe))| Probe::new(i, place.replace("<name>", name).replace("<exe>", exe)))
+            })
+            .collect();
+        Self {
+            exe: both("probe.exe", "zz9.exe"),
+            class: both("ProbeWindowClass", "ZZ9"),
+            title: both("Probe", "ZZ9 window"),
+            path,
         }
     }
 }
@@ -555,15 +628,14 @@ impl CompiledPattern {
         m != self.negate
     }
 
-    /// [`Self::matches`] for trying a condition out once (see [`narrows`]): a regular expression
-    /// uses a matching cache of its own that is dropped afterwards, so that trying the rules of a
-    /// layer does not keep a cache for every regular expression of the layer.
-    fn matches_once(&self, value: &str, lowered: &str) -> bool {
+    /// [`Self::matches`] for trying a condition out (see [`narrows`]): a regular expression uses
+    /// the matching cache `cache` (created on first use), not the shared one.
+    fn matches_once(&self, value: &str, lowered: &str, cache: &mut Option<regex_automata::meta::Cache>) -> bool {
         match &self.op {
             Op::Regex(r) => {
-                let mut cache = r.create_cache();
+                let cache = cache.get_or_insert_with(|| r.create_cache());
                 let input = regex_automata::Input::new(value).earliest(true);
-                r.search_with(&mut cache, &input).is_some() != self.negate
+                r.search_with(cache, &input).is_some() != self.negate
             }
             _ => self.matches(value, lowered),
         }
@@ -612,22 +684,48 @@ impl CompiledRule {
     }
 }
 
+/// Whether a condition narrows its property down (see [`Rule::covers`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Narrowing {
+    Yes,
+    No,
+    /// A negated condition on the class or title that every made-up program satisfies
+    /// (`class != "SunAwtFrame"`): it narrows the property down only in a rule that names the
+    /// application (every window of it but one kind); on its own it holds for almost every
+    /// window (`class != "Shell_TrayWnd"`).
+    IfNamed,
+}
+
 /// Whether the condition (`patterns`, all of which must match) on `field` narrows the property
-/// down (see [`Rule::covers`]).
-fn narrows(field: Field, patterns: &[CompiledPattern]) -> bool {
+/// down (see [`Rule::covers`]). Tried with the values of two made-up programs ([`Field::probes`]):
+/// a condition that both satisfy (in one place, for the path) does not name an application.
+fn narrows(field: Field, patterns: &[CompiledPattern]) -> Narrowing {
+    // A regular expression uses a matching cache of its own that is dropped afterwards, so that
+    // trying the rules of a layer does not keep a cache for every regular expression of it; one
+    // per condition for all the values tried.
+    let mut caches: Vec<Option<regex_automata::meta::Cache>> = patterns.iter().map(|_| None).collect();
     let mut accepted = [false; 2];
-    for &(program, value) in field.probes() {
-        let lowered = value.to_lowercase();
-        if patterns.iter().all(|p| p.matches_once(value, &lowered)) {
-            accepted[usize::from(program)] = true;
+    for probe in field.probes() {
+        if accepted[probe.program] {
+            continue;
+        }
+        if patterns.iter().zip(&mut caches).all(|(p, cache)| p.matches_once(&probe.value, &probe.lowered, cache)) {
+            accepted[probe.program] = true;
+            if accepted == [true, true] {
+                break;
+            }
         }
     }
     let every_program = accepted == [true, true];
+    let negated = patterns.iter().any(|p| p.negate);
     match field {
         // The application is named: by a condition that is not negated, and not by one that
         // every program satisfies.
-        Field::Exe | Field::Path => patterns.iter().any(|p| !p.negate) && !every_program,
-        Field::Class | Field::Title => patterns.iter().any(|p| p.negate) || !every_program,
+        Field::Exe | Field::Path if patterns.iter().any(|p| !p.negate) && !every_program => Narrowing::Yes,
+        Field::Exe | Field::Path => Narrowing::No,
+        Field::Class | Field::Title if !every_program => Narrowing::Yes,
+        Field::Class | Field::Title if negated => Narrowing::IfNamed,
+        Field::Class | Field::Title => Narrowing::No,
     }
 }
 
@@ -753,7 +851,7 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
     let limits = RegexLimits::of(budget);
     let mut conditions = Vec::new();
     let mut title = false;
-    let (mut looks_at, mut narrowed) = (0, 0);
+    let (mut looks_at, mut narrowed, mut if_named) = (0, 0, 0);
     for (field, matcher) in
         [(Field::Exe, &rule.exe), (Field::Class, &rule.class), (Field::Title, &rule.title), (Field::Path, &rule.path)]
     {
@@ -767,13 +865,20 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
         looks_at |= field.bit();
         // Only configured rules cover others; the rules of an untrusted source (the community
         // rules, compiled within a budget) are a base layer and are not tried out.
-        if budget.is_none() && narrows(field, &patterns) {
-            narrowed |= field.bit();
+        if budget.is_none() {
+            match narrows(field, &patterns) {
+                Narrowing::Yes => narrowed |= field.bit(),
+                Narrowing::IfNamed => if_named |= field.bit(),
+                Narrowing::No => {}
+            }
         }
         conditions.push((field, patterns));
     }
     if conditions.is_empty() {
         return Err(RuleError::NoCondition { index, name });
+    }
+    if narrowed & (Field::Exe.bit() | Field::Path.bit()) != 0 {
+        narrowed |= if_named;
     }
     let patterns = conditions.iter().flat_map(|(_, p)| p);
     let cost = Cost {
@@ -1823,6 +1928,83 @@ mod tests {
         assert!(!any_title.covers(&titled) && rule(true, false, true, false).covers(&titled));
     }
 
+    /// P8v4-N1: a negated condition on the class or title that every window satisfies (a style
+    /// rule for all windows) does not cover a class or title `ignore`; together with a condition
+    /// that names the application it does (every window of the IDE except its main window).
+    #[test]
+    fn a_negated_class_or_title_counts_only_with_the_application_named() {
+        let not = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
+        let dialogs = Rule { exe: equals("idea64.exe"), class: equals("SunAwtDialog"), ..Rule::default() };
+        let class_only = Rule { class: equals("SunAwtDialog"), ..Rule::default() };
+        let titled = Rule { title: equals("Calculator"), ..Rule::default() };
+        let all_windows = [
+            Rule { class: not(""), border: Some(false), ..Rule::default() },
+            Rule { class: not("Shell_TrayWnd"), border: Some(false), ..Rule::default() },
+            Rule { class: pattern(|p| (p.regex, p.negate) = (Some("^Shell_".into()), true)), ..Rule::default() },
+            Rule { title: not(""), titlebar: Some(false), ..Rule::default() },
+            // A broad condition on the executable names no application either.
+            Rule { exe: not("x.exe"), class: not("Shell_TrayWnd"), ..Rule::default() },
+            Rule { path: pattern(|p| p.starts_with = Some(r"D:\".into())), class: not("x"), ..Rule::default() },
+        ];
+        for r in &all_windows {
+            assert!(!r.covers(&class_only) && !r.covers(&titled) && !r.covers(&dialogs), "{r:?}");
+        }
+        let ide = Rule { exe: equals("idea64.exe"), class: not("SunAwtFrame"), ..Rule::default() };
+        assert!(ide.covers(&dialogs) && ide.covers(&class_only));
+        let by_path = Rule { path: pattern(|p| p.ends_with = Some(r"\idea64.exe".into())), ..ide.clone() };
+        assert!(by_path.covers(&dialogs));
+        let calc = Rule { exe: equals("ApplicationFrameHost.exe"), title: not(""), ..Rule::default() };
+        assert!(calc.covers(&titled));
+        // A condition that narrows the class down counts without the application.
+        let starts = Rule { class: pattern(|p| p.starts_with = Some("SunAwt".into())), ..Rule::default() };
+        assert!(starts.covers(&class_only));
+        // In a rule set: the style rule for all windows leaves the `ignore` in force.
+        let base = [Rule { action: Some(RuleAction::Ignore), ..class_only }];
+        let w = win("idea64.exe", "SunAwtDialog", "Settings");
+        for r in &all_windows {
+            let rs = RuleSet::compile_layered(&base, std::slice::from_ref(r)).unwrap();
+            assert_eq!(rs.evaluate(&w).action, Some(RuleAction::Ignore), "{r:?}");
+        }
+        let rs = RuleSet::compile_layered(&base, &[Rule { action: Some(RuleAction::Float), ..ide }]).unwrap();
+        assert_eq!(rs.evaluate(&w).action, Some(RuleAction::Float));
+    }
+
+    /// P8v4-N2: a condition on the path that names a usual place of programs (and not an
+    /// application) does not count: 32-bit programs, per-user programs, Store apps, Windows'
+    /// own programs, another drive, a network share. A folder of an application in these places
+    /// does.
+    #[test]
+    fn a_path_condition_for_a_usual_place_does_not_name_an_application() {
+        let app = Rule { exe: equals("Zoom.exe"), ..Rule::default() };
+        let path = |f: fn(&mut Pattern)| Rule { path: pattern(f), border: Some(false), ..Rule::default() };
+        let places = [
+            path(|p| p.starts_with = Some(r"C:\Program Files (x86)\".into())),
+            path(|p| p.contains = Some(r"\AppData\Roaming\".into())),
+            path(|p| p.contains = Some(r"\AppData\Local\Programs\".into())),
+            path(|p| p.contains = Some(r"\WindowsApps\".into())),
+            path(|p| p.starts_with = Some(r"C:\Windows\".into())),
+            path(|p| p.contains = Some(r"\System32\".into())),
+            path(|p| p.starts_with = Some(r"D:\".into())),
+            path(|p| p.starts_with = Some(r"z:\".into())),
+            path(|p| p.regex = Some(r"^[D-Z]:\\".into())),
+            path(|p| p.starts_with = Some(r"\\".into())),
+            path(|p| p.starts_with = Some(r"\\server\share\".into())),
+        ];
+        for r in &places {
+            assert!(!r.covers(&app), "{r:?}");
+        }
+        let naming = [
+            path(|p| p.contains = Some(r"\AppData\Roaming\Zoom\".into())),
+            path(|p| p.starts_with = Some(r"D:\Zoom\".into())),
+            path(|p| p.contains = Some(r"\WindowsApps\Zoom_".into())),
+            path(|p| p.ends_with = Some(r"\System32\zoom.exe".into())),
+            path(|p| p.regex = Some(r"^[D-Z]:\\Zoom\\".into())),
+        ];
+        for r in &naming {
+            assert!(r.covers(&app), "{r:?}");
+        }
+    }
+
     /// P8v3-N3: a condition on the executable or the path counts only if it names the
     /// application: not a negated one, and not one that every program satisfies.
     #[test]
@@ -2095,7 +2277,8 @@ mod tests {
     /// 2: title, 3: path), all of which the test window has. Those of `broad` it looks at with a
     /// condition that does not narrow them down (a negated executable, a catch-all regular
     /// expression for the class or title, any path with a backslash); `negated`: the class
-    /// condition is negated (it still narrows the class down).
+    /// condition is negated (it narrows the class down only in a rule that names the application
+    /// by a narrow exe or path).
     fn masked_rule(mask: u8, broad: u8, negated: bool, action: Option<RuleAction>, places: bool) -> Rule {
         let not = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
         let any = || pattern(|p| p.regex = Some(".*".into()));
@@ -2129,10 +2312,14 @@ mod tests {
         if ignores.is_empty() {
             return upper.iter().rev().find_map(|u| u.3).or_else(|| base.iter().rev().find_map(|b| b.1));
         }
-        // What a rule narrows down: the properties it looks at, without the broad ones; a path
-        // that names the application also names its executable.
+        // What a rule narrows down: the properties it looks at, without the broad ones; a
+        // negated class only with the application named (a narrow exe or path); a path that
+        // names the application also names its executable.
         let covers = |u: &UpperCase, b: u8| {
-            let narrow = u.0 & !u.1;
+            let mut narrow = u.0 & !u.1;
+            if u.2 && narrow & 9 == 0 {
+                narrow &= !2;
+            }
             b & !(narrow | ((narrow >> 3) & 1)) == 0
         };
         // Some rule of yours that covers every base `ignore` and sets an action or a placement

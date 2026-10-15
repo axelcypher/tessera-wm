@@ -103,13 +103,15 @@ such as `-rc.1`.
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
   mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
-  the focused desktop with the mouse on it; not Tessera's hotkeys), with short fades. The
+  the focused desktop with the mouse on it; not Tessera's hotkeys, also not the modifier key
+  held before a hotkey's key), with short fades. The
   icons stay while the mouse moves over the desktop, also with the smallest delay of one
   second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
   changes only Explorer's icon view, from its own process; if the opacity is not possible on a
   system, the icons are only shown and hidden. A stop, the crash recovery (next start, or
   `tesserac stop` while Tessera does not run) and Explorer restarts are handled; a status query
-  while Explorer starts again keeps hidden icons hidden. `tesserac desktop-icons` shows the
+  while Explorer starts again (also before Tessera hears of it) or while a busy Explorer has not
+  hidden the icons yet keeps hidden icons hidden. `tesserac desktop-icons` shows the
   status; the settings application has a *Desktop icons* tab on the Wallpaper page with a
   status line that follows the running Tessera.
 
@@ -144,14 +146,25 @@ such as `-rc.1`.
   (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`, `ends_with = ".exe"`,
   `path contains "\"`) does not, and neither does a catch-all condition on the class or title.
   A broad style rule such as "no title bars except for one program" no longer lifts the
-  community's `ignore`s of whole applications.
+  community's `ignore`s of whole applications. A `path` condition that only names a place
+  (`Program Files (x86)`, `AppData\Roaming`, `AppData\Local\Programs`, `WindowsApps`,
+  `C:\Windows`, the root of a drive such as `D:\`, a network share) does not name an
+  application either. A negated condition on the class or title (`class != "Shell_TrayWnd"`,
+  `title != ""`) counts only in a rule that also names the application (`exe = "idea64.exe"`,
+  `class != "SunAwtFrame"`); as a style rule for all windows it lifted 54 (class) or 18 (title)
+  of the 168 community `ignore`s, now none.
 * Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
   of them covers it, the actions of all your matching rules apply, also those of rules before
   it.
 * `[community_rules] exclude` takes an application out of all community rules: no community rule
   applies to the windows of an excluded executable or of the executables an excluded entry names,
   also no class rule that other entries share (`exclude = ["IntelliJ IDEA"]` now also leaves the
-  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too).
+  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too). A
+  shared host process is the exception: excluding an entry that names an executable other
+  entries name too, or a host such as `ApplicationFrameHost.exe`, `javaw.exe` or
+  `msedgewebview2.exe`, leaves out only that entry's rules (`exclude = ["MaxxAudioPro"]` no
+  longer takes every Store app, such as the calculator, out of the community rules). Naming the
+  executable itself (`exclude = ["ApplicationFrameHost.exe"]`) still exempts it.
 * `tesserac rules community` and the *App rules* page also list the community `ignore`s that
   still keep some windows of a rule of yours ignored, with the condition your rule lacks
   (`uncovered` in the IPC status); the rule editor shows them for its rule. When a window

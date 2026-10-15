@@ -72,6 +72,9 @@ const ICON_RETRIES: u32 = 10;
 /// The icons Tessera hid count as shown by the shell (see [`DesktopIcons::shown_by_shell`]) only
 /// this long after Tessera hid them: Explorer handles the posted hide a little later.
 const ICON_HIDE_SETTLE_MS: u64 = 2_000;
+/// How often Tessera reads the icon view after hiding it, every [`ICON_HIDE_SETTLE_MS`], until it
+/// has seen the hiding take effect (a busy Explorer handles the posted hide late).
+const ICON_HIDE_CHECKS: u32 = 5;
 
 /// Name of the manager thread (the panic hook restores windows for panics on this thread).
 pub const THREAD_NAME: &str = "tessera-manager";
@@ -87,6 +90,8 @@ enum TimerKey {
     DesktopIcons,
     /// Apply the look of the desktop icons again (Explorer restarted, the icon view was missing).
     DesktopIconsRetry,
+    /// See whether the hiding of the desktop icons took effect.
+    DesktopIconsHideCheck,
 }
 
 /// Static options of the manager.
@@ -214,6 +219,11 @@ pub struct Manager<P: Platform> {
     icon_retries: u32,
     /// When a hidden look of the desktop icons was handed out last.
     icons_hidden_at: u64,
+    /// Tessera has seen the icon view hidden since it handed out the hidden look (the view it
+    /// knows; see [`Self::observe_icons`]).
+    icons_hide_seen: bool,
+    /// Reads of the view left to see the hiding take effect.
+    icon_hide_checks: u32,
 }
 
 impl<P: Platform> std::fmt::Debug for Manager<P> {
@@ -279,6 +289,8 @@ impl<P: Platform> Manager<P> {
             icon_tracking: false,
             icon_retries: 0,
             icons_hidden_at: 0,
+            icons_hide_seen: false,
+            icon_hide_checks: 0,
         })
     }
 
@@ -804,6 +816,8 @@ impl<P: Platform> Manager<P> {
                 // normal look; the same view is not shown for a moment.
                 self.icons.resend();
                 self.icon_retries = 0;
+                // Whatever Tessera saw belonged to the old view.
+                self.icons_hide_seen = false;
                 self.timers.schedule(TimerKey::DesktopIconsRetry, now + SHELL_SETTLE_MS);
                 self.drive_icons();
             }
@@ -1279,6 +1293,7 @@ impl<P: Platform> Manager<P> {
                 self.icons.resend();
                 self.drive_icons();
             }
+            TimerKey::DesktopIconsHideCheck => self.check_icons_hidden(),
         }
     }
 
@@ -1701,12 +1716,20 @@ impl<P: Platform> Manager<P> {
                 self.tracked.desktop_icons = listed;
                 self.save_recovery();
             }
-            if !look.visible {
-                self.icons_hidden_at = now;
-            }
             // Icons Tessera never changed need not be given their normal look.
             if listed.any() {
                 self.platform.set_desktop_icons(look);
+                // Whether this look takes effect is seen later.
+                self.icons_hide_seen = false;
+                if look.visible {
+                    self.timers.cancel(&TimerKey::DesktopIconsHideCheck);
+                } else {
+                    self.icon_hide_checks = ICON_HIDE_CHECKS;
+                    self.timers.schedule(TimerKey::DesktopIconsHideCheck, now + ICON_HIDE_SETTLE_MS);
+                }
+            }
+            if !look.visible {
+                self.icons_hidden_at = now;
             }
         }
         match self.icons.next_deadline(now) {
@@ -1741,6 +1764,7 @@ impl<P: Platform> Manager<P> {
         match report {
             IconsReport::NotFound => {
                 self.icons.found(false);
+                self.icons_hide_seen = false;
                 // Every look sent while the view is missing reports it (a fade sends ten): one
                 // attempt per interval, whatever made the next one.
                 if !self.timers.is_pending(&TimerKey::DesktopIconsRetry) {
@@ -1755,6 +1779,7 @@ impl<P: Platform> Manager<P> {
             }
             IconsReport::Found => {
                 self.icons.found(true);
+                self.icons_hide_seen = false;
                 self.icon_retries = 0;
                 self.icons.new_view(now);
             }
@@ -1776,26 +1801,51 @@ impl<P: Platform> Manager<P> {
     /// by the shell (the user switched Windows' own "Show desktop icons" on again). Tessera takes
     /// them as shown, so the status says so and a toggle hides them with one press.
     ///
-    /// Not while the style worker has not looked at the view since Explorer restarted or the view
-    /// went missing (an attempt is due, or the view was not found): a view found now may be a new
-    /// one, which Explorer creates shown, whatever Tessera did to the old one. That says nothing
-    /// about the shell's setting; the attempt gives the new view the current look.
+    /// Only the view Tessera hid counts, and only once Tessera has seen the hiding take effect
+    /// (the view hidden after Tessera handed out the hidden look: [`Self::check_icons_hidden`]
+    /// or an earlier status). A view Explorer has not hidden yet (busy) says nothing about the
+    /// shell's setting, and neither does a new view, which Explorer creates shown whatever
+    /// Tessera did to the old one: the platform reads only the view the style worker knows, and
+    /// nothing is read while the worker has not looked at the view since Explorer restarted or
+    /// the view went missing (an attempt is due, or the view was not found). The attempt gives a
+    /// new view the current look.
     fn observe_icons(&mut self) {
         let now = self.now();
-        if !self.tracked.desktop_icons.hidden
-            || self.icons.sent().visible
-            || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS)
-            || self.icons.view_missing()
-            || self.timers.is_pending(&TimerKey::DesktopIconsRetry)
-        {
+        if !self.icons_hidden_in_place() || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS) {
             return;
         }
-        if let Some(look) = self.platform.desktop_icons_look()
-            && look.visible
-        {
+        let Some(look) = self.platform.desktop_icons_look() else { return };
+        if !look.visible {
+            self.icons_hide_seen = true;
+        } else if self.icons_hide_seen {
             tracing::info!("the desktop icons Tessera hid were shown by the shell; taken as shown");
             self.icons.shown_by_shell(look.alpha, now);
             self.drive_icons();
+        }
+    }
+
+    /// Whether the icons Tessera hid are to be hidden now and the style worker knows the view:
+    /// what [`Self::observe_icons`] and [`Self::check_icons_hidden`] read.
+    fn icons_hidden_in_place(&self) -> bool {
+        self.tracked.desktop_icons.hidden
+            && !self.icons.sent().visible
+            && !self.icons.view_missing()
+            && !self.timers.is_pending(&TimerKey::DesktopIconsRetry)
+    }
+
+    /// A while after Tessera hid the icons: reads the view to see the hiding take effect, again
+    /// later while it has not (Explorer busy, or a new view), up to [`ICON_HIDE_CHECKS`] times.
+    /// Only reads; a view that is still shown is not taken as shown by the shell here.
+    fn check_icons_hidden(&mut self) {
+        if !self.icons_hidden_in_place() || self.icons_hide_seen {
+            return;
+        }
+        if self.platform.desktop_icons_look().is_some_and(|l| !l.visible) {
+            self.icons_hide_seen = true;
+        } else if self.icon_hide_checks > 1 {
+            self.icon_hide_checks -= 1;
+            let now = self.now();
+            self.timers.schedule(TimerKey::DesktopIconsHideCheck, now + ICON_HIDE_SETTLE_MS);
         }
     }
 
@@ -2048,5 +2098,7 @@ mod tests;
 mod tests_desktop_icons;
 #[cfg(test)]
 mod tests_p10a2;
+#[cfg(test)]
+mod tests_p10a3;
 #[cfg(test)]
 mod tests_rv3_2;

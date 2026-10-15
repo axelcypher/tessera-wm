@@ -545,12 +545,45 @@ fn icons_the_shell_showed_again_count_as_shown() {
     m.platform.view = Some(Look::NORMAL);
     // Right after the hide Explorer may not have handled it yet: not taken as shown.
     assert!(status(&mut m).hidden);
+    // Explorer hid them; Tessera sees that a while later (P10v3-N2: a view it has not seen
+    // hidden is not taken as shown by the shell).
+    m.platform.view = Some(Look::HIDDEN);
     advance(&mut m, ICON_HIDE_SETTLE_MS);
+    // The user switches Windows' own setting on.
+    m.platform.view = Some(Look::NORMAL);
     let s = status(&mut m);
     assert!(!s.hidden && s.visible, "{s:?}");
     command(&mut m, "toggle-desktop-icons");
     assert_eq!(last(&m), Some(Look::HIDDEN), "one toggle hides them");
     assert!(status(&mut m).hidden);
+}
+
+/// Review P10v3-N2: a busy Explorer that handles the hide only after 3 s is not taken for the
+/// shell showing the icons; Tessera reads the view again until it sees the hiding take effect
+/// (without any status question), and afterwards the shell showing them counts as before.
+#[test]
+fn a_late_hide_is_seen_and_not_taken_as_shown_by_the_shell() {
+    let dir = Dir::new("late-hide");
+    let mut m = dir.manager("fade = 0", &[]);
+    command(&mut m, "hide-desktop-icons");
+    // Explorer is busy: the view stays shown for 3 s.
+    m.platform.view = Some(Look::NORMAL);
+    advance(&mut m, 2_500);
+    let s = status(&mut m);
+    assert!(s.hidden, "a view Tessera has not seen hidden yet: {s:?}");
+    m.platform.view = Some(Look::HIDDEN);
+    // The next read (every two seconds) sees the hiding.
+    advance(&mut m, 2_000);
+    m.platform.view = Some(Look::NORMAL);
+    let s = status(&mut m);
+    assert!(!s.hidden && s.visible, "the shell showed them: {s:?}");
+    // A view never seen hidden is never taken as shown: the reads end after five tries.
+    command(&mut m, "toggle-desktop-icons");
+    assert_eq!(last(&m), Some(Look::HIDDEN));
+    m.platform.view = Some(Look::NORMAL);
+    advance(&mut m, 30_000);
+    assert!(status(&mut m).hidden);
+    assert!(!m.timers.is_pending(&TimerKey::DesktopIconsHideCheck), "no reads go on");
 }
 
 #[test]

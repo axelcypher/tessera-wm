@@ -198,8 +198,10 @@ pub trait Platform {
     fn desktop_icons_changed(&self) -> IconChanges {
         IconChanges::default()
     }
-    /// What the desktop icon view looks like now, read from the window (`None`: not known, or
-    /// the view was not found). Only reads; asks Explorer nothing.
+    /// What the desktop icon view looks like now, read from the window: only the view the style
+    /// worker knows, the one Tessera changed (`None`: not known, the view was not found, or it is
+    /// a new view the worker has not seen yet, such as the one a restarted Explorer created).
+    /// Only reads; asks Explorer nothing.
     fn desktop_icons_look(&mut self) -> Option<Look> {
         None
     }
