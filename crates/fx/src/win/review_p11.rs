@@ -353,6 +353,52 @@ fn stars_continue_at_mixed_render_scales() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// P11v2-N3: a render pixel larger than a star cell (more than 3 canvas pixels: 4K on WARP,
+/// a very low `render_scale`) shows the stars of every cell starting in it, so a monitor shows
+/// as many stars as at full resolution. Counted against the same canvas at full resolution: a
+/// star there is a cell of 3 × 3 pixels. Without the rule (cells sampled at the pixel centre
+/// only) 56 % of the cells show at 4 canvas pixels per render pixel and 14 % at 8; the check at
+/// the end shows that this test sees that.
+#[test]
+fn stars_keep_their_density_at_coarse_render_scales() {
+    let (cache, dir) = temp_cache("p11-star-density");
+    let gpu = Gpu::warp(&cache).unwrap();
+    let monitor = Rect::new(0, 0, 960, 540);
+    let view = DesktopCanvas::bounding([monitor]).view(monitor);
+    // Pixels that differ from the picture without stars.
+    let stars = |w: &Compiled, none: &Compiled, size: (u32, u32)| {
+        let a = render(&gpu, w, size, 45, Some(&view));
+        let b = render(&gpu, none, size, 45, Some(&view));
+        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 3)).count()
+    };
+    for name in ["aurora", "nebula"] {
+        let b = builtin(name);
+        let text = shader_text(b);
+        let w = compile_package(&gpu, &cache, b);
+        // The same picture without the stars.
+        let without = text.replace("    col += star *", "    col += 0.0 * star *");
+        assert_ne!(without, text, "{name}: the stars are no longer added like this");
+        let none = compile_package(&gpu, &cache, with_shader(b, without));
+        let full = stars(&w, &none, (960, 540)) as f64 / 9.0;
+        assert!(full > 100.0, "{name}: only {full} stars at full resolution");
+        let centre_only = text.replace("max(texel2.x, texel2.y) <= 3.0", "true");
+        assert_ne!(centre_only, text, "{name}: the coarse rule moved");
+        let old = compile_package(&gpu, &cache, with_shader(b, centre_only));
+        for (texel, size) in [(4.0, (240u32, 135u32)), (8.0, (120, 68))] {
+            let shown = stars(&w, &none, size) as f64 / full;
+            let before = stars(&old, &none, size) as f64 / full;
+            println!(
+                "{name}: {texel} canvas px per render px: {:.0} % of the stars (before: {:.0} %)",
+                shown * 100.0,
+                before * 100.0
+            );
+            assert!((0.85..=1.15).contains(&shown), "{name} at {texel}: {:.0} % of the stars", shown * 100.0);
+            assert!(before < 0.7, "{name} at {texel}: the centre-only rule should skip stars ({before})");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Compatibility: own shader packages
 // ---------------------------------------------------------------------------------------------

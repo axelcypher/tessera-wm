@@ -48,11 +48,13 @@ such as `-rc.1`.
   monitor or across the desktop canvas; layers, parallax and widgets work over them. A missing
   file, codec or a damaged file shows a fallback package (or a colour) and is reported in the
   status, the configuration check and a `media-error` notification; while a picture loads the
-  monitor keeps what it shows (no fallback flashes up). A video that breaks while it plays holds
-  its last frame without costing anything, is reported, and is opened again after 2 s, then at
-  growing intervals up to 5 minutes. Opening and closing videos never stalls the other
-  monitors. The scene editor chooses the file (with a file dialog), the fit, the colour and the
-  fallback and previews images in the size of the area they fill (the desktop canvas as the
+  monitor keeps what it shows, standing still (no fallback flashes up). A video that breaks
+  while it plays holds its last frame without costing anything, is reported, and is opened again
+  after 2 s, then at growing intervals up to 5 minutes, also when it breaks again soon after
+  opening (reported once per series). Opening and closing videos never stalls the other
+  monitors, also not for a file on a network drive that is away (files are only read off the
+  render thread). The scene editor chooses the file (with a file dialog), the fit, the colour
+  and the fallback and previews images in the size of the area they fill (the desktop canvas as the
   renderer builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
@@ -62,8 +64,8 @@ such as `-rc.1`.
   show the same wallpaper share its time and render on a common frame grid. All built-in
   wallpapers use it; without `"desktop"` they look as before. The stars of `aurora` and
   `nebula` lie on a grid of desktop pixels, so they also continue between monitors with
-  different internal resolutions (`max_render_height`). The canvas uses virtual desktop
-  coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
+  different internal resolutions (`max_render_height`), and keep their density at very low
+  render scales. The canvas uses virtual desktop coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
   and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
   `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
   monitor.
@@ -249,7 +251,9 @@ such as `-rc.1`.
   longer pulse right before the 808 (a triplet roll right before the downbeat still does at
   about 130 BPM). A kick drum on the "and" that counts only for being stronger no
   longer sets the beat period, and an onset without a bass part counts as on the beat grid only
-  within 75 ms of it. Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
+  within 75 ms of it (60 ms would also catch the triplet roll and halve the few extra pulses of
+  trap played with loose timing, but miss kicks played loosely at slow tempos; 75 ms keeps the
+  kicks). Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
   pulses per 10 s before, none now; trap with sixteenth hi-hats 1.7 extra pulses and as many
   double pulses per 10 s before, none now. Below about 100 BPM an off-beat hi-hat still pulses
   now and then (in pop at 70–95 BPM about 2 to 9 weak beats in 10 s, depending on the track, of
