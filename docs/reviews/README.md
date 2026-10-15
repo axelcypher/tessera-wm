@@ -13,6 +13,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
+| 1 – tessera-core (Nachprüfung: RV6-1, T-4) | 7 | 8.9 | **bestanden** | [phase-1-attempt-7.md](phase-1-attempt-7.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -23,6 +24,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v4-N1, `unmaximize_now`) | 5 | 8.8 | **bestanden** | [phase-3-attempt-5.md](phase-3-attempt-5.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -53,6 +55,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
 | 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
+| 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -62,6 +65,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 10 – Desktop-Icons (Nachtrag: P10v3-N1 bis N3, Testisolation) | 4 | 9.0 | **bestanden** | [phase-10-attempt-4.md](phase-10-attempt-4.md) |
+| 10 – Desktop-Icons (Nachprüfung: P10v4-N1, P10v3-N2-Rest) | 5 | 9.1 | **bestanden** | [phase-10-attempt-5.md](phase-10-attempt-5.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
@@ -86,6 +90,13 @@ abgelegt und begründet die vergebene Note.
     Kachel (`core/src/wm/mod.rs:834-847`, `daemon/src/win/platform.rs:369-376`).
   - T-4: Das Gerüst wendet `Unmaximize` sofort an und verdeckt RV6-1; der Übergang Vollbild →
     maximiert wird nicht mehr erzeugt.
+- **Nachprüfung Kern und Daemon (Versuche 1/7, 3/5, 8/6, 10/5):** `ee8907f` ist bestanden
+  (8.9, 8.8, 8.8, 9.1); RV6-1, T-4, P3v4-N1, P8v5-N1/N2, P10v4-N1 und die beiden Vermutungen
+  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Neu, alle niedrig
+  (in Arbeit): D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
+  verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
+  P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
+  `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
