@@ -98,7 +98,10 @@ unter Windows, die Release-Builds laufen.
     Effekt beim Beenden.
   - [ ] H115i Platinum (`backend = "corsair-hydro"`, Platinum-Familie): Pumpe und beide
     Lüfter, Farbe, Rate, Zurücksetzen beim Beenden.
-  - [ ] QMK mit SignalRGB-Firmware, ggf. mit `layout_file`.
+  - [ ] QMK mit SignalRGB-Firmware (GMMK V2 96 ISO), ggf. mit `layout_file`.
+  - [ ] HyperX QuadCast S (`backend = "hyperx-mic"`): Flackern, Verzögerung, Rückkehr zur
+    eigenen Beleuchtung beim Beenden, Aufnahme ungestört.
+  - [ ] RAM und Grafikkarte über das `openrgb`-Backend (OpenRGB als SDK-Server).
   - [ ] WLED.
 
   Details stehen in `docs/rgb.md` unter „needs hardware verification“.
@@ -144,9 +147,10 @@ cargo fmt --all -- --check
   Platinum** (`1b1c:0c17`, nicht H110i/CoolIT), die Maus eine Kone Aimo 16K (`1e7d:2e2c`), das
   Mainboard ein X570 AORUS ELITE mit ITE `048d:8297` (RGB Fusion ist weiterhin gewünscht), das
   Mikrofon ein HyperX QuadCast S (`03f0:028c`/`03f0:0294`).
-- Offen: Ist die GMMK V2 96 ISO (`320f:505a`) die QMK-Tastatur? Soll die MonsGeek-Funktastatur
-  (`3151:5038`), der G.Skill-Trident-Z-Neo-RAM (SMBus) oder die Gigabyte RTX 2070 SUPER
-  (`1458:4001`) angesteuert werden?
+- Entschieden am 15.10.2026: Die GMMK V2 96 ISO (`320f:505a`) ist die QMK-Tastatur. RAM
+  (G.Skill Trident Z Neo) und Grafikkarte (Gigabyte RTX 2070 SUPER, `1458:4001`) laufen über
+  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`) kommt dazu; Protokoll bzw. Firmware werden
+  gerade recherchiert.
 
 ## Hinweise für die nächste Session
 
