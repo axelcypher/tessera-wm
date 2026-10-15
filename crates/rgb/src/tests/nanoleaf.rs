@@ -7,7 +7,7 @@ use serde_json::json;
 use super::support::*;
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 const TOKEN: &str = "s3cretToken42";
 
 /// Three panels in a row and a Shapes controller (no LEDs); panel 3 is the rightmost.
@@ -102,9 +102,12 @@ fn panels_stream_at_their_layout_positions_and_the_effect_is_restored() {
 fn a_rejected_token_is_reported_without_revealing_it() {
     let http = api();
     let m = DeviceManager::with_timing(&nanoleaf_config(http.port(), "wrongToken"), fast_timing());
-    let s = wait_state(&m, "Panels", ConnectionState::Failed);
-    let error = s.error.unwrap();
-    assert!(error.contains("rejected the token") && error.contains("pair again"), "{error}");
+    // The rejection, not a failed connection on a loaded machine before it.
+    let error = wait_for("the rejection", T, || {
+        let s = status(&m, "Panels");
+        s.error.filter(|e| s.state == ConnectionState::Failed && e.contains("rejected the token"))
+    });
+    assert!(error.contains("pair again"), "{error}");
     assert!(!error.contains("wrongToken"), "{error}");
     let workers = format!("{:?}", m.shared_states());
     assert!(workers.contains("<token>") && !workers.contains("wrongToken"), "the token is not in debug output");
@@ -113,7 +116,8 @@ fn a_rejected_token_is_reported_without_revealing_it() {
 #[test]
 fn connection_errors_do_not_reveal_the_token() {
     // Nothing listens on this port.
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let closed = crate::net::ClosedPort::new();
+    let port = closed.port();
     let m = DeviceManager::with_timing(&nanoleaf_config(port, TOKEN), fast_timing());
     let s = wait_state(&m, "Panels", ConnectionState::Failed);
     let error = s.error.unwrap();

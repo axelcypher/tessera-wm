@@ -14,7 +14,7 @@ use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink};
 use crate::qmk::{PER_PACKET, REPORT_LEN, Report};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// The state of a simulated keyboard.
 #[derive(Debug, Default)]

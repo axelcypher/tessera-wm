@@ -1023,19 +1023,24 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
 * **Syncopated hip-hop** (trap in half time): two thirds of the 808s pulse. A hit less than
   0.32 s before the downbeat takes the downbeat's place, and a clap without a bass part only
   pulses when it lands on the beat grid, which in trap it does not. The sixteenth hi-hats of
-  the synthetic trap track make no extra pulses.
+  the synthetic trap track make no extra pulses (120–160 BPM). A triplet hi-hat roll right
+  before the downbeat still does at about 130 BPM: its last hi-hat pulses just before the 808,
+  1.7 times in 10 s, a double pulse.
 * **Slow pop and hip-hop** with eighth-note hi-hats and a kick on the "and" of 3: from about
   100 BPM on the hi-hats make no extra pulses (pop at 100, 108 and 120 BPM). Below that the kick
   on the "and" and the snare after it are about 0.32 s or more apart and make the eighth note
-  the beat period; an off-beat hi-hat on that grid then pulses now and then (pop at 75–95 BPM:
-  1 to 6 extra pulses per 10 s). A bass line in eighth notes also pulses between the beats up
-  to about 100 BPM, as a bass note does anywhere (up to 8 extra pulses per 10 s).
+  the beat period; an off-beat hi-hat on that grid then pulses now and then. In synthetic pop
+  at 70–95 BPM that is about 2 to 9 extra beats per 10 s, depending on how loud the hi-hats are
+  and on the track (on average 3 to 5); these beats are weak, and at the default `sensitivity`
+  only about 1 to 4 of them are drawn. A bass line in eighth notes also pulses between the
+  beats up to about 100 BPM, as a bass note does anywhere (up to 9 extra beats per 10 s).
 * **Other syncopated patterns**: reggaeton (dembow, 95 BPM) about 2 extra pulses per 10 s on
   hi-hats on the grid; a breakbeat with a kick a sixteenth before the snare about 1 extra pulse
-  per 10 s, and up to 3 times in 10 s two pulses close together (the kick and the snare).
+  per 10 s, and 3 to 5 times in 10 s two pulses close together (the kick and the snare, at
+  120–135 BPM).
 * **Tempo changes**: after an abrupt change (a DJ cut from 128 to 100 BPM or back, or to
-  174 BPM) one extra pulse may come in the first two seconds; after that the grid follows the
-  new tempo.
+  174 BPM) one extra pulse may come in the first two seconds, possibly right before a beat
+  (a double pulse); after that the grid follows the new tempo.
 * **Quiet passages**: the minimum rise is absolute, so very quiet music pulses less: with the
   sidechained house track 20 dB quieter 83 % of the kicks pulse, 30 dB quieter 41 %, 35 dB
   quieter hardly any.
@@ -1043,8 +1048,11 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
   the rules above); a voice over quiet music adds about 8 pulses per 10 s. A fast tremolo or a
   rhythmic noise pulses with it.
 * **When the pulses do not match the music** (trap, trance with an off-beat bass, slow songs
-  with busy hi-hats), `mode = "level"` lets the line follow the loudness instead. A higher or
-  lower `sensitivity` does not help there: it only sets how strong a beat must be.
+  with busy hi-hats), `mode = "level"` lets the line follow the loudness instead. For slow songs
+  with busy hi-hats a lower `sensitivity` helps as well: their extra beats are weak, and at 0.3
+  hardly any of them are drawn (0 to 3 per 10 s), for some missed beats (in synthetic pop 3 to
+  13 percentage points fewer hits than at 0.5). For trap and an off-beat bass it does not help: there the extra
+  beats are as strong as the right ones.
 * The analysis runs once per 21 ms of audio; a beat appears on the screen about one to two
   frames later.
 

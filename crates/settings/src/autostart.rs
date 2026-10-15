@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use tessera_common::autostart::{self as shared, Mismatch, RunKey, Status, Target};
 
+use crate::strings as s;
+
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -70,6 +72,9 @@ pub struct Autostart {
     state: State,
     /// The path of the scheduled task that starts Tessera elevated at sign-in (as last found).
     elevated_task: Option<String>,
+    /// Scheduled tasks this user may not read, when no readable one starts Tessera elevated (as
+    /// last found).
+    unreadable_tasks: Vec<String>,
 }
 
 impl std::fmt::Debug for Autostart {
@@ -78,6 +83,7 @@ impl std::fmt::Debug for Autostart {
             .field("target", &self.target)
             .field("state", &self.state)
             .field("elevated_task", &self.elevated_task)
+            .field("unreadable_tasks", &self.unreadable_tasks)
             .finish_non_exhaustive()
     }
 }
@@ -86,7 +92,7 @@ impl Autostart {
     /// The switch for `target`, read from `key`.
     #[must_use]
     pub fn new(key: Box<dyn RunKey + Send>, target: Target) -> Self {
-        let mut autostart = Self { key, target, state: State::Off, elevated_task: None };
+        let mut autostart = Self { key, target, state: State::Off, elevated_task: None, unreadable_tasks: Vec::new() };
         autostart.refresh();
         autostart
     }
@@ -117,20 +123,26 @@ impl Autostart {
         self.elevated_task.as_deref()
     }
 
-    /// The advice shown when a scheduled task starts Tessera elevated at sign-in (`None`: there
-    /// is none). With the switch on as well, two instances start; whichever is first stays, so
-    /// Tessera may run without administrator rights.
+    /// Remembers what the search found in the Task Scheduler (see
+    /// [`shared::TaskSearch::unknown`] for the tasks that cannot be read).
+    pub fn set_task_search(&mut self, search: &shared::TaskSearch) {
+        self.elevated_task = search.elevated.as_ref().map(|t| t.path.clone());
+        self.unreadable_tasks = search.unknown().to_vec();
+    }
+
+    /// The advice shown when a scheduled task starts Tessera elevated at sign-in, or might
+    /// (`None`: no task does). With the switch on as well, two instances start; whichever is
+    /// first stays, so Tessera may run without administrator rights.
     #[must_use]
     pub fn task_text(&self) -> Option<String> {
-        let task = self.elevated_task.as_deref()?;
-        Some(if self.state.is_on() {
-            format!(
-                "The scheduled task {task} also starts Tessera, elevated, when you sign in. With both, Tessera may \
-                 start without administrator rights and then cannot manage elevated windows: turn this switch off."
-            )
-        } else {
-            format!("The scheduled task {task} starts Tessera elevated when you sign in. Leave this switch off.")
-        })
+        let Some(task) = self.elevated_task.as_deref() else {
+            if self.unreadable_tasks.is_empty() {
+                return None;
+            }
+            return Some(s::AUTOSTART_TASK_UNREADABLE.replace("{tasks}", &self.unreadable_tasks.join(", ")));
+        };
+        let text = if self.state.is_on() { s::AUTOSTART_TASK_AND_SWITCH } else { s::AUTOSTART_TASK };
+        Some(text.replace("{task}", task))
     }
 
     /// The configuration file passed with `--config` (`None`: the default file).
@@ -307,6 +319,28 @@ mod tests {
         a.refresh();
         assert!(a.task_text().is_some());
         a.set_elevated_task(None);
+        assert_eq!(a.task_text(), None);
+    }
+
+    /// P6v6-N2: a scheduled task this user may not read could start Tessera elevated; the switch
+    /// says so instead of only the debug log. A readable elevated task takes precedence.
+    #[test]
+    fn unreadable_tasks_are_pointed_out() {
+        let mut a = Autostart::new(Box::new(MemoryRunKey::default()), target(None));
+        let unreadable = vec![r"\Tessera".to_owned(), r"\Other".to_owned()];
+        a.set_task_search(&shared::TaskSearch { elevated: None, unreadable: unreadable.clone() });
+        assert_eq!(
+            a.task_text().as_deref(),
+            Some(
+                "Scheduled tasks that cannot be read: \\Tessera, \\Other. If one of them starts Tessera elevated \
+                 when you sign in, leave this switch off."
+            )
+        );
+        let elevated = shared::ScheduledTask { path: r"\Admin".into(), ..shared::ScheduledTask::default() };
+        a.set_task_search(&shared::TaskSearch { elevated: Some(elevated), unreadable });
+        assert_eq!(a.elevated_task(), Some(r"\Admin"));
+        assert!(a.task_text().is_some_and(|t| t.starts_with(r"The scheduled task \Admin starts Tessera")));
+        a.set_task_search(&shared::TaskSearch::default());
         assert_eq!(a.task_text(), None);
     }
 

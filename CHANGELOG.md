@@ -103,11 +103,14 @@ such as `-rc.1`.
   the entry, and offers **Fix** when the entry starts another `tessera.exe` (an old install
   location) or another configuration file. `tesserac autostart enable` accepts `--config` like
   `enable-autostart`. Entries are compared as Windows runs them: environment variables
-  (`%LOCALAPPDATA%`, also in `REG_SZ` values) are replaced and the long UNC form
+  (`%LOCALAPPDATA%`) are replaced, in `REG_SZ` values too (observed, not verified at a sign-in),
+  and the long UNC form
   `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
   of a defined variable between `%` signs is refused, because Windows would start another file.
   When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
-  advises staying off (the Task Scheduler is only read, in the background).
+  advises staying off, and `tesserac autostart enable` and `status` point it out (the Task
+  Scheduler is only read). Tasks that cannot be read are named as well instead of only being
+  logged.
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
@@ -146,6 +149,10 @@ such as `-rc.1`.
 * docs/releasing.md: branches, making a release, and what signing the release with a signing
   service (the keys of public code signing certificates cannot be exported any more) would
   take.
+* IPC: the environment variable `TESSERA_IPC_NAMESPACE` moves the pipes of a process (and of the
+  processes it starts) into a namespace of their own (docs/ipc.md). Without it the pipe names are
+  unchanged. The test suites use a random namespace, so `cargo test` no longer talks to a Tessera
+  that runs on the same machine.
 
 ### Changed
 
@@ -220,14 +227,17 @@ such as `-rc.1`.
 ### Fixed
 
 * Audio trace widget: off-beat hi-hats no longer pulse at 100 to 110 BPM or after a tempo
-  change (but for at most one pulse in its first two seconds), and in trap a hi-hat no longer
-  pulses right before the 808. A kick drum on the "and" that counts only for being stronger no
+  change (but for at most one pulse in its first two seconds), and in trap sixteenth hi-hats no
+  longer pulse right before the 808 (a triplet roll right before the downbeat still does at
+  about 130 BPM). A kick drum on the "and" that counts only for being stronger no
   longer sets the beat period, and an onset without a bass part counts as on the beat grid only
   within 75 ms of it. Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
-  pulses per 10 s before, none now; trap 1.7 extra pulses and as many double pulses per 10 s
-  before, none now. Below about 100 BPM an off-beat hi-hat still pulses now and then (1 to 6
-  times in 10 s in pop at 75–95 BPM). docs/wallpapers.md lists this, and it and the settings
-  application suggest `mode = "level"` for trap and trance with an off-beat bass.
+  pulses per 10 s before, none now; trap with sixteenth hi-hats 1.7 extra pulses and as many
+  double pulses per 10 s before, none now. Below about 100 BPM an off-beat hi-hat still pulses
+  now and then (in pop at 70–95 BPM about 2 to 9 weak beats in 10 s, depending on the track, of
+  which the default `sensitivity` draws about 1 to 4). docs/wallpapers.md lists this, and it
+  and the settings application suggest `mode = "level"` for trap and trance with an off-beat
+  bass.
 * Audio trace widget: on a very coarsely sampled line (the lowest `speed`, a rotated 32:9
   monitor, the dot outside it) four or more beats a second could fill the line's point budget
   with the extra points at the corners of the pulses and cut the line off on the monitor. The
@@ -299,6 +309,10 @@ such as `-rc.1`.
   server on this PC with native devices configured; reading their names only). An OpenRGB server
   given by this PC's name or one of its own addresses (also `0:0:0:0:0:0:0:1`) counts as the
   same PC; nothing is resolved or sent for that. docs/rgb.md explains the rules.
+* Settings application: while the *Desktop icons* tab was open it did not notice that Tessera
+  stopped or crashed (the header kept "running" and **Start** stayed disabled): the tab's status
+  request every two seconds postponed the four-second check each time. The check now keeps its
+  pace, and a request that finds Tessera gone reports that at once.
 
 ## [0.1.0] — first release (not yet published)
 

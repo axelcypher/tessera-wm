@@ -43,6 +43,10 @@ eframe = { version = "0.33.3", default-features = false, features = ["default_fo
 # already; BMP needs no further crate).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 
+[dev-dependencies]
+# Serves a test daemon and FX service in the IPC namespace of a test (tests/ipc_isolation.rs).
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

@@ -45,8 +45,12 @@ upgrade with the MSI, through the Windows Restart Manager), it stops the same wa
 to `tesserac.exe`, followed by `--config <file>` (made absolute) when given. `disable` removes
 it, `status` prints it. `tesserac enable-autostart` and `disable-autostart` are the same
 commands under their komorebic names. The entry is per user and needs no administrator rights.
-Windows replaces `%NAME%` (environment variables) in the entry when it runs it; a path that
-contains the name of a defined variable between `%` signs is therefore refused.
+Windows replaces `%NAME%` (environment variables) in the entry when it runs it: in a
+`REG_EXPAND_SZ` value always, in a plain `REG_SZ` value as observed (not verified at a sign-in).
+A path that contains the name of a defined variable between `%` signs is therefore refused. When a
+scheduled task starts Tessera elevated at sign-in
+([Running elevated](installation.md#running-elevated)), `enable` and `status` say so on stderr,
+and name the tasks there that cannot be read.
 
 The switch **Start Tessera when I sign in** on the **Daemon** page of the settings application
 manages the same entry (see [settings.md](settings.md#start-at-sign-in)); it also tells you when

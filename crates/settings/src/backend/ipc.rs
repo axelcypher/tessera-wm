@@ -65,6 +65,12 @@ fn request<Q: serde::Serialize>(service: &'static str, request: &Q, timeout: Dur
         ClientError::Timeout { .. } => IpcError::Timeout(label(service)),
         other => IpcError::Other(other.to_string()),
     };
+    // The tests never reach a Tessera that runs on this machine: their endpoints are in a random
+    // namespace (`tessera_ipc::isolate`), where nothing runs unless a test serves it.
+    #[cfg(test)]
+    if tessera_ipc::isolate().is_none() {
+        return Err(IpcError::Other("the test process is not isolated from a running Tessera".into()));
+    }
     let mut client = Client::connect(service, CONNECT_TIMEOUT).map_err(map)?;
     client.set_timeout(Some(timeout)).map_err(map)?;
     client.request(request).map_err(map)
@@ -165,13 +171,17 @@ pub fn rgb_preview() -> Result<serde_json::Value, IpcError> {
 mod tests {
     use super::*;
 
+    /// The tests use endpoints of their own (see `request`): nothing answers there, even when
+    /// Tessera runs on this machine. `tests/ipc_isolation.rs` serves a test daemon there.
     #[test]
     fn not_running_is_detected_quickly() {
-        // No daemon runs in the test environment (the endpoint is per user, so a developer's
-        // running daemon would answer instead; both outcomes are valid states).
-        let status = ping();
-        assert!(matches!(status, DaemonStatus::NotRunning | DaemonStatus::Running { .. }), "{status:?}");
+        let started = std::time::Instant::now();
+        assert_eq!(ping(), DaemonStatus::NotRunning);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         assert!(!DaemonStatus::NotRunning.is_running());
+        assert_eq!(fx_packages(PackageKind::Effects), Err(IpcError::NotRunning("tessera-fx")));
+        let namespace = tessera_ipc::isolate().unwrap();
+        assert!(tessera_ipc::endpoint(SERVICE_DAEMON).contains(namespace));
     }
 
     #[test]
