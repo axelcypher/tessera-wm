@@ -27,6 +27,9 @@ such as `-rc.1`.
   have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
 * `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
   `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
+* Wallpaper and effect packages: parameter ids must not start with `tessera_` (the prefix of the
+  new shader inputs `tessera_canvas_rect`, `tessera_canvas_size`, `tessera_canvas_pos`,
+  `tessera_canvas_uv`). Ids such as `canvas_size` stay allowed.
 * New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 * New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
   canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
@@ -39,20 +42,27 @@ such as `-rc.1`.
 * Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
   WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
   still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
-  every monitor that shows them, on the GPU where possible (frames stay on the GPU), at most at
-  their own frame rate, and pause with the wallpaper. Fill modes cover/fill, contain/fit,
-  stretch, center and tile, per monitor or across the desktop canvas; layers, parallax and
-  widgets work over them. A missing file, codec or a damaged file shows a fallback package (or
-  a colour) and is reported in the status, the configuration check and a `media-error`
-  notification. The scene editor chooses the file (with a file dialog), the fit, the colour and
-  the fallback and previews images.
+  every monitor that shows them, on the GPU where possible (frames stay on the GPU; a frame the
+  decoder delivers in system memory is uploaded instead), at most at their own frame rate, and
+  pause with the wallpaper. Fill modes cover/fill, contain/fit, stretch, center and tile, per
+  monitor or across the desktop canvas; layers, parallax and widgets work over them. A missing
+  file, codec or a damaged file shows a fallback package (or a colour) and is reported in the
+  status, the configuration check and a `media-error` notification; while a picture loads the
+  monitor keeps what it shows (no fallback flashes up). A video that breaks while it plays holds
+  its last frame without costing anything, is reported, and is opened again after 2 s, then at
+  growing intervals up to 5 minutes. Opening and closing videos never stalls the other
+  monitors. The scene editor chooses the file (with a file dialog), the fit, the colour and the
+  fallback and previews images in the size of the area they fill (the desktop canvas as the
+  renderer builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
   its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
   the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
   preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
   show the same wallpaper share its time and render on a common frame grid. All built-in
-  wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
+  wallpapers use it; without `"desktop"` they look as before. The stars of `aurora` and
+  `nebula` lie on a grid of desktop pixels, so they also continue between monitors with
+  different internal resolutions (`max_render_height`). The canvas uses virtual desktop
   coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
   and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
   `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
@@ -106,13 +116,15 @@ such as `-rc.1`.
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
   mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
-  the focused desktop with the mouse on it; not Tessera's hotkeys), with short fades. The
+  the focused desktop with the mouse on it; not Tessera's hotkeys, also not the modifier key
+  held before a hotkey's key), with short fades. The
   icons stay while the mouse moves over the desktop, also with the smallest delay of one
   second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
   changes only Explorer's icon view, from its own process; if the opacity is not possible on a
   system, the icons are only shown and hidden. A stop, the crash recovery (next start, or
   `tesserac stop` while Tessera does not run) and Explorer restarts are handled; a status query
-  while Explorer starts again keeps hidden icons hidden. `tesserac desktop-icons` shows the
+  while Explorer starts again (also before Tessera hears of it) or while a busy Explorer has not
+  hidden the icons yet keeps hidden icons hidden. `tesserac desktop-icons` shows the
   status; the settings application has a *Desktop icons* tab on the Wallpaper page with a
   status line that follows the running Tessera.
 
@@ -125,6 +137,18 @@ such as `-rc.1`.
   regular expressions and their compiled size, see `[community_rules]` in
   docs/configuration.md); a file that exceeds them is rejected and the last good version stays.
 
+* All five programs carry a Windows version resource and the Tessera icon: product *Tessera*,
+  manufacturer *Tessera contributors*, a description, the copyright, the product version (e.g.
+  `0.2.0-rc.1`) and a numeric file version equal to the MSI version (`0.2.0.<build>`), for
+  Explorer (*Properties → Details*), software inventories and AppLocker/WDAC file rules.
+* Upgrading with the MSI while Tessera runs: the settings application now closes when Windows
+  Installer asks it to (through the Restart Manager) and is opened again after the
+  installation, unless it has unsaved changes: then it stays open, says so, and the installer
+  lists it as a program in use. Like the window manager, it registers with the Restart Manager
+  for this.
+* docs/releasing.md: branches, making a release, and what signing the release with a signing
+  service (the keys of public code signing certificates cannot be exported any more) would
+  take.
 * IPC: the environment variable `TESSERA_IPC_NAMESPACE` moves the pipes of a process (and of the
   processes it starts) into a namespace of their own (docs/ipc.md). Without it the pipe names are
   unchanged. The test suites use a random namespace, so `cargo test` no longer talks to a Tessera
@@ -132,6 +156,16 @@ such as `-rc.1`.
 
 ### Changed
 
+* **IPC, for scripts:** the `wallpaper-changed` notification of the FX service writes `span` like
+  the file: `false`, `true`, or now the string `"desktop"`. A subscriber that expects a boolean
+  must accept the string (docs/ipc.md).
+* **Own shader packages:** the new canvas inputs are declared with the prefix `tessera_`
+  (`tessera_canvas_rect`, `tessera_canvas_size`, `tessera_canvas_pos`, `tessera_canvas_uv`);
+  `canvas_rect`, `canvas_size`, `canvas_pos` and `canvas_uv` are `#define`s for them. A shader
+  that declares one of the short names itself (a helper `float2 canvas_uv(float2)`, a global
+  `canvas_size`, a parameter id) does not get that `#define` and compiles as before; only a
+  declaration in a list after a comma (`float2 a, canvas_size;`) is not recognised. Compiled
+  shaders are cached anew once.
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now
@@ -152,14 +186,25 @@ such as `-rc.1`.
   (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`, `ends_with = ".exe"`,
   `path contains "\"`) does not, and neither does a catch-all condition on the class or title.
   A broad style rule such as "no title bars except for one program" no longer lifts the
-  community's `ignore`s of whole applications.
+  community's `ignore`s of whole applications. A `path` condition that only names a place
+  (`Program Files (x86)`, `AppData\Roaming`, `AppData\Local\Programs`, `WindowsApps`,
+  `C:\Windows`, the root of a drive such as `D:\`, a network share) does not name an
+  application either. A negated condition on the class or title (`class != "Shell_TrayWnd"`,
+  `title != ""`) counts only in a rule that also names the application (`exe = "idea64.exe"`,
+  `class != "SunAwtFrame"`); as a style rule for all windows it lifted 54 (class) or 18 (title)
+  of the 168 community `ignore`s, now none.
 * Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
   of them covers it, the actions of all your matching rules apply, also those of rules before
   it.
 * `[community_rules] exclude` takes an application out of all community rules: no community rule
   applies to the windows of an excluded executable or of the executables an excluded entry names,
   also no class rule that other entries share (`exclude = ["IntelliJ IDEA"]` now also leaves the
-  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too).
+  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too). A
+  shared host process is the exception: excluding an entry that names an executable other
+  entries name too, or a host such as `ApplicationFrameHost.exe`, `javaw.exe` or
+  `msedgewebview2.exe`, leaves out only that entry's rules (`exclude = ["MaxxAudioPro"]` no
+  longer takes every Store app, such as the calculator, out of the community rules). Naming the
+  executable itself (`exclude = ["ApplicationFrameHost.exe"]`) still exempts it.
 * `tesserac rules community` and the *App rules* page also list the community `ignore`s that
   still keep some windows of a rule of yours ignored, with the condition your rule lacks
   (`uncovered` in the IPC status); the rule editor shows them for its rule. When a window
@@ -170,6 +215,14 @@ such as `-rc.1`.
   Firefox's dialogs keeps the window ignored), takes rules of yours with regular expressions
   into account, and is computed about twenty times faster (a migrated community file as your
   rules: from about 300 ms to about 15 ms).
+* Release channel `main`: CI runs on pushes to `main` and `dev` and runs every job for every
+  pull request, also for one from a branch of this repository such as `dev` → `main` (those
+  jobs were skipped and counted as passed). Dependabot's update pull requests go to `dev`. The
+  release workflow publishes only a tag on a commit of `main`.
+* When an installer closes the window manager (an MSI upgrade), it no longer blocks its window
+  procedure for up to four seconds while the windows are restored (that is only needed at the
+  end of the session, when Windows terminates the process right afterwards); it stops the
+  regular way, as with `tesserac stop`, while the installer waits for the process to exit.
 
 ### Fixed
 
@@ -212,6 +265,27 @@ such as `-rc.1`.
   identical controllers ("… #2") became a device without a controller. It now lists only the
   controllers the FX service added automatically (`list-devices` and `rgb-preview` report their
   `controller`), never natively driven ones, and "… #2" matches the controller.
+* RGB device layout (settings application): after monitors were rearranged in Windows, another
+  monitor became the primary one or a monitor was plugged in or out while the settings were
+  open, the canvas kept showing the old monitors. It now takes the monitors from every answer of
+  the FX service (named like in the window manager), asks the window manager again when the tab
+  is opened, on **Refresh** and when the arrangement changes, and fits the view to it.
+* RGB device layout: a drag right after arrow-key moves of the same device is an undo step of
+  its own (one Undo took back both), as are **Place**, the ⋯ menu entries and the rotation field.
+  A drag across an automatic reload of the file no longer writes another device; it ends when the
+  dragged device is no longer where it was.
+* RGB: devices with canvas coordinates and a `rotation` are placed exactly as before desktop
+  placement existed (they differed by rounding, at most 1.8 · 10⁻⁷ of the canvas).
+* RGB effects with devices placed on the desktop: `aspect` is the aspect ratio of the area the
+  effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
+  shapes stay round (over three monitors they were about 1.8 times as wide as high), and
+  `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
+* Upgrading with the MSI while Tessera runs: the wallpaper/RGB service did not exit when the
+  installer asked it to close (it only stopped rendering, as at the end of a session, and kept
+  running). It now stops the regular way: the RGB devices are released, the wallpaper is
+  removed and the process exits.
+* `THIRD-PARTY-NOTICES.html`: the anchors are unique (every MIT text had `id="MIT"`), and the
+  overview links to the first text of each license.
 * Settings application: while the *Desktop icons* tab was open it did not notice that Tessera
   stopped or crashed (the header kept "running" and **Start** stayed disabled): the tab's status
   request every two seconds postponed the four-second check each time. The check now keeps its

@@ -104,6 +104,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax, widgets |
 | [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
+| [docs/releasing.md](docs/releasing.md) | For maintainers: branches, making a release, code signing |
 
 ## Command line
 
@@ -131,7 +132,8 @@ cargo test
 
 The workspace targets Rust 1.89 (edition 2024). The platform independent crates
 (`tessera-core`, `tessera-config`, `tessera-ipc`, and `tesserac` without a running daemon) build
-and test on Linux and macOS as well.
+and test on Linux and macOS as well. On Windows the build embeds a version resource and the
+icon into every program with `rc.exe` of the Windows SDK, which the MSVC toolchain needs anyway.
 
 | Crate | Purpose |
 |---|---|
@@ -142,6 +144,7 @@ and test on Linux and macOS as well.
 | `crates/daemon` | `tessera.exe` |
 | `crates/cli` | `tesserac.exe` |
 | `crates/bar`, `crates/fx`, `crates/rgb`, `crates/settings` | Status bar, wallpapers/RGB service, RGB device backends, settings application |
+| `crates/build` | Build script helper: the Windows version resource and icon of the programs |
 
 ## Changes, security, license
 

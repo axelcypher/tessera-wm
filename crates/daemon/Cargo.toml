@@ -56,5 +56,9 @@ proptest.workspace = true
 # The differential test of the rule regexes against the `regex` crate (tests/review_p8a2.rs).
 regex.workspace = true
 
+[build-dependencies]
+# The Windows version resource and icon of the executable (build.rs).
+tessera-build.workspace = true
+
 [lints]
 workspace = true

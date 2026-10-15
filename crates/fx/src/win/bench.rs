@@ -198,7 +198,7 @@ fn bench_video(gpu: &Gpu, path: &std::path::Path, seconds: u32) {
         let now = Instant::now();
         let m = timer.begin(gpu);
         player.advance(gpu, now, true).unwrap();
-        if let VideoStatus::Ready { srv, size, serial } = player.status()
+        if let VideoStatus::Ready { srv, size, serial, .. } = player.status()
             && serial != last
         {
             last = serial;

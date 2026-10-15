@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::desktop_space::{DesktopRect, nearest_point, rotate_point};
+use crate::desktop_space::{DesktopRect, nearest_point};
 use crate::fx::{LedLayout, RazerDevice, RgbBackend, RgbDevice};
 
 /// Canvas aspect ratio (width / height) assumed until the caller sets the real one. Only some
@@ -428,11 +428,17 @@ fn sane_aspect(aspect: f32) -> f32 {
 
 /// Rotates positions clockwise by `degrees` around `center`, in physical units (one unit of x
 /// is `aspect` times as long as one unit of y).
+///
+/// This is, operation for operation, the rotation of the device layer before desktop
+/// placement existed, so that devices with canvas coordinates keep exactly (bit for bit) the
+/// positions they had.
 fn rotate(points: &mut [[f32; 2]], center: [f32; 2], degrees: f32, aspect: f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
     for p in points {
-        let physical = [center[0] + (p[0] - center[0]) * aspect, p[1]];
-        let [x, y] = rotate_point(physical, center, degrees);
-        *p = [center[0] + (x - center[0]) / aspect, y];
+        let dx = (p[0] - center[0]) * aspect;
+        let dy = p[1] - center[1];
+        let (rx, ry) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        *p = [center[0] + rx / aspect, center[1] + ry];
     }
 }
 

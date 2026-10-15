@@ -50,13 +50,16 @@ jobs:
           RV4_NO_MAXFILL: "1"
         run: cargo test --release --locked -p tessera-core rv4_random_sessions -- --ignored
       - name: Extended state machine sessions (rv4, all oracles; known rare failures)
-        # Reports the open cases (the minimal session is in the log) without failing the run.
+        # Reports the open cases (the minimal session is in the log and in the artifact) without
+        # failing the run.
+        id: rv4-report
         continue-on-error: true
         env:
           PROPTEST_CASES: "25000"
         run: cargo test --release --locked -p tessera-core rv4_random_sessions -- --ignored
       - name: Keep the failing cases
-        if: failure()
+        # Also the cases of the reporting step, which does not fail the job.
+        if: failure() || steps.rv4-report.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: proptest-regressions

@@ -12,7 +12,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -27,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
 
-use super::icons::{ICONS_KEY, IconView};
+use super::icons::{ICONS_KEY, IconView, Published as IconsPublished};
 use crate::desktop_icons::Look;
 use crate::msg::Msg;
 use crate::style_queue::StyleQueue;
@@ -118,7 +117,7 @@ enum Job {
 pub struct StyleWorker {
     tx: Sender<Job>,
     /// Tessera's changes to the desktop icon view in place (see `icons::changes`).
-    icons_changed: Arc<AtomicU8>,
+    icons_changed: Arc<IconsPublished>,
 }
 
 impl std::fmt::Debug for Job {
@@ -135,7 +134,7 @@ impl StyleWorker {
     /// [`Msg::TitlebarRestored`].
     pub fn spawn(msg_tx: Sender<Msg>) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let icons_changed = Arc::new(AtomicU8::new(0));
+        let icons_changed = Arc::new(IconsPublished::default());
         let changed = Arc::clone(&icons_changed);
         std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx, changed))?;
         Ok(Self { tx, icons_changed })
@@ -146,6 +145,13 @@ impl StyleWorker {
     #[must_use]
     pub fn icons_changed(&self) -> IconChanges {
         super::icons::changes(&self.icons_changed)
+    }
+
+    /// What the icon view the worker knows looks like now (`None`: another view, a new one the
+    /// worker has not seen yet, or none). Only reads the window.
+    #[must_use]
+    pub fn icons_look(&self) -> Option<Look> {
+        super::icons::current_look(&self.icons_changed)
     }
 
     /// Queues a request (ignored if the thread is gone).
@@ -256,7 +262,7 @@ impl Worker<'_> {
     }
 }
 
-fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<AtomicU8>) {
+fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<IconsPublished>) {
     let mut worker =
         Worker { layered: HashSet::new(), captionless: HashSet::new(), icons: IconView::new(icons_changed), msg_tx };
     let mut queue: StyleQueue<isize, StyleCmd> = StyleQueue::default();

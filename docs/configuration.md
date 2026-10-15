@@ -646,7 +646,7 @@ automatically, so applications work well without rules of your own.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Download the community rules regularly and apply them. `false`: no download and no community rules. |
-| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`). No community rule applies to the windows of an excluded executable, or of the executables an excluded entry names, also no rule of another entry that only looks at the class or title. Case-insensitive. |
+| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`). No community rule applies to the windows of an excluded executable, or of the executables an excluded entry names, also no rule of another entry that only looks at the class or title. A shared host process (named by several entries, or such as `ApplicationFrameHost.exe`) loses only the excluded entry's rules unless it is named itself. Case-insensitive. |
 | `interval_hours` | integer | `24` | Hours between checks for a new version (1 to 720). |
 | `url` | string | the community file | HTTPS address of the file (`https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json`); point it at a copy on an internal server if you like. Only `https://` addresses are accepted. |
 
@@ -677,12 +677,22 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
     (`exe = { equals = "x.exe", negate = true }`) or one that every program satisfies
     (`regex = ".*"`, `ends_with = ".exe"`, `path = { contains = "\\" }`,
     `path = { starts_with = "C:\\Program Files" }`) does not. Tessera tries the condition with
-    two made-up programs in the usual installation folders; a condition both satisfy does not
-    name an application. A `path` condition that names the application also counts for `exe`
+    two made-up programs, each installed in the usual places: `C:\Program Files`,
+    `C:\Program Files (x86)`, `WindowsApps`, `AppData\Local`, `AppData\Local\Programs`,
+    `AppData\Roaming`, `C:\Windows` and `System32`, the root of every drive (`C:\` to `Z:\`) and
+    a network share (`\\server\share`). A condition that both programs satisfy in one of these
+    places only names a place, not an application, and does not count
+    (`path = { starts_with = "D:\\" }`, `path = { contains = "\\AppData\\Roaming\\" }`). A folder
+    of your own that holds several programs (`D:\Apps\`) cannot be told from the folder of one
+    application and counts. A `path` condition that names the application also counts for `exe`
     (`path = { ends_with = "\\zoom.exe" }`).
-  * For `class` and `title`, any condition counts, a negated one included
-    (`class = { equals = "SunAwtFrame", negate = true }`: every window of the application
-    except its main window), except one that every window satisfies (`regex = ".*"`).
+  * For `class` and `title`, a condition counts if it narrows them down
+    (`class = "SunAwtDialog"`, `class = { starts_with = "Sun" }`), but not one that every window
+    satisfies (`regex = ".*"`). A negated condition (`class = { equals = "SunAwtFrame",
+    negate = true }`) is satisfied by almost every window; it counts only in a rule that also
+    names the application (`exe = "idea64.exe"` with it: every window of the IDE except its
+    main window). On its own (`class = { equals = "Shell_TrayWnd", negate = true }`,
+    `title = { equals = "", negate = true }`: a style rule for all windows) it does not.
 
   An `ignore` of a whole application (only `exe`) gives way to every rule of yours that names
   the application. Many community `ignore`s concern only some windows of an application: the
@@ -710,6 +720,15 @@ rules, also by rules of other entries that only look at the class or title. That
 entries share such rules: nine JetBrains entries ignore `class = "SunAwtDialog"`, four Office
 entries `_WwB`, Firefox and Zen Browser `MozillaDialogClass`. An entry that names no executable
 (Unity's `UnityWndClass`) can only be excluded as a whole.
+
+A **shared host process** is the exception: an executable that more than one entry names, or a
+process that hosts the windows of many applications (`ApplicationFrameHost.exe` for Store apps,
+`javaw.exe`, `msedgewebview2.exe`, `dllhost.exe`, `rundll32.exe`, `mmc.exe`, …). Excluding an
+entry that names one leaves out only that entry's rules; the host stays under the other
+entries' rules. `exclude = ["MaxxAudioPro"]` (its entry ignores `ApplicationFrameHost.exe` with
+the title `MaxxAudioPro`) manages MaxxAudioPro, and the calculator, another Store app, stays
+ignored. To take every window of a host out of the community rules, name its executable:
+`exclude = ["ApplicationFrameHost.exe"]`.
 
 `tesserac rules community` and the settings application list:
 

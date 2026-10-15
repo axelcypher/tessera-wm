@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use tessera_common::end_session::EndSession;
 use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
@@ -297,9 +298,13 @@ fn stateless(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_QUERYENDSESSION => Some(LRESULT(1)),
         WM_ENDSESSION => {
-            if wparam.0 != 0 {
-                // The session ends and the process may be terminated as soon as this returns:
-                // release the screen space now, the regular cleanup may never run.
+            let end = EndSession::end(wparam.0, lparam.0);
+            if end.stops() {
+                // At the end of the session the process may be terminated as soon as this
+                // returns: release the screen space now, the regular cleanup may never run. An
+                // installer (Restart Manager) does not terminate it; the bar then exits through
+                // the message loop with 0, so the window manager does not restart it.
+                tracing::debug!(reason = end.reason(), "stopping");
                 appbar::remove_all();
                 post_quit(exit::OK);
             }

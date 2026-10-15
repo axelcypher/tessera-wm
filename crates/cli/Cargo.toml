@@ -27,5 +27,9 @@ anyhow.workspace = true
 # Serves a test daemon in the IPC namespace of a test (tests/cli.rs).
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
+[build-dependencies]
+# The Windows version resource and icon of the executable (build.rs).
+tessera-build.workspace = true
+
 [lints]
 workspace = true

@@ -142,8 +142,10 @@ installed wallpaper package, an image or a video) and up to four images on top o
   cover, contain, stretch, center, tile), the **Colour** around it and a **Fallback** package
   for when the file cannot be shown. Switching between the kinds keeps what fits: a package
   becomes the fallback of an image or video, and comes back from it. The preview shows an image
-  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the first
-  monitor, or of all monitors with `span = "desktop"`; a video is shown as a stand-in.
+  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the
+  desktop canvas when monitors take part in it (`span = "desktop"`, also only through
+  `[[wallpaper.monitors]]` entries, without the monitors that keep their own picture), otherwise
+  of the first monitor; a video is shown as a stand-in.
 * **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
   horizontal/vertical) and **Layers** (image path, depth, opacity, size, position; reorder or
   remove a layer with its ⋯ menu).
@@ -201,11 +203,13 @@ hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed
 
 The **Device layout** tab of the RGB page places the RGB devices where they are in front of you,
 so that the lighting continues the effect or the wallpaper beyond the screens
-([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor in its real
-size and place (as arranged in Windows: monitors left of or above the primary one, portrait
-monitors, any number of them) with its number and name, the primary and the sampled monitor
-marked, and the devices on and around them as shapes with their LEDs as dots; the first LED of a
-device is ringed, so its direction shows.
+([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor with its size
+in pixels and its place (as arranged in Windows: monitors left of or above the primary one,
+portrait monitors, any number of them; with mixed scaling a 4K monitor is drawn twice as large as
+a 1080p monitor of the same physical size, see
+[rgb.md](rgb.md#placing-devices-on-the-desktop)) with its number and name, the primary and the
+sampled monitor marked, and the devices on and around them as shapes with their LEDs as dots;
+the first LED of a device is ringed, so its direction shows.
 
 * **List** (left): the devices on the canvas, and below them the devices *not placed yet*: those
   with canvas coordinates (drawn dashed where they sample now, on the sampled monitor) and the
@@ -234,16 +238,26 @@ device is ringed, so its direction shows.
   colour of the current canvas at its new place (after saving, an effect's canvas also grows to
   cover devices beyond the monitors). The image is asked for once a second while the tab is shown
   and the window has the focus (the window then redraws once a second; every five seconds while
-  the service shows no colours); untick **Live colours** for a static preview. Without the
+  the service shows no colours or **Live colours** is unticked); untick **Live colours** for a
+  static preview. Without the
   service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
   LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
   come from the service.
 
 Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
-arrow-key moves is one step as well); **Save** writes
-`position`, `size`, `rotation` and the other keys of the device into `tessera.toml` and keeps the
-rest of the file as it is. The monitors come from the running window manager, else from the FX
-service, else from Windows directly.
+arrow-key moves is one step as well, and a drag right after them is a step of its own). If the
+file is reloaded during a drag (another program changed it while nothing was unsaved) and the
+dragged device is no longer where it was, the drag ends instead of changing another device.
+**Save** writes `position`, `size`, `rotation` and the other keys of the device into
+`tessera.toml` and keeps the rest of the file as it is.
+
+The monitors are those the FX service reports with every answer, named like in the window
+manager (with their aliases); the FX service follows every change of the arrangement, so the
+canvas does too: monitors moved in Windows, another primary monitor, a monitor plugged in or out
+(the view is fitted to the new arrangement). Without the FX service they come from the window
+manager, unless the monitors Windows reports show that its list is out of date, and else from
+Windows directly. The window manager is asked again when the tab is opened, on **Refresh** and
+when the arrangement changes.
 
 ### Rules
 
@@ -471,6 +485,10 @@ Other details:
   it and say so; Undo goes back to your version (saving that is a conflict, see above). With
   unsaved changes a message offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
+* When an installer needs the program's files (an upgrade with the MSI), the window closes by
+  itself and opens again after the installation, unless there are unsaved changes (also typed
+  text): then it stays open and says so; save or discard them, close the window and retry in the
+  installer (see [installation.md](installation.md#upgrading-with-the-installer)).
 
 ### Backups
 

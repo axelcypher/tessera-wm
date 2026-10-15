@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
+use tessera_common::end_session::EndSession;
 use tessera_core::{MonitorInfo, Rect};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{ScreenToClient, ValidateRect};
@@ -206,8 +207,19 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         WM_TIMECHANGE => push(UiEvent::ClockChanged),
         WM_CLOSE => push(UiEvent::Shutdown(EXIT_OK)),
         WM_QUERYENDSESSION => return Some(LRESULT(1)),
-        WM_ENDSESSION => {
-            if wparam.0 != 0 {
+        WM_ENDSESSION => match end_session_action(EndSession::end(wparam.0, lparam.0)) {
+            EndAction::None => {}
+            EndAction::Exit => {
+                // An installer needs the files (Restart Manager): the process is not terminated.
+                // Shut down the regular way, as for `tesserac stop`: the RGB devices are released
+                // (LEDs off, connections closed, so they return to their own lighting), the
+                // wallpaper windows are removed and the desktop is repainted, and the process
+                // exits with 0 (the window manager does not restart it; its restarted new version
+                // starts the new service).
+                tracing::info!("{}", EndSession::CloseApp.reason());
+                push(UiEvent::Shutdown(EXIT_OK));
+            }
+            EndAction::StopNow => {
                 // The process may be terminated as soon as this returns: switch the LEDs off and
                 // stop rendering synchronously.
                 END_SESSION.with_borrow(|f| {
@@ -216,7 +228,7 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                     }
                 });
             }
-        }
+        },
         WM_DISPLAYCHANGE | WM_DPICHANGED => push(UiEvent::DisplayChanged),
         WM_SETTINGCHANGE => {
             if wparam.0 == SPI_SETWORKAREA.0 as usize {
@@ -239,6 +251,28 @@ fn control_message(_hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         _ => return None,
     }
     Some(LRESULT(0))
+}
+
+/// What `WM_ENDSESSION` makes the service do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndAction {
+    /// Nothing (the end was cancelled).
+    None,
+    /// Shut down the regular way: the RGB devices are released, the wallpaper windows removed
+    /// (an installer closes the service and waits for it to exit; the process is not terminated,
+    /// so stopping the rendering alone would leave it running).
+    Exit,
+    /// Switch the LEDs off and stop rendering before the message returns (the session ends and
+    /// the process is terminated right after it).
+    StopNow,
+}
+
+fn end_session_action(end: EndSession) -> EndAction {
+    match end {
+        EndSession::Cancelled => EndAction::None,
+        EndSession::CloseApp => EndAction::Exit,
+        EndSession::SessionEnd => EndAction::StopNow,
+    }
 }
 
 fn power_broadcast(wparam: WPARAM, lparam: LPARAM) {
@@ -1182,5 +1216,24 @@ fn destroy_window(hwnd: HWND) {
     // gone (destroyed with its parent) makes the call fail harmlessly.
     if let Err(e) = unsafe { DestroyWindow(hwnd) } {
         tracing::trace!("DestroyWindow: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tessera_common::end_session::{ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF};
+
+    use super::*;
+
+    /// V2-M1: an installer (Restart Manager) closes the service the regular way, because the
+    /// process is not terminated afterwards; at the end of the session the LEDs go off before the
+    /// message returns, because it is.
+    #[test]
+    fn an_installer_stops_the_service_the_regular_way() {
+        let closeapp = ENDSESSION_CLOSEAPP as isize;
+        assert_eq!(end_session_action(EndSession::end(1, closeapp)), EndAction::Exit);
+        assert_eq!(end_session_action(EndSession::end(1, ENDSESSION_LOGOFF as isize)), EndAction::StopNow);
+        assert_eq!(end_session_action(EndSession::end(1, 0)), EndAction::StopNow);
+        assert_eq!(end_session_action(EndSession::end(0, closeapp)), EndAction::None);
     }
 }

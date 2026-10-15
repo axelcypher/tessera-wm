@@ -14,6 +14,7 @@
 use std::time::Instant;
 
 use tessera_config::desktop_space::CanvasView;
+use tessera_config::media;
 use tessera_config::parallax::{self, Smoothed};
 
 use crate::plan::LayerPlan;
@@ -163,35 +164,25 @@ pub fn composite_constants(
     position: [f32; 2],
     view: Option<&CanvasView>,
 ) -> LayerConstants {
-    let size = [size[0].max(1) as f32, size[1].max(1) as f32];
+    let size = [f64::from(size[0].max(1)), f64::from(size[1].max(1))];
     // Where the layers are placed (the canvas, or the surface itself) and where the surface lies
     // in it.
     let (area, offset, shown) = match view {
-        Some(v) => (
-            [(v.canvas[0] as f32).max(1.0), (v.canvas[1] as f32).max(1.0)],
-            [v.offset[0] as f32, v.offset[1] as f32],
-            [(v.size[0] as f32).max(1.0), (v.size[1] as f32).max(1.0)],
-        ),
+        Some(v) => ([v.canvas[0].max(1.0), v.canvas[1].max(1.0)], v.offset, [v.size[0].max(1.0), v.size[1].max(1.0)]),
         None => (size, [0.0; 2], size),
     };
+    let area32 = [area[0] as f32, area[1] as f32];
     let mut c = LayerConstants::default();
     for (i, (layer, image)) in plan.layers.iter().zip(images).take(MAX_LAYERS).enumerate() {
         let Some([w, h]) = image else { continue };
-        let rect = parallax::layer_rect(&plan.parallax, layer, [*w as f32, *h as f32], area, position);
-        c.transform[i] = view_transform(rect, offset, shown);
+        let rect = parallax::layer_rect(&plan.parallax, layer, [*w as f32, *h as f32], area32, position);
+        // A layer is sampled like a picture background placed at `rect` (for the whole area
+        // this is `parallax::uv_transform`).
+        let rect = rect.map(f64::from);
+        c.transform[i] = media::texture_transform(rect, offset, shown);
         c.opacity[i] = parallax::opacity(layer);
     }
     c
-}
-
-/// The texture transform of a layer drawn at `rect` (pixels of the area the layers are placed
-/// on) for a surface that shows the part `shown` pixels large at `offset` of that area:
-/// `layer_uv = uv * [x, y] + [z, w]`, `uv` 0..1 over the surface. For the whole area this is
-/// [`parallax::uv_transform`].
-#[must_use]
-pub fn view_transform(rect: [f32; 4], offset: [f32; 2], shown: [f32; 2]) -> [f32; 4] {
-    let (w, h) = (rect[2].max(1e-3), rect[3].max(1e-3));
-    [shown[0] / w, shown[1] / h, (offset[0] - rect[0]) / w, (offset[1] - rect[1]) / h]
 }
 
 /// Premultiplies RGBA8 pixels by their alpha (in place), so that filtering and mipmaps do not

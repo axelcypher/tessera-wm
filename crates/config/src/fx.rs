@@ -708,6 +708,22 @@ impl WallpaperConfig {
             .filter(|s| *s != WallpaperSpan::Window)
             .unwrap_or(self.span)
     }
+
+    /// The desktop canvas of `monitors` (index and rectangle in desktop pixels): the bounding
+    /// box of those that take part in it ([`Self::monitor_span`] is `"desktop"`). Empty when
+    /// none does.
+    #[must_use]
+    pub fn desktop_canvas(
+        &self,
+        monitors: impl IntoIterator<Item = (usize, tessera_core::Rect)>,
+    ) -> crate::desktop_space::DesktopCanvas {
+        crate::desktop_space::DesktopCanvas::bounding(
+            monitors
+                .into_iter()
+                .filter(|(index, _)| self.monitor_span(*index) == WallpaperSpan::Desktop)
+                .map(|(_, r)| r),
+        )
+    }
 }
 
 /// Where RGB colours come from.
@@ -1135,6 +1151,15 @@ mod tests {
         let joined =
             WallpaperConfig { monitors: vec![entry(0, Some(Desktop)), entry(1, Some(Desktop))], ..per_monitor };
         assert_eq!((0..3).map(|i| joined.monitor_span(i)).collect::<Vec<_>>(), [Desktop, Desktop, Monitor]);
+        // The canvas covers exactly the monitors that take part.
+        let rects = [
+            (0, tessera_core::Rect::new(0, 0, 1920, 1080)),
+            (1, tessera_core::Rect::new(1920, -200, 2560, 1440)),
+            (2, tessera_core::Rect::new(-1080, 0, 1080, 1920)),
+        ];
+        assert_eq!(joined.desktop_canvas(rects).rect, tessera_core::Rect::new(0, -200, 4480, 1440));
+        assert_eq!(cfg.desktop_canvas(rects).rect, tessera_core::Rect::new(-1080, 0, 3000, 1920), "1 keeps its own");
+        assert!(WallpaperConfig::default().desktop_canvas(rects).rect.is_empty(), "no canvas without \"desktop\"");
         let window = WallpaperConfig { span: Window, ..cfg };
         assert!((0..4).all(|i| window.monitor_span(i) == Window), "one window covers every monitor");
     }

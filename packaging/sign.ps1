@@ -4,6 +4,9 @@
 #   WINDOWS_CERT_PASSWORD  its password
 #   SIGNING_TIMESTAMP_URL  optional; the timestamp server (default: DigiCert's)
 # Usage: ./packaging/sign.ps1 <file> [<file> ...]
+# A .pfx works only for certificates of an internal CA: publicly trusted code signing
+# certificates keep their key in an HSM. What a signing service would take is described in
+# docs/releasing.md ("Code signing").
 param(
     [Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)]
     [string[]] $Files

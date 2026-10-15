@@ -11,6 +11,7 @@ members = [
     "crates/fx",
     "crates/rgb",
     "crates/settings",
+    "crates/build",
 ]
 default-members = [
     "crates/core",
@@ -23,6 +24,7 @@ default-members = [
     "crates/fx",
     "crates/rgb",
     "crates/settings",
+    "crates/build",
 ]
 
 [workspace.package]
@@ -42,6 +44,7 @@ tessera-config = { path = "crates/config" }
 tessera-ipc = { path = "crates/ipc" }
 tessera-common = { path = "crates/common" }
 tessera-rgb = { path = "crates/rgb" }
+tessera-build = { path = "crates/build" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

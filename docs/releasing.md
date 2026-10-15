@@ -1,0 +1,81 @@
+# Releasing
+
+How a Tessera release is made, for maintainers. Users find the downloads and how to install
+them in [installation.md](installation.md).
+
+## Branches
+
+* **`main`** is the default branch and the release channel. Every release is a tag `v<version>`
+  on a commit of `main`. Nothing is pushed to `main` directly.
+* **`dev`** is the development branch. It reaches `main` through a pull request `dev` → `main`
+  once the changes passed their review; the owner of the repository merges it.
+* Dependabot opens its update pull requests against `dev` (`.github/dependabot.yml`).
+
+The CI workflow (`.github/workflows/ci.yml`) runs on every push to `main` and `dev` and on
+every pull request, also on one from a branch of this repository: the pull request `dev` →
+`main` is checked as merged into `main`, with all jobs.
+
+## Making a release
+
+1. On `dev`: set the version in `Cargo.toml` (`[workspace.package] version`, e.g. `0.2.0` or
+   `0.2.0-rc.1`), run `cargo check --workspace` so that `Cargo.lock` follows, and turn the
+   *Unreleased* section of `CHANGELOG.md` into the section of the version.
+2. Optional dry run: start the workflow *Release* manually on `dev` (*Actions → Release → Run
+   workflow*). It builds and tests everything and keeps the zip, the MSI and the checksums as an
+   artifact of the run, without publishing anything.
+3. Open the pull request `dev` → `main`; once CI passed and it is merged, tag the merge commit
+   on `main` and push the tag:
+
+   ```powershell
+   git fetch origin
+   git tag -a v0.2.0 -m "Tessera 0.2.0" origin/main
+   git push origin v0.2.0
+   ```
+
+4. The pushed tag runs `.github/workflows/release.yml`. It checks that the tag is on `main` and
+   matches the version in `Cargo.toml`, runs the tests, builds the programs, checks their
+   version resources, generates `THIRD-PARTY-NOTICES.html`, packs the zip and the MSI, writes
+   `SHA256SUMS.txt` and publishes a GitHub release (a prerelease when the version has a suffix
+   such as `-rc.1`) with notes generated from the merged pull requests.
+
+### Version numbers
+
+| Where | Value |
+|---|---|
+| Tag, `Cargo.toml`, `tessera --version`, *ProductVersion* of the programs | `0.2.0-rc.1` |
+| MSI version, *FileVersion* of the programs | `0.2.0.<run number>` (Windows Installer versions are numeric; the fourth field only tells builds apart) |
+
+The build number comes from the environment variable `TESSERA_BUILD_NUMBER`
+(`crates/build`); local builds have 0.
+
+## Code signing
+
+The release is **not signed** yet. `packaging/sign.ps1` signs the executables (before they go
+into the MSI) and then the MSI with `signtool`, with an RFC 3161 timestamp, and verifies the
+result; the release workflow calls it when the secrets `WINDOWS_CERT_PFX` and
+`WINDOWS_CERT_PASSWORD` exist. That only works with a certificate whose private key can be
+exported as a `.pfx` file, i.e. one of an internal CA (useful inside an organisation that trusts
+that CA, e.g. for AppLocker or WDAC publisher rules). Publicly trusted code signing certificates
+(OV and EV) have been issued since June 2023 only with the key in a hardware security module:
+a USB token, which a hosted CI runner cannot use, or a cloud signing service.
+
+An official signed release therefore needs one of these services. What each takes:
+
+| | What is needed | Publisher shown by Windows |
+|---|---|---|
+| **Azure Artifact Signing** (formerly *Trusted Signing*) | An Azure subscription with an Artifact Signing account, a validated identity (organisation, or an individual where offered; check the current eligibility) and a certificate profile. CI signs with `signtool sign /dlib Azure.CodeSigning.Dlib.dll /dmdf metadata.json` (endpoint, account, profile) or Microsoft's GitHub action, and logs in to Azure without a stored password through OpenID Connect (`azure/login` with a federated credential for this repository; `permissions: id-token: write`). That identity needs the service's *Certificate Profile Signer* role on the account. Monthly fee. | The validated name |
+| **SignPath** (free for open source projects through the SignPath Foundation, if the project is accepted) | A SignPath organisation, project and signing policy; the workflow uploads the unsigned files as a GitHub artifact and submits a signing request with SignPath's GitHub action (secret: an API token); SignPath checks that the files come from this repository's workflow and returns them signed. | *SignPath Foundation* (the certificate belongs to the foundation, not to the project) |
+| **A CA's cloud HSM** (e.g. DigiCert KeyLocker, SSL.com eSigner) | An OV or EV certificate of that CA in its cloud HSM, the CA's client tool or key storage provider on the runner, and its credentials as secrets. Yearly certificate fee. | The validated name |
+
+Whichever service is used, the workflow has to keep the order it has now — sign the
+executables, build the MSI from them, sign the MSI, compute the checksums last — and should run
+the signing only for a pushed tag on `main`, with the credentials in a GitHub *environment*
+that requires an approval. `packaging/sign.ps1` would get a second mode for the service (the
+`.pfx` mode stays for internal certificates); the documentation then has to name the publisher
+in [installation.md](installation.md#verifying-a-download).
+
+Independent of a certificate, a release could also carry a build provenance attestation
+(`actions/attest-build-provenance` in the publish job, verified with
+`gh attestation verify <file> --repo axelcypher/windowmanager`). It proves which workflow run
+built a file, but Windows does not evaluate it: SmartScreen, AppLocker and WDAC still see an
+unsigned file.

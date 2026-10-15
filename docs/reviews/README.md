@@ -27,6 +27,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -46,7 +47,9 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
+| 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
+| 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -124,9 +127,20 @@ abgelegt und begründet die vergebene Note.
   Offen ist außerdem die Prüfung am CoolIT-Kühler: Geräte-ID, Echo der Antworten, Zurücklesen
   der Farben und die verträgliche Rate.
 
-  Nachtrag Versuch 5 (HyperX-Mikrofone, Gigabyte RGB Fusion 2) mit 8.4 nicht bestanden. Die
-  Protokolle sind byte-genau, Fusion 2 sendet nur Lichtbefehle, das Audiogerät wird nie
-  geöffnet. Zu beheben:
+  Nachtrag Versuch 5 (HyperX-Mikrofone, Gigabyte RGB Fusion 2) mit 8.4 nicht bestanden; die
+  Befunde sind in `833aea5` behoben, Versuch 6 ist mit 8.9 bestanden (P5v5-M1, M2, N1–N3,
+  P5v4-N1/N2 und P12-M1 behoben; offen nur P5v4-N3, betrifft den Auftraggeber nicht). Aus
+  Versuch 6:
+  - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s) ist behoben: der
+    Zweig `Ended::Reopen` setzt den Backoff nach einer stabilen Sitzung zurück; der Test des
+    Reviewers liegt in `crates/rgb/src/tests/review_p5a6.rs`.
+  - P5v6-N2 (Niedrig, offen): Native Erkennung neben OpenRGB nur mit `vid:pid`-`match` bei QMK,
+    ein Text-`match` bei HyperX lässt jedes von OpenRGB gelistete HyperX-Mikrofon aus, „same PC“
+    nur `localhost`/`127.x`/`::1`; beides nicht in der Doku.
+  - P5v6-N3 (Niedrig, offen): Umbruchreste in Kommentaren (`rgb/src/lib.rs:62`,
+    `rgb/src/manager.rs:149-151`).
+
+  Befunde aus Versuch 5 (behoben):
   - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
     Controller für Mikrofon und Mainboard auf; beide werden doppelt angesteuert, OpenRGB setzt
     den Fusion-Controller beim Start zurück und sendet dem Mikrofon eigene Keepalives.
@@ -195,9 +209,36 @@ abgelegt und begründet die vergebene Note.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
+- **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
+  mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
+  unverändert, keine Lecks über 300 Video-Schleifen. Offen, alle niedrig:
+  - N1: Sterne in `aurora`/`nebula` liegen in Zellen aus Render-Pixeln und setzen sich neben
+    einem Monitor mit anderer interner Auflösung nicht fort; die Doku verspricht Nahtlosigkeit.
+  - N2: Verwerfen eines Video-Players während des Öffnens blockiert den Render-Thread (216 ms
+    gemessen, bis 2 s möglich).
+  - N3: Bricht ein Video mitten im Abspielen ab, weckt es den Render-Thread weiter mit seiner
+    Bildrate und wird nie neu versucht.
+  - N4 (vermutet): Der GPU-Pfad hat keinen Rückfall pro Sample auf die CPU.
+  - N5: Beim ersten Laden eines Bildes blitzt das Fallback-Paket kurz auf.
+  - N6: Eigene Shader mit eigener `canvas_uv`/`canvas_size` übersetzen nicht mehr (X3003);
+    `wallpaper-changed` liefert `span` auch als String. Beides fehlt im CHANGELOG.
+  - N7: Bildvorschau im Editor ignoriert Monitor-Overrides; Doku ordnet die 1,4 ms pro
+    Videoframe falsch zu (Kopie und Zeichnen 0,13 ms); doppelter Code, ungenutztes
+    `SharedClock::continue_from`.
 - **Phase 12:** Versuch 1 (RGB-Canvas: Geräte in Desktop-Pixeln, Editor „Device layout“,
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
-  (20 000 Property-Fälle, keine Neuberechnung pro Frame). Vor dem Release-PR zu beheben:
+  (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
+  bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Offen aus Versuch 2, alle
+  niedrig:
+  - P12v2-N1: Monitor-Aliasnamen werden nach Platz statt nach Monitor-ID zugeordnet; tauschen
+    zwei gleich große Monitore die Plätze, trägt jeder den Namen des anderen.
+  - P12v2-N2: Bei zwei gleichen RAM-Riegeln bindet „… #2“ den ersten Riegel, wenn es zuerst
+    gezogen wird; der Editor bietet „… #2“ danach weiter an, die Riegel zeigen vertauschte
+    Farben. Betrifft den Auftraggeber.
+  - P12v2-N3: Ansicht passt sich nach einer Anordnungsänderung während eines Zugs nie an;
+    veralteter Kommentar `IDLE_POLL`; regulärer Test für `DeviceStatus.controller` fehlt.
+
+  Befunde aus Versuch 1:
   - P12-M1 (Mittel): „Found by OpenRGB“ zeigt konfigurierte Geräte erneut, wenn ihr Name ihr
     `match` nicht enthält; bei gleichnamigen Controllern (RAM-Riegel) entsteht „… #2“ ohne
     `match`. Beides erzeugt Geräte ohne Controller.

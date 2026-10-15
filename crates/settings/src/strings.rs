@@ -122,6 +122,8 @@ pub const CLOSE_TITLE: &str = "Unsaved changes";
 pub const CLOSE_TEXT: &str = "Save your changes to tessera.toml before closing?";
 pub const CLOSE_TEXT_RAW: &str =
     "This includes the text typed into the TOML editor (Advanced), which was not applied yet.";
+pub const INSTALLER_WAITS: &str = "An installer (e.g. a Tessera upgrade) asked to close the settings. They stay \
+     open because you have unsaved changes: save them or close without saving, then retry in the installer.";
 pub const SAVE_AND_CLOSE: &str = "Save and close";
 pub const CLOSE_WITHOUT_SAVING: &str = "Close without saving";
 pub const CANCEL: &str = "Cancel";

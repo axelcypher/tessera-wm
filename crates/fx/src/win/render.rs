@@ -89,6 +89,11 @@ const SUSPEND_OFF_TIMEOUT: Duration = Duration::from_millis(400);
 const PROXY_MAX: u32 = 1024;
 /// How long shutdown waits for RGB managers that were switched off earlier.
 const RGB_RETIRE_TIMEOUT: Duration = Duration::from_secs(3);
+/// First delay before a video that cannot be played is opened again (doubles up to
+/// [`VIDEO_RETRY_MAX`]): a decoder reset after a foreign GPU timeout, a network drive that was
+/// away.
+const VIDEO_RETRY: Duration = Duration::from_secs(2);
+const VIDEO_RETRY_MAX: Duration = Duration::from_secs(300);
 
 /// A wallpaper window as reported by the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,8 +274,10 @@ enum LayerImage {
 /// What an image or video background shows on a surface.
 #[derive(Debug, Clone)]
 enum MediaShown {
-    /// The picture: its texture and size, whether it is a video, and the video's frame counter.
-    Picture { srv: ID3D11ShaderResourceView, size: [u32; 2], video: bool, serial: u64 },
+    /// The picture: its texture and size, whether it is a video, the video's frame counter, and
+    /// whether new frames come (`live`: a video that plays or pauses; not an image, not a video
+    /// that broke and holds its last frame).
+    Picture { srv: ID3D11ShaderResourceView, size: [u32; 2], video: bool, serial: u64, live: bool },
     /// It cannot be shown and there is no fallback package: the background colour.
     Fill([f32; 4]),
 }
@@ -297,6 +304,11 @@ impl MediaShown {
 
     const fn is_video(&self) -> bool {
         matches!(self, Self::Picture { video: true, .. })
+    }
+
+    /// A video that delivers frames: the surface is animated (a broken one stands still).
+    const fn is_moving(&self) -> bool {
+        matches!(self, Self::Picture { video: true, live: true, .. })
     }
 }
 
@@ -330,20 +342,90 @@ fn media_status(
                 .or_else(|| images.iter().find(|(k, i)| k.0 == plan.key.0 && ready(i)).map(|(_, i)| i))
                 .or_else(|| images.get(&plan.key));
             match image {
-                Some(LayerImage::Ready { srv, size }) => {
-                    MediaStatus::Ready(MediaShown::Picture { srv: srv.clone(), size: *size, video: false, serial: 0 })
-                }
+                Some(LayerImage::Ready { srv, size }) => MediaStatus::Ready(MediaShown::Picture {
+                    srv: srv.clone(),
+                    size: *size,
+                    video: false,
+                    serial: 0,
+                    live: false,
+                }),
                 Some(LayerImage::Failed(_)) => MediaStatus::Failed,
                 Some(LayerImage::Pending) | None => MediaStatus::Pending,
             }
         }
         MediaKind::Video => match videos.get(&plan.key).map(VideoPlayer::status) {
-            Some(VideoStatus::Ready { srv, size, serial }) => {
-                MediaStatus::Ready(MediaShown::Picture { srv, size, video: true, serial })
+            Some(VideoStatus::Ready { srv, size, serial, live }) => {
+                MediaStatus::Ready(MediaShown::Picture { srv, size, video: true, serial, live })
             }
             Some(VideoStatus::Failed) => MediaStatus::Failed,
             Some(VideoStatus::Loading) | None => MediaStatus::Pending,
         },
+    }
+}
+
+/// What a surface with an image or video background shows next.
+#[derive(Debug)]
+enum MediaChoice {
+    /// The picture, or the background colour.
+    Show(MediaShown),
+    /// The program: the fallback package of a picture that cannot be shown.
+    Program,
+    /// Nothing new: what the surface shows stays (the previous wallpaper while the picture
+    /// loads for the first time).
+    Keep,
+}
+
+/// Decides what a surface shows from the state of its picture (`status`), the picture it shows
+/// (`current`), whether there is a fallback package and whether the surface shows anything yet
+/// (a program or the fallback colour). The fallback package is only for a picture that cannot
+/// be shown: while it loads for the first time the surface keeps what it shows, or shows the
+/// background colour when it shows nothing yet.
+fn choose_media(
+    status: MediaStatus,
+    current: Option<&MediaShown>,
+    fallback: bool,
+    shows_something: bool,
+    color: [f32; 4],
+) -> MediaChoice {
+    match status {
+        MediaStatus::Ready(shown) => MediaChoice::Show(shown),
+        MediaStatus::Pending => match current {
+            Some(shown) => MediaChoice::Show(shown.clone()),
+            None if shows_something => MediaChoice::Keep,
+            None => MediaChoice::Show(MediaShown::Fill(color)),
+        },
+        MediaStatus::Failed if fallback => MediaChoice::Program,
+        MediaStatus::Failed => MediaChoice::Show(MediaShown::Fill(color)),
+    }
+}
+
+/// The retry schedule of a video (`retry`, `None` while nothing failed) for a player that
+/// `failed` (cannot play, or broke while playing) or is `live` (delivers frames); returns
+/// whether to open the video again now. The first failure waits [`VIDEO_RETRY`]; every new
+/// attempt doubles the wait before the next one, up to [`VIDEO_RETRY_MAX`]; a video that plays
+/// starts a new series.
+fn media_retry(retry: &mut Option<Retry>, failed: bool, live: bool, now: Instant) -> bool {
+    if live {
+        *retry = None;
+        return false;
+    }
+    if !failed {
+        return false;
+    }
+    match retry {
+        None => {
+            let mut r = Retry::new(VIDEO_RETRY, VIDEO_RETRY_MAX);
+            let (delay, _) = r.failed(now);
+            tracing::debug!("opening the video again in {delay:?}");
+            *retry = Some(r);
+            false
+        }
+        Some(r) if r.ready(now) => {
+            // The attempt now; should it fail too, the next one waits longer.
+            let _ = r.failed(now);
+            true
+        }
+        Some(_) => false,
     }
 }
 
@@ -520,7 +602,7 @@ impl Surface {
     /// What the surface shows: its image or video, or its program.
     fn showing(&self) -> Showing {
         match &self.media {
-            Some(m) if m.is_video() => Showing::Program,
+            Some(m) if m.is_moving() => Showing::Program,
             Some(_) => Showing::Still,
             None => showing(self.shown.as_ref(), self.showing_fallback),
         }
@@ -911,7 +993,10 @@ struct Renderer {
     clocks: HashMap<String, SharedClock>,
     /// One player per video in the plan (per file version), shared by its surfaces.
     videos: HashMap<ImageKey, VideoPlayer>,
-    /// Images and videos whose failure was reported (once per file version).
+    /// When a video that cannot be played is opened again (see [`media_retry`]).
+    video_retry: HashMap<ImageKey, Retry>,
+    /// Images and videos whose failure was reported (once per file version, again after a
+    /// video played in between).
     media_reported: HashSet<ImageKey>,
 }
 
@@ -964,6 +1049,7 @@ impl Renderer {
             epoch: Instant::now(),
             clocks: HashMap::new(),
             videos: HashMap::new(),
+            video_retry: HashMap::new(),
             media_reported: HashSet::new(),
         }
     }
@@ -1666,6 +1752,7 @@ impl Renderer {
         }
         // The decoders use the device: they stop first (a new device starts them again).
         self.videos.clear();
+        self.video_retry.clear();
         self.canvas = None;
         self.canvas_retry.succeeded();
         self.shader.release();
@@ -1841,7 +1928,25 @@ impl Renderer {
             }
         }
         self.videos.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        self.video_retry.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         for (key, playing) in &wanted {
+            // A video that cannot be played (or broke while playing) is opened again later; one
+            // that plays may be reported again when it breaks.
+            if let Some(player) = self.videos.get(key) {
+                let live = player.is_live();
+                let mut retry = self.video_retry.remove(key);
+                let reopen = media_retry(&mut retry, player.failed(), live, now);
+                if let Some(retry) = retry {
+                    self.video_retry.insert(key.clone(), retry);
+                }
+                if live && !self.media_reported.is_empty() {
+                    self.media_reported.remove(key);
+                }
+                if reopen {
+                    tracing::debug!(path = %key.0.display(), "opening the video again");
+                    self.videos.remove(key);
+                }
+            }
             if !self.videos.contains_key(key) && gpu.can_draw_media() {
                 tracing::debug!(path = %key.0.display(), "starting a video player");
                 self.videos.insert(key.clone(), VideoPlayer::open(gpu, &key.0, Arc::clone(&self.wake)));
@@ -1936,11 +2041,18 @@ impl Renderer {
                 true
             }
             Some(m) => {
-                let next = match media_status(images, videos, m, gpu.can_draw_media()) {
-                    MediaStatus::Ready(shown) => Some(shown),
-                    MediaStatus::Pending => surface.media.clone(),
-                    MediaStatus::Failed if sp.program.is_some() => None,
-                    MediaStatus::Failed => Some(MediaShown::Fill(m.color)),
+                let status = media_status(images, videos, m, gpu.can_draw_media());
+                let shows_something = surface.shown.is_some() || surface.showing_fallback;
+                let (next, use_program) = match choose_media(
+                    status,
+                    surface.media.as_ref(),
+                    sp.program.is_some(),
+                    shows_something,
+                    m.color,
+                ) {
+                    MediaChoice::Show(shown) => (Some(shown), false),
+                    MediaChoice::Program => (None, true),
+                    MediaChoice::Keep => (None, false),
                 };
                 let changed = match (&surface.media, &next) {
                     (Some(a), Some(b)) => !a.same(b),
@@ -1951,11 +2063,11 @@ impl Renderer {
                     surface.needs_frame = true;
                 }
                 surface.media = next;
-                surface.media.is_none()
+                use_program
             }
         };
         // The frame rate: a video's own rate at most, a package's cap (also as a fallback).
-        let showing_video = surface.media.as_ref().is_some_and(MediaShown::is_video);
+        let showing_video = surface.media.as_ref().is_some_and(MediaShown::is_moving);
         let video_fps = sp
             .media
             .as_ref()
@@ -2260,6 +2372,11 @@ impl Renderer {
             }
             _ => return Ok(()),
         };
+        // An effect is stretched over its area on the desktop: drawn with that aspect ratio, as
+        // the whole of a desktop canvas of that size.
+        let effect_frame = plan.rgb.as_ref().and_then(|r| r.frame.as_ref());
+        let (effect_aspect, effect_view) =
+            (crate::rgb_frame::effect_aspect(effect_frame), crate::rgb_frame::effect_view(effect_frame));
         let (fps, proxy_max) = gpu_guard::canvas_limits(gpu.software, fps, PROXY_MAX);
         let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
         pacer.set_fps(fps);
@@ -2364,13 +2481,15 @@ impl Renderer {
                     None => {
                         let inputs_of =
                             ShaderInputs { params: &params, monitor_index, workspace, screen: None, canvas: None };
-                        let c = frame_constants(
+                        let mut c = frame_constants(
                             ClockSource { own: &mut shader.clock, shared: None },
                             &p,
                             &inputs_of,
                             (target.width, target.height),
                             &inputs,
                         );
+                        c.aspect = effect_aspect;
+                        c.set_canvas(effect_view.as_ref());
                         gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
                     }
                 };
@@ -2526,7 +2645,14 @@ impl Renderer {
             })
             .chain(self.guard.trial_ends(self.trial_run().as_slice()))
             .min();
-        let retry = (self.canvas.is_none()).then(|| self.canvas_retry.next()).flatten();
+        // Videos that cannot be played are opened again later.
+        let videos = self
+            .video_retry
+            .iter()
+            .filter(|(key, _)| self.videos.get(*key).is_some_and(VideoPlayer::failed))
+            .filter_map(|(_, r)| r.next());
+        let canvas_retry = (self.canvas.is_none()).then(|| self.canvas_retry.next()).flatten();
+        let retry = videos.chain(canvas_retry).min();
         let lookout = self.gpu.as_ref().filter(|g| g.software).and_then(|_| self.recheck.next());
         let guard = [self.guard.lockout_ends(), lookout].into_iter().flatten().min();
         let devices = match (&self.rgb, self.plan.canvas()) {
@@ -2669,12 +2795,21 @@ impl Renderer {
                 (player.and_then(VideoPlayer::error), player.and_then(VideoPlayer::info))
             }
         };
+        let can_draw = self.gpu.as_ref().is_some_and(Gpu::can_draw_media);
+        let error = error.or_else(|| {
+            let unable = self.gpu.as_ref().is_some_and(|g| !g.can_draw_media());
+            unable.then(|| "this GPU cannot draw image or video backgrounds (see the log)".to_owned())
+        });
         let (state, size) = match &s.media {
-            Some(MediaShown::Picture { size, video: true, .. }) => {
+            Some(MediaShown::Picture { size, video: true, live: true, .. }) => {
                 (if plan.paused { "paused" } else { "playing" }, Some(*size))
             }
+            // A video that broke holds its last frame while it is opened again.
+            Some(MediaShown::Picture { size, video: true, .. }) => {
+                (if error.is_some() { "failed" } else { "loading" }, Some(*size))
+            }
             Some(MediaShown::Picture { size, .. }) => ("shown", Some(*size)),
-            _ if error.is_some() || !self.gpu.as_ref().is_some_and(Gpu::can_draw_media) => ("failed", None),
+            _ if error.is_some() || !can_draw => ("failed", None),
             _ => ("loading", None),
         };
         Some(MediaTelemetry {
@@ -2815,4 +2950,106 @@ fn frame_constants(
         c.audio_bands = a.packed_bands();
     }
     c
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::win::bench::temp_cache;
+
+    const COLOR: [f32; 4] = [0.1, 0.2, 0.3, 1.0];
+
+    fn fill(choice: &MediaChoice) -> Option<[f32; 4]> {
+        match choice {
+            MediaChoice::Show(MediaShown::Fill(c)) => Some(*c),
+            _ => None,
+        }
+    }
+
+    /// While a picture loads for the first time the fallback package does not flash up: the
+    /// surface keeps what it shows (the previous wallpaper), or shows the background colour
+    /// when it shows nothing yet. The fallback is for a picture that cannot be shown.
+    #[test]
+    fn the_fallback_only_shows_for_pictures_that_fail() {
+        let pending = || MediaStatus::Pending;
+        // First load, the previous wallpaper (or the fallback colour) is on the surface.
+        assert!(matches!(choose_media(pending(), None, true, true, COLOR), MediaChoice::Keep));
+        assert!(matches!(choose_media(pending(), None, false, true, COLOR), MediaChoice::Keep));
+        // First load on a new surface: the colour, not the fallback package.
+        assert_eq!(fill(&choose_media(pending(), None, true, false, COLOR)), Some(COLOR));
+        // A replaced picture stays until the new one is ready.
+        let shown = MediaShown::Fill([1.0; 4]);
+        assert_eq!(fill(&choose_media(pending(), Some(&shown), true, true, COLOR)), Some([1.0; 4]));
+        // Cannot be shown: the fallback package, or the colour without one.
+        assert!(matches!(choose_media(MediaStatus::Failed, None, true, true, COLOR), MediaChoice::Program));
+        assert!(matches!(choose_media(MediaStatus::Failed, Some(&shown), true, true, COLOR), MediaChoice::Program));
+        assert_eq!(fill(&choose_media(MediaStatus::Failed, None, false, true, COLOR)), Some(COLOR));
+        // Ready: the picture.
+        let ready = MediaStatus::Ready(MediaShown::Fill([0.5; 4]));
+        assert_eq!(fill(&choose_media(ready, None, true, true, COLOR)), Some([0.5; 4]));
+    }
+
+    /// A video that cannot be played is opened again with a growing delay; a video that plays
+    /// starts a new series.
+    #[test]
+    fn broken_videos_are_retried_with_backoff() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut retry = None;
+        assert!(!media_retry(&mut retry, false, false, t0), "loading: nothing to do");
+        assert!(retry.is_none());
+        assert!(!media_retry(&mut retry, true, false, t0), "the first failure waits");
+        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t0 + VIDEO_RETRY));
+        assert!(!media_retry(&mut retry, true, false, t0 + VIDEO_RETRY - ms(1)));
+        let t1 = t0 + VIDEO_RETRY;
+        assert!(media_retry(&mut retry, true, false, t1), "opened again");
+        // The new player loads, then fails at once: the next attempt waits twice as long.
+        assert!(!media_retry(&mut retry, false, false, t1 + ms(1)));
+        assert!(!media_retry(&mut retry, true, false, t1 + ms(2)));
+        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t1 + VIDEO_RETRY * 2));
+        let t2 = t1 + VIDEO_RETRY * 2;
+        assert!(media_retry(&mut retry, true, false, t2));
+        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t2 + VIDEO_RETRY * 4));
+        // It plays again: a later break starts with the short delay.
+        assert!(!media_retry(&mut retry, false, true, t2 + ms(500)));
+        assert!(retry.is_none());
+        let t3 = t2 + Duration::from_secs(60);
+        assert!(!media_retry(&mut retry, true, false, t3));
+        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t3 + VIDEO_RETRY));
+        // The delay is capped.
+        let mut now = t3;
+        for _ in 0..20 {
+            now = retry.as_ref().and_then(Retry::next).unwrap();
+            assert!(media_retry(&mut retry, true, false, now));
+        }
+        assert_eq!(retry.as_ref().and_then(Retry::next), Some(now + VIDEO_RETRY_MAX));
+    }
+
+    /// A video that broke holds its last frame like a still image: the surface is no longer
+    /// animated, so the render thread does not wake at the video's rate for it.
+    #[test]
+    fn a_broken_video_stands_still() {
+        let (cache, dir) = temp_cache("render-broken-video");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let texture = gpu.render_texture(4, 4).unwrap();
+        let window = SurfaceWindow {
+            key: SurfaceKey::Monitor("m".into()),
+            hwnd: 0,
+            width: 4,
+            height: 4,
+            screen: Rect::new(0, 0, 4, 4),
+        };
+        let mut surface = Surface::new(window);
+        let picture =
+            |live| MediaShown::Picture { srv: texture.srv.clone(), size: [4, 4], video: true, serial: 3, live };
+        surface.media = Some(picture(true));
+        assert_eq!(surface.showing(), Showing::Program, "a playing video is animated");
+        surface.media = Some(picture(false));
+        assert_eq!(surface.showing(), Showing::Still, "a broken video stands still");
+        assert!(!surface.animated());
+        assert!(picture(false).same(&picture(true)), "holding the frame needs no new frame");
+        drop(surface);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
