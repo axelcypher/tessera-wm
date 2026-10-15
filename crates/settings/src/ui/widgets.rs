@@ -68,6 +68,9 @@ pub(crate) struct Live {
     pub community_list_error: Option<String>,
     /// An "Update now" is running.
     pub community_updating: bool,
+    /// What the daemon does with the desktop icons.
+    pub desktop_icons: Option<tessera_config::desktop_icons::DesktopIconsStatus>,
+    pub desktop_icons_error: Option<String>,
 }
 
 impl Live {

@@ -132,35 +132,75 @@ is loaded into Explorer — no injected code, no hooks. The opacity is the same 
 `[transparency]`: the view becomes a layered window (`WS_EX_LAYERED`, possible for child windows
 since Windows 8) with an alpha value. Hiding uses `ShowWindowAsync` on the view; Windows' own
 *Show desktop icons* setting is never changed (Tessera shows the view again only if that setting
-is on). On the raised desktop of Windows 11 24H2 and later the live wallpaper is a child of
-`Progman` directly below `SHELLDLL_DefView`; Tessera changes neither of them, only the icon view
-above the wallpaper. Changes that make Windows send messages to Explorer (the layered style) run
+is on and the policy *Hide and disable all items on the desktop*, `NoDesktop`, does not apply).
+Only the icon view is changed, not `SHELLDLL_DefView` or the wallpaper windows (on the raised
+desktop of Windows 11 24H2 and later the live wallpaper is a child of `Progman` directly below
+`SHELLDLL_DefView`). Changes that make Windows send messages to Explorer (the layered style) run
 on the style worker after Explorer answered, like every other style change: a busy Explorer
-delays the icons, never window management. Fades are ten alpha steps over `fade` seconds.
+delays the icons, never window management, and while it does not respond only the latest look
+waits. Fades are ten alpha steps over `fade` seconds.
 
-**When the opacity is not possible.** If Windows refuses the layered style or the alpha value
-cannot be read back as set, Tessera makes the view opaque again at once, logs a warning, and
-from then on only shows and hides the icons (without fades). `tesserac desktop-icons` says
-*not available on this system* with the reason. An error never leaves the icons invisible.
+**Not tried on Windows yet.** The opacity has so far only been checked through the window
+attributes Windows reports back, not on a real desktop: whether Windows 10, Windows 11 before
+24H2 (with and without a wallpaper program that split the desktop) and the raised desktop of
+24H2 draw the translucent icon view as intended (the wallpaper visible through it, clicks, drag
+and drop, the selection frame, renaming) is not known. Hiding does not use the layering. If the
+icons look wrong with an `opacity` below 100 (no change, a dark or filled area instead of the
+wallpaper, icons that do not repaint):
+
+* set `opacity = 100`: hiding and auto-hide work without the layering;
+* to get the icons back right away: `tesserac show-desktop-icons` (or the hotkey), or stop
+  Tessera (`tesserac stop`), which gives them their normal look back;
+* or switch the feature off: remove `[desktop_icons]` (the defaults leave the icons alone).
+
+**When the opacity is not possible.** Tessera checks the result through window attributes: the
+layered style must stick, the alpha value must read back as set (`GetLayeredWindowAttributes`),
+and a view that was shown must still be shown with a size once it became layered. If a check
+fails, Tessera makes the view opaque again at once, logs a warning, and from then on only shows
+and hides the icons (without fades); `tesserac desktop-icons` says *not available on this system*
+with the reason. These checks cannot see what is drawn: if Windows accepts the attributes but
+draws the view wrongly, the status still says the opacity is available (see above).
 
 **Auto-hide.** The icons fade out after `auto_hide_delay` seconds without activity over the
-desktop and fade in again when:
+desktop. Activity brings them back and starts the delay again; nothing holds them. Activity is:
 
-* the mouse moves onto the visible desktop — Tessera looks at the window under the cursor at most
-  four times per second, only while the mouse moves and auto-hide is on, and not at all while a
-  fullscreen application (a game, a video) has the focus or the session is locked;
-* the desktop gets the focus: a click on it, *Show desktop* (Win+D, the corner of the taskbar);
-  while it keeps the keyboard focus (typing to select an icon) the icons stay;
-* Tessera resumes from a pause.
+* the mouse moving over the visible desktop (the desktop is the window under the cursor);
+* the desktop getting the focus: a click on it, *Show desktop* (Win+D, the corner of the
+  taskbar), or Tessera focusing it when you switch to an empty workspace;
+* input other than mouse movement (a key, a click, the wheel) while the desktop has the focus,
+  so typing to select an icon brings them back. Tessera cannot tell keys from clicks this way,
+  and programs that inject input (keep-awake tools) count too;
+* Tessera resuming from a pause.
+
+On an empty workspace the icons therefore fade out after the delay like anywhere else, also
+while the desktop keeps the focus. Auto-hide watches only while it is on, the icons are not
+hidden by a command, Tessera is not paused, no fullscreen application (a game, a video) has the
+focus and the session is not locked. Then Tessera's UI thread looks four times per second
+whether there was any input since the last look (`GetLastInputInfo`, one call); only if there
+was, it reads the cursor position, the window under it and, for other input, the foreground
+window. It registers no raw input and no hook for this: a mouse with a high report rate does not
+wake Tessera up more often. The manager hears of activity at most once per second (at once when
+the mouse moves onto the desktop).
 
 While Tessera is paused the icons look exactly as Windows draws them. With a fullscreen
 application on one monitor and the desktop on another, a click on that desktop brings the icons
 back (the mouse alone does not, see above).
 
-**Explorer restarts** (`TaskbarCreated`) create a new icon view; Tessera applies the current look
-again at once and once more three seconds later. If the view is missing (Explorer not running)
-it tries again every two seconds, ten times, and with the next Explorer start. After display and
-setting changes the look is applied again too (Explorer may show its icon view again then).
+**Explorer restarts.** `TaskbarCreated` (Explorer started again, or rebuilt its taskbar, for
+example after a DPI change) makes Tessera apply the current look again at once and once more
+three seconds later. Every look is compared with the window as it is now, not with what Tessera
+did last, so a view whose style Explorer reset gets it again. A new icon view (another window or
+another Explorer process: a real restart) is left as Explorer created it and the current look is
+faded in from there; the same view keeps its look (hidden icons are not shown in between). If the
+view is missing (Explorer not running) Tessera tries again every two seconds, ten times — one
+attempt per interval, however many fade steps found it missing — and with the next Explorer
+start. After display and setting changes the look is applied again too.
+
+**Windows' own setting.** If you switch *Show desktop icons* on again while Tessera hides the
+icons, Explorer shows them. The next `tesserac desktop-icons`, desktop icons command or look at
+the settings tab takes them as shown (two seconds after Tessera hid them at the earliest), so the
+status says so and one `toggle-desktop-icons` hides them again. A display or setting change
+before that hides them again.
 
 **Stopping** gives the icons back their normal look (visible, opaque, no layering). If Tessera
 stops without doing so, the crash recovery below does.
@@ -184,12 +224,14 @@ because Tessera stopped unexpectedly (and neither can the desktop icons):
    second. The next start shows those windows again, resets their transparency and gives back
    their title bars — but only if the identity still matches. Window handles are reused by
    Windows; after a reboot or once an application restarted, a handle from the list can belong
-   to an unrelated, intentionally hidden window, which is left alone. The list also notes that
-   Tessera changed the desktop icons (written before the first change); the next start, and
-   `tesserac stop` while Tessera does not run, give them their normal look back: opaque, without
-   the layering, and visible unless Windows' own *Show desktop icons* setting hides them. That
-   needs no identity — it is the look Explorer creates the view with. If Explorer does not respond
-   at a stop, the entry stays for the next start.
+   to an unrelated, intentionally hidden window, which is left alone. The list also notes what
+   Tessera changed on the desktop icons — made the view layered, hid it — before the first
+   change; the next start, and `tesserac stop` while Tessera does not run, undo exactly that: they
+   remove an alpha layering (never a colour key) if Tessera added one, and show the view if
+   Tessera hid it, unless the shell hides the icons on its own by now (Windows' *Show desktop
+   icons* setting, the `NoDesktop` policy). A layering the shell had added itself is not listed.
+   That needs no identity — it is the look Explorer creates the view with. If Explorer does not
+   respond at a stop, the entry stays for the next start.
 3. **The session** (`session.json`, the arrangement of windows on monitors and workspaces) is
    saved at most every five seconds and on exit. After a restart Tessera puts the windows back
    on their workspaces — again only windows whose identity matches. `--clean` or
@@ -287,8 +329,10 @@ Tessera does nothing while nothing happens on the desktop: it sleeps until a des
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
 windows that vanished without a notification (and the community rules thread, which looks at
 the clock every 15 minutes and downloads at most once per `interval_hours`, see
-[Network](#network)). Auto-hiding desktop icons adds a look at the window under the cursor at most
-four times per second while the mouse moves, see [The desktop icons](#the-desktop-icons).
+[Network](#network)). Auto-hiding desktop icons adds a timer on the UI thread four times per
+second while auto-hide watches; each tick is one `GetLastInputInfo` call, and the cursor
+position and the window under it are only read after input (no raw input, so the report rate of
+the mouse does not matter), see [The desktop icons](#the-desktop-icons).
 Location change notifications are only
 subscribed for processes that own managed windows. Hide, minimize and move notifications of
 windows Tessera does not manage (other than the foreground window) are dropped without asking
@@ -310,8 +354,8 @@ window including publishing the new state to the bar (measured without the calls
 | A window keeps fighting its position | Add a rule with `action = "float"` for it, or report the application. |
 | The configuration has an error | Tessera keeps the last valid configuration and shows a notification; `tesserac check` lists every problem. At startup it applies what it can and keeps the machine policy enforceable (see [configuration.md](configuration.md#when-a-file-cannot-be-applied)). |
 | Windows are still hidden after a crash | Start Tessera again: it shows them. If Tessera cannot start, `tesserac stop` is not needed — the recovery list is applied by the next start. |
-| The desktop icons are still translucent or hidden after a crash | `tesserac stop` (or the next start) gives them back. Icons hidden with Windows' own *Show desktop icons* setting stay hidden: right-click the desktop, *View*. |
-| The desktop icons do not become translucent | `tesserac desktop-icons` shows whether the opacity is available on this system and why not; hiding works in any case. |
+| The desktop icons are still translucent or hidden after a crash | `tesserac stop` (or the next start) gives them back. Icons hidden with Windows' own *Show desktop icons* setting (or the `NoDesktop` policy) stay hidden: right-click the desktop, *View*. |
+| The desktop icons do not become translucent, or look wrong with an opacity below 100 (a dark or filled area, icons that do not repaint) | `tesserac desktop-icons` says whether Tessera found the opacity unavailable and why; its checks only read window attributes, so it may say *available* although the icons look wrong (the opacity has not been tried on Windows yet). Set `opacity = 100`: hiding and auto-hide work without it. To get the icons back at once: `tesserac show-desktop-icons`, `tesserac stop`, or remove `[desktop_icons]`. |
 
 ## Known limits
 

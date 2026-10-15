@@ -124,8 +124,9 @@ rule (its name or conditions) and what applies instead.
 `desktop-icons` describes the desktop icons (`[desktop_icons]` in
 [configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the
 configured `opacity` (percent), `hidden` (by a command or the configuration), `auto_hide`, its
-delay, whether auto-hide faded them out (`auto_hidden`), the pause, what Tessera applies now
-(`visible`, `alpha` 0–255), whether the opacity can be changed on this system
+delay, whether auto-hide faded them out (`auto_hidden`), the pause, the look Tessera asked for
+last (`visible`, `alpha` 0–255; requested from the style worker, not read back from the window),
+whether the opacity can be changed on this system
 (`opacity_supported`), the last `problem` (omitted when there is none) and whether the policy
 locks the commands (`locked`):
 

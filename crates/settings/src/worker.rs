@@ -104,6 +104,8 @@ pub enum Job {
     StopDaemon,
     /// Ask the daemon for the status of the community rules.
     CommunityStatus,
+    /// Ask the daemon what it does with the desktop icons.
+    DesktopIconsStatus,
     /// Ask the daemon to check for a new version of the community rules now.
     UpdateCommunityRules,
     /// Read the cached community rules (the list on the rules page).
@@ -165,6 +167,8 @@ pub enum Event {
     Migration(Result<Box<MigrationPreview>, String>),
     /// Result of [`Job::CommunityStatus`].
     CommunityStatus(Result<Box<tessera_config::community::CommunityStatus>, String>),
+    /// Result of [`Job::DesktopIconsStatus`].
+    DesktopIcons(Result<tessera_config::desktop_icons::DesktopIconsStatus, String>),
     /// Result of [`Job::UpdateCommunityRules`].
     CommunityUpdate(Result<Option<String>, String>),
     /// Result of [`Job::CommunityList`] (`None`: there is no cache yet).
@@ -330,6 +334,7 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         Job::CommunityStatus => {
             vec![Event::CommunityStatus(ipc::community_status().map(Box::new).map_err(|e| e.to_string()))]
         }
+        Job::DesktopIconsStatus => vec![Event::DesktopIcons(ipc::desktop_icons_status().map_err(|e| e.to_string()))],
         Job::UpdateCommunityRules => {
             vec![Event::CommunityUpdate(ipc::update_community_rules().map_err(|e| e.to_string()))]
         }

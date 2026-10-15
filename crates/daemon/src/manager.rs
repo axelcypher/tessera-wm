@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_common::desktop::IconChanges;
 use tessera_config::community::CommunityStatus;
 use tessera_config::hotkey::FocusedApp;
 use tessera_config::{Config, Hotkey, LoadedConfig};
@@ -64,9 +65,13 @@ const MAX_BATCH: usize = 256;
 /// After Explorer restarted, the look of the desktop icons is applied again after this long (the
 /// shell may create or reset its icon view a little after `TaskbarCreated`).
 const SHELL_SETTLE_MS: u64 = 3_000;
-/// Interval and number of the attempts to find the desktop icon view when it is missing.
+/// Interval and number of the attempts to find the desktop icon view when it is missing (one
+/// attempt per interval, however many looks found it missing).
 const ICON_RETRY_MS: u64 = 2_000;
 const ICON_RETRIES: u32 = 10;
+/// The icons Tessera hid count as shown by the shell (see [`DesktopIcons::shown_by_shell`]) only
+/// this long after Tessera hid them: Explorer handles the posted hide a little later.
+const ICON_HIDE_SETTLE_MS: u64 = 2_000;
 
 /// Name of the manager thread (the panic hook restores windows for panics on this thread).
 pub const THREAD_NAME: &str = "tessera-manager";
@@ -203,10 +208,12 @@ pub struct Manager<P: Platform> {
     community: Option<community::Handle>,
     /// The desktop icons (opacity, hidden, auto-hide).
     icons: DesktopIcons,
-    /// Whether the platform reports mouse movement over the desktop.
+    /// Whether the platform reports activity over the desktop.
     icon_tracking: bool,
     /// Attempts to find the missing desktop icon view.
     icon_retries: u32,
+    /// When a hidden look of the desktop icons was handed out last.
+    icons_hidden_at: u64,
 }
 
 impl<P: Platform> std::fmt::Debug for Manager<P> {
@@ -271,6 +278,7 @@ impl<P: Platform> Manager<P> {
             icons,
             icon_tracking: false,
             icon_retries: 0,
+            icons_hidden_at: 0,
         })
     }
 
@@ -363,10 +371,10 @@ impl<P: Platform> Manager<P> {
             self.tracked.captionless.remove(&identity.id);
             self.tracked_dirty = true;
         }
-        if self.tracked.desktop_icons {
+        if self.tracked.desktop_icons.any() {
             // A previous instance changed the desktop icons and did not undo it. They stay listed
             // until this instance stops cleanly.
-            self.platform.reset_desktop_icons();
+            self.platform.reset_desktop_icons(self.tracked.desktop_icons);
             self.icons.restored();
         }
         if recovery_file {
@@ -542,6 +550,9 @@ impl<P: Platform> Manager<P> {
         }
 
         let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
+        // The desktop icons hear of the foreground window too (a fullscreen application, the
+        // desktop).
+        self.desktop_foreground(fg.as_ref());
         let now = self.now();
         self.wm.handle_event(Event::WindowFocused(fg), now);
         self.tracked_dirty = true;
@@ -587,9 +598,11 @@ impl<P: Platform> Manager<P> {
                 for w in done {
                     self.titlebar_confirmed(w);
                 }
-                if !self.platform.desktop_icons_changed() {
-                    self.tracked.desktop_icons = false;
-                }
+                // Listed is what Explorer did not let the worker undo.
+                let left = self.platform.desktop_icons_changed();
+                let listed = self.tracked.desktop_icons;
+                self.tracked.desktop_icons =
+                    IconChanges { layered: listed.layered && left.layered, hidden: listed.hidden && left.hidden };
             }
             None => tracing::warn!("the style worker did not finish in time; the next start restores what is left"),
         }
@@ -642,7 +655,7 @@ impl<P: Platform> Manager<P> {
                 self.tracked.captionless.remove(&w);
             }
         }
-        if self.tracked.desktop_icons {
+        if self.tracked.desktop_icons.any() {
             self.platform.set_desktop_icons(Look::NORMAL);
         }
         self.icons.restored();
@@ -778,15 +791,18 @@ impl<P: Platform> Manager<P> {
                     self.manage_unmanaged_windows();
                 }
             }
-            Msg::DesktopPointer => {
+            Msg::DesktopActivity => {
                 let now = self.now();
                 self.icons.activity(now);
                 self.drive_icons();
             }
             Msg::ShellRestarted => {
-                tracing::info!("Explorer started again");
+                tracing::info!("the taskbar was created (Explorer started again or rebuilt it)");
                 let now = self.now();
-                self.icons.shell_restarted(now);
+                // The current look again: Explorer may have reset the view. A new view (a real
+                // restart) is reported by the platform (`IconsReport::Found`) and faded in from its
+                // normal look; the same view is not shown for a moment.
+                self.icons.resend();
                 self.icon_retries = 0;
                 self.timers.schedule(TimerKey::DesktopIconsRetry, now + SHELL_SETTLE_MS);
                 self.drive_icons();
@@ -1161,6 +1177,7 @@ impl<P: Platform> Manager<P> {
                 Err(e) => Response::error(e),
             },
             Request::DesktopIcons => {
+                self.observe_icons();
                 let locked =
                     tessera_config::locked_setting_for(&Command::ToggleDesktopIcons, &self.locked_keys).is_some();
                 match serde_json::to_value(self.icons.status(locked)) {
@@ -1344,6 +1361,7 @@ impl<P: Platform> Manager<P> {
                     Command::HideDesktopIcons => IconsCommand::Hide,
                     _ => IconsCommand::Toggle,
                 };
+                self.observe_icons();
                 let message = self.icons.command(what, now);
                 self.drive_icons();
                 Ok(Some(message))
@@ -1640,18 +1658,23 @@ impl<P: Platform> Manager<P> {
     // ----------------------------------------------------------------------------------------
 
     /// Applies what the desktop icons should look like now, schedules their next step and
-    /// switches the reports of mouse movement over the desktop on or off.
+    /// switches the reports of activity over the desktop on or off.
     fn drive_icons(&mut self) {
         let now = self.now();
         if let Some(look) = self.icons.poll(now) {
-            if !look.is_normal() && !self.tracked.desktop_icons {
+            let changes = IconChanges { layered: look.visible && look.alpha < 255, hidden: !look.visible };
+            let listed = self.tracked.desktop_icons.union(changes);
+            if listed != self.tracked.desktop_icons {
                 // Recorded before the change: a crash in between must not leave the icons
                 // changed.
-                self.tracked.desktop_icons = true;
+                self.tracked.desktop_icons = listed;
                 self.save_recovery();
             }
+            if !look.visible {
+                self.icons_hidden_at = now;
+            }
             // Icons Tessera never changed need not be given their normal look.
-            if self.tracked.desktop_icons {
+            if listed.any() {
                 self.platform.set_desktop_icons(look);
             }
         }
@@ -1687,23 +1710,55 @@ impl<P: Platform> Manager<P> {
         match report {
             IconsReport::NotFound => {
                 self.icons.found(false);
-                if self.icon_retries < ICON_RETRIES {
-                    self.icon_retries += 1;
-                    self.timers.schedule(TimerKey::DesktopIconsRetry, now + ICON_RETRY_MS);
-                } else {
-                    tracing::warn!("the desktop icon view was not found; trying again when Explorer starts");
+                // Every look sent while the view is missing reports it (a fade sends ten): one
+                // attempt per interval, whatever made the next one.
+                if !self.timers.is_pending(&TimerKey::DesktopIconsRetry) {
+                    if self.icon_retries < ICON_RETRIES {
+                        self.icon_retries += 1;
+                        self.timers.schedule(TimerKey::DesktopIconsRetry, now + ICON_RETRY_MS);
+                    } else if self.icon_retries == ICON_RETRIES {
+                        self.icon_retries += 1;
+                        tracing::warn!("the desktop icon view was not found; trying again when Explorer starts");
+                    }
                 }
             }
             IconsReport::Found => {
                 self.icons.found(true);
                 self.icon_retries = 0;
+                self.icons.new_view(now);
             }
             IconsReport::OpacityUnsupported(reason) => {
                 tracing::warn!(%reason, "the desktop icons cannot be made translucent; they are only shown and hidden");
                 self.icons.opacity_failed(reason, now);
+                // The worker never layers the view again: if it holds no layering (the shell had
+                // made the view layered itself, or the layering is gone), there is none to undo.
+                if self.tracked.desktop_icons.layered && !self.platform.desktop_icons_changed().layered {
+                    self.tracked.desktop_icons.layered = false;
+                    self.save_recovery();
+                }
             }
         }
         self.drive_icons();
+    }
+
+    /// Before a desktop icons command or status: icons Tessera hid that are shown now were shown
+    /// by the shell (the user switched Windows' own "Show desktop icons" on again). Tessera takes
+    /// them as shown, so the status says so and a toggle hides them with one press.
+    fn observe_icons(&mut self) {
+        let now = self.now();
+        if !self.tracked.desktop_icons.hidden
+            || self.icons.sent().visible
+            || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS)
+        {
+            return;
+        }
+        if let Some(look) = self.platform.desktop_icons_look()
+            && look.visible
+        {
+            tracing::info!("the desktop icons Tessera hid were shown by the shell; taken as shown");
+            self.icons.shown_by_shell(look.alpha, now);
+            self.drive_icons();
+        }
     }
 
     fn sync_tray(&mut self) {
@@ -1757,7 +1812,7 @@ impl<P: Platform> Manager<P> {
         for w in self.tracked.captionless.keys().copied().collect::<Vec<_>>() {
             self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
         }
-        if self.tracked.desktop_icons {
+        if self.tracked.desktop_icons.any() {
             self.platform.set_desktop_icons(Look::NORMAL);
         }
         if self.platform.flush_styles(STYLE_FLUSH_TIMEOUT).is_none() {

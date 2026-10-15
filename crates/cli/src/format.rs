@@ -124,7 +124,7 @@ pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
     };
     let _ = writeln!(out, "auto-hide:     {auto}");
     let now = if s.visible { format!("shown, alpha {}", s.alpha) } else { "hidden".to_owned() };
-    let _ = writeln!(out, "applied:       {now}");
+    let _ = writeln!(out, "requested:     {now}");
     if let Some(p) = &s.problem {
         let _ = writeln!(out, "problem:       {p}");
     }

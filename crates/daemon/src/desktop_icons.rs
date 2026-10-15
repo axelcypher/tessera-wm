@@ -14,13 +14,14 @@
 //!   without fades, and the status says why.
 //! * **Hiding** (a command or `hidden = true`) fades the icons out and then hides the view; the
 //!   shell's own "Show desktop icons" setting is never changed.
-//! * **Auto-hide** fades the icons out after the delay without activity over the desktop:
-//!   mouse movement over the visible desktop (reported by the platform, see
-//!   [`DesktopIcons::wants_tracking`]), the desktop getting the focus (clicked, Win+D) and every
-//!   moment while it has the keyboard focus count as activity, and the icons fade in again.
+//! * **Auto-hide** fades the icons out after the delay without activity over the desktop. Activity
+//!   brings them back and starts the delay again; nothing holds them: mouse movement over the
+//!   visible desktop and keys typed while the desktop has the focus (reported by the platform, see
+//!   [`DesktopIcons::wants_tracking`]), and the desktop getting the focus (a click on it, Win+D,
+//!   Tessera focusing it on an empty workspace).
 //! * **Pause**: while Tessera is paused the icons look as Windows draws them.
-//! * **Explorer restart**: the new icon view looks normal; [`DesktopIcons::shell_restarted`]
-//!   makes the next poll apply the current look again.
+//! * **Explorer restarts**: the look is applied again ([`DesktopIcons::resend`]); a new icon view
+//!   looks normal, and the platform says so ([`DesktopIcons::new_view`]).
 
 use tessera_config::DesktopIconsConfig;
 use tessera_config::desktop_icons::DesktopIconsStatus;
@@ -55,7 +56,8 @@ impl Look {
 pub enum IconsReport {
     /// The icon view was not found (Explorer does not run, or is starting).
     NotFound,
-    /// The icon view was found again after [`IconsReport::NotFound`].
+    /// A new icon view was found (Explorer restarted, or the view appeared after
+    /// [`IconsReport::NotFound`]). It looks normal; the look that found it was not applied.
     Found,
     /// The opacity cannot be changed on this system (the reason): the icons were made opaque
     /// again and are only shown and hidden from now on.
@@ -118,8 +120,6 @@ pub struct DesktopIcons {
     hidden: bool,
     paused: bool,
     session_locked: bool,
-    /// The desktop has the keyboard focus (the icons stay shown).
-    desktop_focused: bool,
     /// A fullscreen application has the focus: the desktop is covered, the mouse is not watched.
     covered: bool,
     /// Faded out by auto-hide.
@@ -145,7 +145,6 @@ impl DesktopIcons {
             hidden: config.hidden,
             paused: false,
             session_locked: false,
-            desktop_focused: false,
             covered: false,
             auto_hidden: false,
             idle_since: now,
@@ -193,7 +192,8 @@ impl DesktopIcons {
         message
     }
 
-    /// Activity over the desktop: the mouse moved over it.
+    /// Activity over the desktop: the mouse moved over it, or a key was typed while it has the
+    /// focus. Shows auto-hidden icons and starts the delay again.
     pub fn activity(&mut self, now: u64) {
         self.idle_since = now;
         if self.auto_hidden {
@@ -202,13 +202,13 @@ impl DesktopIcons {
         }
     }
 
-    /// The foreground window changed: `desktop` is whether it is the desktop (clicked, or shown
-    /// with Win+D), `fullscreen` whether it is a fullscreen application covering the desktop.
+    /// The foreground window changed: `desktop` is whether it is the desktop (clicked, shown with
+    /// Win+D, or focused by Tessera on an empty workspace), `fullscreen` whether it is a fullscreen
+    /// application covering the desktop. The desktop getting the focus counts as activity once;
+    /// it does not hold the icons.
     pub fn foreground(&mut self, desktop: bool, fullscreen: bool, now: u64) {
         self.covered = fullscreen && !desktop;
-        // Getting the focus shows the icons; losing it starts the delay.
-        if desktop || self.desktop_focused {
-            self.desktop_focused = desktop;
+        if desktop {
             self.activity(now);
         }
     }
@@ -229,13 +229,28 @@ impl DesktopIcons {
         self.session_locked = locked;
     }
 
-    /// Explorer started again: its new icon view looks normal. The current look (the end of a
-    /// running fade) is handed out again by the next poll.
-    pub fn shell_restarted(&mut self, now: u64) {
+    /// The platform found a new icon view (Explorer restarted, or the view appeared after it was
+    /// missing): it looks normal, and the look that found it was not applied. The current look is
+    /// faded in from there.
+    pub fn new_view(&mut self, now: u64) {
         self.fade = None;
         self.sent = Look::NORMAL;
         self.retarget(now);
-        self.resend = true;
+    }
+
+    /// The icon view is shown although Tessera hid it, with this alpha (`alpha`; 255 without
+    /// layering): the shell showed it (the user switched Windows' own "Show desktop icons" on
+    /// again). Tessera takes that as a show: the status says so, and a toggle hides them again.
+    /// Ignored unless the icons are hidden and at rest.
+    pub fn shown_by_shell(&mut self, alpha: u8, now: u64) {
+        if self.sent.visible || self.fade.is_some() || self.paused {
+            return;
+        }
+        self.hidden = false;
+        self.auto_hidden = false;
+        self.idle_since = now;
+        self.sent = Look { visible: true, alpha };
+        self.retarget(now);
     }
 
     /// The platform could not find the icon view, or found it again.
@@ -250,8 +265,8 @@ impl DesktopIcons {
         }
     }
 
-    /// Hands out the current look again with the next poll (after the platform could not apply
-    /// it).
+    /// Hands out the current look again with the next poll: the platform could not apply it, or
+    /// Explorer may have changed the view (`TaskbarCreated`, display and setting changes).
     pub const fn resend(&mut self) {
         self.resend = true;
     }
@@ -307,7 +322,7 @@ impl DesktopIcons {
         }
     }
 
-    /// Whether the platform should report mouse movement over the desktop: only while auto-hide
+    /// Whether the platform should report activity over the desktop: only while auto-hide
     /// decides about the icons, and not while a fullscreen application covers the desktop or the
     /// session is locked.
     #[must_use]
@@ -341,7 +356,7 @@ impl DesktopIcons {
 
     /// Auto-hide may fade the icons out once the delay has passed.
     const fn auto_hide_armed(&self) -> bool {
-        self.config.auto_hide && !self.auto_hidden && !self.hidden && !self.paused && !self.desktop_focused
+        self.config.auto_hide && !self.auto_hidden && !self.hidden && !self.paused
     }
 
     fn auto_hide_due(&self, now: u64) -> bool {
@@ -474,20 +489,32 @@ mod tests {
     }
 
     #[test]
-    fn the_focused_desktop_keeps_the_icons_and_leaving_it_starts_the_delay() {
+    fn the_desktop_getting_the_focus_is_activity_and_does_not_hold_the_icons() {
         let mut icons = DesktopIcons::new(&config("auto_hide = true\nauto_hide_delay = 2\nfade = 0"), 0);
         assert_eq!(run(&mut icons, 0, 2500).last().map(|x| x.1), Some(Look::HIDDEN));
-        // Win+D or a click on the desktop: the desktop gets the focus.
+        // Win+D, a click on the desktop, or Tessera focusing it on an empty workspace.
         icons.foreground(true, false, 3000);
         assert_eq!(icons.poll(3000), Some(Look::NORMAL));
-        assert_eq!(icons.next_deadline(3000), None, "no auto-hide while the desktop has the focus");
-        assert_eq!(icons.poll(60_000), None);
+        assert_eq!(icons.next_deadline(3000), Some(5000), "the delay runs while the desktop has the focus");
+        assert!(icons.wants_tracking());
+        assert_eq!(icons.poll(5000), Some(Look::HIDDEN));
         // Switching between other windows is no activity over the desktop.
-        icons.foreground(false, false, 60_000);
-        assert_eq!(icons.next_deadline(60_000), Some(62_000));
-        icons.foreground(false, false, 61_000);
-        assert_eq!(icons.next_deadline(61_000), Some(62_000));
-        assert_eq!(icons.poll(62_000), Some(Look::HIDDEN));
+        icons.activity(6000);
+        assert_eq!(icons.poll(6000), Some(Look::NORMAL));
+        icons.foreground(false, false, 7000);
+        assert_eq!(icons.next_deadline(7000), Some(8000));
+        assert_eq!(icons.poll(8000), Some(Look::HIDDEN));
+    }
+
+    /// Review P10-H1: a focused desktop does not disarm the auto-hide delay.
+    #[test]
+    fn a_focused_desktop_keeps_the_delay_running() {
+        let cfg =
+            DesktopIconsConfig { auto_hide: true, auto_hide_delay: 5.0, fade: 0.0, ..DesktopIconsConfig::default() };
+        let mut icons = DesktopIcons::new(&cfg, 0);
+        icons.foreground(true, false, 1000);
+        assert_eq!(icons.poll(1000), None);
+        assert_eq!(icons.next_deadline(1000), Some(6000), "the delay runs while the desktop has the focus");
     }
 
     #[test]
@@ -530,21 +557,58 @@ mod tests {
     }
 
     #[test]
-    fn explorer_restart_applies_the_current_look_again() {
+    fn a_new_icon_view_fades_in_from_normal() {
         let mut icons = DesktopIcons::new(&config("opacity = 40\nfade = 0.2"), 0);
         run(&mut icons, 0, 50);
-        icons.shell_restarted(60);
+        icons.new_view(60);
         let looks = run(&mut icons, 60, 1000);
-        assert_eq!(looks[0].0, 60, "at once");
+        assert_eq!(looks[0], (80, Look { visible: true, alpha: 240 }), "faded from normal: {looks:?}");
         assert_eq!(last(&looks), Look { visible: true, alpha: 102 });
-        // Nothing running: the same look is handed out again.
-        icons.shell_restarted(2000);
-        assert_eq!(icons.poll(2000), Some(Look { visible: true, alpha: 255 }), "fades from normal again");
+        // A view that looks as wanted already: nothing to do.
+        let mut normal = DesktopIcons::new(&config("fade = 0.2"), 0);
+        normal.new_view(10);
+        assert_eq!(normal.poll(10), None);
         let mut hidden = DesktopIcons::new(&config("hidden = true\nfade = 0"), 0);
         assert_eq!(hidden.poll(0), Some(Look::HIDDEN));
-        hidden.shell_restarted(10);
-        assert_eq!(hidden.poll(10), Some(Look::HIDDEN), "a jump is handed out although unchanged");
-        assert_eq!(hidden.poll(11), None);
+        hidden.new_view(10);
+        assert_eq!(hidden.poll(10), Some(Look::HIDDEN), "hidden at once");
+    }
+
+    /// Review P10-N2: `TaskbarCreated` without a new icon view only applies the current look
+    /// again; hidden icons are not shown for a moment.
+    #[test]
+    fn taskbar_created_applies_the_current_look_again() {
+        let cfg = DesktopIconsConfig { hidden: true, fade: 0.2, ..DesktopIconsConfig::default() };
+        let mut icons = DesktopIcons::new(&cfg, 0);
+        let looks = run(&mut icons, 0, 1000);
+        assert_eq!(last(&looks), Look::HIDDEN);
+        icons.resend();
+        assert_eq!(icons.poll(1010), Some(Look::HIDDEN), "the current look, at once");
+        assert_eq!(icons.poll(1011), None);
+        assert_eq!(icons.next_deadline(1011), None);
+    }
+
+    #[test]
+    fn icons_the_shell_showed_count_as_shown() {
+        let mut icons = DesktopIcons::new(&config("opacity = 40\nfade = 0.2"), 0);
+        icons.command(IconsCommand::Hide, 0);
+        assert_eq!(last(&run(&mut icons, 0, 1000)), Look::HIDDEN);
+        // The user switched Windows' "Show desktop icons" on again: the view is shown (with the
+        // alpha of the last fade step).
+        icons.shown_by_shell(26, 2000);
+        let status = icons.status(false);
+        assert!(!status.hidden && status.visible, "{status:?}");
+        let looks = run(&mut icons, 2000, 3000);
+        assert_eq!(last(&looks), Look { visible: true, alpha: 102 }, "and get the configured opacity");
+        // One toggle hides them.
+        icons.command(IconsCommand::Toggle, 4000);
+        assert_eq!(last(&run(&mut icons, 4000, 5000)), Look::HIDDEN);
+        // Ignored while they are shown or a fade runs.
+        icons.command(IconsCommand::Show, 6000);
+        icons.shown_by_shell(255, 6010);
+        assert_eq!(last(&run(&mut icons, 6010, 7000)), Look { visible: true, alpha: 102 });
+        icons.shown_by_shell(255, 7000);
+        assert_eq!(icons.poll(7000), None);
     }
 
     #[test]
@@ -597,5 +661,136 @@ mod tests {
         assert!(icons.status(false).problem.is_none());
         icons.resend();
         assert_eq!(icons.poll(5), Some(Look::NORMAL));
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn expected(icons: &DesktopIcons, cfg: &DesktopIconsConfig) -> Look {
+        let s = icons.status(false);
+        if s.paused {
+            Look::NORMAL
+        } else if s.hidden || s.auto_hidden {
+            Look::HIDDEN
+        } else {
+            Look { visible: true, alpha: if s.opacity_supported { cfg.alpha() } else { 255 } }
+        }
+    }
+
+    /// From the review of phase 10: random commands, activity, focus changes, pauses, reloads,
+    /// re-applied looks, new icon views, views the shell showed and an opacity failure, polled at
+    /// every deadline like the manager does. Checked after every step:
+    /// * deadlines lie in the future;
+    /// * without opacity every visible look is opaque;
+    /// * with fades, consecutive looks change the alpha by at most one step (no jumps), also when a
+    ///   command arrives in the middle of a fade; hiding happens only after fading out (the first
+    ///   look after a new view, a view the shell showed or an opacity failure may jump);
+    /// * once nothing is due, the look handed out last is the target of the state.
+    #[test]
+    fn random_inputs_keep_the_looks_consistent() {
+        let mut rng = Lcg(0x5eed_1234);
+        let mut checked = 0u64;
+        for _case in 0..400 {
+            let mut cfg = DesktopIconsConfig {
+                opacity: u8::try_from(10 + rng.below(91)).unwrap(),
+                hidden: rng.below(4) == 0,
+                auto_hide: rng.below(2) == 0,
+                auto_hide_delay: 1.0 + rng.below(5) as f64,
+                fade: [0.05, 0.2, 1.0, 2.0][usize::try_from(rng.below(4)).unwrap()],
+            };
+            let mut now = rng.below(1000);
+            let mut icons = DesktopIcons::new(&cfg, now);
+            let mut prev: Option<Look> = None;
+            let mut opacity_ok = true;
+            let max_step = 26; // 255 / 10, rounded up
+            // The next look may jump (the view's look changed outside the fades).
+            let mut jump_allowed = false;
+            for _step in 0..60 {
+                // An input.
+                match rng.below(13) {
+                    0 => {
+                        icons.command(IconsCommand::Hide, now);
+                    }
+                    1 => {
+                        icons.command(IconsCommand::Show, now);
+                    }
+                    2 => {
+                        icons.command(IconsCommand::Toggle, now);
+                    }
+                    3 | 4 => icons.activity(now),
+                    5 => icons.foreground(rng.below(2) == 0, rng.below(3) == 0, now),
+                    6 => icons.set_paused(rng.below(2) == 0, now),
+                    7 => {
+                        cfg.opacity = u8::try_from(10 + rng.below(91)).unwrap();
+                        cfg.auto_hide = rng.below(2) == 0;
+                        icons.configure(&cfg, now);
+                    }
+                    8 => {
+                        if rng.below(2) == 0 {
+                            icons.resend();
+                        } else {
+                            icons.new_view(now);
+                            jump_allowed = true;
+                        }
+                    }
+                    9 if rng.below(10) == 0 => {
+                        icons.opacity_failed("refused".into(), now);
+                        opacity_ok = false;
+                        jump_allowed = true;
+                    }
+                    10 => {
+                        let alpha = if opacity_ok { u8::try_from(rng.below(256)).unwrap() } else { 255 };
+                        icons.shown_by_shell(alpha, now);
+                        jump_allowed = true;
+                    }
+                    _ => {}
+                }
+                // Poll at every deadline within a random stretch of time.
+                let until = now + rng.below(3000);
+                loop {
+                    if let Some(look) = icons.poll(now) {
+                        if !opacity_ok && look.visible {
+                            assert_eq!(look.alpha, 255, "translucent without opacity");
+                        }
+                        if let Some(p) = prev
+                            && opacity_ok
+                            && !jump_allowed
+                        {
+                            let a = if p.visible { i32::from(p.alpha) } else { 0 };
+                            let b = if look.visible { i32::from(look.alpha) } else { 0 };
+                            assert!((a - b).abs() <= max_step, "jump {p:?} -> {look:?} (cfg {cfg:?})");
+                        }
+                        jump_allowed = false;
+                        prev = Some(look);
+                        checked += 1;
+                    }
+                    match icons.next_deadline(now) {
+                        Some(at) => {
+                            assert!(at > now, "deadline {at} not after {now}");
+                            if at > until {
+                                now = until;
+                                break;
+                            }
+                            now = at;
+                        }
+                        None => {
+                            assert_eq!(icons.sent(), expected(&icons, &cfg), "settled on the wrong look (cfg {cfg:?})");
+                            now = until;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked} looks checked");
     }
 }

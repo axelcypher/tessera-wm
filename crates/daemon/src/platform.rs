@@ -9,6 +9,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use tessera_common::desktop::IconChanges;
 use tessera_config::Hotkey;
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
@@ -187,17 +188,22 @@ pub trait Platform {
     /// [`crate::msg::Msg::DesktopIcons`]. [`Look::NORMAL`] undoes everything Tessera changed.
     fn set_desktop_icons(&mut self, _look: Look) {}
     /// A previous instance of Tessera changed the desktop icons and did not undo it (it crashed
-    /// or was killed): makes them opaque and visible again (unless the shell's own setting hides
-    /// them).
-    fn reset_desktop_icons(&mut self) {
+    /// or was killed): undoes what it changed (`changes`, from the recovery list), see
+    /// [`tessera_common::desktop::IconChanges`].
+    fn reset_desktop_icons(&mut self, _changes: IconChanges) {
         self.set_desktop_icons(Look::NORMAL);
     }
-    /// Whether the desktop icons still differ from their normal look because of Tessera (Explorer
-    /// did not respond). Asked after [`Self::flush_styles`] when Tessera stops.
-    fn desktop_icons_changed(&self) -> bool {
-        false
+    /// What Tessera's changes to the desktop icons still in place are (the style worker's
+    /// knowledge; after [`Self::flush_styles`] at a stop: what Explorer did not let it undo).
+    fn desktop_icons_changed(&self) -> IconChanges {
+        IconChanges::default()
     }
-    /// Enables or disables the reports of mouse movement over the visible desktop
-    /// ([`crate::msg::Msg::DesktopPointer`], for auto-hiding the desktop icons).
+    /// What the desktop icon view looks like now, read from the window (`None`: not known, or
+    /// the view was not found). Only reads; asks Explorer nothing.
+    fn desktop_icons_look(&mut self) -> Option<Look> {
+        None
+    }
+    /// Enables or disables the reports of activity over the visible desktop
+    /// ([`crate::msg::Msg::DesktopActivity`], for auto-hiding the desktop icons).
     fn set_desktop_tracking(&mut self, _enabled: bool) {}
 }

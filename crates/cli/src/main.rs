@@ -413,19 +413,32 @@ fn cmd_desktop_icons(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `tesserac stop` while Tessera does not run: gives back the desktop icons that an instance
-/// which crashed (or was killed) left translucent or hidden, as its recovery list says. Its
+/// What the recovery list says Tessera changed on the desktop icons: `"desktop_icons": true`
+/// (first format: both) or `{"layered": .., "hidden": ..}`.
+fn listed_icon_changes(recovery: &serde_json::Value) -> tessera_common::desktop::IconChanges {
+    use tessera_common::desktop::IconChanges;
+    let flag = |o: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        o.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
+    };
+    match recovery.get("desktop_icons") {
+        Some(serde_json::Value::Bool(true)) => IconChanges::ALL,
+        Some(serde_json::Value::Object(o)) => IconChanges { layered: flag(o, "layered"), hidden: flag(o, "hidden") },
+        _ => IconChanges::default(),
+    }
+}
+
+/// `tesserac stop` while Tessera does not run: undoes what an instance which crashed (or was
+/// killed) changed on the desktop icons (translucent, hidden), as its recovery list says. Its
 /// windows are restored by the next start.
 fn restore_left_desktop_icons() {
     let Ok(text) = std::fs::read_to_string(paths::recovery_file()) else { return };
-    let listed = serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|v| v.get("desktop_icons") == Some(&serde_json::Value::Bool(true)));
+    let changes = serde_json::from_str::<serde_json::Value>(&text).map(|v| listed_icon_changes(&v)).unwrap_or_default();
     #[cfg(not(windows))]
-    let _ = listed;
+    let _ = changes;
     #[cfg(windows)]
-    if listed {
+    if changes.any() {
         use tessera_common::desktop::{RestoreOutcome, restore_icon_view};
-        match restore_icon_view(1000) {
+        match restore_icon_view(1000, changes) {
             RestoreOutcome::Restored => {
                 errln!("note: gave the desktop icons back their normal look (Tessera had stopped without doing so)")
             }
@@ -1165,6 +1178,18 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_listed_desktop_icon_changes_are_read_in_both_formats() {
+        use tessera_common::desktop::IconChanges;
+        let read = |text: &str| listed_icon_changes(&serde_json::from_str(text).unwrap());
+        assert_eq!(read(r#"{"version":1,"hidden":[]}"#), IconChanges::default());
+        assert_eq!(read(r#"{"version":1,"desktop_icons":true}"#), IconChanges::ALL);
+        assert_eq!(
+            read(r#"{"version":1,"desktop_icons":{"layered":false,"hidden":true}}"#),
+            IconChanges { layered: false, hidden: true }
+        );
     }
 
     #[test]

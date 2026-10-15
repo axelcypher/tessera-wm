@@ -1,7 +1,8 @@
 //! The "Desktop icons" tab of the Wallpaper page: `[desktop_icons]`, the opacity, hiding and
 //! auto-hiding of the icons on the desktop, with buttons that try it out on the running Tessera.
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, RichText, Ui};
+use tessera_config::desktop_icons::DesktopIconsStatus;
 use toml::Value;
 
 use crate::keypath::KeyPath;
@@ -130,20 +131,139 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     });
     ui.add_space(8.0);
     let running = ctx.live.running();
+    let status = ctx.live.desktop_icons.clone().filter(|_| running);
+    let locked = status.as_ref().is_some_and(|s| s.locked);
     ui.horizontal(|ui| {
+        let reason = if !running {
+            Some("Tessera is not running.")
+        } else if locked {
+            Some("The machine policy locks desktop_icons.hidden.")
+        } else {
+            None
+        };
         for (label, command, hint) in [
             ("Hide / show now", "toggle-desktop-icons", "Runs toggle-desktop-icons on the running Tessera."),
             ("Show now", "show-desktop-icons", "Runs show-desktop-icons on the running Tessera."),
         ] {
-            if ui.add_enabled(running, egui::Button::new(label)).on_hover_text(hint).clicked() {
+            let button = ui
+                .add_enabled(reason.is_none(), egui::Button::new(label))
+                .on_hover_text(hint)
+                .on_disabled_hover_text(reason.unwrap_or_default());
+            if button.clicked() {
                 ctx.act(Action::Job(Job::Command { command: command.into(), reason: CommandReason::User }));
             }
         }
     });
+    let line = match (&status, &ctx.live.desktop_icons_error) {
+        _ if !running => "Tessera is not running.".to_owned(),
+        (Some(s), _) => status_text(s),
+        (None, Some(e)) => format!("Status unknown: {e}"),
+        (None, None) => "Asking Tessera…".to_owned(),
+    };
+    ui.label(line);
+    if let Some(problem) = status.as_ref().and_then(|s| s.problem.as_deref()) {
+        ui.label(RichText::new(problem).color(widgets::ERROR));
+    }
     widgets::hint(
         ui,
-        "Bind toggle-desktop-icons to a hotkey on the Hotkeys page. `tesserac desktop-icons` shows what Tessera \
-         does with the icons, and why if the opacity is not available on this system (then they are only shown \
-         and hidden).",
+        "Bind toggle-desktop-icons to a hotkey on the Hotkeys page. If the icons do not look right with an opacity \
+         below 100 %, set it to 100 %: hiding and auto-hide work without it. `tesserac stop` gives the icons back.",
     );
+}
+
+/// One line about what the running Tessera does with the desktop icons.
+fn status_text(s: &DesktopIconsStatus) -> String {
+    let state = if s.paused {
+        "As Windows draws them (Tessera is paused)".to_owned()
+    } else if s.hidden {
+        "Hidden".to_owned()
+    } else if s.auto_hidden {
+        "Faded out by auto-hide".to_owned()
+    } else if s.opacity < 100 && s.opacity_supported {
+        format!("Shown at {} %", s.opacity)
+    } else {
+        "Shown".to_owned()
+    };
+    let mut parts = vec![state];
+    if !s.opacity_supported {
+        parts.push("the opacity is not available on this system (only shown and hidden)".to_owned());
+    }
+    if s.locked {
+        parts.push("the commands are locked by the machine policy".to_owned());
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::backend::config::{Layers, schema_json};
+    use crate::backend::ipc::DaemonStatus;
+    use crate::document::Document;
+    use crate::schema::Schema;
+    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::widgets::{Live, UiState};
+
+    fn doc(text: &str) -> Document {
+        let disk = DiskState {
+            path: "tessera.toml".into(),
+            text: text.to_owned(),
+            bom: false,
+            fingerprint: Fingerprint::of(text.as_bytes()),
+        };
+        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
+    }
+
+    /// The tab renders in every state: not running, asking, a status with a problem, a policy
+    /// lock, an error.
+    #[test]
+    fn the_tab_renders() {
+        let status = DesktopIconsStatus {
+            opacity: 40,
+            auto_hide: true,
+            auto_hide_delay_ms: 5000,
+            visible: true,
+            alpha: 102,
+            opacity_supported: false,
+            problem: Some("Windows does not allow a layered icon view on this system".into()),
+            ..DesktopIconsStatus::default()
+        };
+        let running = Some(DaemonStatus::Running { version: "1".into() });
+        let states = [
+            (Some(DaemonStatus::NotRunning), None, None),
+            (running.clone(), None, None),
+            (running.clone(), Some(status.clone()), None),
+            (running.clone(), Some(DesktopIconsStatus { locked: true, ..status }), None),
+            (running, None, Some("timed out".to_owned())),
+        ];
+        for (daemon, icons, error) in states {
+            let mut d = doc("[desktop_icons]\nopacity = 40\nauto_hide = true\n");
+            let mut state = UiState::default();
+            let live = Live { status: daemon, desktop_icons: icons, desktop_icons_error: error, ..Live::default() };
+            let egui_ctx = egui::Context::default();
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    editor(ui, &mut ctx);
+                });
+            });
+            assert!(!d.is_dirty(), "rendering changes nothing");
+        }
+    }
+
+    #[test]
+    fn status_line() {
+        let s = DesktopIconsStatus { opacity: 40, opacity_supported: true, ..DesktopIconsStatus::default() };
+        assert_eq!(status_text(&s), "Shown at 40 %");
+        let s = DesktopIconsStatus { auto_hidden: true, ..s };
+        assert_eq!(status_text(&s), "Faded out by auto-hide");
+        let s = DesktopIconsStatus { hidden: true, opacity_supported: false, locked: true, ..s };
+        assert_eq!(
+            status_text(&s),
+            "Hidden · the opacity is not available on this system (only shown and hidden) · the commands are \
+             locked by the machine policy"
+        );
+    }
 }

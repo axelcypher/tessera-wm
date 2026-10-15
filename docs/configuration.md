@@ -1069,7 +1069,7 @@ back when it stops (also after a crash, see [daemon.md](daemon.md#the-desktop-ic
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `auto_hide` | bool | `false` | Fade the icons out after `auto_hide_delay` seconds without activity over the desktop. They fade in again when the mouse moves onto the visible desktop, the desktop is clicked or shown (Win+D), or has the keyboard focus. |
+| `auto_hide` | bool | `false` | Fade the icons out after `auto_hide_delay` seconds without activity over the desktop. Activity brings them back and starts the delay again: the mouse moving over the visible desktop, the desktop getting the focus (a click, Win+D, Tessera focusing it on an empty workspace) and keys typed while it has the focus. Nothing holds them: on an empty workspace they fade out too. |
 | `auto_hide_delay` | number | `5.0` | Seconds without activity before the icons fade out (1–3600). |
 | `fade` | number | `0.2` | Duration of the fades in seconds (0–2; 0 switches at once). |
 | `hidden` | bool | `false` | Hide the icons while Tessera runs; `toggle-desktop-icons` and `show-desktop-icons` show them. A reload resets what the commands did only if this value changed. |
@@ -1089,7 +1089,9 @@ fade = 0.2
 The commands `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change what
 `hidden` sets: a policy that locks `desktop_icons.hidden` (or the whole table) refuses them.
 While Tessera is paused the icons look as Windows draws them. If the opacity cannot be changed on
-a system, the icons are only shown and hidden; `tesserac desktop-icons` shows the reason.
+a system, the icons are only shown and hidden; `tesserac desktop-icons` shows the reason. The
+opacity has not been tried on Windows yet: if the icons look wrong below 100 %, set
+`opacity = 100` (see [daemon.md](daemon.md#the-desktop-icons)).
 
 ## [rgb]
 

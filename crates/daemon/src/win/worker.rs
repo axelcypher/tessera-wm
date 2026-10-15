@@ -12,10 +12,11 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicU8;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_common::desktop::IconChanges;
 use tessera_core::WindowId;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,8 +79,13 @@ pub enum StyleCmd {
         /// Its opacity.
         alpha: u8,
     },
-    /// Give the desktop icon view its normal look back after a previous instance changed it.
-    ResetDesktopIcons,
+    /// Undo what a previous instance changed on the desktop icon view.
+    ResetDesktopIcons {
+        /// It made the view layered.
+        layered: bool,
+        /// It hid the view.
+        hidden: bool,
+    },
 }
 
 impl StyleCmd {
@@ -92,7 +98,7 @@ impl StyleCmd {
             | Self::RestoreToNormal { hwnd }
             | Self::Forget(hwnd) => hwnd,
             // One key for the icon view, whatever its handle is now (Explorer restarts).
-            Self::DesktopIcons { .. } | Self::ResetDesktopIcons => ICONS_KEY,
+            Self::DesktopIcons { .. } | Self::ResetDesktopIcons { .. } => ICONS_KEY,
         }
     }
 }
@@ -111,8 +117,8 @@ enum Job {
 #[derive(Debug, Clone)]
 pub struct StyleWorker {
     tx: Sender<Job>,
-    /// The desktop icons differ from their normal look because of Tessera.
-    icons_changed: Arc<AtomicBool>,
+    /// Tessera's changes to the desktop icon view in place (see `icons::changes`).
+    icons_changed: Arc<AtomicU8>,
 }
 
 impl std::fmt::Debug for Job {
@@ -129,17 +135,17 @@ impl StyleWorker {
     /// [`Msg::TitlebarRestored`].
     pub fn spawn(msg_tx: Sender<Msg>) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let icons_changed = Arc::new(AtomicBool::new(false));
+        let icons_changed = Arc::new(AtomicU8::new(0));
         let changed = Arc::clone(&icons_changed);
         std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx, changed))?;
         Ok(Self { tx, icons_changed })
     }
 
-    /// Whether the desktop icons differ from their normal look because of Tessera (after
-    /// [`Self::flush`]: Explorer did not respond).
+    /// Tessera's changes to the desktop icons still in place (after [`Self::flush`]: what
+    /// Explorer did not let the worker undo).
     #[must_use]
-    pub fn icons_changed(&self) -> bool {
-        self.icons_changed.load(Ordering::SeqCst)
+    pub fn icons_changed(&self) -> IconChanges {
+        super::icons::changes(&self.icons_changed)
     }
 
     /// Queues a request (ignored if the thread is gone).
@@ -234,7 +240,9 @@ impl Worker<'_> {
             StyleCmd::DesktopIcons { visible, alpha } => {
                 self.icons.apply(Look { visible, alpha }, PING_TIMEOUT_MS, self.msg_tx)
             }
-            StyleCmd::ResetDesktopIcons => self.icons.reset(PING_TIMEOUT_MS),
+            StyleCmd::ResetDesktopIcons { layered, hidden } => {
+                self.icons.reset(IconChanges { layered, hidden }, PING_TIMEOUT_MS)
+            }
             StyleCmd::Forget(raw) => {
                 self.layered.remove(&raw);
                 self.captionless.remove(&raw);
@@ -248,7 +256,7 @@ impl Worker<'_> {
     }
 }
 
-fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<AtomicBool>) {
+fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<AtomicU8>) {
     let mut worker =
         Worker { layered: HashSet::new(), captionless: HashSet::new(), icons: IconView::new(icons_changed), msg_tx };
     let mut queue: StyleQueue<isize, StyleCmd> = StyleQueue::default();
@@ -263,9 +271,24 @@ fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<AtomicBool>)
                 queue.forget(raw);
                 worker.execute(StyleCmd::Forget(raw));
             }
+            // While Explorer does not respond, only the latest look of the icons waits (a fade
+            // would queue ten per step otherwise).
+            Ok(Job::Cmd(cmd @ StyleCmd::DesktopIcons { .. })) => {
+                queue.submit_latest(
+                    ICONS_KEY,
+                    cmd,
+                    |c| matches!(c, StyleCmd::DesktopIcons { .. }),
+                    |c| worker.execute(*c),
+                );
+            }
             Ok(Job::Cmd(cmd)) => queue.submit(cmd.hwnd(), cmd, |c| worker.execute(*c)),
             Ok(Job::Flush { deadline, done }) => {
                 queue.retry(|_, c| worker.execute(*c), || Instant::now() < deadline);
+                if queue.waiting().any(|k| k == ICONS_KEY) {
+                    // Changes of the icon view still wait (Explorer does not respond, maybe with
+                    // the undoing of a previous instance's changes): any of them may be left.
+                    worker.icons.pending();
+                }
                 // The icon view is not a window of the answer (see `StyleWorker::icons_changed`).
                 let _ = done.send(queue.waiting().filter(|k| *k != ICONS_KEY).collect());
             }

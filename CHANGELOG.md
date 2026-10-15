@@ -26,12 +26,13 @@ such as `-rc.1`.
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
-  setting is not changed) and auto-hide after a delay without mouse activity over the desktop,
-  with short fades. Tessera changes only Explorer's icon view, from its own process; if the
+  setting is not changed) and auto-hide after a delay without activity over the desktop (the
+  mouse over the visible desktop, the desktop getting the focus, keys typed on it), with short
+  fades. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera changes only Explorer's icon view, from its own process; if the
   opacity is not possible on a system, the icons are only shown and hidden. A stop, the crash
   recovery (next start, or `tesserac stop` while Tessera does not run) and Explorer restarts
   are handled. `tesserac desktop-icons` shows the status; the settings application has a
-  *Desktop icons* tab on the Wallpaper page.
+  *Desktop icons* tab on the Wallpaper page with a status line.
 
 * komorebi's community application rules (`applications.json` of
   LGUG2Z/komorebi-application-specific-configuration) are downloaded regularly in the

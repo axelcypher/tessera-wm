@@ -24,9 +24,10 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW, RegisterHotKey, SendInput,
-    UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
+    GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW,
+    RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
-    GA_ROOT, GetAncestor, GetCursorPos, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, OBJID_WINDOW,
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, OBJID_WINDOW,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -59,13 +60,12 @@ const FFM_TIMER: usize = 1;
 const TRAY_RETRY_TIMER: usize = 2;
 /// Timer that registers hotkeys again after their key combination was passed to an application.
 const PASS_TIMER: usize = 3;
-/// Timer used to look at the window under the cursor once the mouse stopped (desktop icons).
+/// Timer of the looks for activity over the desktop (auto-hiding desktop icons).
 const DESKTOP_TIMER: usize = 4;
-/// Minimum interval between two looks at the window under the cursor for the desktop icons
-/// (only while the mouse moves).
-const DESKTOP_INTERVAL_MS: u64 = 250;
-/// While the mouse keeps moving over the desktop, the manager hears of it at most this often
-/// (at once when it moves onto the desktop).
+/// Interval of the looks for activity over the desktop (only while auto-hide watches).
+const DESKTOP_INTERVAL_MS: u32 = 250;
+/// While the activity over the desktop goes on, the manager hears of it at most this often (at
+/// once when the mouse moves onto the desktop).
 const DESKTOP_REPORT_MS: u64 = 1_000;
 /// How long a passed-through hotkey stays unregistered (the injected keys must be processed
 /// first, or they would trigger the hotkey again).
@@ -87,7 +87,7 @@ pub enum UiCmd {
     PassThrough(Hotkey),
     /// Enable or disable focus follows mouse tracking.
     FocusFollowsMouse(bool),
-    /// Enable or disable the reports of mouse movement over the desktop (desktop icons).
+    /// Enable or disable the reports of activity over the desktop (desktop icons).
     DesktopTracking(bool),
     /// Observe location changes of these processes.
     WatchProcesses(Vec<u32>),
@@ -161,14 +161,17 @@ thread_local! {
     static GLOBAL_HOOKS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// Focus follows mouse wants the mouse input.
     static FFM: Cell<bool> = const { Cell::new(false) };
-    /// The desktop icons want to know about mouse movement over the desktop.
+    /// The desktop icons want to know about activity over the desktop.
     static DESKTOP_TRACKING: Cell<bool> = const { Cell::new(false) };
-    /// Raw mouse input is registered (for either of the above).
+    /// Raw mouse input is registered (for focus follows mouse).
     static RAW_MOUSE: Cell<bool> = const { Cell::new(false) };
-    static DESKTOP_LAST_CHECK: Cell<u64> = const { Cell::new(0) };
-    static DESKTOP_TIMER_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The time of the last input (`GetLastInputInfo`) and the cursor position at the last look.
+    static DESKTOP_LAST_INPUT: Cell<u32> = const { Cell::new(0) };
+    static DESKTOP_LAST_CURSOR: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
     /// The last top level window under the cursor and whether it is the desktop.
     static DESKTOP_LAST_ROOT: Cell<(isize, bool)> = const { Cell::new((0, false)) };
+    /// The last foreground window and whether it is the desktop.
+    static DESKTOP_LAST_FOREGROUND: Cell<(isize, bool)> = const { Cell::new((0, false)) };
     /// The cursor was over the desktop at the last look.
     static DESKTOP_OVER: Cell<bool> = const { Cell::new(false) };
     static DESKTOP_LAST_SENT: Cell<u64> = const { Cell::new(0) };
@@ -570,17 +573,33 @@ fn set_ffm(window: HWND, enabled: bool) {
     sync_raw_mouse(window);
 }
 
+/// Starts or stops the looks for activity over the desktop: a timer four times per second, not
+/// raw input (a mouse with a high report rate would wake the thread up to a thousand times per
+/// second).
 fn set_desktop_tracking(window: HWND, enabled: bool) {
-    DESKTOP_TRACKING.with(|c| c.set(enabled));
-    if !enabled {
+    if DESKTOP_TRACKING.with(|c| c.replace(enabled)) == enabled {
+        return;
+    }
+    if enabled {
+        // Input before now is no activity.
+        DESKTOP_LAST_INPUT.with(|c| c.set(last_input_time().unwrap_or(0)));
+        DESKTOP_LAST_CURSOR.with(|c| c.set(cursor_position().map_or((0, 0), |p| (p.x, p.y))));
+        // SAFETY: periodic timer on our own window.
+        unsafe {
+            SetTimer(Some(window), DESKTOP_TIMER, DESKTOP_INTERVAL_MS, None);
+        }
+    } else {
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(window), DESKTOP_TIMER);
+        }
         DESKTOP_OVER.with(|c| c.set(false));
     }
-    sync_raw_mouse(window);
 }
 
-/// Registers for raw mouse input while focus follows mouse or the desktop icons need it.
+/// Registers for raw mouse input while focus follows mouse needs it.
 fn sync_raw_mouse(window: HWND) {
-    let wanted = FFM.with(Cell::get) || DESKTOP_TRACKING.with(Cell::get);
+    let wanted = FFM.with(Cell::get);
     if RAW_MOUSE.with(Cell::get) == wanted {
         return;
     }
@@ -593,34 +612,79 @@ fn sync_raw_mouse(window: HWND) {
     // SAFETY: one valid RAWINPUTDEVICE.
     match unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) } {
         Ok(()) => RAW_MOUSE.with(|c| c.set(wanted)),
-        Err(e) => tracing::warn!(error = %e, "cannot register for mouse input (focus follows mouse, desktop icons)"),
+        Err(e) => tracing::warn!(error = %e, "cannot register for mouse input (focus follows mouse)"),
     }
 }
 
-/// Looks whether the cursor is over the desktop and tells the manager (at once when it moved
-/// onto the desktop, then at most every [`DESKTOP_REPORT_MS`]).
-fn desktop_check() {
-    let now = tick_ms();
-    DESKTOP_LAST_CHECK.with(|c| c.set(now));
+/// The tick count of the last input in this session (keyboard or mouse, `GetLastInputInfo`).
+fn last_input_time() -> Option<u32> {
+    let mut info = LASTINPUTINFO { cbSize: u32::try_from(size_of::<LASTINPUTINFO>()).unwrap_or(8), dwTime: 0 };
+    // SAFETY: valid structure with its size set.
+    unsafe { GetLastInputInfo(&raw mut info) }.as_bool().then_some(info.dwTime)
+}
+
+fn cursor_position() -> Option<POINT> {
     let mut p = POINT::default();
-    // SAFETY: valid output pointer; WindowFromPoint/GetAncestor only read window state.
-    let root = unsafe {
-        if GetCursorPos(&raw mut p).is_err() {
-            return;
-        }
-        GetAncestor(WindowFromPoint(p), GA_ROOT)
-    };
+    // SAFETY: valid output pointer.
+    unsafe { GetCursorPos(&raw mut p) }.ok().map(|()| p)
+}
+
+/// Whether the top level window at `p` is the desktop (cached per window).
+fn desktop_at(p: POINT) -> bool {
+    // SAFETY: WindowFromPoint/GetAncestor only read window state (WindowFromPoint sends hit
+    // tests to windows of the calling thread only).
+    let root = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) };
     if root.is_invalid() {
-        return;
+        return false;
     }
     let raw = root.0 as isize;
     let (last, last_desktop) = DESKTOP_LAST_ROOT.with(Cell::get);
     let desktop = if last == raw { last_desktop } else { tessera_common::desktop::is_desktop_window(root) };
     DESKTOP_LAST_ROOT.with(|c| c.set((raw, desktop)));
-    let was_over = DESKTOP_OVER.with(|c| c.replace(desktop));
-    if desktop && (!was_over || now.saturating_sub(DESKTOP_LAST_SENT.with(Cell::get)) >= DESKTOP_REPORT_MS) {
+    desktop
+}
+
+/// Whether the desktop has the focus (cached per window).
+fn desktop_focused() -> bool {
+    // SAFETY: no preconditions.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let raw = fg.0 as isize;
+    let (last, last_desktop) = DESKTOP_LAST_FOREGROUND.with(Cell::get);
+    let desktop = if last == raw { last_desktop } else { tessera_common::desktop::is_desktop_window(fg) };
+    DESKTOP_LAST_FOREGROUND.with(|c| c.set((raw, desktop)));
+    desktop
+}
+
+/// One look for activity over the desktop (every [`DESKTOP_INTERVAL_MS`] while auto-hide
+/// watches). Without input since the last look (`GetLastInputInfo`) that is all. Otherwise:
+/// * the cursor moved: activity if it is over the visible desktop now;
+/// * other input (keys, a click, the wheel): activity if the desktop has the focus (typing to
+///   select an icon). Keys typed into another window do not count, wherever the cursor rests; a
+///   click on the desktop gives it the focus, which the manager counts itself.
+///
+/// The manager hears of it at once when the mouse moved onto the desktop, then at most every
+/// [`DESKTOP_REPORT_MS`].
+fn desktop_look() {
+    let Some(input) = last_input_time() else { return };
+    if DESKTOP_LAST_INPUT.with(|c| c.replace(input)) == input {
+        return;
+    }
+    let Some(p) = cursor_position() else { return };
+    let moved = DESKTOP_LAST_CURSOR.with(|c| c.replace((p.x, p.y))) != (p.x, p.y);
+    let over = desktop_at(p);
+    let was_over = DESKTOP_OVER.with(|c| c.replace(over));
+    let active = if moved { over } else { desktop_focused() };
+    if !active {
+        return;
+    }
+    let now = tick_ms();
+    let entered = moved && over && !was_over;
+    if entered || now.saturating_sub(DESKTOP_LAST_SENT.with(Cell::get)) >= DESKTOP_REPORT_MS {
         DESKTOP_LAST_SENT.with(|c| c.set(now));
-        send(Msg::DesktopPointer);
+        send(Msg::DesktopActivity);
     }
 }
 
@@ -663,18 +727,6 @@ fn ffm_check() {
 
 fn on_mouse_input(window: HWND) {
     let now = tick_ms();
-    if DESKTOP_TRACKING.with(Cell::get) {
-        if now.saturating_sub(DESKTOP_LAST_CHECK.with(Cell::get)) >= DESKTOP_INTERVAL_MS {
-            desktop_check();
-        } else if !DESKTOP_TIMER_PENDING.with(Cell::get) {
-            // The position where the mouse stops counts too.
-            // SAFETY: timer on our own window.
-            unsafe {
-                SetTimer(Some(window), DESKTOP_TIMER, u32::try_from(DESKTOP_INTERVAL_MS).unwrap_or(250), None);
-            }
-            DESKTOP_TIMER_PENDING.with(|c| c.set(true));
-        }
-    }
     if !FFM.with(Cell::get) {
         return;
     }
@@ -799,13 +851,8 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             unsafe { window_proc(window, msg, WPARAM(0), LPARAM(0)) }
         }
         WM_TIMER if wparam.0 == DESKTOP_TIMER => {
-            // SAFETY: our own timer.
-            unsafe {
-                let _ = KillTimer(Some(window), DESKTOP_TIMER);
-            }
-            DESKTOP_TIMER_PENDING.with(|c| c.set(false));
             if DESKTOP_TRACKING.with(Cell::get) {
-                desktop_check();
+                desktop_look();
             }
             LRESULT(0)
         }
