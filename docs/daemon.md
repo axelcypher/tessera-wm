@@ -62,11 +62,13 @@ list, and the next start of Tessera gives it back its title bar and opacity.
 
 **Moving windows.** After a move to another monitor Tessera checks the position again 150 ms
 later (the application resizes itself for the new DPI) and corrects it. Every later position
-request replaces that correction, so a window never jumps back to an earlier place, also while
-a `move` key is held across the monitor border. A position requested while a window is
-minimized is applied when it is shown or restored again. Only windows Tessera manages are moved
-when they are restored, and only to a place Tessera asked for since you last dragged them: a
-window you unmanaged and moved stays where you put it.
+request replaces that correction, so a window does not jump back to an earlier place, also while
+a `move` key is held across the monitor border. (Only a correction that is being carried out at
+the very moment the new request is sent, a window of microseconds, can still land after it; the
+window then stays at the corrected earlier place until Tessera positions it again.) A position
+requested while a window is minimized is applied when it is shown or restored again. Only
+windows Tessera manages are moved when they are restored, and only to a place Tessera asked for
+since you last dragged them: a window you unmanaged and moved stays where you put it.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 
@@ -216,13 +218,13 @@ notification, a hotkey or a command arrives. The only periodic work is a check o
 windows that vanished without a notification. Location change notifications are only
 subscribed for processes that own managed windows. Hide, minimize and move notifications of
 windows Tessera does not manage (other than the foreground window) are dropped without asking
-Windows anything. A window that is shown, gets the focus or changes its title is examined,
-whether Tessera manages it or not (it may have to be managed now, a rule may match its title,
-the bar shows the focused window's title): that takes about fifteen calls into Windows to read
-the window's properties, and, at most every five seconds per process, a few more to read the
-process's executable, elevation and start time. The window manager's own work is well under a
-microsecond per notification, and roughly 25 µs for a change of a managed window including
-publishing the new state to the bar (measured without the calls into Windows,
+Windows anything. A window that is shown, restored from the minimized state, gets the focus or
+changes its title is examined, whether Tessera manages it or not (it may have to be managed now,
+a rule may match its title, the bar shows the focused window's title): that takes about fifteen
+calls into Windows to read the window's properties, and, at most every five seconds per process,
+a few more to read the process's executable, elevation and start time. The window manager's own
+work is well under a microsecond per notification, and roughly 25 µs for a change of a managed
+window including publishing the new state to the bar (measured without the calls into Windows,
 `review3_bench_event_load`).
 
 ## Troubleshooting
