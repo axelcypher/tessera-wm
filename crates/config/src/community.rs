@@ -53,7 +53,9 @@ pub struct CommunityRulesConfig {
     /// Community entries that are not applied: application names as listed in the file (e.g.
     /// `"Steam"`) or executables (e.g. `"steam.exe"`). No community rule applies to the windows
     /// of an excluded executable or of the executables an excluded entry names, also no rule of
-    /// another entry that only looks at the class or title. Case-insensitive.
+    /// another entry that only looks at the class or title. A shared host process (named by
+    /// several entries, or such as `ApplicationFrameHost.exe`) loses only the excluded entry's
+    /// rules unless it is named itself. Case-insensitive.
     pub exclude: Vec<String>,
 }
 
@@ -237,18 +239,48 @@ fn is_exe(item: &str) -> bool {
     item.trim().to_lowercase().ends_with(".exe")
 }
 
+/// Processes that host the windows of many applications (lower case, sorted): excluding one
+/// entry that names one of them does not exempt it (see [`exempt_executables`]).
+pub const HOST_PROCESSES: &[&str] = &[
+    "applicationframehost.exe",
+    "dllhost.exe",
+    "java.exe",
+    "javaw.exe",
+    "mmc.exe",
+    "msedgewebview2.exe",
+    "python.exe",
+    "pythonw.exe",
+    "rundll32.exe",
+    "wwahost.exe",
+];
+
 /// The executables whose windows the community rules leave alone because of `exclude`
 /// ([`RuleLayer::set_exempt`]): the executables it names (`"idea64.exe"`) and those that the
 /// rules of the entries it names (`"IntelliJ IDEA"`) are restricted to. No community rule applies
 /// to their windows, also no rule of another entry that only looks at the class or title (the
-/// JetBrains IDEs share `class = "SunAwtDialog"`). `rules`: the rules of the file with the name
-/// of their entry. Lower case, sorted.
+/// JetBrains IDEs share `class = "SunAwtDialog"`).
+///
+/// A shared host process is exempt only if `exclude` names its executable: an executable that
+/// more than one entry names, or one of the [`HOST_PROCESSES`] (`ApplicationFrameHost.exe` hosts
+/// every Store app). Excluding an entry that names one leaves out only that entry's rules
+/// (`exclude = ["MaxxAudioPro"]` must not take the calculator out of the community rules).
+/// `rules`: the rules of the file with the name of their entry. Lower case, sorted.
 #[must_use]
 pub fn exempt_executables<'a>(rules: impl IntoIterator<Item = (&'a str, &'a Rule)>, exclude: &[String]) -> Vec<String> {
     let mut out: Vec<String> = exclude.iter().filter(|e| is_exe(e)).map(|e| e.trim().to_lowercase()).collect();
-    for (name, rule) in rules {
-        if entry_excluded(name, exclude) {
-            out.extend(rule_executables(rule).into_iter().map(str::to_lowercase));
+    // Every executable with the entries that name it.
+    let mut named: Vec<(String, &str)> = rules
+        .into_iter()
+        .flat_map(|(name, rule)| rule_executables(rule).into_iter().map(move |e| (e.to_lowercase(), name)))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    for (i, (exe, name)) in named.iter().enumerate() {
+        let shared = HOST_PROCESSES.binary_search(&exe.as_str()).is_ok()
+            || named.get(i.wrapping_sub(1)).is_some_and(|(e, _)| e == exe)
+            || named.get(i + 1).is_some_and(|(e, _)| e == exe);
+        if !shared && entry_excluded(name, exclude) {
+            out.push(exe.clone());
         }
     }
     out.sort();
@@ -1218,6 +1250,59 @@ mod tests {
             ["x.exe", "zoom.exe"],
             "an entry without an executable exempts none"
         );
+    }
+
+    /// Store apps and Java programs share a host process, named by several entries.
+    const HOSTED: &str = r#"{
+        "ApplicationFrameHost": {
+            "tray_and_multi_window": [{"kind": "Exe", "id": "ApplicationFrameHost.exe", "matching_strategy": "Equals"}]
+        },
+        "Calculator": {"ignore": [{"kind": "Title", "id": "Calculator", "matching_strategy": "Equals"}]},
+        "MaxxAudioPro": {
+            "ignore": [[{"kind": "Exe", "id": "ApplicationFrameHost.exe", "matching_strategy": "Equals"},
+                        {"kind": "Title", "id": "MaxxAudioPro", "matching_strategy": "Equals"}]]
+        },
+        "Some Java Tool": {
+            "ignore": [[{"kind": "Exe", "id": "javaw.exe", "matching_strategy": "Equals"},
+                        {"kind": "Title", "id": "Java Tool", "matching_strategy": "Equals"}]]
+        },
+        "Java Dialogs": {"ignore": [{"kind": "Class", "id": "SunAwtDialog", "matching_strategy": "Equals"}]},
+        "Zoom": {"ignore": [{"kind": "Exe", "id": "Zoom.exe", "matching_strategy": "Equals"}]}
+    }"#;
+
+    /// P8v4-N3: excluding an entry that names a shared host process (named by another entry
+    /// too, or a known host such as `javaw.exe`) leaves out only that entry's rules; the host
+    /// stays under the rules of the other entries. Naming the host's executable exempts it.
+    #[test]
+    fn excluding_an_entry_does_not_exempt_a_shared_host_process() {
+        let calc = win("ApplicationFrameHost.exe", "ApplicationFrameWindow", "Calculator");
+        let maxx = win("ApplicationFrameHost.exe", "ApplicationFrameWindow", "MaxxAudioPro");
+        let tool = win("javaw.exe", "SunAwtFrame", "Java Tool");
+        let dialog = win("javaw.exe", "SunAwtDialog", "Settings");
+        let compiled = |exclude: &[&str]| {
+            let exclude: Vec<String> = exclude.iter().map(|s| (*s).to_owned()).collect();
+            compile(HOSTED, &exclude).unwrap()
+        };
+        let c = compiled(&["MaxxAudioPro", "Some Java Tool", "Zoom"]);
+        assert_eq!(c.layer.exempt(), ["zoom.exe"], "only the executable no other entry shares");
+        assert_eq!(action_of(&c, &[], &maxx), None, "MaxxAudioPro is managed");
+        assert_eq!(action_of(&c, &[], &calc), Some(RuleAction::Ignore), "the calculator stays ignored");
+        assert_eq!(action_of(&c, &[], &tool), None, "the Java tool is managed");
+        assert_eq!(action_of(&c, &[], &dialog), Some(RuleAction::Ignore), "Java dialogs stay ignored");
+        assert_eq!(action_of(&c, &[], &win("Zoom.exe", "z", "Zoom")), None);
+        // Excluding the entry of the host itself does not exempt it either (MaxxAudioPro names it
+        // too); naming the executable does.
+        let c = compiled(&["ApplicationFrameHost"]);
+        assert!(c.layer.exempt().is_empty());
+        assert_eq!(action_of(&c, &[], &calc), Some(RuleAction::Ignore));
+        let c = compiled(&["ApplicationFrameHost.exe", "javaw.exe"]);
+        assert_eq!(c.layer.exempt(), ["applicationframehost.exe", "javaw.exe"]);
+        for w in [&calc, &maxx, &tool, &dialog] {
+            assert_eq!(action_of(&c, &[], w), None, "{w:?}");
+        }
+        // The list of hosts is sorted (it is searched).
+        assert!(HOST_PROCESSES.windows(2).all(|w| w[0] < w[1]));
+        assert!(HOST_PROCESSES.iter().all(|h| *h == h.to_lowercase()));
     }
 
     /// P8v3-N3: a broad rule of yours (no title bars except for one program) does not lift the
