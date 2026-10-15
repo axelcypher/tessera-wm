@@ -1,0 +1,47 @@
+# Arbeitsregeln für dieses Repository
+
+## Abnahme durch Review-Agenten (verbindlich)
+
+Jedes neue Feature und jede wesentliche Änderung gilt erst als fertig, wenn ein **unabhängiger
+Review-Agent** sie abgenommen hat. Wesentlich sind zum Beispiel neue Module oder Geräte-Treiber,
+Umbauten der Oberfläche und geändertes Verhalten. Kleine Doku- oder Tippfehler-Korrekturen
+brauchen keine Abnahme.
+
+- **Bewertung:** Der Reviewer vergibt eine Note von 1–10 nach den Kriterien und Gewichten der
+  jeweiligen Phase (siehe die bisherigen Berichte). **Bestanden ab 8.5.**
+- **Durchgefallen:** Die Befunde werden behoben, dann prüft ein neuer Review-Agent erneut. Nach
+  dem ersten Versuch sind bis zu vier weitere Versuche erlaubt.
+- **Berichte:** Jeder Bericht wird unverändert als `docs/reviews/phase-<n>-attempt-<m>.md`
+  abgelegt (auf Deutsch, mit Kriterientabelle, gewichteter Rechnung, Status der früheren Befunde
+  und neuen Befunden mit Schweregrad und Datei:Zeile). In `docs/reviews/README.md` kommen dazu
+  eine Zeile in der Tabelle und ein aktueller Stand unter „Offene Punkte“.
+- **Nachträge:** Code, der nach einer bestandenen Phase hinzukommt, bekommt einen Nachtrags-Review
+  derselben Phase.
+- **Unabhängigkeit:** Der Reviewer ändert keinen Produktcode. Seine Tests legt er unter
+  `review-tests/` ab; wer die Befunde behebt, übernimmt sie in die regulären Test-Suites.
+
+## Vorgaben des Auftraggebers
+
+- **Migration nachrangig:** Befunde zur Migration von komorebi, whkd oder yasb zählen höchstens
+  als „Niedrig“.
+- **RGB-Geräte:** Benötigt werden WLED, QMK (eigene Tastatur mit SignalRGB-Firmware), Roccat
+  Kone Aimo und Corsair H110i (vermutlich CoolIT, `1b1c:0c04`). Nanoleaf, Govee und Razer sind
+  irrelevant.
+- **Agenten:** höchstens 5 gleichzeitig. Mit Kontingent sparsam umgehen: keine optionale
+  Politur ohne Auftrag.
+- **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten.
+
+## Technische Regeln
+
+- **Toolchain:** Rust 2024, MSRV 1.89, `windows` 0.62.
+- **Lints:** `unwrap`/`expect` sind verboten. Jeder `unsafe`-Block braucht einen
+  `// SAFETY:`-Kommentar.
+- **Prüfungen vor jedem Commit:**
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+  - die Tests der betroffenen Crates
+  - Windows-Code zusätzlich mit `--target x86_64-pc-windows-gnu` prüfen
+- **Generierte Dateien** erzeugt man mit `TESSERA_BLESS=1` neu:
+  - Schema: `cargo test -p tessera-config`
+  - `docs/commands.md`: `cargo test -p tessera-core commands_reference`
+  - `docs/cli.md`: `cargo test -p tessera-cli cli_reference`
