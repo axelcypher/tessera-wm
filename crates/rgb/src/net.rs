@@ -113,12 +113,32 @@ pub(crate) struct ClosedPort {
 
 #[cfg(test)]
 impl ClosedPort {
-    #[allow(clippy::unwrap_used)]
     pub(crate) fn new() -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        Self { port: client.local_addr().unwrap().port(), _ends: (client, server) }
+        // On a loaded machine a test hung here once, in a blocking accept (the only call without
+        // a bound): the accept is bounded now, and the pair is made again.
+        for _ in 0..10 {
+            if let Some(port) = Self::pair() {
+                return port;
+            }
+        }
+        panic!("cannot connect two sockets on 127.0.0.1");
+    }
+
+    fn pair() -> Option<Self> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let client = TcpStream::connect_timeout(&listener.local_addr().ok()?, Duration::from_secs(5)).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let server = loop {
+            match listener.accept() {
+                Ok((server, _)) => break server,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        };
+        Some(Self { port: client.local_addr().ok()?.port(), _ends: (client, server) })
     }
 
     pub(crate) const fn port(&self) -> u16 {
