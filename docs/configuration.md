@@ -654,21 +654,37 @@ exclude = ["Steam", "firefox.exe"]
 machine defaults and the policy, and **above** the built-in heuristics. Within the community
 layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
 
-* An action of yours replaces the community's action, `ignore` included: a rule of yours with
-  `action = "manage"` (or `"float"`, `"tile"`, or a `geometry`) manages a window that the
-  community file ignores, and `action = "ignore"` ignores a window it manages.
-* A rule of yours that only makes sense for a managed window also lifts a community `ignore`:
-  one that places the window (`workspace`, `monitor`, `slot`, `follow`), makes it `sticky`, or
-  sets its `border`, `transparency` or `titlebar`, or the option `layered` or `slow-start`. The
-  window is managed (by the usual heuristics) and placed. A rule with `exe = "Zoom.exe"` and
-  `workspace = "chat"` keeps working although the community file ignores `Zoom.exe`.
+* An action of yours replaces the community's action: `action = "ignore"` ignores a window it
+  manages or floats, `action = "tile"` tiles a window it floats. For a community `ignore` see
+  below.
+* A rule of yours that only makes sense for a managed window lifts a community `ignore`: one
+  that places the window (`workspace`, `monitor`, `slot`, `follow`), gives it a `geometry`,
+  makes it `sticky`, or sets its `border`, `transparency` or `titlebar`, or the option `layered`
+  or `slow-start`. The window is managed (by the usual heuristics) and placed. A rule with
+  `exe = "Zoom.exe"` and `workspace = "chat"` keeps working although the community file ignores
+  `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
+* A community `ignore` gives way only to a rule of yours that **looks at every property it
+  looks at**: for each of `exe`, `class`, `title` and `path` that the community rule has a
+  condition on, your rule has one too (any condition; a `path` condition also counts for `exe`).
+  An `ignore` of a whole application (only `exe`) gives way to every rule of yours for that
+  application. Many community `ignore`s concern only some windows of an application: the
+  dialogs of the JetBrains IDEs (`class = "SunAwtDialog"`), Photoshop's dialog boxes, plug-in
+  or picture-in-picture windows. They stay in force when you place the application with
+  `exe = "idea64.exe"` and `workspace = "code"`, so these windows are not tiled. To manage them
+  as well, write a rule for them, e.g. `exe = "idea64.exe"`, `class = "SunAwtDialog"`,
+  `action = "float"`, or add the entry to `exclude`. A rule of yours that does not name the
+  application (only a `class` or `title`, such as a rule that floats all dialogs) does not
+  lift a community `ignore` of an application. An `ignore` of yours always wins.
 * Every other attribute you set overrides the community's. Options (`layered`, `slow-start`,
   ...) and `transparency = false` of matching community rules still apply unless your rule sets
   them otherwise; to drop a community entry completely, add it to `exclude`.
 
 `tesserac rules community` and the settings application list the community rules that your
-rules override (checked with a window that the community rule describes, e.g. the executable of
-an `exe` condition). Each entry becomes one rule per identifier, converted like
+rules override. They are found the way windows are matched: for each community rule and each
+rule of yours, a window that both describe is built from their conditions (e.g. the executable
+of the community rule and the title your rule looks for) and the rules are evaluated for it;
+community rules whose windows only a regular expression describes are not checked. Each entry
+becomes one rule per identifier, converted like
 `tesserac migrate` converts `applications.json` (see
 [migration.md](migration.md#applicationsjson)); identifiers that cannot be converted are skipped
 and listed by `tesserac rules community`. The entries are read in alphabetical order (the
@@ -680,7 +696,7 @@ older than `interval_hours`, and then every `interval_hours`. It sends a conditi
 replaces the rules at once, and so does a change of `[community_rules]`. The windows that are
 already managed follow them: a window the new rules ignore is released (it stays where it is,
 visible), a tiled window they float floats, and a visible window they no longer ignore (e.g.
-after adding its entry to `exclude`) is managed. The log notes how many rules were added and
+after adding its entry to `exclude`, or after `enabled = false`) is managed. The log notes how many rules were added and
 removed. A download that fails, is larger than 4 MiB, exceeds the limits below or is not a valid
 rule file is discarded: the last good version stays in use and the check is retried after
 2 minutes, then after twice as long each time (at most 6 hours; a failed `tesserac rules update`

@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tessera_core::WindowInfo;
-use tessera_core::rules::{Budget, Matcher, Rule, RuleAction, RuleError, RuleLayer, RuleSet};
+use tessera_core::rules::{Budget, Matcher, Rule, RuleAction, RuleError, RuleLayer, RuleOutcome, RuleSet};
 
 use crate::migrate::{self, ReportLevel};
 
@@ -401,6 +401,19 @@ pub struct Overridden {
 /// stay empty. `None` if a property only has other regular expressions.
 #[must_use]
 pub fn example_window(rule: &Rule) -> Option<WindowInfo> {
+    let [exe, class, title, path] = example_values(rule);
+    Some(WindowInfo {
+        exe: exe.ok()?.unwrap_or_default(),
+        class: class.ok()?.unwrap_or_default(),
+        title: title.ok()?.unwrap_or_default(),
+        path: path.ok()?.unwrap_or_default(),
+        ..WindowInfo::default()
+    })
+}
+
+/// The values of [`example_window`] for `exe`, `class`, `title` and `path`: `Ok(None)` without a
+/// condition or with negated ones only, `Err` with other regular expressions only.
+fn example_values(rule: &Rule) -> [Result<Option<String>, ()>; 4] {
     fn value(m: &Matcher) -> Result<Option<String>, ()> {
         match m {
             Matcher::Equals(s) => Ok(Some(s.clone())),
@@ -421,52 +434,117 @@ pub fn example_window(rule: &Rule) -> Option<WindowInfo> {
             }
         }
     }
-    let mut w = WindowInfo::default();
-    for (m, slot) in
-        [(&rule.exe, &mut w.exe), (&rule.class, &mut w.class), (&rule.title, &mut w.title), (&rule.path, &mut w.path)]
-    {
-        if let Some(m) = m {
-            *slot = value(m).ok()?.unwrap_or_default();
+    [&rule.exe, &rule.class, &rule.title, &rule.path].map(|m| m.as_ref().map_or(Ok(None), value))
+}
+
+/// A window that two rules both match (`both`), built from the example values of their
+/// conditions ([`example_values`]): a property only one of them looks at gets its value; a
+/// property both look at gets the value of either, or both values one after the other (for
+/// `contains`, `starts with` and `ends with` conditions); the others stay empty.
+fn common_window(
+    a: &[Option<String>; 4],
+    b: &[Option<String>; 4],
+    both: impl Fn(&WindowInfo) -> bool,
+) -> Option<WindowInfo> {
+    let candidates = |i: usize| -> Vec<String> {
+        match (&a[i], &b[i]) {
+            (Some(x), Some(y)) if x == y => vec![x.clone()],
+            (Some(x), Some(y)) => vec![x.clone(), y.clone(), format!("{x}{y}"), format!("{y}{x}")],
+            (Some(v), None) | (None, Some(v)) => vec![v.clone()],
+            (None, None) => vec![String::new()],
+        }
+    };
+    let [exes, classes, titles, paths] = [0, 1, 2, 3].map(candidates);
+    for exe in &exes {
+        for class in &classes {
+            for title in &titles {
+                for path in &paths {
+                    let w = WindowInfo {
+                        exe: exe.clone(),
+                        class: class.clone(),
+                        title: title.clone(),
+                        path: path.clone(),
+                        ..WindowInfo::default()
+                    };
+                    if both(&w) {
+                        return Some(w);
+                    }
+                }
+            }
         }
     }
-    Some(w)
+    None
+}
+
+/// The configured rule of `set` (one community rule `base` below the configured rules) that
+/// decided the outcome `after` over the community rule's action: the last matching one that sets
+/// that action, or, where the community's `ignore` was lifted, implies management; it covers an
+/// `ignore` of the community rule (as `RuleSet::evaluate` requires).
+fn deciding_rule<'a>(set: &'a RuleSet, base: &Rule, after: &RuleOutcome) -> Option<&'a Rule> {
+    let ignores = base.action == Some(RuleAction::Ignore);
+    after.matched.iter().rev().filter(|&&k| k >= set.base_len()).filter_map(|&k| set.get(k)).find(|r| {
+        let decides = match after.action {
+            Some(a) => {
+                r.action == Some(a)
+                    || (a == RuleAction::Float
+                        && r.action.is_none()
+                        && (r.geometry.is_some() || r.sticky == Some(true)))
+            }
+            None => r.implies_management(),
+        };
+        decides && (!ignores || r.covers(base))
+    })
 }
 
 impl Compiled {
-    /// The community rules with an action that the configured rules (`user`) override, checked
-    /// against an example window of each community rule ([`example_window`]): the configured
-    /// rules set another action, or lift its `ignore` (see `Rule::implies_management`). Rules
-    /// whose windows cannot be described by an example (other regular expressions) are not
-    /// checked.
+    /// The community rules with an action that the configured rules (`user`) override, decided
+    /// by the window manager's own evaluation (`RuleSet::evaluate`): for each community rule and
+    /// each configured rule that sets an action or implies management, a window both match is
+    /// built from their conditions (see [`example_window`]), and the community rule alone with
+    /// all configured rules above it is evaluated for it. The community rule is overridden if
+    /// its action no longer applies: the configured rules set another action or lift its
+    /// `ignore` (only a configured rule that covers the `ignore` does, see `Rule::covers`).
+    /// Rules for which no such window can be built (other regular expressions) are not checked.
+    /// `user` has no base layer of its own.
     #[must_use]
     pub fn overridden_by(&self, user: &RuleSet) -> Vec<Overridden> {
         if user.is_empty() {
             return Vec::new();
         }
+        // The configured rules that can override a community rule, with the values of their
+        // conditions (a property with other regular expressions only gets no value).
+        let deciding: Vec<(usize, [Option<String>; 4])> = (0..user.len())
+            .filter_map(|j| user.get(j).map(|r| (j, r)))
+            .filter(|(_, r)| r.action.is_some() || r.implies_management())
+            .map(|(j, r)| (j, example_values(r).map(|v| v.ok().flatten())))
+            .collect();
         let mut out = Vec::new();
         for (i, rule) in self.converted.rules.iter().enumerate() {
             let Some(action) = rule.action else { continue };
-            let Some(w) = example_window(rule).filter(|w| self.layer.matches(i, w)) else { continue };
-            let o = user.evaluate(&w);
-            let instead = match o.action {
-                Some(a) => a,
-                None if action == RuleAction::Ignore
-                    && o.matched.iter().any(|&j| user.get(j).is_some_and(Rule::implies_management)) =>
-                {
-                    RuleAction::Manage
+            let [Ok(exe), Ok(class), Ok(title), Ok(path)] = example_values(rule) else { continue };
+            let own = [exe, class, title, path];
+            // The community rule alone below the configured rules (built when first needed).
+            let mut set = None;
+            let mut found = None;
+            for (j, values) in &deciding {
+                let Some(w) = common_window(&own, values, |w| self.layer.matches(i, w) && user.matches(*j, w)) else {
+                    continue;
+                };
+                let Some(set) = set.get_or_insert_with(|| self.layer.single(i).map(|l| user.rebased(Arc::new(l))))
+                else {
+                    break;
+                };
+                let after = set.evaluate(&w);
+                // `None`: the configured rules lift the `ignore` (the window is managed).
+                let instead = after.action.unwrap_or(RuleAction::Manage);
+                if instead != action {
+                    let by = deciding_rule(set, rule, &after).or_else(|| user.get(*j));
+                    found = Some((instead, by.map(|r| r.name.clone().unwrap_or_else(|| describe(r)))));
+                    break;
                 }
-                None => continue,
-            };
-            if instead == action {
-                continue;
             }
-            let deciding = o
-                .matched
-                .iter()
-                .rev()
-                .filter_map(|&j| user.get(j))
-                .find(|r| r.action.is_some() || r.implies_management());
-            let by = deciding.map(|r| r.name.clone().unwrap_or_else(|| describe(r))).unwrap_or_default();
+            let Some((instead, by)) = found else { continue };
+            let by = by.unwrap_or_default();
             out.push(Overridden {
                 entry: rule.name.clone().unwrap_or_default(),
                 conditions: describe(rule),
@@ -703,7 +781,79 @@ mod tests {
         let same = Rule { action: Some(RuleAction::Ignore), ..exe("zoom.exe") };
         assert!(c.overridden_by(&user(&[same])).is_empty());
         assert!(c.overridden_by(&user(&[exe("zoom.exe")])).is_empty());
-        assert!(c.overridden_by(&user(&[Rule { title: Some(Matcher::Equals("x".into())), ..placed }])).is_empty());
+        // A rule with one more condition overrides the `ignore` for the windows it is written
+        // for (P8v2-N1); one that does not name the application does not override it (P8v2-M1).
+        let titled = Rule { title: Some(Matcher::Equals("x".into())), ..placed.clone() };
+        // ("Not" only looks at the title: a rule of yours with a title condition covers it.)
+        let o = c.overridden_by(&user(&[titled]));
+        let entries: Vec<(&str, &str)> = o.iter().map(|o| (o.entry.as_str(), o.instead.as_str())).collect();
+        assert_eq!(entries, [("Not", "manage"), ("Zoom", "manage")]);
+        let generic = Rule { exe: None, title: Some(Matcher::Equals("Zoom".into())), ..placed.clone() };
+        let o = c.overridden_by(&user(&[generic]));
+        assert!(o.iter().all(|o| o.entry != "Zoom"), "{o:?}");
+        // The rule that decides is named: a later action of yours replaces the lifted `ignore`.
+        let named = |name: &str, r: Rule| Rule { name: Some(name.into()), ..r };
+        let rules = [
+            named("placed", placed.clone()),
+            named("floated", Rule { action: Some(RuleAction::Float), ..exe("zoom.exe") }),
+            named("other", Rule { action: Some(RuleAction::Tile), ..exe("other.exe") }),
+        ];
+        let o = c.overridden_by(&user(&rules));
+        assert_eq!((o.len(), o[0].by.as_str(), o[0].instead.as_str()), (1, "floated", "float"), "{o:?}");
+        // An `ignore` of yours keeps the window ignored: nothing is overridden.
+        let rules = [placed, Rule { action: Some(RuleAction::Ignore), ..exe("zoom.exe") }];
+        assert!(c.overridden_by(&user(&rules)).is_empty());
+    }
+
+    /// P8v2-M1, P8v2-N1: an `ignore` the community narrowed to some windows of an application
+    /// (here its dialogs) is overridden only by a rule of yours that looks at the class too, and
+    /// the status lists exactly the rules that the window manager lets win.
+    #[test]
+    fn narrow_ignores_are_overridden_only_by_rules_that_cover_them() {
+        let text = r#"{
+            "IntelliJ IDEA": {
+                "ignore": [{"kind": "Class", "id": "SunAwtDialog", "matching_strategy": "Equals"}],
+                "manage": [{"kind": "Exe", "id": "idea64.exe", "matching_strategy": "Equals"}]
+            },
+            "Photoshop": {
+                "ignore": [[{"kind": "Exe", "id": "Photoshop.exe", "matching_strategy": "Equals"},
+                            {"kind": "Class", "id": "PSDialogBox", "matching_strategy": "StartsWith"}]]
+            }
+        }"#;
+        let c = compile(text, &[]).unwrap();
+        let user = |rules: &[Rule]| RuleSet::compile(rules).unwrap();
+        let rule = |exe: Option<&str>, class: Option<&str>, workspace: bool| Rule {
+            exe: exe.map(|e| Matcher::Equals(e.into())),
+            class: class.map(|c| Matcher::Equals(c.into())),
+            workspace: workspace.then(|| tessera_core::rules::WorkspaceRef::Name("code".into())),
+            action: (!workspace).then_some(RuleAction::Tile),
+            ..Rule::default()
+        };
+        // Rules for the whole application (placed, or tiled: that overrides the community's
+        // `manage` of IntelliJ) leave the `ignore`s of the dialogs in force.
+        for whole in [
+            rule(Some("idea64.exe"), None, true),
+            rule(Some("idea64.exe"), None, false),
+            rule(Some("photoshop.exe"), None, true),
+            rule(Some("photoshop.exe"), None, false),
+        ] {
+            let o = c.overridden_by(&user(std::slice::from_ref(&whole)));
+            assert!(o.iter().all(|o| o.effect != "ignore"), "{whole:?}: {o:?}");
+        }
+        let o = c.overridden_by(&user(&[rule(Some("idea64.exe"), None, false)]));
+        assert_eq!((o.len(), o[0].effect.as_str(), o[0].instead.as_str()), (1, "manage", "tile"), "{o:?}");
+        let o = c.overridden_by(&user(&[rule(Some("idea64.exe"), Some("SunAwtDialog"), true)]));
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            (o[0].entry.as_str(), o[0].conditions.as_str(), o[0].instead.as_str()),
+            ("IntelliJ IDEA", "class = \"SunAwtDialog\"", "manage")
+        );
+        // A rule of yours without the executable does not cover Photoshop's `ignore` (it does
+        // override IntelliJ's `manage` for such a window).
+        let o = c.overridden_by(&user(&[rule(None, Some("PSDialogBoxSave"), false)]));
+        assert!(o.iter().all(|o| o.effect != "ignore"), "{o:?}");
+        let o = c.overridden_by(&user(&[rule(Some("Photoshop.exe"), Some("PSDialogBoxSave"), false)]));
+        assert_eq!((o.len(), o[0].entry.as_str(), o[0].instead.as_str()), (1, "Photoshop", "tile"), "{o:?}");
     }
 
     #[test]

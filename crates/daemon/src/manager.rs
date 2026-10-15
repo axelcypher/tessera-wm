@@ -1451,10 +1451,11 @@ impl<P: Platform> Manager<P> {
         if rewatch {
             self.watch_config();
         }
+        let mut rescan = false;
         if community_changed || rules_changed {
             if !self.config.community_rules.enabled {
                 // Nothing to compile: off at once.
-                self.clear_community_rules();
+                rescan = self.clear_community_rules();
             }
             if let Some(updater) = &self.community {
                 updater.configure(self.config.community_rules.clone(), self.config.rules.clone());
@@ -1462,6 +1463,10 @@ impl<P: Platform> Manager<P> {
         }
         self.sync_runtime_state();
         self.update_companions();
+        if rescan {
+            // The windows the community rules ignored are managed now (as after a new version).
+            self.manage_unmanaged_windows();
+        }
         tracing::info!("configuration applied");
         Ok(())
     }
@@ -1496,6 +1501,15 @@ impl<P: Platform> Manager<P> {
         if prepared.generation <= self.community_rules.generation {
             return false;
         }
+        if !self.config.community_rules.enabled && !prepared.layer.is_empty() {
+            // Sent before the updater learned that the rules are switched off (a download that
+            // finished during the reload): the updater's next version is empty.
+            tracing::debug!(
+                generation = prepared.generation,
+                "community rules switched off: a newer version is dropped"
+            );
+            return false;
+        }
         let current = self.wm.community_rules();
         let changed = !Arc::ptr_eq(&prepared.layer, current) && !(prepared.layer.is_empty() && current.is_empty());
         if changed {
@@ -1521,16 +1535,21 @@ impl<P: Platform> Manager<P> {
         changed
     }
 
-    /// Removes the community rules at once (they were switched off).
-    fn clear_community_rules(&mut self) {
+    /// Removes the community rules at once (they were switched off). Returns whether rules were
+    /// removed: the visible windows they ignored are to be offered again
+    /// ([`Self::manage_unmanaged_windows`]).
+    fn clear_community_rules(&mut self) -> bool {
+        let removed = !self.wm.community_rules().is_empty();
         if let Err(e) = self.wm.set_community_layer(Arc::default()) {
             tracing::warn!("community rules not removed: {e}");
-            return;
+            return false;
         }
-        // The updater's next version (empty as well) supersedes this one.
+        // The updater's next version (empty as well) supersedes this one; versions with rules
+        // are dropped while the rules are switched off (see `apply_community_rules`).
         let generation = self.community_rules.generation;
         self.community_rules =
             Arc::new(community::Prepared { generation, source: "configuration", ..Default::default() });
+        removed
     }
 
     /// Offers the visible windows that are not managed to the window manager again, after the

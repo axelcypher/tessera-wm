@@ -53,6 +53,8 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 proptest.workspace = true
+# The differential test of the rule regexes against the `regex` crate (tests/review_p8a2.rs).
+regex.workspace = true
 
 [lints]
 workspace = true

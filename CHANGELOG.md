@@ -53,6 +53,14 @@ such as `-rc.1`.
   working, because the community file ignores Zoom (and e.g. paint.net, Dropbox, the Snipping
   Tool). The community rules that your rules override are listed by `tesserac rules community`
   and on the *App rules* page.
+* A community `ignore` gives way only to a rule of yours that looks at every property it looks
+  at (`exe`, `class`, `title`, `path`; a `path` condition also counts for `exe`). The community's
+  `ignore`s for some windows of an application (the dialogs of the JetBrains IDEs, Photoshop's
+  dialog boxes, plug-in and picture-in-picture windows) therefore stay in force when you place
+  or manage the whole application by `exe`; these windows are not tiled. A rule of yours for
+  those windows (e.g. with `class = "SunAwtDialog"`) or `exclude` still overrides them, and a
+  rule of yours without `exe` or `path` does not override a community `ignore` of an
+  application.
 
 ## [0.1.0] — first release (not yet published)
 
