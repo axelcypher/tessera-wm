@@ -7,8 +7,11 @@
 //! rendering.
 //!
 //! Supported backends: the [OpenRGB](https://openrgb.org) SDK server (binary protocol,
-//! versions 0–3), [WLED](https://kno.wled.ge) (realtime UDP: DRGB/DNRGB) and the Razer Chroma
-//! SDK REST API. All networking is plain `std`; there is no async runtime.
+//! versions 0–3), [WLED](https://kno.wled.ge) (realtime UDP: DRGB/DNRGB), the Razer Chroma
+//! SDK REST API, Nanoleaf and Govee, and USB HID devices on Windows (QMK keyboards, Roccat Kone
+//! Aimo mice, Corsair Hydro Platinum coolers; [`hid_devices`] and [`usb_devices`] list the
+//! devices for `tesserac fx usb-devices`). All networking is plain `std`; there is no async
+//! runtime.
 //!
 //! ## Architecture
 //!
@@ -90,7 +93,11 @@
 #![warn(missing_docs)]
 
 mod color;
+mod corsair;
 mod govee;
+mod hid;
+#[cfg(windows)]
+mod hid_windows;
 mod http;
 mod manager;
 mod mapping;
@@ -98,9 +105,8 @@ mod nanoleaf;
 mod net;
 mod openrgb;
 mod qmk;
-#[cfg(windows)]
-mod qmk_hid;
 mod razer;
+mod roccat;
 mod spec;
 mod wled;
 mod worker;
@@ -111,6 +117,7 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use tessera_config::fx::RgbBackend;
 
+pub use hid::{HidDevice, Known, UsbDevice, hid_devices, identify, usb_devices};
 pub use manager::{DeviceLeds, DeviceManager};
 
 /// Connection state of one device.

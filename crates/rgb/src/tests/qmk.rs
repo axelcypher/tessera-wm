@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::support::*;
 use crate::color::Rgb;
-use crate::qmk::{BusHandle, HidBus, HidDevice, HidLink, PER_PACKET, REPORT_LEN, Report};
+use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink};
+use crate::qmk::{PER_PACKET, REPORT_LEN, Report};
 use crate::{ConnectionState, DeviceManager};
 
 const T: Duration = Duration::from_secs(5);
@@ -141,14 +142,17 @@ impl Keyboard {
 struct Link(Arc<Mutex<Keyboard>>);
 
 impl HidLink for Link {
-    fn write(&mut self, report: &Report) -> io::Result<()> {
-        self.0.lock().unwrap().receive(report);
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        assert_eq!((data.len(), data[0]), (REPORT_LEN + 1, 0), "report id 0, then the 32-byte report");
+        self.0.lock().unwrap().receive(&data[1..].try_into().unwrap());
         Ok(())
     }
 
-    fn read(&mut self, timeout: Duration) -> io::Result<Option<Report>> {
+    fn read(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         if let Some(r) = self.0.lock().unwrap().replies.pop_front() {
-            return Ok(Some(r));
+            let mut report = vec![0];
+            report.extend_from_slice(&r);
+            return Ok(Some(report));
         }
         std::thread::sleep(timeout.min(Duration::from_millis(5)));
         Ok(None)
@@ -159,8 +163,8 @@ impl HidLink for Link {
 struct Bus(Vec<(HidDevice, Arc<Mutex<Keyboard>>)>);
 
 impl HidBus for Bus {
-    fn devices(&self) -> io::Result<Vec<HidDevice>> {
-        Ok(self.0.iter().map(|(d, _)| d.clone()).collect())
+    fn devices(&self, filter: &HidFilter) -> io::Result<Vec<HidDevice>> {
+        Ok(self.0.iter().map(|(d, _)| d.clone()).filter(|d| filter.accepts(d)).collect())
     }
 
     fn open(&self, device: &HidDevice) -> io::Result<Box<dyn HidLink>> {
@@ -170,7 +174,19 @@ impl HidBus for Bus {
 }
 
 fn device(pid: u16, product: &str) -> HidDevice {
-    HidDevice { path: format!("hid#{pid}"), vid: 0xFEED, pid, manufacturer: "Keebs".into(), product: product.into() }
+    HidDevice {
+        path: format!("hid#{pid}"),
+        vid: 0xFEED,
+        pid,
+        usage_page: 0xFF60,
+        usage: 0x61,
+        interface: Some(1),
+        manufacturer: "Keebs".into(),
+        product: product.into(),
+        input_len: 33,
+        output_len: 33,
+        ..HidDevice::default()
+    }
 }
 
 fn qmk_manager(bus: Bus, extra: Value) -> DeviceManager {
@@ -183,7 +199,7 @@ fn qmk_manager(bus: Bus, extra: Value) -> DeviceManager {
     }
     let cfg = config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": [d] }));
     let mut timing = fast_timing();
-    timing.qmk_bus = BusHandle(Arc::new(bus));
+    timing.hid_bus = BusHandle(Arc::new(bus));
     DeviceManager::with_timing(&cfg, timing)
 }
 
@@ -249,6 +265,22 @@ fn match_selects_a_keyboard_by_id_or_name() {
         assert!(!corne.lock().unwrap().direct, "the Corne was driven too");
         m.shutdown();
     }
+}
+
+#[test]
+fn only_the_raw_hid_interface_is_used() {
+    let kb = Keyboard::new(10);
+    let typing = Keyboard::new(10);
+    // The keyboard collection of the same keyboard comes first; it must not be written to.
+    let keys = HidDevice { usage_page: 0x01, usage: 0x06, interface: Some(0), ..device(0x6060, "Corne") };
+    let mut m = qmk_manager(Bus(vec![(keys, typing.clone()), (device(0x6060, "Corne"), kb.clone())]), json!({}));
+    wait_for("the keyboard to show a frame", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(2));
+        kb.lock().unwrap().direct.then_some(())
+    });
+    let t = typing.lock().unwrap();
+    assert!(!t.direct && t.replies.is_empty() && t.set_reports == 0, "the keyboard collection was used");
 }
 
 #[test]

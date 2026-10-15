@@ -304,6 +304,12 @@ pub enum RgbBackend {
     /// A QMK keyboard whose firmware contains Tessera's RGB module (raw HID, see docs/rgb.md);
     /// every LED of its RGB matrix is driven individually, at the positions the firmware reports.
     Qmk,
+    /// A Roccat Kone Aimo or Kone Aimo Remastered mouse (USB HID, see docs/rgb.md); its eleven
+    /// LEDs (scroll wheel, side strips, rear corners) at their positions on the mouse.
+    Roccat,
+    /// A Corsair Hydro Platinum, Pro XT or iCUE Elite RGB liquid cooler (USB HID, see
+    /// docs/rgb.md); the LEDs of the pump head (and of the fans of the Platinum models).
+    CorsairHydro,
 }
 
 /// Razer Chroma device categories.
@@ -370,9 +376,9 @@ pub struct RgbDevice {
     /// which does not report them (Tessera's module does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_file: Option<String>,
-    /// OpenRGB: controller name to match (defaults to `name`). QMK: text matched against the
-    /// keyboard's manufacturer and product name, or `vid:pid` in hex (e.g. `"feed:6060"`); without
-    /// it, the first keyboard with Tessera's RGB module is used.
+    /// OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: text
+    /// matched against the device's manufacturer and product name, or `vid:pid` in hex (e.g.
+    /// `"feed:6060"`); without it, the first suitable device is used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller.

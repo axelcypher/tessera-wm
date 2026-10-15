@@ -25,7 +25,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use tessera_config::fx::RazerDevice;
+use tessera_config::fx::{RazerDevice, RgbBackend};
 use tracing::{debug, error, info, warn};
 
 use crate::color::{Calibration, Rgb};
@@ -75,8 +75,8 @@ pub(crate) struct Timing {
     pub wled_http_port: u16,
     /// Nanoleaf: UDP port of external control (60222; tests use a mock).
     pub nanoleaf_stream_port: u16,
-    /// QMK: the HID devices (the system's; tests use a simulated keyboard).
-    pub qmk_bus: crate::qmk::BusHandle,
+    /// QMK, Roccat, Corsair: the HID devices (the system's; tests use simulated devices).
+    pub hid_bus: crate::hid::BusHandle,
 }
 
 impl Default for Timing {
@@ -98,7 +98,7 @@ impl Default for Timing {
             razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
             nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
-            qmk_bus: crate::qmk::BusHandle::system(),
+            hid_bus: crate::hid::BusHandle::system(),
         }
     }
 }
@@ -153,6 +153,8 @@ pub(crate) enum Sink {
     Govee,
     /// Every LED of a QMK keyboard.
     Qmk,
+    /// Every LED of a HID device with a fixed layout (a Roccat mouse, a Corsair cooler).
+    Hid,
 }
 
 /// Something the manager renders: a device with a known LED count.
@@ -205,6 +207,8 @@ pub(crate) enum Discovered {
     Nanoleaf(Arc<[crate::nanoleaf::Panel]>),
     /// The QMK keyboard found, with its LED positions.
     Qmk(Arc<crate::qmk::Keyboard>),
+    /// The Roccat mouse or Corsair cooler found, with its LED positions.
+    Hid(Arc<crate::hid::Found>),
 }
 
 /// Targets and statuses derived from specs, link and discovered state.
@@ -225,6 +229,8 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         WorkerKey::Nanoleaf { .. } => crate::nanoleaf::derive(specs, link, discovered),
         WorkerKey::Govee { .. } => crate::govee::derive(specs, link),
         WorkerKey::Qmk { .. } => crate::qmk::derive(specs, link, discovered),
+        WorkerKey::Roccat { .. } => crate::hid::derive(RgbBackend::Roccat, specs, link, discovered),
+        WorkerKey::CorsairHydro { .. } => crate::hid::derive(RgbBackend::CorsairHydro, specs, link, discovered),
     }
 }
 
@@ -951,6 +957,8 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
         WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
         WorkerKey::Qmk { matcher, .. } => run(crate::qmk::Qmk::new(matcher), ctx),
+        WorkerKey::Roccat { matcher } => run(crate::roccat::Roccat::new(matcher), ctx),
+        WorkerKey::CorsairHydro { matcher } => run(crate::corsair::CorsairHydro::new(matcher), ctx),
     }
 }
 

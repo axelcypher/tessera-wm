@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tessera_config::RgbConfig;
 
 use crate::color::Rgb;
+use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink, UsbDevice};
 use crate::openrgb::protocol::testing::{TestController, packet};
 use crate::openrgb::protocol::{HEADER_LEN, Header, packet as id};
 use crate::worker::Timing;
@@ -34,7 +35,7 @@ pub(crate) fn fast_timing() -> Timing {
         razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
         nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
-        qmk_bus: crate::qmk::BusHandle::system(),
+        hid_bus: crate::hid::BusHandle::system(),
     }
 }
 
@@ -527,4 +528,101 @@ pub(crate) fn hold(mut stream: TcpStream, stop: &AtomicBool) {
             Err(_) => return,
         }
     }
+}
+
+/// A simulated HID device behind a [`SimBus`]: reacts to the reports a backend sends.
+pub(crate) trait SimDevice: Send {
+    /// An output report (report id first).
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        let _ = data;
+        Err(io::Error::other("no output reports"))
+    }
+    /// The next input report (report id first), if one is waiting.
+    fn read(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    /// A feature report (report id first).
+    fn set_feature(&mut self, data: &[u8]) -> io::Result<()> {
+        let _ = data;
+        Err(io::Error::other("no feature reports"))
+    }
+    /// Drops waiting input reports.
+    fn flush(&mut self) {}
+}
+
+/// One simulated device, shared between the test and the backend.
+pub(crate) type SimHandle = Arc<Mutex<dyn SimDevice>>;
+
+/// Simulated HID interfaces (several may lead to one device) and USB devices.
+#[derive(Default)]
+pub(crate) struct SimBus {
+    pub hid: Vec<(HidDevice, SimHandle)>,
+    pub usb: Vec<UsbDevice>,
+}
+
+impl HidBus for SimBus {
+    fn devices(&self, filter: &HidFilter) -> io::Result<Vec<HidDevice>> {
+        Ok(self.hid.iter().map(|(d, _)| d.clone()).filter(|d| filter.accepts(d)).collect())
+    }
+
+    fn usb_devices(&self) -> io::Result<Vec<UsbDevice>> {
+        Ok(self.usb.clone())
+    }
+
+    fn open(&self, device: &HidDevice) -> io::Result<Box<dyn HidLink>> {
+        let (_, sim) = self.hid.iter().find(|(d, _)| d == device).ok_or_else(|| io::Error::other("gone"))?;
+        Ok(Box::new(SimLink(sim.clone())))
+    }
+}
+
+struct SimLink(SimHandle);
+
+impl HidLink for SimLink {
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap().write(data)
+    }
+
+    fn read(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        if let Some(r) = self.0.lock().unwrap().read() {
+            return Ok(Some(r));
+        }
+        std::thread::sleep(timeout.min(Duration::from_millis(5)));
+        Ok(None)
+    }
+
+    fn set_feature(&mut self, data: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap().set_feature(data)
+    }
+
+    fn flush_input(&mut self) -> io::Result<()> {
+        self.0.lock().unwrap().flush();
+        Ok(())
+    }
+}
+
+/// A manager for one device named "Device" of `backend` (over the whole canvas, plus the keys
+/// of `extra`) on the simulated bus.
+pub(crate) fn hid_manager(bus: SimBus, backend: &str, extra: serde_json::Value) -> DeviceManager {
+    let mut device = serde_json::json!({
+        "name": "Device", "backend": backend,
+        "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        device[k] = v.clone();
+    }
+    let cfg = config(serde_json::json!({
+        "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": [device]
+    }));
+    let mut timing = fast_timing();
+    timing.hid_bus = BusHandle(Arc::new(bus));
+    DeviceManager::with_timing(&cfg, timing)
+}
+
+/// Waits until the device `name` failed and returns its error.
+pub(crate) fn wait_failure(manager: &DeviceManager, name: &str) -> String {
+    let error = wait_for("the failure", Duration::from_secs(5), || {
+        let s = status(manager, name);
+        (s.state == ConnectionState::Failed).then_some(s.error)
+    });
+    error.unwrap_or_default()
 }
