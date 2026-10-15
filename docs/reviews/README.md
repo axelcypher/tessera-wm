@@ -36,6 +36,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
+| 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -131,6 +132,10 @@ abgelegt und begründet die vergebene Note.
 
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
+- **Phase 10:** Versuch 1 (Desktop-Icons) mit 8.0 nicht bestanden. Offen: P10-H1 (Auto-Hide ist
+  ausgesetzt, solange der Desktop den Fokus hat; leere Arbeitsbereiche fokussieren ihn, dort blenden
+  die Icons nie aus), P10-M1 (sichtbare Wirkung der Deckkraft unter Windows unbelegt, Doku verspricht
+  zu viel) und die niedrigen Befunde P10-N1 bis N7.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
