@@ -1,7 +1,7 @@
 //! Review phase 5, attempt 6 (`docs/reviews/phase-5-attempt-6.md`): the fixes of `833aea5` for
 //! P5v5-M1 (native drivers next to OpenRGB), P5v5-M2 (set-up after standby, Fusion 2 refresh),
 //! P5v5-N1/N2 and P5v4-N1/N2, taken over from `review-tests/phase-5-attempt-6.rs`. The former
-//! `bug_reopen_â€¦` test is P5v6-N1 (the backoff after reopening), fixed in `worker.rs`.
+//! `bug_reopen_…` test is P5v6-N1 (the backoff after reopening), fixed in `worker.rs`.
 //!
 //! Every test that starts USB workers replaces the system HID bus with a simulated one; nothing
 //! talks to real devices, and the OpenRGB side is either `openrgb::derive` itself or the mock
@@ -69,7 +69,7 @@ fn split(cs: Vec<crate::openrgb::Controller>, natives: Vec<NativeDevice>) -> (Ve
 
 /// Windows device paths as OpenRGB reports them (`HID: ` + hidapi's path; upper or lower case),
 /// SMBus/I2C locations of RAM and graphics cards (also with "Fusion" in the name: Gigabyte's GPU
-/// and SMBus controllers are not the USB controller), Bluetooth HID paths (`_VID&0002â€¦`) and
+/// and SMBus controllers are not the USB controller), Bluetooth HID paths (`_VID&0002…`) and
 /// libusb locations: only the devices the native backends drive are left out.
 #[test]
 fn ok_native_detection_location_formats() {
@@ -629,7 +629,7 @@ fn ok_fusion2_refresh_load_and_safety_on_the_owner_s_board() {
 }
 
 /// With a raised count class (a strip of 40 LEDs needs class 1), the refresh writes the raised
-/// class again â€“ never a lowered one â€“ and the class from before is written back on exit.
+/// class again – never a lowered one – and the class from before is written back on exit.
 #[test]
 fn ok_fusion2_refresh_keeps_the_raised_count_class() {
     let c = Ite::new(0x8297, [0; 3]);
