@@ -81,16 +81,20 @@ abgelegt und begründet die vergebene Note.
   Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr Auslöser (Senden schlägt nach
   ICMP „port unreachable“ fehl) Linux-Verhalten ist; zu prüfen ist, ob der Reconnect unter
   Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
-- **Phase 6:** Mit 8.6 bestanden. P6-N20 (automatisches Neuladen und das nächste Undo fassen
-  zwei Änderungen zusammen), P6-N21 (Dialogtext) und die Vorschläge zur Übersichtlichkeit
-  (Zeilenmenüs statt Icon-Gruppen, gegliederte allgemeine Seite, Suche über alle Einstellungen,
-  einzeilige Eingabe neuer Tastenbelegungen) sind in `411ac0e` umgesetzt, nicht nachgeprüft.
-- **Nach-Review:** Der Code, der nach den bestandenen Reviews der Phasen 5 und 6 hinzukam (QMK,
-  Roccat, Corsair Hydro, Szenen mit Parallax, Umbau der Einstellungsanwendung), wird gerade
-  nachträglich begutachtet; die Befunde werden hier ergänzt.
-- **Phase 7:** Versuch 1 mit 7.8 nicht bestanden. Die Befunde sind für Versuch 2 bearbeitet
-  (siehe dessen Bericht). Offen bleibt die Authenticode-Signatur selbst (M1): der
-  Release-Workflow signiert, sobald ein Zertifikat als Secret hinterlegt ist.
+- **Phase 6:** Mit 8.6 bestanden; der Nachtrag (Versuch 4: Szenen-Editor, Suche, Umbau der
+  Seiten, P6-N20/N21) ebenfalls mit 8.6. Dessen niedrige Befunde (N1 Merge nach Undo über ein
+  automatisches Neuladen, N2/N3 Suche, N4 „Ebene hinzufügen“, N5 Bilddekodierung im UI-Thread)
+  werden gerade behoben.
+- **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
+  Szenen mit Parallax) ist mit 8.2 nicht bestanden. Die Korrekturen laufen: M1 (QMK-Keepalive
+  bei stehendem Bild), M2 (CoolIT-Kühler `1b1c:0c04`, vermutlich die H110i des Auftraggebers,
+  bekommen einen eigenen Treiber), N1–N7.
+- **Phase 7:** Versuch 2 mit 8.7 bestanden. Offen: das Upgrade mit laufendem Tessera ist unter
+  Windows nicht erprobt (V2-M1; die Doku sagt das jetzt, die Einstellungsanwendung reagiert
+  noch nicht auf `WM_ENDSESSION`), Signatur nur mit exportierbarem Zertifikat vorbereitet
+  (V2-M2; heutige Zertifikate brauchen einen Signaturdienst, Build-Provenance fehlt), V2-N3
+  (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
+  (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
