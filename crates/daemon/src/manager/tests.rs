@@ -1998,3 +1998,7 @@ fn community_rules_can_be_disabled_by_policy() {
     let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
     assert!(message.contains("disabled by the machine policy"), "{message}");
 }
+
+/// The tests of the review of phase 8, attempt 2 that use this simulated desktop.
+#[path = "tests_p8a2.rs"]
+mod review_p8a2;

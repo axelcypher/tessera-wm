@@ -3194,6 +3194,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "tessera-common",
