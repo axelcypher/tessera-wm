@@ -1094,6 +1094,11 @@ impl<P: Platform> Manager<P> {
             }
             RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
             RawKind::LocationChanged if managed && self.moving != Some(w) => {
+                if !matches!(self.wm.locate(w), Some(tessera_core::wm::Location::Tiled { .. })) {
+                    // Tessera does not keep such a window at a frame (a tiled one returns to its
+                    // tile anyway).
+                    self.platform.moved_elsewhere(w);
+                }
                 // Only state changes matter (maximized, fullscreen); moves by Tessera itself and
                 // by the application are not reported to the core.
                 let known = self.wm.window_info(w).map(|i| (i.flags.maximized, i.flags.fullscreen));

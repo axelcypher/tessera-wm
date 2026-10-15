@@ -803,6 +803,18 @@ impl Platform for WinPlatform {
         self.targets.remove(&window);
         self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
     }
+
+    fn moved_elsewhere(&mut self, window: WindowId) {
+        let Some(target) = self.targets.get(&window).copied() else { return };
+        let h = hwnd(window);
+        if is_iconic(h) || is_zoomed(h) {
+            // Not a frame of its own (minimized, or maximized: its normal frame is kept).
+            return;
+        }
+        if frame_rect(h).is_some_and(|frame| frame != target) {
+            self.targets.remove(&window);
+        }
+    }
 }
 
 /// How a companion was started.

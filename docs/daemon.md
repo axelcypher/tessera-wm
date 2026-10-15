@@ -85,7 +85,8 @@ the very moment the new request is sent, a window of microseconds, can still lan
 window then stays at the corrected earlier place until Tessera positions it again.) A position
 requested while a window is minimized is applied when it is shown or restored again. Only
 windows Tessera manages are moved when they are restored, and only to a place Tessera asked for
-since you last dragged them: a window you unmanaged and moved stays where you put it.
+since you last dragged them: a window you unmanaged and moved stays where you put it. A floating
+window that you moved with `Win+Arrow` or that its application moved stays there, too.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 

@@ -439,13 +439,12 @@ fn register(window: HWND, id: i32, binding: KeyBinding) -> windows::core::Result
 
 fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
     let mut errors = Vec::new();
-    PASSING.with(|p| {
-        if let Ok(mut p) = p.try_borrow_mut() {
-            p.clear();
-        }
-    });
+    let passing = PASSING.with(|p| p.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default());
     HOTKEYS.with(|cell| {
         let Ok(mut current) = cell.try_borrow_mut() else { return };
+        // Keys that are being passed through right now (e.g. the key that ended a one-shot mode):
+        // the injected key may not have reached the application yet.
+        let passed: Vec<Hotkey> = passing.iter().filter_map(|i| current.get(*i).map(|b| b.key)).collect();
         for id in 1..=current.len() {
             // SAFETY: ids registered by this thread for this window.
             unsafe {
@@ -453,16 +452,34 @@ fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
             }
         }
         current.clear();
+        let deferred = still_passing(&passed, &keys);
         for binding in keys {
-            let id = i32::try_from(current.len() + 1).unwrap_or(i32::MAX);
-            if let Err(e) = register(window, id, binding) {
+            let index = current.len();
+            let id = i32::try_from(index + 1).unwrap_or(i32::MAX);
+            if deferred.contains(&index) {
+                // Registered with the others once the pass-through ends (`end_pass_through`).
+            } else if let Err(e) = register(window, id, binding) {
                 errors.push((binding.key, e.message()));
             }
             // A failed registration keeps its id slot so that ids stay aligned with the list.
             current.push(binding);
         }
+        if !deferred.is_empty() {
+            PASSING.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    p.extend(deferred.iter().copied());
+                }
+            });
+        }
     });
     errors
+}
+
+/// The indices of the new hotkeys whose combination is being passed through to the focused
+/// application (`passed`): registering one now could catch the injected key itself, so it is
+/// registered when the pass-through ends.
+fn still_passing(passed: &[Hotkey], keys: &[KeyBinding]) -> Vec<usize> {
+    keys.iter().enumerate().filter(|(_, b)| passed.contains(&b.key)).map(|(i, _)| i).collect()
 }
 
 /// Virtual keys that need `KEYEVENTF_EXTENDEDKEY` when injected.
@@ -970,5 +987,25 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             // SAFETY: default processing.
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(key: &str) -> KeyBinding {
+        KeyBinding { key: key.parse().expect("a valid combination"), repeat: false }
+    }
+
+    /// R3-5: a one-shot mode that ends with a key that is passed through to the application
+    /// registers the base set right away; a base binding of the same combination waits until
+    /// the injected key has reached the application.
+    #[test]
+    fn bindings_of_a_key_being_passed_through_wait() {
+        let passed: Vec<Hotkey> = vec!["alt+w".parse().expect("valid")];
+        let keys = [binding("alt+q"), binding("alt+w"), binding("alt+shift+w")];
+        assert_eq!(still_passing(&passed, &keys), vec![1]);
+        assert!(still_passing(&[], &keys).is_empty());
     }
 }

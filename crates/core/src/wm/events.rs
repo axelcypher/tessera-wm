@@ -387,10 +387,14 @@ impl WindowManager {
             self.changed("window-minimized");
             return true;
         }
-        if (self.settings.general.window_hiding == HidingBehaviour::Minimize
-            || self.self_hidden.get(&w) == Some(&HidingBehaviour::Minimize))
-            && self.known_visible.get(&w) == Some(&false)
-        {
+        let minimized_by_tessera = match self.self_hidden.get(&w) {
+            Some(HidingBehaviour::Minimize) => true,
+            // Hidden with `SW_HIDE` (also if minimize-hiding was switched on since): Tessera
+            // did not minimize it.
+            Some(HidingBehaviour::Hide) => false,
+            None => self.settings.general.window_hiding == HidingBehaviour::Minimize,
+        };
+        if minimized_by_tessera && self.known_visible.get(&w) == Some(&false) {
             // With minimize-hiding the last state Tessera applied minimizes this window: this is
             // our own (late) minimize, keep the window where it is. (Also if the hiding behaviour
             // changed since Tessera minimized it.) With hide-hiding Tessera never minimizes
