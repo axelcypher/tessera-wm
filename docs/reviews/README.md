@@ -75,6 +75,7 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
+| 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -412,6 +413,18 @@ abgelegt und begründet die vergebene Note.
     automatisches Neuladen schreibt an einen veralteten Index (vermutet); N3 gedrehte alte
     Geräte nicht bitgleich (≤ 1,8·10⁻⁷); N4 Effekte werden auf das Desktop-Rechteck gestreckt
     (`aspect` bleibt 2); N5 Doku-Reste.
+- **Phase 13:** Versuch 1 (Stapel-Gruppen in Fensterregeln, `stack = "<gruppe>"`, Wunsch des
+  Auftraggebers vom 15.10.2026) mit 8.7 bestanden. Alle Vorgaben umgesetzt und mit Tests belegt;
+  je 200 000 Fälle der Property-Tests grün. Offen (in Arbeit):
+  - P13-M1 (Mittel): Auf einem Workspace ohne Kachelung wird trotzdem gestapelt; das ältere
+    Fenster verschwindet ohne Stackbar (im Modus `hide` auch ohne Taskleisten-Knopf).
+  - P13-N1: Eine `enforce = "always"`-Regel legt ein Fenster oben auf den fokussierten Stapel,
+    aktiviert es aber nicht; der Fokus landet auf einem beliebigen Fenster.
+  - P13-N2: Groß-/Kleinschreibung der Gruppennamen nur für ASCII ignoriert.
+  - P13-N3: Orakel prüft nicht „oben im Stapel“/„kein Umstapeln“; Daemon-Simulation ohne
+    Stapel-Regel; Einstellungsseite nur auf Rendern getestet.
+  - P13-N4: Doku zu Tray-Rückkehr im Modus `hide`, nicht stapelnden Wegen und Workspaces ohne
+    Kachelung.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die

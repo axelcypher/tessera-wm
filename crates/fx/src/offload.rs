@@ -135,6 +135,9 @@ pub struct PackageScan {
     pub programs: HashMap<(PackageKind, String), Arc<Program>>,
     /// The search directories (to watch for hot reload).
     pub watch: Vec<PathBuf>,
+    /// The number of the request this scan answers ([`PackageScanner::request`]; 0 for a scan
+    /// on the caller). A scan answers every request up to its number.
+    pub generation: u64,
 }
 
 /// Scans the search directories of `search` (with the extra wallpaper `directories`) and reads
@@ -152,13 +155,15 @@ pub fn scan_packages(search: &SearchFn, directories: &[PathBuf]) -> PackageScan 
         .into_iter()
         .flat_map(|r| r.entries().map(move |e| ((r.kind(), e.package.name.clone()), Arc::new(e.package.program()))))
         .collect();
-    PackageScan { wallpapers, effects, programs, watch }
+    PackageScan { wallpapers, effects, programs, watch, generation: 0 }
 }
 
 /// Scans the packages on a helper thread and watches their directories for hot reload.
 #[derive(Debug)]
 pub struct PackageScanner {
-    jobs: Sender<Vec<PathBuf>>,
+    jobs: Sender<(u64, Vec<PathBuf>)>,
+    /// The number of the last request.
+    requested: u64,
 }
 
 impl PackageScanner {
@@ -174,14 +179,15 @@ impl PackageScanner {
         done: impl Fn(PackageScan) + Send + 'static,
         changed: impl Fn() + Send + Sync + Clone + 'static,
     ) -> std::io::Result<Self> {
-        let (tx, rx) = crossbeam_channel::unbounded::<Vec<PathBuf>>();
+        let (tx, rx) = crossbeam_channel::unbounded::<(u64, Vec<PathBuf>)>();
         std::thread::Builder::new().name("fx-packages".into()).spawn(move || {
             let mut watcher: Option<(Vec<PathBuf>, PackageWatcher)> = None;
-            while let Ok(mut directories) = rx.recv() {
+            while let Ok(mut job) = rx.recv() {
                 if let Some(latest) = rx.try_iter().last() {
-                    directories = latest;
+                    job = latest;
                 }
-                let scan = scan_packages(&search, &directories);
+                let (generation, directories) = job;
+                let scan = PackageScan { generation, ..scan_packages(&search, &directories) };
                 // A directory that appeared or vanished needs another watch.
                 let rewatch = watcher.as_ref().is_none_or(|(dirs, w)| *dirs != scan.watch || w.layout_changed());
                 if rewatch {
@@ -197,14 +203,17 @@ impl PackageScanner {
                 done(scan);
             }
         })?;
-        Ok(Self { jobs: tx })
+        Ok(Self { jobs: tx, requested: 0 })
     }
 
-    /// Asks for a scan with the extra wallpaper `directories` of the configuration.
-    pub fn request(&self, directories: Vec<PathBuf>) {
-        if self.jobs.send(directories).is_err() {
+    /// Asks for a scan with the extra wallpaper `directories` of the configuration; returns the
+    /// number of the request ([`PackageScan::generation`]).
+    pub fn request(&mut self, directories: Vec<PathBuf>) -> u64 {
+        self.requested += 1;
+        if self.jobs.send((self.requested, directories)).is_err() {
             tracing::debug!("the package scanner is gone");
         }
+        self.requested
     }
 }
 
@@ -305,13 +314,14 @@ mod tests {
         });
         let (done, scans) = mpsc::channel::<PackageScan>();
         let done = Mutex::new(done);
-        let scanner = PackageScanner::spawn(search, move |s| done.lock().unwrap().send(s).unwrap(), || {}).unwrap();
+        let mut scanner = PackageScanner::spawn(search, move |s| done.lock().unwrap().send(s).unwrap(), || {}).unwrap();
         let t = Instant::now();
-        scanner.request(Vec::new());
+        assert_eq!(scanner.request(Vec::new()), 1);
         assert!(t.elapsed() < Duration::from_millis(100), "request blocked for {:?}", t.elapsed());
         gate.send(()).unwrap();
         gate.send(()).unwrap();
         let scan = scans.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(scan.generation, 1);
         assert!(scan.wallpapers.get("mine").is_some());
         let program = scan.programs.get(&(PackageKind::Wallpaper, "mine".to_owned())).unwrap();
         assert!(program.source.is_ok(), "{:?}", program.source);

@@ -624,9 +624,9 @@ fn info_what_the_sensitivity_filters() {
 
 /// P9v4-N1: in trap with a triplet hi-hat roll on beat 4 the last hat of the roll comes a sixth
 /// of a beat before the downbeat (77 ms at 130 BPM). Its beat lies 3 hops (64 ms) before the
-/// grid, inside `GRID_SNAP` (75 ms), and pulses right before the 808 (130 BPM, hats at 0.08 or louder:
-/// 1.7 extra beats and as many double pulses per 10 s; before `f1296bb` the same). The review
-/// expected no beat on a hat before the 808, as for the sixteenth hats.
+/// grid, inside `GRID_SNAP` (75 ms), and pulses right before the 808 (130 BPM, hats at 0.08 or
+/// louder: 1.7 extra beats and as many double pulses per 10 s; before `f1296bb` the same). The
+/// review expected no beat on a hat before the 808, as for the sixteenth hats.
 ///
 /// Kept as a documented limit (docs/wallpapers.md, CHANGELOG). `GRID_SNAP` = 60 ms would remove
 /// these pulses and halve the fewer extra beats of trap with human timing, but it misses kicks
@@ -656,8 +656,8 @@ fn limit_p9v4_n1_a_triplet_roll_pulses_before_the_808_only_at_130_bpm() {
 /// * 65 and 68 ms behave exactly like 75 ms in every case: the distance to the grid is counted
 ///   in hops of 21.3 ms, and 64 ms (3 hops) is the only step between 60 and 85 ms.
 /// * 60 ms costs kicks only with ±20 ms timing (four on the floor 80 BPM 74 → 71 %, at −6 dB
-///   54 → 47 %; boom bap 85/90 BPM −6 dB 83 → 81 % and 78 → 74 %); with ±10 ms or exact timing
-///   nothing.
+///   54 → 47 %, 95 BPM −6 dB 65 → 64 %; boom bap 85/90 BPM 90 → 89 % and 85 → 84 %, at −6 dB
+///   83 → 81 % and 78 → 74 %); with ±10 ms or exact timing nothing.
 /// * 60 ms saves extra beats in trap: with exact timing the triplet roll at 130 BPM (1.7 → 0
 ///   per 10 s); with human timing about half of the 0–0.9 per 10 s that 75 ms has at
 ///   120–160 BPM, with and without a roll (summed over the 14 cases: ±10 ms 4.7 → 2.2, ±20 ms

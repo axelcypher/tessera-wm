@@ -55,7 +55,7 @@ pub use load::{
     load_from_with_fallback, load_with_fallback, merge_tables, parse_str,
 };
 pub use policy::locked_setting_for;
-pub use validate::{Diagnostic, Severity, validate};
+pub use validate::{Diagnostic, Severity, validate, validate_with};
 
 /// The commented default configuration written by `tesserac init`.
 pub const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../assets/tessera.toml");
