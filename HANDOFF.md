@@ -140,6 +140,7 @@ cargo fmt --all -- --check
 
 - Ausgabe von `tesserac fx usb-devices` (H110i-Variante, Gigabyte-Controller).
 - Gigabyte-Mainboard: RGB Fusion ist weiterhin gewünscht (15.10.2026). Welches Modell?
+- HyperX QuadCast (neu am 15.10.2026): welche Variante (QuadCast S, QuadCast 2 S …)?
 
 ## Hinweise für die nächste Session
 

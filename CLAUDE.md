@@ -39,8 +39,10 @@ brauchen keine Abnahme.
 - **Migration nachrangig:** Befunde zur Migration von komorebi, whkd oder yasb zählen höchstens
   als „Niedrig“.
 - **RGB-Geräte:** Benötigt werden WLED, QMK (eigene Tastatur mit SignalRGB-Firmware), Roccat
-  Kone Aimo, Corsair H110i (vermutlich CoolIT, `1b1c:0c04`) und das Gigabyte-Mainboard über RGB
-  Fusion 2 (Modell noch offen). Nanoleaf, Govee und Razer sind irrelevant.
+  Kone Aimo, Corsair H110i (vermutlich CoolIT, `1b1c:0c04`), das Gigabyte-Mainboard über RGB
+  Fusion 2 (Modell noch offen) und ein HyperX-QuadCast-Mikrofon (Variante noch offen). Dazu eine
+  Canvas-Ansicht, in der die Geräte räumlich angeordnet werden, damit die Effekte zum Wallpaper
+  passen. Nanoleaf, Govee und Razer sind irrelevant.
 - **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10. Mit Kontingent
   sparsam umgehen: keine optionale Politur ohne Auftrag.
 - **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten. Ausgenommen ist die vorgeschriebene
