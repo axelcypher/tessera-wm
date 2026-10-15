@@ -111,6 +111,12 @@ pub const DUPLICATE: &str = "Duplicate";
 pub const MORE_OPTIONS: &str = "More options";
 pub const EDIT_AS_TOML: &str = "Edit as TOML";
 
+// App rules: stack groups.
+pub const STACK_GROUP: &str = "Stack group";
+pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one stack on a workspace: a new window joins the \
+                                    stack of the group instead of getting a tile of its own.";
+pub const STACK_GROUPS_IN_USE: &str = "Groups in use";
+
 // Problems.
 pub const PROBLEMS: &str = "Problems";
 pub const NO_PROBLEMS: &str = "✔ No problems";

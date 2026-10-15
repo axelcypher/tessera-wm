@@ -2667,6 +2667,13 @@
           "format": "uint",
           "minimum": 0
         },
+        "stack": {
+          "description": "Stack group: a tiled window joins the stack of another window of the same group on its\nworkspace when Tessera places it (instead of getting a tile of its own).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sticky": {
           "description": "Keep the window visible on every workspace of its monitor (floating).",
           "type": [

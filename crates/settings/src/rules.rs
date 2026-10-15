@@ -320,6 +320,9 @@ pub fn summary(rule: &Table) -> String {
     if let Some(w) = rule.get("workspace") {
         effects.push(format!("workspace {}", crate::value::display_short(w)));
     }
+    if let Some(g) = rule.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) {
+        effects.push(format!("stack {g}"));
+    }
     if rule.get("geometry").is_some() {
         effects.push("fixed geometry".into());
     }
@@ -399,6 +402,29 @@ pub fn workspace_names(effective: &Table, state: Option<&StateSnapshot>) -> Vec<
         }
     }
     out
+}
+
+/// The stack groups the rules use (`rules[*].stack`), in the order of the rules, without
+/// surrounding spaces and without repeats (group names ignore case).
+#[must_use]
+pub fn stack_groups(effective: &Table) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for rule in effective.get("rules").and_then(Value::as_array).into_iter().flatten() {
+        let Some(g) = rule.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) else {
+            continue;
+        };
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(g)) {
+            out.push(g.to_owned());
+        }
+    }
+    out
+}
+
+/// The value the stack group field stores for its text: `None` (no group, the key is removed)
+/// for an empty or blank text, which Tessera would ignore anyway.
+#[must_use]
+pub fn stack_value(text: &str) -> Option<Value> {
+    (!text.trim().is_empty()).then(|| Value::String(text.to_owned()))
 }
 
 /// Monitor references for rules: configured names first, then indices of live monitors.
@@ -565,5 +591,24 @@ mod tests {
         assert_eq!(choices[0].0, Value::String("side".into()));
         assert_eq!(choices[1], (Value::Integer(0), "Monitor 0: main".into()));
         assert_eq!(monitor_choices(&Table::new(), None).len(), 3);
+    }
+
+    #[test]
+    fn stack_groups_of_the_rules() {
+        let effective: Table = toml::from_str(
+            "[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"x.exe\"\n\
+             [[rules]]\nexe = \"Spotify.exe\"\nstack = \" media \"\n[[rules]]\nexe = \"Telegram.exe\"\nstack = \"Chat\"\n\
+             [[rules]]\nexe = \"y.exe\"\nstack = \"  \"\n",
+        )
+        .unwrap();
+        assert_eq!(stack_groups(&effective), ["chat", "media"]);
+        assert!(stack_groups(&Table::new()).is_empty());
+        let rules = effective["rules"].as_array().unwrap();
+        assert_eq!(summary(rules[0].as_table().unwrap()), "Discord.exe ▶ stack chat");
+        assert_eq!(summary(rules[4].as_table().unwrap()), "y.exe", "a blank group is not shown");
+        // An emptied field removes the key instead of writing a blank group.
+        assert_eq!(stack_value("chat"), Some(Value::String("chat".into())));
+        assert_eq!(stack_value(" "), None);
+        assert_eq!(stack_value(""), None);
     }
 }

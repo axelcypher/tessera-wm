@@ -37,6 +37,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v7-N1/N2) | 8 | 9.1 | **bestanden** | [phase-5-attempt-8.md](phase-5-attempt-8.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -61,6 +62,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v5-N1/N2) | 6 | 9.0 | **bestanden** | [phase-9-attempt-6.md](phase-9-attempt-6.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -68,9 +70,12 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons (Nachprüfung: P10v4-N1, P10v3-N2-Rest) | 5 | 9.1 | **bestanden** | [phase-10-attempt-5.md](phase-10-attempt-5.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
+| 11 – Wallpaper-Canvas (Nachprüfung: P11v2-M1, N1–N3, Controller ohne Dateisystem-Wartezeit) | 3 | 9.1 | **bestanden** | [phase-11-attempt-3.md](phase-11-attempt-3.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
+| 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
+| 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -97,6 +102,14 @@ abgelegt und begründet die vergebene Note.
   verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
   P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
   `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
+- **Nachprüfung fx und RGB (Versuche 5/8, 9/6, 11/3, 12/4):** `580798a`, `09c5977` und
+  `7fade73` sind bestanden (9.1, 9.0, 9.1, 9.1). P11v2-M1 ist auf Render- und Controller-Thread
+  behoben (`open` auf `\\192.0.2.1\…` 0,12 ms, langsamste Status-Antwort 6,3 ms bei totem
+  Netzpfad), Fusion 2 dunkelt die Zonen auch nach abgelehnten Reports ab. Neu, alle niedrig (in
+  Arbeit): P11v3-N1 (`fx wallpapers`/`wallpaper set` antworten aus dem vorigen Scan), P11v3-N2
+  (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
+  P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
+  (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
@@ -400,6 +413,18 @@ abgelegt und begründet die vergebene Note.
     automatisches Neuladen schreibt an einen veralteten Index (vermutet); N3 gedrehte alte
     Geräte nicht bitgleich (≤ 1,8·10⁻⁷); N4 Effekte werden auf das Desktop-Rechteck gestreckt
     (`aspect` bleibt 2); N5 Doku-Reste.
+- **Phase 13:** Versuch 1 (Stapel-Gruppen in Fensterregeln, `stack = "<gruppe>"`, Wunsch des
+  Auftraggebers vom 15.10.2026) mit 8.7 bestanden. Alle Vorgaben umgesetzt und mit Tests belegt;
+  je 200 000 Fälle der Property-Tests grün. Offen (in Arbeit):
+  - P13-M1 (Mittel): Auf einem Workspace ohne Kachelung wird trotzdem gestapelt; das ältere
+    Fenster verschwindet ohne Stackbar (im Modus `hide` auch ohne Taskleisten-Knopf).
+  - P13-N1: Eine `enforce = "always"`-Regel legt ein Fenster oben auf den fokussierten Stapel,
+    aktiviert es aber nicht; der Fokus landet auf einem beliebigen Fenster.
+  - P13-N2: Groß-/Kleinschreibung der Gruppennamen nur für ASCII ignoriert.
+  - P13-N3: Orakel prüft nicht „oben im Stapel“/„kein Umstapeln“; Daemon-Simulation ohne
+    Stapel-Regel; Einstellungsseite nur auf Rendern getestet.
+  - P13-N4: Doku zu Tray-Rückkehr im Modus `hide`, nicht stapelnden Wegen und Workspaces ohne
+    Kachelung.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
