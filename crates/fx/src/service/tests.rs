@@ -7,8 +7,8 @@ use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Response};
 
 use super::*;
-use crate::package::Origin;
 use crate::package::files::testutil::TempDir;
+use crate::package::{Origin, SearchDir};
 use crate::plan::{SurfaceTelemetry, Telemetry};
 
 const SHADER: &str = "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return 1; }";
@@ -40,7 +40,7 @@ impl Fixture {
         let tmp = TempDir::new("service");
         let user = tmp.path().join("user");
         let search: SearchFn =
-            Box::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
+            Arc::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
         let service = Service::new(&config(config_text), PathBuf::from("tessera.toml"), None, search);
         let mut f = Self { service, tmp, now: Instant::now() };
         let _ = f.service.start();
@@ -1137,4 +1137,62 @@ fn widgets_follow_configuration_changes() {
         status["wallpaper"]["monitors"][0]["widgets"][0]["audio_problem"],
         "audio capture is off ([wallpaper] audio = false)"
     );
+}
+
+/// The controller never waits for an image or video file (P11v2-M1 on the controller): the
+/// version of a video on a network drive that is away is found out by a helper, here with a
+/// check that blocks until the test lets it go. The plan is decided at once; once the helper
+/// sees the file replaced, the next decision ([`Input::FilesChanged`]) gives it a new plan.
+#[test]
+fn deciding_never_waits_for_media_files() {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime};
+
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"clip\"\n\
+         [wallpaper.scenes.clip]\nbackground = { video = '\\\\nas\\away\\sea.mp4' }\n",
+    );
+    let time = |s: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+    let mtime = Arc::new(Mutex::new(time(1)));
+    let current = Arc::clone(&mtime);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let (enter, entered) = mpsc::channel::<()>();
+    let enter = Mutex::new(enter);
+    let (changed, changes) = mpsc::channel::<()>();
+    let changed = Mutex::new(changed);
+    f.service.versions = FileVersions::spawn(
+        move |_| {
+            enter.lock().unwrap().send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            *current.lock().unwrap()
+        },
+        move || changed.lock().unwrap().send(()).unwrap(),
+    )
+    .unwrap();
+    let key = |f: &Fixture| f.plan().surfaces[0].media.as_ref().map(|m| m.key.clone()).unwrap();
+    let t = Instant::now();
+    let _ = f.input(Input::Tick);
+    let _ = f.input(Input::Tick);
+    assert!(t.elapsed() < Duration::from_millis(200), "the decision waited {:?}", t.elapsed());
+    assert_eq!(key(&f), (PathBuf::from(r"\\nas\away\sea.mp4"), None));
+    // The first answer is no change; the file is replaced afterwards.
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+    // The next decision asks again once the first check is done.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = f.input(Input::Tick);
+        if entered.recv_timeout(Duration::from_millis(20)).is_ok() || Instant::now() > deadline {
+            break;
+        }
+    }
+    assert!(changes.try_recv().is_err(), "the first check is no change");
+    *mtime.lock().unwrap() = time(2);
+    release.send(()).unwrap();
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    let out = f.input(Input::FilesChanged);
+    assert!(out.plan.is_some(), "a replaced file gets a new plan");
+    assert_eq!(key(&f).1, time(2));
 }

@@ -32,8 +32,9 @@ use crate::monitors::{
     OrderedMonitor, bounding_box, covered_by_workspace, focused_workspace_index, order_monitors, region_in,
     workspace_switched,
 };
+use crate::offload::{FileVersions, PackageScan, PackageScanner, scan_packages};
 use crate::package::params::{self, PackedParams};
-use crate::package::{PackageKind, Program, Registry, SearchDir};
+use crate::package::{PackageKind, Program, Registry};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
     CanvasPlacement, CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, MediaNotice, MediaPlan,
@@ -56,12 +57,12 @@ type Layers<'a> = Vec<(String, &'a BTreeMap<String, ParamValue>)>;
 
 /// Returns the package search directories for a kind (injected so tests can use temporary
 /// directories).
-pub type SearchFn = Box<dyn Fn(PackageKind, &[PathBuf]) -> Vec<SearchDir> + Send>;
+pub use crate::offload::SearchFn;
 
 /// The standard search directories.
 #[must_use]
 pub fn standard_search() -> SearchFn {
-    Box::new(crate::package::registry::search_dirs)
+    Arc::new(crate::package::registry::search_dirs)
 }
 
 /// An update from the window manager daemon subscription.
@@ -98,6 +99,12 @@ pub enum Input {
     Audio(AudioStatus),
     /// Files of an active package changed (hot reload).
     PackagesChanged,
+    /// The package directories were scanned (on the scanner thread, see
+    /// [`Service::work_in_background`]).
+    Packages(Box<PackageScan>),
+    /// An image or video file of the configuration changed (its version, see
+    /// [`FileVersions`]).
+    FilesChanged,
     /// The configuration was reloaded (or failed to load).
     Config(Result<Box<Config>, String>),
     /// GPU state reported by the render thread.
@@ -215,7 +222,14 @@ pub struct Service {
     search: SearchFn,
     wallpapers: Registry,
     effects: Registry,
+    /// The program of every package found by the last scan.
+    scanned: HashMap<(PackageKind, String), Arc<Program>>,
+    /// The programs in use (kept while they do not change, so plans stay equal).
     programs: HashMap<(PackageKind, String), Arc<Program>>,
+    /// Scans the packages on a helper thread (`None`: on the caller).
+    scanner: Option<PackageScanner>,
+    /// The versions of image and video files (a replaced file is loaded again).
+    versions: FileVersions,
     overrides: Overrides,
     raw_monitors: Vec<MonitorInfo>,
     monitors: Vec<OrderedMonitor>,
@@ -357,7 +371,10 @@ impl Service {
             search,
             wallpapers: Registry::builtin_only(PackageKind::Wallpaper),
             effects: Registry::builtin_only(PackageKind::Effect),
+            scanned: HashMap::new(),
             programs: HashMap::new(),
+            scanner: None,
+            versions: FileVersions::direct(),
             overrides: Overrides::default(),
             raw_monitors: Vec::new(),
             monitors: Vec::new(),
@@ -380,6 +397,34 @@ impl Service {
         };
         service.rescan();
         service
+    }
+
+    /// From now on the file system work of the service runs on helper threads, so that the
+    /// controller never waits for a file or directory on a network drive that is away
+    /// ([`crate::offload`]): package scans (with the watch for hot reload) and the versions of
+    /// image and video files. Their results come back as inputs through `post`. Without a
+    /// helper thread (it cannot be started) the work stays on the caller.
+    pub fn work_in_background(&mut self, post: impl Fn(Input) + Send + Sync + 'static) {
+        let post = Arc::new(post);
+        let (done, changed, files) = (Arc::clone(&post), Arc::clone(&post), post);
+        match FileVersions::spawn(crate::offload::modified_time, move || files(Input::FilesChanged)) {
+            Ok(v) => self.versions = v,
+            Err(e) => tracing::warn!("cannot start the file version helper: {e}"),
+        }
+        let changed = move || changed(Input::PackagesChanged);
+        match PackageScanner::spawn(
+            Arc::clone(&self.search),
+            move |scan| done(Input::Packages(Box::new(scan))),
+            changed,
+        ) {
+            Ok(scanner) => {
+                // The scanner watches the package directories itself.
+                self.watch_dirs.clear();
+                self.scanner = Some(scanner);
+                self.rescan();
+            }
+            Err(e) => tracing::warn!("cannot start the package scanner: {e}"),
+        }
     }
 
     /// Sets the keys the machine policy locks (requests that change them are refused).
@@ -461,6 +506,9 @@ impl Service {
             }
             Input::Audio(status) => self.audio_status = status,
             Input::PackagesChanged => self.rescan(),
+            Input::Packages(scan) => self.apply_scan(*scan),
+            // The plan below takes the new version.
+            Input::FilesChanged => {}
             Input::Config(Ok(config)) => self.apply_config(*config),
             Input::Config(Err(e)) => {
                 tracing::warn!("configuration not applied: {e}");
@@ -542,23 +590,34 @@ impl Service {
         }
     }
 
-    /// Re-reads the package directories and the sources of the active programs.
+    /// Re-reads the package directories and the sources of every package: on the scanner
+    /// thread when there is one (the result arrives as [`Input::Packages`]; until then the last
+    /// scan stays), otherwise right here.
     fn rescan(&mut self) {
-        let wallpaper_dirs = (self.search)(PackageKind::Wallpaper, &self.wallpaper.directories);
-        let effect_dirs = (self.search)(PackageKind::Effect, &[]);
-        let mut watch: Vec<PathBuf> = wallpaper_dirs.iter().chain(&effect_dirs).map(|d| d.path.clone()).collect();
-        watch.sort();
-        watch.dedup();
-        self.watch_dirs = watch;
-        self.wallpapers = Registry::scan(PackageKind::Wallpaper, &wallpaper_dirs);
-        self.effects = Registry::scan(PackageKind::Effect, &effect_dirs);
+        match &self.scanner {
+            Some(scanner) => scanner.request(self.wallpaper.directories.clone()),
+            None => {
+                let scan = scan_packages(&self.search, &self.wallpaper.directories);
+                self.apply_scan(scan);
+            }
+        }
+    }
+
+    /// Takes over a scan: the registries, and the programs in use that changed.
+    fn apply_scan(&mut self, scan: PackageScan) {
+        self.wallpapers = scan.wallpapers;
+        self.effects = scan.effects;
+        self.scanned = scan.programs;
+        if self.scanner.is_none() {
+            self.watch_dirs = scan.watch;
+        }
         let keys: Vec<(PackageKind, String)> = self.programs.keys().cloned().collect();
         for key in keys {
             let fresh = self.build_program(key.0, &key.1);
             if let Some(old) = self.programs.get_mut(&key)
                 && old.hash != fresh.hash
             {
-                *old = Arc::new(fresh);
+                *old = fresh;
             }
         }
     }
@@ -570,10 +629,11 @@ impl Service {
         }
     }
 
-    fn build_program(&self, kind: PackageKind, name: &str) -> Program {
-        match self.registry(kind).get(name) {
-            Some(pkg) => pkg.program(),
-            None => Program::unavailable(kind, name, format!("there is no {} named '{name}'", kind.as_str())),
+    /// The program of a package from the last scan (no file is read here).
+    fn build_program(&self, kind: PackageKind, name: &str) -> Arc<Program> {
+        match self.scanned.get(&(kind, name.to_owned())) {
+            Some(p) => Arc::clone(p),
+            None => Arc::new(Program::unavailable(kind, name, format!("there is no {} named '{name}'", kind.as_str()))),
         }
     }
 
@@ -581,7 +641,7 @@ impl Service {
         if let Some(p) = self.programs.get(&(kind, name.to_owned())) {
             return Arc::clone(p);
         }
-        let p = Arc::new(self.build_program(kind, name));
+        let p = self.build_program(kind, name);
         self.programs.insert((kind, name.to_owned()), Arc::clone(&p));
         p
     }
@@ -647,9 +707,10 @@ impl Service {
     /// neither).
     fn media_plan(&self, media: &MediaBackground) -> Option<Arc<MediaPlan>> {
         let (kind, path) = media.resolve(&self.config_dir())?;
-        // A replaced file gets a new plan (and is loaded again) at the next decision.
-        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Some(Arc::new(MediaPlan { kind, key: (path, modified), fit: media.fit, color: media.color.to_f32() }))
+        // A replaced file gets a new plan (and is loaded again); the version is found out
+        // without waiting for the file (see `FileVersions`).
+        let version = self.versions.version(&path);
+        Some(Arc::new(MediaPlan { kind, key: (path, version), fit: media.fit, color: media.color.to_f32() }))
     }
 
     /// The directory relative image paths of scenes are resolved against: the directory of
@@ -672,8 +733,8 @@ impl Service {
             .take(MAX_SCENE_LAYERS)
             .map(|l| WallpaperLayer { image: l.resolve_image(&base), ..l.clone() })
             .collect();
-        // A replaced image file gets a new plan (and is loaded again) at the next decision.
-        let modified = layers.iter().map(|l| std::fs::metadata(&l.image).and_then(|m| m.modified()).ok()).collect();
+        // A replaced image file gets a new plan (and is loaded again), as in `media_plan`.
+        let modified = layers.iter().map(|l| self.versions.version(&l.image)).collect();
         (!layers.is_empty()).then(|| {
             Arc::new(LayerPlan {
                 scene: name.to_owned(),
