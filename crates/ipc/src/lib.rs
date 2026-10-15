@@ -288,7 +288,8 @@ impl Default for ServeOptions {
 /// (they inherit it), into a namespace of their own: `<namespace>.<service>` takes the place of
 /// the service name in the pipe name and in the file of a private name. Tests use it so that they
 /// never reach a Tessera that runs on the same machine. Accepted are 1–64 ASCII letters, digits,
-/// `-` and `_`; other values are ignored. Without it the endpoints are the standard ones.
+/// `-` and `_`; any other value (also an empty one) stands for a namespace derived from it, never
+/// for the standard endpoints. Without it the endpoints are the standard ones.
 pub const NAMESPACE_ENV: &str = "TESSERA_IPC_NAMESPACE";
 
 /// The namespace of this process, fixed at the first use of an endpoint (or by [`isolate`]).
@@ -299,9 +300,25 @@ fn valid_namespace(name: &str) -> bool {
     (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The valid namespace from [`NAMESPACE_ENV`], if any.
+/// The namespace from [`NAMESPACE_ENV`], if it is set.
 fn namespace_from_env() -> Option<String> {
-    std::env::var(NAMESPACE_ENV).ok().filter(|name| valid_namespace(name))
+    std::env::var_os(NAMESPACE_ENV).map(|value| namespace_for(value.as_encoded_bytes()))
+}
+
+/// The namespace for the value `value` of [`NAMESPACE_ENV`]: the value itself if it is valid,
+/// otherwise one derived from it. An unusable value must still keep the process (and the processes
+/// it starts with the same value) away from the standard endpoints.
+fn namespace_for(value: &[u8]) -> String {
+    match std::str::from_utf8(value) {
+        Ok(name) if valid_namespace(name) => name.to_owned(),
+        // FNV-1a: the same in every process, unlike the hashers of the standard library.
+        _ => {
+            let hash = value
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+            format!("invalid-{hash:016x}")
+        }
+    }
 }
 
 /// The namespace of this process (`None`: the standard endpoints). The unit tests of this crate
@@ -495,6 +512,13 @@ mod tests {
         for bad in ["", "a.b", r"a\b", "a/b", "a b", "ä", &"a".repeat(65)] {
             assert!(!valid_namespace(bad), "{bad:?}");
         }
+        assert_eq!(namespace_for(b"dev"), "dev");
+        for bad in [&b""[..], b"a.b", &[b'a'; 65], &[0xff]] {
+            let derived = namespace_for(bad);
+            assert!(valid_namespace(&derived) && derived.starts_with("invalid-"), "{bad:?} gives {derived}");
+            assert_eq!(namespace_for(bad), derived, "the same value gives the same namespace");
+        }
+        assert_ne!(namespace_for(b"a.b"), namespace_for(b"a.c"));
         let (a, b) = (random_namespace(), random_namespace());
         assert!(valid_namespace(&a) && a.starts_with("test-"), "{a}");
         assert_ne!(a, b);

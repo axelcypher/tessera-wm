@@ -43,8 +43,9 @@ Security on Windows:
 `TESSERA_IPC_NAMESPACE` set to 1–64 letters, digits, `-` or `_`, a process and the processes it
 starts use `<namespace>.<service>` in place of the service name, for example
 `\\.\pipe\tessera-dev.wm-<session id>-<user SID>` and `%LOCALAPPDATA%\Tessera\ipc\dev.wm.pipe`.
-They neither reach nor disturb a Tessera that runs with the standard names. Other values are
-ignored. The test suites use a random namespace, so `cargo test` never talks to a Tessera that
+They neither reach nor disturb a Tessera that runs with the standard names. Any other value
+(also an empty one) gives a namespace derived from it (`invalid-<hash>`), never the standard
+names. The test suites use a random namespace, so `cargo test` never talks to a Tessera that
 runs on the same machine.
 
 PowerShell example:
