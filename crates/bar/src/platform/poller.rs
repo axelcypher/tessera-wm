@@ -124,9 +124,16 @@ fn poll(
         // Levels requested while the last one was being set are set first: reading back the
         // older one would make the widget and the slider jump back (V3-N1).
         if !(read_back && !rx.is_empty()) {
-            read_back = false;
+            let reading_back = std::mem::take(&mut read_back);
             for j in schedule.due(now) {
                 let reading = probe.read(j.interval);
+                // A level requested while the last one was being read back (P4v4-N1): the
+                // reading is older than the request and is dropped. The job stays due, so the
+                // new level is read back once it is set.
+                if reading_back && !rx.is_empty() {
+                    read_back = true;
+                    continue;
+                }
                 if let Some(update) = reading.update
                     && j.is_new(&update)
                 {
@@ -210,5 +217,78 @@ mod tests {
         poll(&rx, &mut display, job, false, |update| posted.push(update));
         assert_eq!(display.level, 65);
         assert_eq!(posted, vec![SourceUpdate::Brightness(Some(50)), SourceUpdate::Brightness(Some(65))]);
+    }
+
+    /// A display whose read-back is slow: while the level set first is read back, the user turns
+    /// the wheel on (`during_read`). Adopted from `review-tests/phase-4-attempt-4.rs`.
+    struct SlowRead {
+        level: u8,
+        reads: usize,
+        during_read: Option<(Sender<PollerMsg>, u8)>,
+    }
+
+    impl Probe for SlowRead {
+        fn read(&mut self, interval: Duration) -> Reading {
+            self.reads += 1;
+            let level = self.level;
+            // The second reading is the read-back after the first `SetLevel`.
+            if self.reads == 2
+                && let Some((tx, next)) = self.during_read.take()
+            {
+                tx.send(PollerMsg::SetLevel(next)).expect("the poller listens");
+            }
+            Reading::new(Some(SourceUpdate::Brightness(Some(level))), interval)
+        }
+
+        fn set_level(&mut self, percent: u8) {
+            self.level = percent;
+        }
+    }
+
+    /// P4v4-N1: a level the user asks for while the previous one is being read back (a WMI
+    /// query) is not overtaken by that older reading: the widget sees 50 and then 60, never 55.
+    #[test]
+    fn a_level_requested_during_the_read_back_is_not_undone() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut display = SlowRead { level: 50, reads: 0, during_read: Some((tx.clone(), 60)) };
+        tx.send(PollerMsg::SetLevel(55)).expect("the poller listens");
+        drop(tx);
+        let mut posted = Vec::new();
+        let job = PollJob { kind: PollKind::Brightness, interval: Duration::from_secs(5) };
+        poll(&rx, &mut display, job, false, |update| posted.push(update));
+        assert_eq!(display.level, 60);
+        assert_eq!(posted, vec![SourceUpdate::Brightness(Some(50)), SourceUpdate::Brightness(Some(60))]);
+        assert_eq!(display.reads, 3, "the dropped reading is taken again after the new level was set");
+    }
+
+    /// Another message (not a level) during the read-back: the reading is dropped as well, and
+    /// taken again right after the message was handled, so the slider still snaps to the real
+    /// value.
+    #[test]
+    fn a_read_back_dropped_for_another_message_is_taken_again() {
+        struct Display {
+            reads: usize,
+            tx: Option<Sender<PollerMsg>>,
+        }
+        impl Probe for Display {
+            fn read(&mut self, interval: Duration) -> Reading {
+                self.reads += 1;
+                if self.reads == 2
+                    && let Some(tx) = self.tx.take()
+                {
+                    tx.send(PollerMsg::Interval(interval)).expect("the poller listens");
+                }
+                Reading::new(Some(SourceUpdate::Brightness(Some(70))), interval)
+            }
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut display = Display { reads: 0, tx: Some(tx.clone()) };
+        tx.send(PollerMsg::SetLevel(70)).expect("the poller listens");
+        drop(tx);
+        let mut posted = Vec::new();
+        let job = PollJob { kind: PollKind::Brightness, interval: Duration::from_secs(5) };
+        poll(&rx, &mut display, job, false, |update| posted.push(update));
+        assert_eq!(display.reads, 3);
+        assert_eq!(posted, vec![SourceUpdate::Brightness(Some(70)), SourceUpdate::Brightness(Some(70))]);
     }
 }

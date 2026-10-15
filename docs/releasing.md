@@ -79,17 +79,22 @@ in [installation.md](installation.md#verifying-a-download).
 ## Build provenance
 
 Independent of a certificate, the release workflow attests the build provenance of the zip and
-the MSI (job `attest`, `actions/attest-build-provenance`): a statement, signed through
-Sigstore with the OpenID Connect token of the workflow run, that names the repository, the
-workflow, the tag and the commit the file was built from. Anyone can check a downloaded file
-with the GitHub CLI:
+the MSI (job `attest`, `actions/attest-build-provenance`, since its version 4 a wrapper around
+`actions/attest`): a statement, signed through Sigstore with the OpenID Connect token of the
+workflow run, that names the repository, the workflow, the tag and the commit the file was
+built from. Anyone can check a downloaded file with the GitHub CLI:
 
 ```powershell
-gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager
+gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager `
+    --signer-workflow axelcypher/windowmanager/.github/workflows/release.yml `
+    --source-ref refs/tags/v0.2.0
 ```
 
-Unlike the checksums, which come from the same release page as the files, this detects a file
-that was not built by this repository's release workflow. Windows does not evaluate it:
+`--signer-workflow` and `--source-ref` make the command check the workflow and the tag; with
+`--repo` alone it only checks that a workflow of this repository made the attestation (any
+workflow with `id-token: write` and `attestations: write`, also on a branch, could). Unlike
+the checksums, which come from the same release page as the files, this detects a file that
+was not built by this repository's release workflow from that tag. Windows does not evaluate it:
 SmartScreen, AppLocker and WDAC still see an unsigned file.
 
 * **Only for public repositories:** GitHub offers attestations for private repositories only

@@ -50,6 +50,15 @@ They neither reach nor disturb a Tessera that runs with the standard names. Any 
 names. The test suites use a random namespace, so `cargo test` never talks to a Tessera that
 runs on the same machine.
 
+The variable applies to every build, also to an installed Tessera (for example to keep the programs
+of a development build away from the installed ones). Set in your profile or in `HKCU\Environment`, it moves
+`tesserac`, the settings application and every Tessera program started afterwards into that
+namespace, while a Tessera started without it (for example at sign-in, before the variable was
+set) keeps the standard names: then `tesserac` and the settings report `Tessera is not running
+in the IPC namespace "<name>" (TESSERA_IPC_NAMESPACE)`, and `tesserac start` cannot start
+another one (only one Tessera runs per user) and names the namespace as well. Remove the
+variable to reach that Tessera. The bar names the namespace in its log the same way.
+
 PowerShell example:
 
 ```powershell

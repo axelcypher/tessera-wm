@@ -78,7 +78,13 @@ impl ConnectionLog {
             }
             ConnectionEvent::NotRunning => (
                 WmStatus::Offline,
-                Some((Level::Info, "the window manager daemon is not running; waiting for it".to_owned())),
+                Some((
+                    Level::Info,
+                    format!(
+                        "the window manager daemon is not running{}; waiting for it",
+                        tessera_ipc::namespace_note()
+                    ),
+                )),
             ),
             ConnectionEvent::Failed { connected, error } => (
                 if *connected { WmStatus::Connecting } else { WmStatus::Offline },

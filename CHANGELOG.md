@@ -110,9 +110,11 @@ such as `-rc.1`.
   `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
   of a defined variable between `%` signs is refused, because Windows would start another file.
   When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
-  advises staying off, and `tesserac autostart enable` and `status` point it out (the Task
-  Scheduler is only read). Tasks that cannot be read are named as well instead of only being
-  logged.
+  advises staying off, and `tesserac autostart enable` and `status` (while the entry exists)
+  point it out (the Task Scheduler is only read). Tasks that cannot be read are named as well
+  instead of only being logged, as far as the Task Scheduler lists them. `tesserac autostart
+  status` also says when the entry starts another `tessera.exe` (an old install location), like
+  the switch.
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
@@ -146,14 +148,16 @@ such as `-rc.1`.
 * Upgrading with the MSI while Tessera runs: the settings application now closes when Windows
   Installer asks it to (through the Restart Manager) and is opened again after the
   installation, unless it has unsaved changes: then it stays open, says so, and the installer
-  lists it as a program in use. Like the window manager, it registers with the Restart Manager
-  for this.
+  lists it as a program in use. It stays open until you close it, also when you save within a
+  few seconds of the installer's request. Like the window manager, it registers with the
+  Restart Manager for this.
 * docs/releasing.md: branches, making a release, and what signing the release with a signing
   service (the keys of public code signing certificates cannot be exported any more) would
   take.
 * Releases of the public repository carry a build provenance attestation for the zip and the
-  MSI (`gh attestation verify <file> --repo axelcypher/windowmanager`, see docs/installation.md,
-  "Verifying a download"). While the repository is private there is none; the release does not
+  MSI (`gh attestation verify <file> --repo axelcypher/windowmanager` with `--signer-workflow`
+  for the release workflow and `--source-ref` for the tag, see docs/installation.md, "Verifying
+  a download"). While the repository is private there is none; the release does not
   depend on it.
 * docs/installation.md describes a forced shutdown by an installer (`MSIRMSHUTDOWN=1` ends the
   settings application after about 30 s even with unsaved changes) and another program's
@@ -162,7 +166,8 @@ such as `-rc.1`.
 * IPC: the environment variable `TESSERA_IPC_NAMESPACE` moves the pipes of a process (and of the
   processes it starts) into a namespace of their own (docs/ipc.md). Without it the pipe names are
   unchanged. The test suites use a random namespace, so `cargo test` no longer talks to a Tessera
-  that runs on the same machine.
+  that runs on the same machine. The variable works in installed builds as well; messages that
+  Tessera is not running (`tesserac`, the settings, the bar's log) then name the namespace.
 
 ### Changed
 
@@ -380,16 +385,20 @@ such as `-rc.1`.
   catch the passed key itself; it is now registered when the pass-through ends.
 * Status bar, brightness: after quick wheel steps or slider moves the widget and the slider no
   longer jump back to an older level (the level set first was read back before the newer ones
-  were set).
+  were set, or while a newer one was being requested).
 * Status bar, weather: a refresh shortly after a forecast (unlocking, waking the display, the
   `refresh` action) no longer causes an extra request five minutes later.
 * `tesserac check`: the check of a bar that does not reserve space also looks at
   `[[bar.overrides]]` (an override that moves the bar to the other edge, makes it taller or gives
   it a margin), and warns when `layout.scale_with_dpi = false` makes the work area offsets
-  physical pixels that do not cover the bar on scaled monitors. docs/configuration.md gives the
-  units of the offsets; docs/bar.md no longer says that the bar runs elevated with the daemon.
+  physical pixels that do not cover the bar on scaled monitors. It checks the monitor of each
+  `[[monitors]]` entry by itself: one monitor with enough offset no longer hides the warning for
+  the others. docs/configuration.md gives the units of the offsets; docs/bar.md no longer says
+  that the bar runs elevated with the daemon.
 * Migration from komorebi-bar: a floating bar a few pixels above the bottom edge of a 1080p or
-  1440p monitor became a top bar.
+  1440p monitor became a top bar. One whose start is exactly a common monitor height (a 24 px
+  bar at y = 1050) still does, as it looks like a bar at the top of a lower monitor; the report
+  says so (docs/migration.md).
 
 ## [0.1.0] — first release (not yet published)
 
