@@ -191,7 +191,16 @@ fn app_block(
     let mut parts = Vec::new();
     for (lineno, process, command) in entries {
         let action = if command.trim().eq_ignore_ascii_case("ignore") {
-            if !process.eq_ignore_ascii_case("default") {
+            if process.eq_ignore_ascii_case("default") {
+                report.approximated(
+                    SRC,
+                    format!(
+                        "line {lineno}: 'Default : Ignore' swallowed {keys} in every application without an entry \
+                         (whkd ran nothing and the application did not receive the keys); Tessera passes them to \
+                         these applications (\"pass\"). Write default = [] to swallow them"
+                    ),
+                );
+            } else {
                 report.approximated(
                     SRC,
                     format!(
@@ -270,6 +279,18 @@ impl Pause {
         let mut commands = vec![Command::TogglePause];
         if let Some((hook_line, hook)) = self.hook {
             match convert_command(&hook, shell) {
+                Ok(Some(c)) if c.contains(&Command::TogglePause) => {
+                    // `komorebic toggle-pause` paused komorebi together with whkd. The pause key is
+                    // bound to toggle-pause already: running it twice would cancel out.
+                    report.approximated(
+                        SRC,
+                        format!(
+                            "line {hook_line}: the pause hook `{hook}` toggles the pause of window management, \
+                             which {keys} does already in Tessera; it is not run a second time"
+                        ),
+                    );
+                    commands.extend(c.into_iter().filter(|c| *c != Command::TogglePause));
+                }
                 Ok(Some(c)) => {
                     report.approximated(
                         SRC,

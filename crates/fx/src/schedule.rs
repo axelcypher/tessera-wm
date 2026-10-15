@@ -188,6 +188,9 @@ pub struct SurfaceFrame {
     pub swap_retry: Option<Instant>,
     /// The pacer's next deadline (`None` = due now).
     pub deadline: Option<Instant>,
+    /// The surface draws image layers that follow the mouse: it keeps ticking over the static
+    /// fallback colour too (to look at the cursor; see [`crate::layers`]).
+    pub layered: bool,
 }
 
 impl SurfaceFrame {
@@ -199,15 +202,18 @@ impl SurfaceFrame {
     pub fn due(&self, now: Instant) -> bool {
         match self.showing {
             Showing::Nothing => false,
-            Showing::Fallback => self.needs_frame,
-            Showing::Program => self.needs_frame || (!self.paused && self.deadline.is_none_or(|d| now >= d)),
+            Showing::Fallback if !self.layered => self.needs_frame,
+            Showing::Fallback | Showing::Program => {
+                self.needs_frame || (!self.paused && self.deadline.is_none_or(|d| now >= d))
+            }
         }
     }
 
     /// When the surface next needs the render thread (`None` = not until something changes).
     #[must_use]
     pub fn next_due(&self, now: Instant) -> Option<Instant> {
-        let animating = self.showing == Showing::Program && !self.paused;
+        let ticking = self.showing == Showing::Program || (self.layered && self.showing == Showing::Fallback);
+        let animating = ticking && !self.paused;
         if self.showing == Showing::Nothing || !(self.needs_frame || animating) {
             return None;
         }
@@ -545,7 +551,15 @@ mod tests {
     }
 
     fn surface(showing: Showing, paused: bool, needs_frame: bool) -> SurfaceFrame {
-        SurfaceFrame { showing, paused, needs_frame, has_swap_chain: true, swap_retry: None, deadline: None }
+        SurfaceFrame {
+            showing,
+            paused,
+            needs_frame,
+            has_swap_chain: true,
+            swap_retry: None,
+            deadline: None,
+            layered: false,
+        }
     }
 
     #[test]
@@ -574,6 +588,13 @@ mod tests {
         f.deadline = Some(later);
         assert!(!f.due(later + MS(1000)), "no frames at the package's rate");
         assert_eq!(f.next_due(t0), None);
+        // With image layers it keeps ticking (to follow the cursor), but not while paused.
+        f.layered = true;
+        assert!(!f.due(t0) && f.due(later));
+        assert_eq!(f.next_due(t0), Some(later));
+        f.paused = true;
+        assert!(!f.due(later));
+        assert_eq!(f.next_due(t0), None, "paused layers do not look at the cursor");
 
         // Nothing to show yet: wait for the program (its arrival wakes the thread).
         let n = surface(Showing::Nothing, false, true);

@@ -38,29 +38,55 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
 
 * **Toolbar**: the File menu (open the configuration folder, open the log folder,
   [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit), **Save** (Ctrl+S, see
-  [Saving](#saving)), **Discard changes** (also drops text typed into the text editor), undo
-  (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is running (and its version) with
-  **Start** and **Stop**.
+  [Saving](#saving)), **Discard changes** (also drops text typed into the text editor),
+  **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y). On the right: whether Tessera is running (and its
+  version) with **Start** and **Stop**.
 * **Reload from disk** reads `tessera.toml` and the machine configuration files (defaults and
-  policy) again, for example to see new settings of your administrator. With unsaved changes it
-  asks first, because reloading drops them.
+  policy) again, for example to see new settings of your administrator. With unsaved changes,
+  or text typed into the text editor and not applied, it asks first, because reloading drops
+  them; the question says what Undo can bring back (the changes, but not the typed text).
 * **Undo** takes back one change at a time, also **Apply text** in the text editor, an import,
-  a merge and a reload (**Discard changes**, **Reload from disk**): the text they replaced comes
-  back with its comments and the values you had changed. Undo works across saving; saving
-  afterwards writes the restored state. Text typed into the text editor and not applied is not
-  part of the undo history.
-* **Sidebar**: the pages. A page with problems shows their number (⛔ errors, ⚠ warnings).
+  a merge and a reload (**Discard changes**, **Reload from disk**, and the automatic reload when
+  another program changed the file): the text they replaced comes back with its comments and
+  the values you had changed. Undo works across saving; saving afterwards writes the restored
+  state. Undo past a reload of a version that another program wrote brings back your version,
+  unsaved; saving it then is a conflict like any change by another program (you choose to
+  merge, reload or overwrite, see [Saving](#saving)), so the other version is never overwritten
+  without asking. Text typed into the text editor and not applied is not part of the undo
+  history.
+* **Sidebar**: the search box and the pages in four groups (Windows, Look, System, Whole file).
+  A page with problems shows their number (⛔ errors, ⚠ warnings).
+* **Search** (Ctrl+F): type a few letters of a setting's label, its key in the file
+  (`resize_delta`, also `resize delta`) or a word of its description. The sidebar lists the
+  matching pages and settings with their page and key; click one (or press Enter for the first)
+  to open its page, scrolled to the setting and with the sections that contain it opened. A
+  setting inside a list or a table of named entries (for example `rules[].exe` or
+  `wallpaper.scenes.<name>.background`) opens the page at that list. Esc or ✖ clears the search
+  and shows the pages again.
 * **Problems** (bottom): every error and warning of the current values. Click the path of a
   problem to jump to the page of that setting.
+* **Messages** (the result of saving, an automatic reload, errors) appear over the bottom right
+  corner of the page, so the page never moves. Information disappears after a few seconds (not
+  while the pointer is on it); warnings and errors stay until you close them with ✖. When another
+  program changed the file while you have unsaved changes, a message there offers to reload,
+  to merge or to keep editing.
 
-Hover the name of a setting for its description (the same text as in the configuration
-reference) and its key in the file, e.g. `general.resize_delta`.
+Settings are grouped under section titles. Settings whose key name does not explain them have
+a label in everyday words and a short help line below it (for example *Float windows of fixed
+size* for `general.float_non_resizable`). Hover the label of a setting for its full description
+(the same text as in the configuration reference) and its key in the file, e.g.
+`general.resize_delta`.
+
+Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
+a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
+*Remove …*, *Move to the right section* and so on. Actions that do not apply are greyed out
+(hover for the reason) or not listed.
 
 Next to each setting:
 
 | Sign | Meaning |
 |---|---|
-| ↺ | The value is written in your file. Click to remove it from the file; the default (shown in the tooltip) applies again. |
+| **Reset** | The value is written in your file. Click to remove it from the file; the default (shown in the tooltip) applies again. |
 | 🏢 admin default | Not set in your file; the value comes from the machine defaults of your administrator (`%ProgramData%\Tessera\defaults.toml`). Changing it writes your own value. |
 | 🔒 locked | Set by the administrator policy (`%ProgramData%\Tessera\policy.toml`). It is shown read-only with the policy's value. If your file also sets it, the tooltip says so: that value is ignored. |
 | 🔒 partly locked | The policy sets some values inside (for example one option of a bar widget). The other values can be changed, but the whole cannot be replaced, renamed or removed. |
@@ -77,14 +103,14 @@ your file.
 
 | Page | What it edits |
 |---|---|
-| **General** | `[general]`: how windows of inactive workspaces are hidden, focus follows mouse, mouse follows focus, moving across monitors, where new windows go, resize step, work area offset. |
+| **General** | `[general]` in groups: *Focus and mouse* (focus follows mouse, mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; folded under *More options*: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors & workspaces** (a link leads there). |
 | **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
 | **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
-| **Rules / app placement** | The fixed places of applications, see [Rules](#rules). |
+| **App rules** | The fixed places of applications, see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers: on/off, frame rate and pause conditions, the wallpaper (chosen from the installed packages), a different wallpaper per monitor, the parameters of each wallpaper (sliders, colours, switches as declared by the package) and additional package folders. |
+| **Wallpaper** | Animated wallpapers, on three tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
 | **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
 | **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -95,12 +121,34 @@ The package lists of the Wallpaper and RGB pages come from the running wallpaper
 (`tessera-fx`), which also knows the parameters of the built-in packages. When it does not run,
 the package folders are scanned instead; built-in packages are then listed by name only.
 
+### Scene editor
+
+The **Scenes (parallax)** tab of the Wallpaper page composes a wallpaper from a background (an
+installed wallpaper package) and up to four images on top of it that move with the mouse
+([wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax)).
+
+* **Scene**: pick a scene, or type a name and press **Add scene**. **Use as the default
+  wallpaper** sets `[wallpaper] default` to it (and enables wallpapers); **Delete scene** removes
+  it from `tessera.toml`.
+* **Preview**: point at it with the mouse and the layers move exactly like on the desktop (the
+  same parallax code as the renderer), including the smoothing. The background is a stand-in in
+  the colours of the package (the real shader only runs on the desktop); the grid shows how the
+  layers move against it.
+* **Background** and its parameters, **Parallax** (strength in percent of the screen size,
+  smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
+  opacity, size, position; reorder or remove a layer with its ⋯ menu).
+* **Images**: type a path (absolute, or relative to the folder of `tessera.toml`) or drop image
+  files onto the window: each dropped file becomes a new layer.
+
+Like every page, the editor changes the configuration in memory; **Save** writes it (comments
+kept) and the wallpaper service shows the result a moment later.
+
 ### Rules
 
 Rules give applications a fixed place (monitor, workspace, position in the layout) or change
 how they are managed (`float`, `tile`, `manage`, `ignore`). All matching rules apply in order:
-a later rule overrides what an earlier one set, except that `ignore` always wins. Use ⬆ ⬇ to
-change the order.
+a later rule overrides what an earlier one set, except that `ignore` always wins. The **⋯**
+menu of a rule moves it up or down (this changes the order), duplicates it or removes it.
 
 **Create a rule from an open window**: press **Refresh** to get the windows Tessera manages
 right now (Tessera must be running), select one, choose what to match (the executable, the
@@ -120,9 +168,15 @@ window list; type their executable or class instead.
 
 ### Hotkeys
 
-Each binding has a key combination, the command(s) it runs and buttons to remove it or to make
-it application specific.
+Each binding is one row: its key combination, the command(s) it runs and a **⋯** menu with
+the other actions of the binding.
 
+* **New binding**: the row at the top of the list (and of each mode) has a field for the key
+  combination, one for the command and **Add binding**. The binding is added only when both are
+  valid (also with Enter in one of the fields); the line below the row says what is missing.
+  So a binding without a command, which would be an error, is never created. A complete binding
+  that you did not add yet is added when you save; an incomplete one stays in the row and is not
+  saved.
 * **Key combinations** can be typed (`alt+shift+h`, `win+enter`) or recorded with ⏺: press the
   combination. The Windows key cannot be recorded (Windows does not report it to applications
   as a modifier); tick **Add the Windows key** in the recording window instead. Combinations
@@ -131,18 +185,23 @@ it application specific.
 * Combinations are compared like Tessera does, by the keys and not by the spelling: `Alt + H`
   in your file and `alt+h` in the machine defaults or the policy are the same binding. The list
   shows a binding in the spelling of your file, and editing it changes that line of your file.
-* **New binding** (typed or recorded) and changing the combination of a binding refuse a
-  combination that is already bound (in any spelling, also by the machine defaults or the
-  policy); change that binding instead.
+* **New binding** and changing the combination of a binding refuse a combination that is
+  already bound (in any spelling, also by the machine defaults or the policy); change that
+  binding instead.
 * **Commands** are checked with the same parser as Tessera; an unknown command or wrong
-  arguments turn the field red (hover for the reason). **…** opens the list of all commands
-  with a search box; click one to insert it. ➕ adds a second command (the binding then runs
-  them in order).
-* **per app** turns a binding into an application specific one: a command for all other
-  applications (or *receive the key*: those applications get the key combination) and entries
-  per executable that either run other commands or let the application receive the key.
-  **same everywhere** turns it back into the command for all other applications; it is
-  available when the binding has such a command (untick *receive the key* first).
+  arguments turn the field red (hover for the reason). **⏷** opens the list of all commands
+  with a search box; click one to insert it. *Run another command after this one* (⋯ menu) adds
+  a second command; the binding then runs them in order, and each command has its own ⋯ menu
+  (move, remove).
+* *Different commands per application* (⋯ menu) turns a binding into an application specific
+  one: a command for all other applications (or *receive the key*: those applications get the
+  key combination) and entries per executable that either run other commands or let the
+  application receive the key (remove one with its ⋯ menu). *Same command in all applications*
+  turns it back into the command for all other applications; it is available when the binding
+  has such a command (untick *receive the key* first).
+* *Remove binding* (⋯ menu) removes a binding of your file. If your file changes a binding of
+  the machine defaults, the menu says *Restore the default binding* instead; a binding that
+  only the machine defaults set is not in your file and has no such entry.
 * A binding the policy sets is locked as a whole (🔒), with its default and all its application
   entries: the daemon uses the policy's binding and ignores yours for the same keys.
 * **Modes**: each mode has the combination that enters it, the combinations that leave it, the
@@ -238,7 +297,9 @@ lets the save finish first.
 
 A key combination typed into a field of the Hotkeys page is stored when the field loses the
 focus, and also when you save (Ctrl+S) or close the window while the field still has it: an
-invalid combination stops the save and is reported, and closing then asks first.
+invalid combination stops the save and is reported, and closing then asks first. A complete
+new binding that was not added yet is added when you save or close (closing then asks); an
+incomplete one stays in its row.
 
 Example: changing *Resize delta* to 75 and adding a rule in this file
 
@@ -287,7 +348,8 @@ Other details:
 * Special numbers that TOML allows (`nan`, `inf`) are values like any other: a file containing
   them can be edited and saved, and they are written back as they were.
 * When another program changes the file while there are no unsaved changes, the settings reload
-  it and say so; with unsaved changes a bar offers reload, merge or keep editing.
+  it and say so; Undo goes back to your version (saving that is a conflict, see above). With
+  unsaved changes a message offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
 
 ### Backups

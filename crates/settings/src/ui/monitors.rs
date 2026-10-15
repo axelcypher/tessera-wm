@@ -16,7 +16,7 @@ fn monitors_path() -> KeyPath {
 }
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
+    widgets::page_title(
         ui,
         s::PAGE_MONITORS,
         Some(
@@ -24,16 +24,20 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ),
     );
     connected(ui, ctx);
-    ui.separator();
-    widgets::heading(ui, "Default workspaces", Some("Workspace names for monitors without a [[monitors]] entry."));
+    ui.add_space(6.0);
+    widgets::section_title(
+        ui,
+        "Default workspaces",
+        Some("Workspace names for monitors without a [[monitors]] entry."),
+    );
     generic::field(ui, ctx, &KeyPath::parse("general.default_workspaces"));
-    ui.separator();
+    ui.add_space(14.0);
     configured(ui, ctx);
 }
 
 fn connected(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
-        ui.strong("Connected monitors");
+        ui.label(RichText::new("Connected monitors").strong().size(widgets::SECTION_SIZE));
         if ui.small_button(s::REFRESH).clicked() {
             ctx.act(Action::Job(Job::FetchState));
         }
@@ -74,7 +78,7 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let own = ctx.doc.own_items(&path);
     let locked = ctx.locked(&path);
     ui.horizontal(|ui| {
-        ui.strong("Configured monitors ([[monitors]])");
+        ui.label(RichText::new("Configured monitors ([[monitors]])").strong().size(widgets::SECTION_SIZE));
         widgets::status(ui, ctx, &path);
     });
     if own.is_empty() {
@@ -89,16 +93,23 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             title =
                 title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
         }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
-                    widgets::apply_element_op(ctx, &path, i, op);
-                }
-            });
-            egui::CollapsingHeader::new(title).id_salt(&p).default_open(len <= 2).show(ui, |ui| {
+        let op = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &p,
+            title,
+            len <= 2,
+            |ui, _| {
+                let items = widgets::element_items(i, len, "Remove this monitor entry");
+                ui.add_enabled_ui(!locked, |ui| widgets::menu(ui, &items)).inner
+            },
+            |ui, ctx| {
                 ui.add_enabled_ui(!locked, |ui| monitor_entry(ui, ctx, &p));
-            });
-        });
+            },
+        );
+        if let Some(op) = op {
+            widgets::apply_element_op(ctx, &path, i, op);
+        }
     }
     // Names of all configured monitors (also those the policy adds): new entries get other names.
     let mut taken: Vec<String> = ctx
@@ -283,7 +294,7 @@ fn workspaces(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
                 }
             }
             ui.horizontal(|ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove workspace")) {
                     widgets::apply_element_op(ctx, path, i, op);
                 }
             });

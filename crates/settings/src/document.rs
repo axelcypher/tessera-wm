@@ -19,7 +19,10 @@
 //! Undo and redo restore the complete state of the edits: the edited values *and* the text they
 //! are applied to when saving (the *working text*). Replacing the text (text editor, import) and
 //! merging are undo steps like changing a value, so undoing them brings back the previous text
-//! with its comments.
+//! with its comments. Reloading the file is an undo step as well when it changes the state, also
+//! when another program wrote the file: every state remembers the version of the file it was
+//! edited against ([`Document::edited_against`]), and saving a state from before such a reload
+//! is a conflict like any other change of the file by another program.
 
 use std::sync::Arc;
 
@@ -29,7 +32,7 @@ use crate::backend::config::{self as adapter, Layers};
 use crate::keypath::{KeyPath, Seg};
 use crate::patch::{self, PatchError, Style};
 use crate::schema::{Kind, Schema};
-use crate::storage::DiskState;
+use crate::storage::{DiskState, Fingerprint};
 use crate::validation::{Problem, Problems, Severity};
 use crate::value::{self, SetError};
 
@@ -104,11 +107,13 @@ impl Working {
     }
 }
 
-/// One state of the edits for undo and redo: the edited values and the text they apply to.
+/// One state of the edits for undo and redo: the edited values, the text they apply to and the
+/// version of the file they were edited against.
 #[derive(Debug, Clone)]
 struct Step {
     edited: Table,
     working: Arc<Working>,
+    edited_against: Fingerprint,
 }
 
 /// The edited configuration file.
@@ -134,8 +139,11 @@ pub struct Document {
     undo: Vec<Step>,
     redo: Vec<Step>,
     last_edit: Option<KeyPath>,
-    /// The working text of the save in flight ([`Document::begin_save`]).
-    saving_from: Option<Arc<Working>>,
+    /// The version of the file the current state was edited against ([`Document::edited_against`]).
+    edited_against: Fingerprint,
+    /// The working text of the save in flight and the version of the file it was edited against
+    /// ([`Document::begin_save`]).
+    saving_from: Option<(Arc<Working>, Fingerprint)>,
 }
 
 /// The text of a configuration file that does not exist yet.
@@ -165,6 +173,7 @@ impl Document {
     pub fn open(disk: DiskState, schema: Arc<Schema>, layers: Arc<Layers>) -> Self {
         let working = Self::working_for(&disk, &layers);
         let disk_values = if disk.exists() { working.values.clone() } else { Table::new() };
+        let edited_against = disk.fingerprint;
         let mut doc = Self {
             schema,
             layers,
@@ -181,6 +190,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
+            edited_against,
             saving_from: None,
         };
         doc.recompute_effective();
@@ -438,7 +448,7 @@ impl Document {
 
     /// The current state of the edits (an undo step).
     fn step(&self) -> Step {
-        Step { edited: self.edited.clone(), working: Arc::clone(&self.working) }
+        Step { edited: self.edited.clone(), working: Arc::clone(&self.working), edited_against: self.edited_against }
     }
 
     /// Makes `step` the current state of the edits and returns the previous one.
@@ -446,6 +456,15 @@ impl Document {
         Step {
             edited: std::mem::replace(&mut self.edited, step.edited),
             working: std::mem::replace(&mut self.working, step.working),
+            edited_against: std::mem::replace(&mut self.edited_against, step.edited_against),
+        }
+    }
+
+    /// Adds `step` to the undo history.
+    fn push_undo(&mut self, step: Step) {
+        self.undo.push(step);
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.remove(0);
         }
     }
 
@@ -455,10 +474,7 @@ impl Document {
         if path.is_some() && path == self.last_edit.as_ref() {
             return false;
         }
-        self.undo.push(self.step());
-        if self.undo.len() > HISTORY_LIMIT {
-            self.undo.remove(0);
-        }
+        self.push_undo(self.step());
         self.redo.clear();
         self.last_edit = path.cloned();
         true
@@ -531,16 +547,16 @@ impl Document {
         Ok(())
     }
 
-    /// Adds a binding without a command to the binding table at `table` (`hotkeys.bindings`
+    /// Adds a binding that runs `command` to the binding table at `table` (`hotkeys.bindings`
     /// or a mode's bindings). A key combination that is already bound — in any spelling, by the
     /// user file, the machine defaults or the policy — is refused, so that an existing binding
     /// is never replaced by accident.
-    pub fn add_binding(&mut self, table: &KeyPath, combo: &str) -> Result<(), EditError> {
+    pub fn add_binding(&mut self, table: &KeyPath, combo: &str, command: Value) -> Result<(), EditError> {
         let path = table.key(combo);
         if self.effective_value(&path).is_some() {
             return Err(EditError::Exists(combo.to_owned()));
         }
-        self.set(&path, Value::String(String::new()))
+        self.set(&path, command)
     }
 
     fn array_mut(&mut self, array_path: &KeyPath) -> Result<&mut Vec<Value>, EditError> {
@@ -798,9 +814,18 @@ impl Document {
         Ok(())
     }
 
+    /// The version of the file the current state was edited against: the file as it was loaded,
+    /// saved or merged. Saving expects to find this version on disk; otherwise another program
+    /// changed the file and saving is a conflict. It differs from [`Document::disk`] after Undo
+    /// went back past a reload of a version that another program wrote.
+    #[must_use]
+    pub fn edited_against(&self) -> Fingerprint {
+        self.edited_against
+    }
+
     /// Notes that the current state is being saved; [`Document::saved`] receives the result.
     pub fn begin_save(&mut self) {
-        self.saving_from = Some(Arc::clone(&self.working));
+        self.saving_from = Some((Arc::clone(&self.working), self.edited_against));
     }
 
     /// Records a successful save of `text`, which is now the content of the file. Changes made
@@ -810,9 +835,23 @@ impl Document {
     ///   values;
     /// * if the working text was replaced since [`Document::begin_save`] (text applied in the
     ///   text editor, an import, an undo step), that text and its values stay as they are.
+    ///
+    /// States of the undo history that were edited against the same version of the file as the
+    /// saved state are now edited against the saved file: Undo works across saving.
     pub fn saved(&mut self, text: &str, disk: DiskState) {
         let saved = parse(text).unwrap_or_else(|_| self.edited.clone());
-        let replaced = self.saving_from.take().is_some_and(|from| !Arc::ptr_eq(&from, &self.working));
+        let (replaced, before) = match self.saving_from.take() {
+            Some((from, against)) => (!Arc::ptr_eq(&from, &self.working), against),
+            None => (false, self.edited_against),
+        };
+        for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            if step.edited_against == before {
+                step.edited_against = disk.fingerprint;
+            }
+        }
+        if !replaced || self.edited_against == before {
+            self.edited_against = disk.fingerprint;
+        }
         if !replaced {
             let since = value::diff(&value::normalized(&saved), &value::normalized(&self.edited));
             let mut edited = saved.clone();
@@ -870,6 +909,7 @@ impl Document {
         self.loaded = base;
         self.disk_values = theirs;
         self.edited = merged;
+        self.edited_against = disk.fingerprint;
         self.disk = disk;
         self.touch();
         Ok(conflicts)
@@ -884,20 +924,26 @@ impl Document {
             .find(|parent| value::get(values, parent).is_some_and(|v| !v.is_table()))
     }
 
-    /// Discards all edits and loads `disk`. The undo history stays, and unsaved changes become an
-    /// undo step: Undo brings them back (unsaved).
+    /// Discards all edits and loads `disk`. The undo history stays, and the reload is an undo step
+    /// when it changes the state (unsaved changes are dropped, or another program changed the
+    /// file): Undo brings back the state before it, unsaved. That state was edited against the
+    /// previous version of the file, so saving it after another program changed the file is a
+    /// conflict ([`Document::edited_against`]).
     pub fn reload(&mut self, disk: DiskState) {
-        let unsaved = self.is_dirty().then(|| self.step());
+        let before = self.step();
         let undo = std::mem::take(&mut self.undo);
+        let redo = std::mem::take(&mut self.redo);
         let generation = self.generation;
         *self = Self::open(disk, Arc::clone(&self.schema), Arc::clone(&self.layers));
         self.undo = undo;
         self.generation = generation + 1;
-        if let Some(step) = unsaved {
-            self.undo.push(step);
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
+        let unchanged = before.working.text == self.working.text
+            && value::same_table(&value::normalized(&before.edited), &value::normalized(&self.edited));
+        if unchanged {
+            // Nothing changed: Redo stays available.
+            self.redo = redo;
+        } else {
+            self.push_undo(before);
         }
     }
 
@@ -1026,6 +1072,48 @@ workspace = "chat"
         assert!(!out.contains("mouse_follows_focus"), "defaults are not written");
         let unchanged_lines = USER.lines().filter(|l| out.lines().any(|o| o == *l)).count();
         assert_eq!(unchanged_lines, USER.lines().count() - 3, "only three lines differ");
+    }
+
+    /// The edits of the scene editor (wallpaper page) keep comments and produce a configuration
+    /// that tessera-fx reads back.
+    #[test]
+    fn scene_editor_roundtrip() {
+        let before = "# my wallpapers\n[wallpaper]\nenabled = true\ndefault = \"aurora\"   # calm\n";
+        let mut d = doc(before);
+        let mut scene = Table::new();
+        scene.insert("background".into(), Value::String("aurora".into()));
+        d.set(&p("wallpaper.scenes.lake"), Value::Table(scene)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.parallax.strength"), Value::Float(0.05)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.parallax.invert"), Value::Boolean(true)).unwrap();
+        let mut layer = Table::new();
+        layer.insert("image".into(), Value::String("C:\\Pictures\\fg.png".into()));
+        d.insert_element(&p("wallpaper.scenes.lake.layers"), 0, Value::Table(layer)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.layers[0].depth"), Value::Float(-0.5)).unwrap();
+        let offset = Value::Array(vec![Value::Float(0.1), Value::Float(0.0)]);
+        d.set(&p("wallpaper.scenes.lake.layers[0].offset"), offset).unwrap();
+        d.set(&p("wallpaper.default"), Value::String("lake".into())).unwrap();
+        let out = d.render().unwrap();
+        assert!(out.starts_with("# my wallpapers\n[wallpaper]\n"), "{out}");
+        assert!(out.contains("default = \"lake\"   # calm"), "{out}");
+        let cfg = tessera_config::parse_str(&out, "test").unwrap();
+        let lake = &cfg.wallpaper.scenes["lake"];
+        assert_eq!(lake.background, "aurora");
+        assert!(lake.parallax.invert && (lake.parallax.strength - 0.05).abs() < 1e-6, "{out}");
+        assert_eq!(lake.layers[0].image, std::path::PathBuf::from("C:\\Pictures\\fg.png"));
+        assert_eq!((lake.layers[0].depth, lake.layers[0].offset), (-0.5, [0.1, 0.0]));
+
+        // A later edit changes one line and keeps the rest of the file as it is.
+        let mut again = doc(&out);
+        again.set(&p("wallpaper.scenes.lake.layers[0].opacity"), Value::Float(0.75)).unwrap();
+        let edited = again.render().unwrap();
+        let added: Vec<&str> = edited.lines().filter(|l| !out.lines().any(|o| o == *l)).collect();
+        assert_eq!(added, ["opacity = 0.75"], "{edited}");
+        assert_eq!(edited.lines().count(), out.lines().count() + 1);
+        // Deleting the scene removes all of it.
+        again.reset(&p("wallpaper.scenes.lake")).unwrap();
+        let removed = again.render().unwrap();
+        assert!(!removed.contains("lake]") && !removed.contains("fg.png"), "{removed}");
+        assert!(tessera_config::parse_str(&removed, "test").unwrap().wallpaper.scenes.is_empty());
     }
 
     /// The example of docs/settings.md ("Saving").

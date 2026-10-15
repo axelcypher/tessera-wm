@@ -1,4 +1,4 @@
-//! Rules / app placement: create rules from the windows that are open right now, edit, reorder
+//! App rules: create rules from the windows that are open right now, edit, reorder
 //! and test them against the open windows.
 
 use eframe::egui::{self, RichText, Ui};
@@ -11,14 +11,14 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
-use super::widgets::{self, Action, Ctx, NoticeKind};
+use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
 
 fn rules_path() -> KeyPath {
     KeyPath::parse("rules")
 }
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
+    widgets::page_title(
         ui,
         s::PAGE_RULES,
         Some(
@@ -181,9 +181,11 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let len = own.len();
     let locked = ctx.locked(&path);
     ui.horizontal(|ui| {
-        ui.strong(format!("Rules ({len})"));
+        let resp = ui.label(RichText::new(format!("Rules ({len})")).strong().size(widgets::SECTION_SIZE));
+        ctx.take_highlight(&path, &resp);
         widgets::status(ui, ctx, &path);
     });
+    widgets::hint(ui, "Open a rule to edit it; its menu button moves, duplicates or removes it.");
     for (i, rule) in own.iter().enumerate() {
         let p = path.index(i);
         let summary = rule.as_table().map(rules::summary).unwrap_or_default();
@@ -192,19 +194,22 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             title =
                 title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
         }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
-                    widgets::apply_element_op(ctx, &path, i, op);
-                }
-                if ui.small_button("📋").on_hover_text("Duplicate").clicked() {
-                    ctx.insert(&path, i + 1, rule.clone());
-                }
-            });
-            egui::CollapsingHeader::new(title).id_salt(&p).show(ui, |ui| {
+        let action = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &p,
+            title,
+            false,
+            |ui, _| ui.add_enabled_ui(!locked, |ui| widgets::menu(ui, &rule_items(i, len))).inner,
+            |ui, ctx| {
                 ui.add_enabled_ui(!locked, |ui| rule_editor(ui, ctx, &p));
-            });
-        });
+            },
+        );
+        match action {
+            Some(RuleAction::Element(op)) => widgets::apply_element_op(ctx, &path, i, op),
+            Some(RuleAction::Duplicate) => ctx.insert(&path, i + 1, rule.clone()),
+            None => {}
+        }
     }
     ui.add_enabled_ui(!locked, |ui| {
         if ui.button(format!("{} empty rule", s::ADD)).clicked() {
@@ -214,6 +219,30 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         }
     });
     widgets::appended_note(ui, ctx, &path, |v| v.as_table().map(rules::summary).unwrap_or_default());
+}
+
+/// An action of the "⋯" menu of a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuleAction {
+    Element(widgets::ElementOp),
+    Duplicate,
+}
+
+/// The "⋯" menu of the rule `index` of `len`: move up, move down, duplicate, remove.
+pub(crate) fn rule_items(index: usize, len: usize) -> Vec<MenuItem<RuleAction>> {
+    let mut items: Vec<MenuItem<RuleAction>> = widgets::element_items(index, len, "Remove rule")
+        .into_iter()
+        .map(|i| MenuItem {
+            action: RuleAction::Element(i.action),
+            label: i.label,
+            disabled: i.disabled,
+            hint: i.hint,
+            separator: i.separator,
+        })
+        .collect();
+    let at = items.len() - 1;
+    items.insert(at, MenuItem::new(RuleAction::Duplicate, s::DUPLICATE).hint("Add a copy below this rule"));
+    items
 }
 
 fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {

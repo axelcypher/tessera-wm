@@ -14,8 +14,12 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   when any of its files is saved: the user file and both machine files, also when they did not
   exist when Tessera started (a policy deployed later applies without a restart), and also when
   `tessera.toml` is a symbolic link (dotfile managers) — then the file it points to is watched.
-  An invalid configuration is never applied: the running configuration stays active and the
-  error is shown as a notification and logged.
+  A directory that cannot be watched (e.g. one users may not list) is skipped with a warning;
+  the other files are still watched. An invalid configuration is never applied: the running
+  configuration stays active and the error is shown as a notification and logged — unless the
+  machine policy now locks settings the running configuration does not lock (a policy with a
+  mistake was deployed): then Tessera applies what it can with the policy's locks right away,
+  as at startup (fail closed).
 * **At startup** Tessera never refuses to run because of the configuration, but it applies only
   what it can, and never more than the machine policy allows: see
   [When a file cannot be applied](#when-a-file-cannot-be-applied).
@@ -69,6 +73,12 @@ then merged:
 * **Hotkeys are compared by key combination, not by spelling.** `"Alt + H"` in the user file and
   `"alt+h"` in the policy are the same binding; the policy's binding wins and `tesserac check`
   reports the override.
+* **A locked global value applies to every workspace.** While the policy locks
+  `layout.default`, `layout.container_padding` or `layout.workspace_padding`, the values of the
+  workspaces in `[[monitors]]` of the lower layers that would override it (`layout` and
+  `layout_rules`, `container_padding`, `workspace_padding`) are not used; while it locks
+  `general.default_workspaces`, their workspace lists are not used. `tesserac check` reports each
+  of them. A policy that sets `[[monitors]]` itself decides the workspaces' values.
 * The merged result is validated once more. Any error makes the whole configuration invalid (the
   previous configuration stays active).
 
@@ -79,15 +89,18 @@ what can be applied, and show the error as a notification:
 
 | Problem | What Tessera runs with |
 |---|---|
-| The user file cannot be read, parsed or validated | The built-in and machine defaults and the policy; the user file is left out until it is fixed. |
+| The user file cannot be read, parsed or validated on its own | The built-in and machine defaults and the policy; the user file is left out until it is fixed. |
+| The user file is valid on its own but conflicts with the machine files (e.g. its mode is entered with a key combination the policy binds) | The user file without the conflicting entries: what the errors point at (a mode as a whole), or else the section of the user file (e.g. `[hotkeys]`). Each is reported. |
 | `defaults.toml` cannot be read or parsed | Everything else; the machine defaults are left out. |
-| `policy.toml` is protected but cannot be applied: unreadable, larger than 4 MiB, not UTF-8 or UTF-16, invalid values, or a configuration that is invalid with it | **Fail closed:** every key the policy sets is locked and keeps the value below the user file (machine defaults or built-in default); the user file applies to everything else. |
-| `policy.toml` is protected but not even its TOML syntax can be read | **Fail closed:** *all* settings are locked (no runtime command changes a setting) and the user file is left out; the machine and built-in defaults apply. |
+| `policy.toml` is protected but cannot be applied: larger than 4 MiB, not UTF-8 or UTF-16, invalid values, or a configuration that is invalid with it even without the user file | **Fail closed:** every key the policy sets is locked and keeps the value below the user file (machine defaults or built-in default); the user file applies to everything else. |
+| `policy.toml` is protected but cannot be read: not even its TOML syntax is valid, or users may not read it (its permissions, or a directory they may not look into) | **Fail closed:** *all* settings are locked (no runtime command changes a setting) and the user file is left out; the machine and built-in defaults apply. |
 | A machine file is not protected | It is ignored with a warning, whatever it contains (see [below](#the-files-must-be-protected)). |
 
 A policy is never "half applied": either it is valid and applied, or its keys are locked to
-their defaults. The watcher picks up the fixed file; until then the running configuration (and
-its locks) stays active.
+their defaults. The same holds while Tessera runs: a policy deployed or changed later that
+cannot be applied is enforced at the next reload with its locks. A broken user file alone keeps
+the running configuration (and its locks) active until it is fixed. The wallpaper/RGB service
+(`tessera-fx`) follows the same rules.
 
 ## Machine defaults and policy
 
@@ -100,6 +113,19 @@ Keys that this version of Tessera does not know are **warnings** in the machine 
 `tesserac check` and the settings application, and logged), not errors: a policy written for a
 newer version still applies to machines with an older one. Check new policies with
 `tesserac check`, which lists such keys, so that a typo does not go unnoticed.
+
+Leaving out an unknown key is only harmless for a setting. Inside an entry it could change what
+the entry means, so the entry is left out instead:
+
+* an unknown key in a rule (`[[rules]]`) leaves out **that rule** — without an unknown condition
+  it would match more windows;
+* an unknown key in a hotkey binding or in an element of another list (`[[monitors]]`,
+  `[[bar.overrides]]`, `[[wallpaper.schedule]]`, ...) leaves out **the whole value**; in the
+  policy it stays locked to the value below the user file, like a value that cannot be applied.
+
+Ship hotkeys in `defaults.toml` rather than relying on the built-in defaults (which have none):
+when a policy cannot be read at all, the user file is left out and only the machine and built-in
+defaults apply.
 
 ### Where the files are read from
 
@@ -122,7 +148,17 @@ administrators can have written them:
 The permissions are checked **before** anything is read from a machine file. A file that fails
 the check is **ignored** and reported as a warning (log, `tesserac check`), whatever it is — a
 directory, a huge or a binary file —, so an ordinary user cannot break the configuration of
-other users by placing something there.
+other users by placing something there. The file is checked through the handle it is then read
+from, and the directory it really is in is checked as well, so a link or junction switched
+between the check and the read cannot slip in another file.
+
+**Users must be able to read the machine files** (the installer's permissions allow it). A file
+in the protected directory that users cannot open or whose permissions they cannot read — e.g. a
+policy restricted to administrators — is **not** ignored: only an administrator can have put it
+there, so Tessera fails closed and locks all settings (see
+[When a file cannot be applied](#when-a-file-cannot-be-applied)). The same holds when users may
+not even look into the protected directory. A directory whose own permissions users cannot read
+cannot be verified and is ignored like an unprotected one.
 
 The MSI installer creates `C:\ProgramData\Tessera` with these permissions (owner
 `Administrators`; full control for `Administrators` and `SYSTEM`, read for `Users`; no
@@ -197,6 +233,11 @@ appear; a command for one window still changes how that window is handled.
 Arrays the policy appends to (see below) are not locked in the file, but runtime commands that
 change them are refused: a rule added at runtime would override the policy's mandatory rules.
 
+The wallpaper/RGB service refuses requests that change a locked setting in the same way:
+`tesserac fx wallpaper` (and every other client of its pipe) while `wallpaper.default`,
+`wallpaper.monitors` or `wallpaper.schedule` is locked, `tesserac fx effect` while `rgb.effect`
+is locked, and `tesserac fx pause` while `wallpaper.enabled` is locked.
+
 ### Additive arrays: `[policy] append`
 
 By default an array in the policy replaces the user's array. List arrays in `[policy] append` to
@@ -237,8 +278,10 @@ never runs what the file asks for with its own rights:
   bar (including its `command` widgets and the `exec` of its click actions, which it runs
   itself), the wallpaper/RGB service and the settings application are started as children of
   the user's shell (`explorer.exe`), whose unelevated token they get. If the shell is not
-  running, nothing is started (an error is shown) rather than starting it elevated. To start a
-  program elevated on purpose, use a launcher such as `gsudo` in the command.
+  running, runs as another user than Tessera (Tessera was started with another user's
+  credentials) or was itself started elevated, nothing is started (an error is shown) rather
+  than starting it with the wrong rights. To start a program elevated on purpose, use a launcher
+  such as `gsudo` in the command.
 * Unelevated processes of the same user can still talk to Tessera. Requests from unelevated
   clients for `exec`, `reload-configuration`, `load` and `save` are refused (`load`/`save` read
   and write files with Tessera's rights); run `tesserac` from an elevated terminal for these.
@@ -797,6 +840,7 @@ packages and their parameters.
 | `pause_on_lock` | bool | `true` | Pause while the session is locked. |
 | `pause_when_covered` | bool | `true` | Pause monitors whose wallpaper is completely covered by windows. |
 | `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
+| `scenes` | table of WallpaperScene | `{}` | Composed wallpapers: a background with image layers that follow the mouse (see below). |
 | `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
 | `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
 
@@ -807,6 +851,32 @@ packages and their parameters.
 | `monitor` | integer |  | Monitor index (same order as the window manager). |
 | `params` | table of ParamValue |  | Parameter overrides. |
 | `wallpaper` | string |  | Name of the wallpaper package. |
+
+### [wallpaper.scenes.\<name>]
+
+A scene's name is used like a wallpaper name (`default`, `[[wallpaper.monitors]]`, schedules,
+`tesserac fx wallpaper`). Scene names follow the package name rules (1–64 characters from `a-z`,
+`0-9`, `_`, `-`). See [wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `background` | string |  | The wallpaper package drawn behind the layers (not another scene). |
+| `params` | table of ParamValue | `{}` | Parameter overrides of the background, applied over `[wallpaper.params.<background>]`. |
+| `parallax.strength` | number | `0.03` | Largest shift of a layer at depth 1, as a fraction of the screen size per axis (0–0.25). |
+| `parallax.smoothing` | number | `0.3` | Time constant in seconds with which the layers follow the mouse (0 = immediately; 0–5). |
+| `parallax.invert` | bool | `false` | Move the layers towards the cursor instead of away from it. |
+| `parallax.x`, `parallax.y` | bool | `true` | Follow horizontal / vertical mouse movement. |
+| `layers` | list of WallpaperLayer | `[]` | Image layers over the background, back to front (at most 4). |
+
+Each `[[wallpaper.scenes.<name>.layers]]` entry:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `image` | path |  | PNG (transparency is kept) or JPEG, absolute or relative to the folder of `tessera.toml`; at most 8192 pixels per side. A missing file is a warning and the layer is left out. |
+| `depth` | number | `1.0` | How strongly the layer follows the mouse: 1 = `parallax.strength`, 0 = fixed, negative = the other way round (−2–2). |
+| `opacity` | number | `1.0` | Opacity (0–1). |
+| `scale` | number | `1.0` | Size relative to covering the screen (0.1–10); 1 covers it, keeping the aspect ratio. |
+| `offset` | `[x, y]` | `[0, 0]` | Position of the image centre relative to the screen centre, as a fraction of the screen size (each −1–1). |
 
 ### [[wallpaper.schedule]]
 
@@ -824,7 +894,8 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 
 ## [rgb]
 
-RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+RGB device control (OpenRGB, WLED, QMK keyboards, Roccat Kone Aimo mice, Corsair Hydro Platinum
+coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
@@ -854,7 +925,7 @@ RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
@@ -864,7 +935,7 @@ RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee)
 | `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
-| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK: part of the keyboard's manufacturer and product name, or `vid:pid` in hex; without it the first keyboard with Tessera's module. |
+| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo or the first cooler. |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |

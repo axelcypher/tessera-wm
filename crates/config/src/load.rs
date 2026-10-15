@@ -199,6 +199,21 @@ impl LoadedConfig {
     pub fn all_settings_locked(&self) -> bool {
         self.locked_keys.iter().any(|k| k == ALL_SETTINGS)
     }
+
+    /// The keys this configuration locks at runtime ([`Self::runtime_locked_keys`]) that `running`
+    /// (the runtime locked keys of the configuration in use) does not lock yet, neither directly
+    /// nor through a parent table or [`ALL_SETTINGS`].
+    ///
+    /// A long running program that cannot apply changed files keeps its running configuration,
+    /// unless this is not empty: then the machine policy demands more than the running
+    /// configuration enforces, and the fallback configuration must be applied (fail closed).
+    #[must_use]
+    pub fn locks_beyond(&self, running: &[String]) -> Vec<String> {
+        self.runtime_locked_keys()
+            .into_iter()
+            .filter(|key| !running.iter().any(|lock| lock == ALL_SETTINGS || lock_covers(lock, key)))
+            .collect()
+    }
 }
 
 /// Loads the configuration from the standard locations.
@@ -260,12 +275,16 @@ fn invalid_utf8(e: &std::string::FromUtf8Error) -> String {
 
 /// Reads and decodes a file of at most [`MAX_FILE_SIZE`] bytes; `Ok(None)` if it does not exist.
 fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
+    match fs::File::open(path) {
+        Ok(file) => read_open(file, path).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ConfigError::Io { path: path.to_path_buf(), source }),
+    }
+}
+
+/// Reads and decodes an opened file of at most [`MAX_FILE_SIZE`] bytes.
+fn read_open(file: fs::File, path: &Path) -> Result<String, ConfigError> {
     let io_err = |source| ConfigError::Io { path: path.to_path_buf(), source };
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io_err(e)),
-    };
     let meta = file.metadata().map_err(io_err)?;
     if !meta.is_file() {
         return Err(io_err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a regular file")));
@@ -279,7 +298,7 @@ fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
     if bytes.len() as u64 > MAX_FILE_SIZE {
         return Err(ConfigError::TooLarge { path: path.to_path_buf() });
     }
-    decode_text(&bytes).map(Some).map_err(|message| ConfigError::Parse { origin: path.display().to_string(), message })
+    decode_text(&bytes).map_err(|message| ConfigError::Parse { origin: path.display().to_string(), message })
 }
 
 /// Parses one configuration file (structure only, no semantic validation).
@@ -313,6 +332,10 @@ struct Parsed {
     table: toml::Table,
     /// The `[policy]` section (policy only).
     meta: PolicyMeta,
+    /// Keys the file sets but that are left out because they contain a key this version does not
+    /// know inside a list or a hotkey binding (machine files only). A policy locks them to the
+    /// value below the user file, like keys whose value cannot be applied.
+    withheld: Vec<Vec<String>>,
 }
 
 /// A step of a path into a TOML document.
@@ -457,12 +480,53 @@ fn parse_layer(text: &str, origin: &str, layer: Layer, warnings: &mut Vec<Diagno
         return Err(parse_err(error));
     }
     let mut table = toml::from_str::<toml::Table>(text).map_err(parse_err)?;
+    let mut dropped_rules = BTreeSet::new();
+    let mut withheld: Vec<Vec<String>> = Vec::new();
     for path in &unknown {
-        remove_from_table(&mut table, path);
-        warnings.push(warning(
-            format!("{origin}: {}", display_path(path)),
-            "unknown key, not supported by this version of Tessera; ignored",
-        ));
+        let shown = display_path(path);
+        match unknown_key_scope(path) {
+            UnknownScope::Key => {
+                remove_from_table(&mut table, path);
+                warnings.push(warning(
+                    format!("{origin}: {shown}"),
+                    "unknown key, not supported by this version of Tessera; ignored",
+                ));
+            }
+            UnknownScope::Rule(index) => {
+                dropped_rules.insert(index);
+                warnings.push(warning(
+                    format!("{origin}: rules[{index}]"),
+                    format!(
+                        "rule not applied: `{shown}` is not supported by this version of Tessera (without it, the \
+                         rule would match more windows)"
+                    ),
+                ));
+            }
+            UnknownScope::Entry(entry) => {
+                let consequence = if layer == Layer::Policy {
+                    "the setting is locked to the value below the user file"
+                } else {
+                    "the built-in default applies"
+                };
+                warnings.push(warning(
+                    format!("{origin}: {}", dotted(&entry)),
+                    format!(
+                        "not applied: `{shown}` is not supported by this version of Tessera (without it, the value \
+                         could mean something else); {consequence}"
+                    ),
+                ));
+                if !withheld.contains(&entry) {
+                    withheld.push(entry);
+                }
+            }
+        }
+    }
+    if let Some(toml::Value::Array(rules)) = table.get_mut("rules") {
+        for index in dropped_rules.iter().rev() {
+            if *index < rules.len() {
+                rules.remove(*index);
+            }
+        }
     }
     let meta = match table.remove("policy") {
         Some(toml::Value::Table(section)) if layer == Layer::Policy => {
@@ -486,7 +550,59 @@ fn parse_layer(text: &str, origin: &str, layer: Layer, warnings: &mut Vec<Diagno
         _ => PolicyMeta::default(),
     };
     canonicalize_hotkeys(&mut table);
-    Ok(Parsed { table, meta })
+    for entry in &mut withheld {
+        canonicalize_binding_path(entry);
+        remove_path(&mut table, entry);
+    }
+    Ok(Parsed { table, meta, withheld })
+}
+
+/// What an unknown key of a machine file affects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UnknownScope {
+    /// A setting in a table: only the key is left out.
+    Key,
+    /// A condition or option of the rule `rules[i]`: the rule is left out (without the key it
+    /// would match more windows).
+    Rule(usize),
+    /// A key inside a hotkey binding or inside an element of another list: the whole value the
+    /// file sets (the binding, the list) is left out.
+    Entry(Vec<String>),
+}
+
+/// Decides what an unknown key at `path` affects (see [`UnknownScope`]). Dropping a key is only
+/// harmless for a setting; inside a rule, a binding or a list element it can change the meaning
+/// of the entry (e.g. widen a rule).
+fn unknown_key_scope(path: &[Segment]) -> UnknownScope {
+    if let [Segment::Key(rules), Segment::Index(i), ..] = path
+        && rules == "rules"
+    {
+        return UnknownScope::Rule(*i);
+    }
+    let mut keys = Vec::new();
+    for segment in path {
+        match segment {
+            Segment::Key(k) => {
+                keys.push(k.clone());
+                if merged_as_a_whole(&keys) && keys.len() < path.len() {
+                    return UnknownScope::Entry(keys);
+                }
+            }
+            Segment::Index(_) => return UnknownScope::Entry(keys),
+        }
+    }
+    UnknownScope::Key
+}
+
+/// Rewrites the key combination of a binding path (`hotkeys.bindings.<keys>`, also in modes)
+/// into its canonical spelling, like [`canonicalize_hotkeys`] does for the table.
+fn canonicalize_binding_path(path: &mut [String]) {
+    if merged_as_a_whole(path)
+        && let Some(last) = path.last_mut()
+        && let Ok(hotkey) = last.parse::<Hotkey>()
+    {
+        *last = hotkey.to_string();
+    }
 }
 
 /// Rewrites the hotkey keys of `[hotkeys.bindings]` and `[hotkeys.modes.*.bindings]` into their
@@ -631,32 +747,41 @@ fn warning(path: impl Into<String>, message: impl Into<String>) -> Diagnostic {
 
 /// Reads a machine file. Its permissions are verified **before** anything is read from it, so an
 /// untrusted path is skipped with a warning whatever it is (a directory, a huge or binary file).
-/// Errors are only returned for trusted files (or when verification is disabled): those were
-/// written by an administrator.
+/// The content is read from the handle that was verified ([`trust::open_machine_file`]).
+///
+/// Errors are only returned for files that only an administrator can have created (or when
+/// verification is disabled): a trusted file that is broken, and a file in a protected directory
+/// that cannot be checked or read (it fails closed instead of being ignored).
 fn read_machine_file(
     path: &Path,
     options: &LoadOptions,
     warnings: &mut Vec<Diagnostic>,
 ) -> Result<Option<String>, ConfigError> {
-    if let Err(e) = fs::symlink_metadata(path)
-        && e.kind() == io::ErrorKind::NotFound
-    {
-        return Ok(None);
+    if !options.verify_machine_files {
+        return read_file(path);
     }
-    if options.verify_machine_files
-        && let Err(reason) = trust::verify_machine_file(path)
-    {
-        tracing::warn!(file = %path.display(), %reason, "ignoring an unprotected machine configuration file");
-        warnings.push(warning(
-            path.display().to_string(),
-            format!(
-                "ignored because {reason}. Machine files must be owned by Administrators (or SYSTEM) and must not be \
-                 writable by other users; see docs/configuration.md#machine-defaults-and-policy"
-            ),
-        ));
-        return Ok(None);
+    match trust::open_machine_file(path) {
+        Ok(None) => Ok(None),
+        Ok(Some(file)) => read_open(file, path).map(Some),
+        Err(trust::Refusal::Unprotected(reason)) => {
+            tracing::warn!(file = %path.display(), %reason, "ignoring an unprotected machine configuration file");
+            warnings.push(warning(
+                path.display().to_string(),
+                format!(
+                    "ignored because {reason}. Machine files must be owned by Administrators (or SYSTEM) and must not \
+                     be writable by other users; see docs/configuration.md#machine-defaults-and-policy"
+                ),
+            ));
+            Ok(None)
+        }
+        Err(trust::Refusal::Unreadable(reason)) => {
+            tracing::error!(file = %path.display(), %reason, "a protected machine configuration file cannot be read");
+            Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source: io::Error::new(io::ErrorKind::PermissionDenied, reason),
+            })
+        }
     }
-    read_file(path)
 }
 
 /// Reads and parses a machine file (`None` if it does not exist or is not trusted).
@@ -703,11 +828,9 @@ fn load_layers(
         .transpose()?;
     let policy = machine_layer(sources.policy.as_deref(), Layer::Policy, options, &mut warnings)?;
     let inputs = Inputs {
-        sources,
         defaults: defaults.as_ref(),
         user: user.as_ref(),
-        user_file_exists,
-        policy: policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply),
+        ..Inputs::new(sources, user_file_exists, policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply))
     };
     assemble(&inputs, warnings)
 }
@@ -734,6 +857,93 @@ struct Inputs<'a> {
     user: Option<&'a Parsed>,
     user_file_exists: bool,
     policy: PolicyUse<'a>,
+    /// Entries of the user file that are left out because they conflict with the machine files
+    /// (only for the message of [`load_from_with_fallback`]).
+    conflicts: &'a [String],
+}
+
+impl<'a> Inputs<'a> {
+    const fn new(sources: &'a Sources, user_file_exists: bool, policy: PolicyUse<'a>) -> Self {
+        Self { sources, defaults: None, user: None, user_file_exists, policy, conflicts: &[] }
+    }
+}
+
+/// Values of a workspace (`[[monitors.workspaces]]`) that override a global default, by the
+/// global key. While the policy locks the global key, the per-workspace values of the layers below
+/// it are not used: the locked value applies to every workspace (the runtime commands that set
+/// them are refused for the same reason, see [`crate::policy`]).
+const WORKSPACE_OVERRIDES: &[(&str, &[&str])] = &[
+    ("layout.default", &["layout", "layout_rules"]),
+    ("layout.container_padding", &["container_padding"]),
+    ("layout.workspace_padding", &["workspace_padding"]),
+];
+
+/// The global key that provides the workspaces of every monitor; the workspace lists of
+/// `[[monitors]]` replace it per monitor.
+const WORKSPACE_LIST: &str = "general.default_workspaces";
+
+/// Whether the policy key `lock` covers `key` (the same key or a parent table of it).
+fn lock_covers(lock: &str, key: &str) -> bool {
+    lock == key || key.strip_prefix(lock).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Removes the values of `[[monitors]]` in a layer below the policy that would override global
+/// values the policy locks (`locks`: dotted keys, see [`WORKSPACE_OVERRIDES`] and
+/// [`WORKSPACE_LIST`]), with a warning for each. Nothing is removed when the policy sets
+/// `monitors` itself: then its monitors replace those of the lower layers anyway.
+fn strip_workspace_overrides(table: &mut toml::Table, locks: &[String], file: &Path, warnings: &mut Vec<Diagnostic>) {
+    let locked = |key: &str| locks.iter().any(|lock| lock_covers(lock, key));
+    if locks.iter().any(|lock| lock_covers("monitors", lock) || lock_covers(lock, "monitors")) {
+        return;
+    }
+    let Some(toml::Value::Array(monitors)) = table.get_mut("monitors") else { return };
+    let mut note = |path: String, lock: &str| {
+        warnings.push(warning(
+            path,
+            format!(
+                "the value in {} is not used: the machine policy locks {lock}, which applies to every workspace",
+                file.display()
+            ),
+        ));
+    };
+    for (mi, monitor) in monitors.iter_mut().enumerate() {
+        let toml::Value::Table(monitor) = monitor else { continue };
+        if locked(WORKSPACE_LIST) {
+            if monitor.remove("workspaces").is_some() {
+                note(format!("monitors[{mi}].workspaces"), WORKSPACE_LIST);
+            }
+            continue;
+        }
+        let Some(toml::Value::Array(workspaces)) = monitor.get_mut("workspaces") else { continue };
+        for (wi, workspace) in workspaces.iter_mut().enumerate() {
+            let toml::Value::Table(workspace) = workspace else { continue };
+            for (lock, keys) in WORKSPACE_OVERRIDES {
+                if !locked(lock) {
+                    continue;
+                }
+                for key in *keys {
+                    if workspace.remove(*key).is_some() {
+                        note(format!("monitors[{mi}].workspaces[{wi}].{key}"), lock);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The keys the policy locks for the layers below it (to strip overriding workspace values):
+/// what it sets, what it withholds and the arrays it appends to.
+fn policy_locks(policy: &PolicyUse<'_>) -> Vec<String> {
+    match policy {
+        PolicyUse::None | PolicyUse::LockAll => Vec::new(),
+        PolicyUse::Apply(parsed) => leaf_paths(&parsed.table)
+            .iter()
+            .chain(&parsed.withheld)
+            .map(|p| dotted(p))
+            .chain(parsed.meta.append.iter().cloned())
+            .collect(),
+        PolicyUse::LockNamed(named) => named.iter().map(|p| dotted(p)).collect(),
+    }
 }
 
 fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<LoadedConfig, ConfigError> {
@@ -741,28 +951,36 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
     let mut merged = toml::Table::new();
     let mut files = Vec::new();
     let no_append = BTreeSet::new();
+    let locks = policy_locks(&inputs.policy);
 
     if let (Some(defaults), Some(path)) = (inputs.defaults, &sources.machine_defaults) {
-        merge_layer(&mut merged, defaults.table.clone(), &no_append, &mut Vec::new(), &mut Merged::default());
+        let mut table = defaults.table.clone();
+        strip_workspace_overrides(&mut table, &locks, path, &mut load_warnings);
+        merge_layer(&mut merged, table, &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(path.clone());
     }
 
+    // Keys the policy sets but that cannot be applied: they keep the values below the user file.
+    let not_applied: &[Vec<String>] = match inputs.policy {
+        PolicyUse::LockNamed(named) => named,
+        PolicyUse::Apply(policy) => &policy.withheld,
+        PolicyUse::None | PolicyUse::LockAll => &[],
+    };
     let mut user_table = toml::Table::new();
     if let Some(user) = inputs.user {
         user_table = user.table.clone();
-        if let PolicyUse::LockNamed(named) = inputs.policy {
-            for path in named {
-                if remove_path(&mut user_table, path) {
-                    load_warnings.push(warning(
-                        dotted(path),
-                        format!(
-                            "the value in {} is not used: the machine policy sets this key but cannot be applied",
-                            sources.user.display()
-                        ),
-                    ));
-                }
+        for path in not_applied {
+            if remove_path(&mut user_table, path) {
+                load_warnings.push(warning(
+                    dotted(path),
+                    format!(
+                        "the value in {} is not used: the machine policy sets this key but cannot be applied",
+                        sources.user.display()
+                    ),
+                ));
             }
         }
+        strip_workspace_overrides(&mut user_table, &locks, &sources.user, &mut load_warnings);
         merge_layer(&mut merged, user_table.clone(), &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(sources.user.clone());
     }
@@ -800,7 +1018,7 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
                     ));
                 }
             }
-            locked_keys = result.set.iter().map(|p| dotted(p)).collect();
+            locked_keys = result.set.iter().chain(&policy.withheld).map(|p| dotted(p)).collect();
             appended_keys = result.appended.iter().map(|p| dotted(p)).collect();
             files.extend(sources.policy.clone());
         }
@@ -850,6 +1068,119 @@ fn keys_named_by(text: &str) -> Option<Vec<Vec<String>>> {
     Some(leaf_paths(&table))
 }
 
+/// The keys of a diagnostic path (`hotkeys.bindings."alt+r"`, `monitors[0].workspaces[1].layout`),
+/// without the array indices.
+fn diagnostic_keys(path: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = path.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' | '[' if !quoted => {
+                if !current.is_empty() {
+                    keys.push(std::mem::take(&mut current));
+                }
+                if c == '[' {
+                    chars.by_ref().find(|c| *c == ']');
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        keys.push(current);
+    }
+    keys
+}
+
+/// The entries of `table` (a user file) that a validation error at `path` points at: a binding
+/// mode as a whole (its keys belong together), otherwise the values at, above or below the path.
+fn entries_at(table: &toml::Table, path: &str) -> Vec<Vec<String>> {
+    let keys = diagnostic_keys(path);
+    if let [hotkeys, modes, name, ..] = keys.as_slice()
+        && hotkeys == "hotkeys"
+        && modes == "modes"
+    {
+        let mode = vec![hotkeys.clone(), modes.clone(), name.clone()];
+        if lookup(table, &mode).is_some() {
+            return vec![mode];
+        }
+    }
+    leaf_paths(table).into_iter().filter(|leaf| leaf.starts_with(&keys) || keys.starts_with(leaf)).collect()
+}
+
+/// At most this many rounds of removing conflicting entries (each round removes what the errors
+/// of the previous one point at).
+const MAX_CONFLICT_ROUNDS: usize = 8;
+
+/// The user file without the entries that conflict with the machine files, for a user file that
+/// is valid on its own (with `defaults`) but not together with the policy, e.g. a mode entered
+/// with a key combination the policy binds. Leaves out what the validation errors point at, and
+/// if that is not enough one section (`[hotkeys]`, `[bar]`, ...) of the user file. Returns the
+/// reduced file, the dotted keys left out and a warning for each; `None` if the conflict cannot
+/// be isolated this way.
+fn without_conflicts(
+    base: &Inputs<'_>,
+    user: &Parsed,
+    defaults: Option<&Parsed>,
+) -> Option<(Parsed, Vec<String>, Vec<Diagnostic>)> {
+    let attempt = |user: &Parsed, policy: PolicyUse<'_>| {
+        assemble(
+            &Inputs { defaults, user: Some(user), ..Inputs::new(base.sources, base.user_file_exists, policy) },
+            Vec::new(),
+        )
+    };
+    // Only a conflict is resolved here; a user file that is invalid on its own is left out.
+    attempt(user, PolicyUse::None).ok()?;
+    let file = base.sources.user.display().to_string();
+    let mut reduced = user.clone();
+    let mut removed = Vec::new();
+    let mut notes = Vec::new();
+    for _ in 0..MAX_CONFLICT_ROUNDS {
+        let errors = match attempt(&reduced, base.policy) {
+            Ok(_) => return Some((reduced, removed, notes)),
+            Err(ConfigError::Invalid(errors)) => errors,
+            Err(_) => break,
+        };
+        let mut progress = false;
+        for error in &errors {
+            for entry in entries_at(&reduced.table, &error.path) {
+                if remove_path(&mut reduced.table, &entry) {
+                    progress = true;
+                    notes.push(warning(
+                        dotted(&entry),
+                        format!(
+                            "the value in {file} is not used: it conflicts with the machine configuration ({}: {})",
+                            error.path, error.message
+                        ),
+                    ));
+                    removed.push(dotted(&entry));
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+    // Coarser: leave out one section of the user file.
+    let sections: Vec<String> = reduced.table.keys().cloned().collect();
+    for section in sections {
+        let mut candidate = reduced.clone();
+        candidate.table.remove(&section);
+        if attempt(&candidate, base.policy).is_ok() {
+            notes.push(warning(
+                section.clone(),
+                format!("the section in {file} is not used: it conflicts with the machine configuration"),
+            ));
+            removed.push(section);
+            return Some((candidate, removed, notes));
+        }
+    }
+    None
+}
+
 /// Loads the configuration like [`load_from_with`], but never fails. Returns the configuration
 /// to run with and, if not everything could be applied, a message that describes the problem
 /// and what was left out (to be shown to the user).
@@ -859,11 +1190,13 @@ fn keys_named_by(text: &str) -> Option<Vec<Vec<String>>> {
 /// * machine defaults that cannot be read or parsed are left out;
 /// * a user file that cannot be read, parsed or validated is left out (the machine files still
 ///   apply);
-/// * a protected policy that cannot be applied — unreadable, too large, not UTF-8, invalid TOML,
-///   invalid values, or an invalid result — is not applied, but the keys it sets are locked to
-///   the values below the user file (machine or built-in defaults) and the user file cannot set
-///   them. When not even its TOML syntax can be read, **every** setting is locked
-///   ([`crate::policy::ALL_SETTINGS`]) and the user file is left out.
+/// * a user file that is valid on its own but conflicts with the machine files (e.g. a mode
+///   entered with a key combination the policy binds) applies without the conflicting entries;
+/// * a protected policy that cannot be applied — unreadable (also when users may not read it),
+///   too large, not UTF-8, invalid TOML, invalid values, or an invalid result — is not applied,
+///   but the keys it sets are locked to the values below the user file (machine or built-in
+///   defaults) and the user file cannot set them. When not even its TOML syntax can be read,
+///   **every** setting is locked ([`crate::policy::ALL_SETTINGS`]) and the user file is left out.
 ///
 /// Keys a machine file sets that this version does not know are only warnings (see
 /// [`LoadedConfig::warnings`]), so a policy written for a newer version still applies.
@@ -892,34 +1225,49 @@ pub fn load_from_with_fallback(sources: &Sources, options: &LoadOptions) -> (Loa
             Err(_) => PolicyState::Unusable { named: None },
         },
     };
-    let valid_named = match &policy {
-        PolicyState::Valid(parsed) => leaf_paths(&parsed.table),
+    let valid_named: Vec<Vec<String>> = match &policy {
+        PolicyState::Valid(parsed) => leaf_paths(&parsed.table).into_iter().chain(parsed.withheld.clone()).collect(),
         _ => Vec::new(),
     };
     // Candidates in order of preference: apply the policy rather than keep the user file, keep
-    // the user file rather than the machine defaults.
+    // the user file (as a whole, then without what conflicts) rather than the machine defaults.
     let modes: Vec<PolicyUse<'_>> = match &policy {
         PolicyState::Absent => vec![PolicyUse::None],
         PolicyState::Valid(parsed) => vec![PolicyUse::Apply(parsed), PolicyUse::LockNamed(&valid_named)],
         PolicyState::Unusable { named: Some(named) } => vec![PolicyUse::LockNamed(named)],
         PolicyState::Unusable { named: None } => vec![PolicyUse::LockAll],
     };
-    let user_choices: Vec<Option<&Parsed>> = if user.is_some() { vec![user.as_ref(), None] } else { vec![None] };
     let defaults_choices: Vec<Option<&Parsed>> =
         if defaults.is_some() { vec![defaults.as_ref(), None] } else { vec![None] };
+    let finish = |inputs: &Inputs<'_>, loaded: LoadedConfig| {
+        let defaults_left_out = defaults_failed || (defaults.is_some() && inputs.defaults.is_none());
+        let message = fallback_message(&strict_error, sources, inputs, defaults_left_out);
+        (loaded, Some(message))
+    };
     for mode in modes {
-        for &chosen_user in &user_choices {
-            if chosen_user.is_some() && matches!(mode, PolicyUse::LockAll) {
-                continue;
+        let base = Inputs::new(sources, user_file_exists, mode);
+        // The user file is left out when every setting is locked.
+        if let (Some(user), false) = (&user, matches!(mode, PolicyUse::LockAll)) {
+            for &chosen_defaults in &defaults_choices {
+                let inputs = Inputs { defaults: chosen_defaults, user: Some(user), ..base };
+                if let Ok(loaded) = assemble(&inputs, warnings.clone()) {
+                    return finish(&inputs, loaded);
+                }
             }
             for &chosen_defaults in &defaults_choices {
-                let inputs =
-                    Inputs { sources, defaults: chosen_defaults, user: chosen_user, user_file_exists, policy: mode };
-                if let Ok(loaded) = assemble(&inputs, warnings.clone()) {
-                    let defaults_left_out = defaults_failed || (defaults.is_some() && chosen_defaults.is_none());
-                    let message = fallback_message(&strict_error, sources, &inputs, defaults_left_out);
-                    return (loaded, Some(message));
+                let Some((reduced, removed, notes)) = without_conflicts(&base, user, chosen_defaults) else { continue };
+                let inputs = Inputs { defaults: chosen_defaults, user: Some(&reduced), conflicts: &removed, ..base };
+                let mut with_notes = warnings.clone();
+                with_notes.extend(notes);
+                if let Ok(loaded) = assemble(&inputs, with_notes) {
+                    return finish(&inputs, loaded);
                 }
+            }
+        }
+        for &chosen_defaults in &defaults_choices {
+            let inputs = Inputs { defaults: chosen_defaults, ..base };
+            if let Ok(loaded) = assemble(&inputs, warnings.clone()) {
+                return finish(&inputs, loaded);
             }
         }
     }
@@ -949,6 +1297,13 @@ fn fallback_message(error: &ConfigError, sources: &Sources, chosen: &Inputs<'_>,
     }
     if chosen.user.is_none() && chosen.user_file_exists {
         consequences.push(format!("your configuration ({}) is not applied", sources.user.display()));
+    }
+    if !chosen.conflicts.is_empty() {
+        consequences.push(format!(
+            "these parts of your configuration ({}) conflict with the machine configuration and are not applied: {}",
+            sources.user.display(),
+            chosen.conflicts.join(", ")
+        ));
     }
     let policy = sources.policy.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     match chosen.policy {
@@ -1229,14 +1584,17 @@ mod tests {
         assert_eq!(loaded.config.general.resize_delta, 42, "the user file still applies");
         assert!(!loaded.config.general.focus_follows_mouse);
         assert_eq!(loaded.config.layout.container_padding, 7);
-        assert_eq!(loaded.config.rules.len(), 1);
+        // N4 (phase 2, attempt 3): an unknown key inside a rule or a binding is not simply dropped
+        // (that could widen the rule): the rule is left out, the binding is locked without a value.
+        assert!(loaded.config.rules.is_empty(), "{:?}", loaded.config.rules);
+        assert!(!loaded.config.hotkeys.bindings.contains_key("alt+q"));
         assert!(loaded.locked_keys.contains(&"general.focus_follows_mouse".to_owned()), "{:?}", loaded.locked_keys);
         assert!(loaded.locked_keys.contains(&"hotkeys.bindings.alt+q".to_owned()), "{:?}", loaded.locked_keys);
-        let unknown: Vec<&str> = loaded
+        let unknown: Vec<String> = loaded
             .warnings
             .iter()
             .filter(|w| w.message.contains("not supported by this version"))
-            .map(|w| w.path.as_str())
+            .map(|w| format!("{} {}", w.path, w.message))
             .collect();
         for key in [
             "policy.future",
@@ -1246,7 +1604,7 @@ mod tests {
             "hotkeys.bindings.alt+q.new_binding_key",
             "layout.new_layout_option",
         ] {
-            assert!(unknown.iter().any(|p| p.ends_with(key)), "{key} is reported: {unknown:?}");
+            assert!(unknown.iter().any(|p| p.contains(key)), "{key} is reported: {unknown:?}");
         }
         // The user file stays strict.
         fs::write(&user, "[general]\nsetting_of_a_newer_version = true\n").unwrap();

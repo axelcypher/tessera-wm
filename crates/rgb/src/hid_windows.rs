@@ -1,17 +1,21 @@
-//! Raw HID access on Windows for [`crate::qmk`]: enumeration through SetupAPI and overlapped
-//! reads and writes with timeouts (a keyboard that stops answering never blocks the worker).
+//! HID access on Windows for [`crate::hid`]: enumeration through SetupAPI, overlapped reads
+//! and writes with timeouts (a device that stops answering never blocks the worker), feature
+//! reports, and the list of all USB devices for the diagnostic.
 
 use std::io;
 use std::time::Duration;
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
-    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SETUP_DI_REGISTRY_PROPERTY,
+    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
+    SPDRP_SERVICE, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW,
+    SetupDiGetDeviceRegistryPropertyW,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HidD_FlushQueue, HidD_FreePreparsedData, HidD_GetAttributes,
-    HidD_GetHidGuid, HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString, HidP_GetCaps,
-    PHIDP_PREPARSED_DATA,
+    HidD_GetFeature, HidD_GetHidGuid, HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
+    HidD_SetFeature, HidP_GetCaps, PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
@@ -20,9 +24,9 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
-use windows::core::{GUID, HSTRING, PCWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR, w};
 
-use crate::qmk::{HidDevice, HidLink, REPORT_LEN, Report, USAGE, USAGE_PAGE};
+use crate::hid::{HidDevice, HidFilter, HidLink, UsbDevice, ids_from_path, interface_number};
 
 /// How long a write may take before it is cancelled.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
@@ -141,57 +145,137 @@ fn interface_paths() -> io::Result<Vec<String>> {
     Ok(paths)
 }
 
-/// The raw HID interfaces of QMK keyboards.
-pub(crate) fn devices() -> io::Result<Vec<HidDevice>> {
+/// The HID interfaces `filter` accepts, with their strings.
+pub(crate) fn devices(filter: &HidFilter) -> io::Result<Vec<HidDevice>> {
     let mut out = Vec::new();
     for path in interface_paths()? {
         // Without access rights: keyboards and mice are opened exclusively by the system, but
         // their attributes can still be queried.
         let Ok(handle) = open_path(&path, 0, FILE_FLAGS_AND_ATTRIBUTES(0)) else { continue };
         let Some(caps) = caps(&handle) else { continue };
-        if caps.UsagePage != USAGE_PAGE || caps.Usage != USAGE {
-            continue;
-        }
         let mut attributes =
             HIDD_ATTRIBUTES { Size: u32::try_from(size_of::<HIDD_ATTRIBUTES>()).unwrap_or(0), ..Default::default() };
         // SAFETY: the handle is valid and `attributes` is initialized with its size.
         if !unsafe { HidD_GetAttributes(handle.0, &raw mut attributes) } {
             continue;
         }
-        out.push(HidDevice {
-            path,
+        let mut device = HidDevice {
             vid: attributes.VendorID,
             pid: attributes.ProductID,
-            manufacturer: hid_string(&handle, HidD_GetManufacturerString),
-            product: hid_string(&handle, HidD_GetProductString),
+            usage_page: caps.UsagePage,
+            usage: caps.Usage,
+            interface: interface_number(&path),
+            input_len: caps.InputReportByteLength,
+            output_len: caps.OutputReportByteLength,
+            feature_len: caps.FeatureReportByteLength,
+            ..HidDevice::default()
+        };
+        if !filter.accepts(&device) {
+            continue;
+        }
+        // Strings need a request to the device, so they are only read for accepted interfaces.
+        device.manufacturer = hid_string(&handle, HidD_GetManufacturerString);
+        device.product = hid_string(&handle, HidD_GetProductString);
+        device.path = path;
+        out.push(device);
+    }
+    Ok(out)
+}
+
+/// A string property of a device in a device information set (empty if it has none).
+fn registry_string(set: &DevInfo, data: &SP_DEVINFO_DATA, property: SETUP_DI_REGISTRY_PROPERTY) -> String {
+    let mut buf = [0u8; 1024];
+    // SAFETY: `data` belongs to `set`; the API writes at most the buffer's length.
+    if unsafe { SetupDiGetDeviceRegistryPropertyW(set.0, data, property, None, Some(&mut buf), None) }.is_err() {
+        return String::new();
+    }
+    let words: Vec<u16> =
+        buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+    String::from_utf16_lossy(&words)
+}
+
+/// Every present device enumerated by the USB bus driver (devices and interfaces, any class).
+pub(crate) fn usb_devices() -> io::Result<Vec<UsbDevice>> {
+    // SAFETY: lists present devices of every class enumerated by "USB"; the set is destroyed by
+    // `DevInfo`.
+    let set = unsafe { SetupDiGetClassDevsW(None, w!("USB"), None, DIGCF_PRESENT | DIGCF_ALLCLASSES) }
+        .map_err(|e| to_io(&e))?;
+    let set = DevInfo(set);
+    let mut out = Vec::new();
+    for index in 0.. {
+        let mut data =
+            SP_DEVINFO_DATA { cbSize: u32::try_from(size_of::<SP_DEVINFO_DATA>()).unwrap_or(0), ..Default::default() };
+        // SAFETY: `data` is initialized with its size; the call fails after the last device.
+        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &raw mut data) }.is_err() {
+            break;
+        }
+        let mut id = [0u16; 512];
+        // SAFETY: `data` belongs to `set`; the API writes a NUL-terminated string of at most the
+        // buffer's length.
+        if unsafe { SetupDiGetDeviceInstanceIdW(set.0, &raw const data, Some(&mut id), None) }.is_err() {
+            continue;
+        }
+        let len = id.iter().position(|c| *c == 0).unwrap_or(id.len());
+        let instance = String::from_utf16_lossy(&id[..len]);
+        // Root hubs and other devices without vendor and product id are skipped.
+        let Some((vid, pid)) = ids_from_path(&instance) else { continue };
+        let mut description = registry_string(&set, &data, SPDRP_FRIENDLYNAME);
+        if description.is_empty() {
+            description = registry_string(&set, &data, SPDRP_DEVICEDESC);
+        }
+        out.push(UsbDevice {
+            vid,
+            pid,
+            interface: interface_number(&instance),
+            description,
+            driver: registry_string(&set, &data, SPDRP_SERVICE),
+            instance,
         });
     }
     Ok(out)
 }
 
-/// An open raw HID interface.
+/// An open HID interface.
 struct Link {
     handle: Handle,
     event: Handle,
     input_len: usize,
     output_len: usize,
+    feature_len: usize,
 }
 
-/// Opens the raw HID interface of a keyboard for reading and writing.
+/// Opens a HID interface for reading and writing. Collections the system holds exclusively
+/// (the mouse or keyboard collections of a device) are opened without access rights instead,
+/// which still allows feature reports.
 pub(crate) fn open(device: &HidDevice) -> io::Result<Box<dyn HidLink>> {
-    let handle = open_path(&device.path, (GENERIC_READ | GENERIC_WRITE).0, FILE_FLAG_OVERLAPPED)?;
+    let handle = open_path(&device.path, (GENERIC_READ | GENERIC_WRITE).0, FILE_FLAG_OVERLAPPED)
+        .or_else(|_| open_path(&device.path, 0, FILE_FLAG_OVERLAPPED))?;
     let caps = caps(&handle).ok_or_else(|| io::Error::other("cannot read the HID capabilities"))?;
-    // Report id byte + payload.
-    let input_len = usize::from(caps.InputReportByteLength);
-    let output_len = usize::from(caps.OutputReportByteLength);
-    if input_len < REPORT_LEN + 1 || output_len < REPORT_LEN + 1 {
-        return Err(io::Error::other(format!("unexpected report sizes {input_len}/{output_len}")));
-    }
     // SAFETY: drops input reports queued before this session.
     let _ = unsafe { HidD_FlushQueue(handle.0) };
     // SAFETY: an unnamed manual-reset event without security attributes.
     let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(|e| to_io(&e))?;
-    Ok(Box::new(Link { handle, event: Handle(event), input_len, output_len }))
+    Ok(Box::new(Link {
+        handle,
+        event: Handle(event),
+        input_len: usize::from(caps.InputReportByteLength),
+        output_len: usize::from(caps.OutputReportByteLength),
+        feature_len: usize::from(caps.FeatureReportByteLength),
+    }))
+}
+
+/// `data` padded with zeros to `len` (Windows expects reports of exactly the interface's report
+/// length); an error if it is longer.
+fn padded(data: &[u8], len: usize, what: &str) -> io::Result<Vec<u8>> {
+    if data.is_empty() || data.len() > len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a {what} report of {} bytes does not fit the interface ({len} bytes)", data.len()),
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    buf[..data.len()].copy_from_slice(data);
+    Ok(buf)
 }
 
 impl Link {
@@ -232,28 +316,49 @@ impl Link {
 }
 
 impl HidLink for Link {
-    fn write(&mut self, report: &Report) -> io::Result<()> {
-        // Report id 0, then the payload, padded to the output report length.
-        let mut buf = vec![0u8; self.output_len];
-        buf[1..=REPORT_LEN].copy_from_slice(report);
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        let buf = padded(data, self.output_len, "output")?;
         let buf = &buf[..];
         // SAFETY: `buf` outlives the operation (`overlapped` returns after completion or
         // cancellation).
         match self.overlapped(WRITE_TIMEOUT, |h, ov| unsafe { WriteFile(h, Some(buf), None, Some(ov)) })? {
             Some(_) => Ok(()),
-            None => Err(io::Error::new(io::ErrorKind::TimedOut, "the keyboard did not accept the report")),
+            None => Err(io::Error::new(io::ErrorKind::TimedOut, "the device did not accept the report")),
         }
     }
 
-    fn read(&mut self, timeout: Duration) -> io::Result<Option<Report>> {
+    fn read(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        if self.input_len == 0 {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "the interface has no input reports"));
+        }
         let mut buf = vec![0u8; self.input_len];
         let slice = &mut buf[..];
         // SAFETY: `slice` outlives the operation, as for writes.
         let n = self.overlapped(timeout, |h, ov| unsafe { ReadFile(h, Some(slice), None, Some(ov)) })?;
-        Ok(n.filter(|n| *n > REPORT_LEN).map(|_| {
-            let mut report = [0u8; REPORT_LEN];
-            report.copy_from_slice(&buf[1..=REPORT_LEN]);
-            report
+        Ok(n.filter(|n| *n > 0).map(|n| {
+            buf.truncate(n);
+            buf
         }))
+    }
+
+    fn set_feature(&mut self, data: &[u8]) -> io::Result<()> {
+        let buf = padded(data, self.feature_len, "feature")?;
+        // SAFETY: the buffer is valid for its length for the duration of the (synchronous) call.
+        let ok = unsafe { HidD_SetFeature(self.handle.0, buf.as_ptr().cast(), u32::try_from(buf.len()).unwrap_or(0)) };
+        if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
+        let mut buf = padded(&[id], self.feature_len, "feature")?;
+        // SAFETY: the buffer is valid for its length for the duration of the (synchronous) call;
+        // its first byte selects the report.
+        let ok =
+            unsafe { HidD_GetFeature(self.handle.0, buf.as_mut_ptr().cast(), u32::try_from(buf.len()).unwrap_or(0)) };
+        if ok { Ok(buf) } else { Err(io::Error::last_os_error()) }
+    }
+
+    fn flush_input(&mut self) -> io::Result<()> {
+        // SAFETY: the handle is valid.
+        if unsafe { HidD_FlushQueue(self.handle.0) } { Ok(()) } else { Err(io::Error::last_os_error()) }
     }
 }

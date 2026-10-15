@@ -2,8 +2,9 @@
 //!
 //! All fixed texts of the interface are defined here so that a translation (e.g. German) can be
 //! added by providing another set of constants. Labels of configuration keys are derived from
-//! the key names ([`humanize`]) and their descriptions come from the schema (the documentation
-//! comments of the configuration types).
+//! the key names ([`humanize`]) unless [`SETTINGS`] gives a label in everyday words and a short
+//! help line; their descriptions come from the schema (the documentation comments of the
+//! configuration types).
 
 #![allow(missing_docs)]
 
@@ -13,7 +14,7 @@ pub const APP_TITLE: &str = "Tessera Settings";
 pub const PAGE_GENERAL: &str = "General";
 pub const PAGE_LAYOUT: &str = "Layout & gaps";
 pub const PAGE_MONITORS: &str = "Monitors & workspaces";
-pub const PAGE_RULES: &str = "Rules / app placement";
+pub const PAGE_RULES: &str = "App rules";
 pub const PAGE_HOTKEYS: &str = "Hotkeys";
 pub const PAGE_APPEARANCE: &str = "Borders & effects";
 pub const PAGE_BAR: &str = "Bar";
@@ -24,6 +25,18 @@ pub const PAGE_OTHER: &str = "Other settings";
 pub const PAGE_ALL: &str = "All settings";
 pub const PAGE_ADVANCED: &str = "Advanced (TOML)";
 
+// Groups of the sidebar.
+pub const GROUP_WINDOWS: &str = "Windows";
+pub const GROUP_LOOK: &str = "Look";
+pub const GROUP_SYSTEM: &str = "System";
+pub const GROUP_FILE: &str = "Whole file";
+
+// Search.
+pub const SEARCH_HINT: &str = "Search settings (Ctrl+F)";
+pub const SEARCH_CLEAR: &str = "Clear the search (Esc)";
+pub const SEARCH_NONE: &str = "No setting matches. Try another word, or a key name such as resize_delta.";
+pub const SEARCH_MORE: &str = "More matches: type more of the name.";
+
 // Toolbar.
 pub const SAVE: &str = "💾 Save";
 pub const SAVE_HINT: &str = "Write tessera.toml (Ctrl+S). Comments and formatting are kept; a backup is written first.";
@@ -31,9 +44,9 @@ pub const SAVE_BLOCKED: &str = "Fix the errors listed below before saving.";
 pub const DISCARD: &str = "Discard changes";
 pub const DISCARD_HINT: &str =
     "Reload the file from disk and drop all unsaved changes (Undo brings them back; typed text is dropped).";
-pub const UNDO: &str = "⟲";
-pub const UNDO_HINT: &str = "Undo (Ctrl+Z)";
-pub const REDO: &str = "⟳";
+pub const UNDO: &str = "⟲ Undo";
+pub const UNDO_HINT: &str = "Undo the last change (Ctrl+Z)";
+pub const REDO: &str = "⟳ Redo";
 pub const REDO_HINT: &str = "Redo (Ctrl+Y)";
 pub const MENU_FILE: &str = "File";
 pub const OPEN_CONFIG_FOLDER: &str = "Open config folder";
@@ -65,14 +78,18 @@ pub const PARTLY_LOCKED_HINT: &str = "Some values inside are set by your adminis
 pub const MACHINE_LABEL: &str = "admin default";
 pub const MACHINE: &str = "🏢";
 pub const MACHINE_HINT: &str = "Default set by your administrator";
-pub const RESET: &str = "↺";
+pub const RESET: &str = "Reset";
 pub const RESET_HINT: &str = "Remove from tessera.toml (use the default)";
+pub const ROW_MENU: &str = "⋯";
+pub const ROW_MENU_HINT: &str = "More actions";
 pub const DEFAULT_SUFFIX: &str = "(default)";
 pub const NOT_SET: &str = "not set";
 pub const ADD: &str = "➕ Add";
-pub const REMOVE_HINT: &str = "Remove";
-pub const MOVE_UP_HINT: &str = "Move up";
-pub const MOVE_DOWN_HINT: &str = "Move down";
+pub const REMOVE: &str = "Remove";
+pub const MOVE_UP: &str = "Move up";
+pub const MOVE_DOWN: &str = "Move down";
+pub const DUPLICATE: &str = "Duplicate";
+pub const MORE_OPTIONS: &str = "More options";
 pub const EDIT_AS_TOML: &str = "Edit as TOML";
 
 // Problems.
@@ -91,7 +108,8 @@ pub const CLOSE_WITHOUT_SAVING: &str = "Close without saving";
 pub const CANCEL: &str = "Cancel";
 pub const RELOAD_TITLE: &str = "Reload from disk?";
 pub const RELOAD_TEXT: &str = "Reloading drops your unsaved changes. Undo brings them back.";
-pub const RELOAD_TEXT_RAW: &str = "Text typed into the TOML editor (Advanced) that was not applied is dropped.";
+pub const RELOAD_TEXT_RAW: &str =
+    "Text typed into the TOML editor (Advanced) that was not applied is dropped; Undo does not bring it back.";
 pub const RELOAD_CONFIRM: &str = "Reload (discard my changes)";
 pub const CONFLICT_TITLE: &str = "The file was changed by another program";
 pub const CONFLICT_TEXT: &str = "tessera.toml was modified on disk after it was loaded here. Choose how to continue:";
@@ -99,6 +117,8 @@ pub const CONFLICT_MERGE: &str = "Merge: apply my changes to the new file";
 pub const CONFLICT_RELOAD: &str = "Reload: discard my changes";
 pub const CONFLICT_OVERWRITE: &str = "Overwrite the other changes";
 pub const EXTERNAL_CHANGE: &str = "tessera.toml was changed by another program.";
+pub const EXTERNAL_RELOADED: &str =
+    "tessera.toml was changed by another program and has been reloaded. Undo goes back to your version.";
 pub const EXTERNAL_RELOAD: &str = "Reload (discard my changes)";
 pub const EXTERNAL_MERGE: &str = "Merge my changes into it";
 pub const EXTERNAL_IGNORE: &str = "Keep editing (decide when saving)";
@@ -140,9 +160,133 @@ pub const IMPORT_LOADED: &str = "The imported configuration was loaded into the 
                                  content). Review it and save to write tessera.toml; the previous file is kept as tessera.toml.bak (the four versions before \
                                  it as tessera.toml.bak.1 to .bak.4).";
 
+// Hotkeys.
+pub const RECORD_HINT: &str = "Record: press the key combination";
+pub const CHOOSE_COMMAND: &str = "⏷";
+pub const CHOOSE_COMMAND_HINT: &str = "Choose a command from the list";
+pub const NEW_BINDING: &str = "New binding:";
+pub const ADD_BINDING: &str = "Add binding";
+pub const NEW_BINDING_KEYS: &str = "keys, e.g. alt+shift+h";
+pub const NEW_BINDING_HINT: &str = "Type or record a key combination, type or choose a command, then Add binding.";
+pub const NEW_BINDING_NEEDS_KEYS: &str = "Type or record a key combination.";
+pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with ⏷.";
+pub const ADD_COMMAND: &str = "Run another command after this one";
+pub const PER_APP: &str = "Different commands per application";
+pub const PER_APP_HINT: &str = "Run other commands in some applications, or let them receive the key";
+pub const SAME_EVERYWHERE: &str = "Same command in all applications";
+pub const SAME_EVERYWHERE_HINT: &str = "Drop the application specific entries";
+pub const SAME_EVERYWHERE_DISABLED: &str = "Set a command for the other applications first";
+pub const REMOVE_BINDING: &str = "Remove binding";
+pub const RESTORE_BINDING: &str = "Restore the default binding";
+
 // Pages without daemon.
 pub const NEEDS_DAEMON: &str = "Start Tessera to list the monitors and open windows.";
 pub const REFRESH: &str = "⟳ Refresh";
+
+/// Labels in everyday words and short help lines for settings whose key name alone does not
+/// explain them: (key, label, help). The key is shown on hover and in the search results.
+pub const SETTINGS: &[(&str, &str, &str)] = &[
+    // General: focus and mouse.
+    ("general.focus_follows_mouse", "Focus follows the mouse", "The window under the mouse pointer gets the focus."),
+    (
+        "general.mouse_follows_focus",
+        "Mouse follows the focus",
+        "The mouse pointer moves to the window that gets the focus.",
+    ),
+    (
+        "general.follow_activation",
+        "Follow windows that activate themselves",
+        "Switch to a window's workspace when it comes to the front by itself, e.g. after a click on a notification.",
+    ),
+    (
+        "general.workspace_back_and_forth",
+        "Switch back with the same workspace key",
+        "Focusing the workspace that is already shown goes back to the previous one.",
+    ),
+    // General: new windows.
+    (
+        "general.new_window",
+        "Add new windows as",
+        "A tile of their own (create), or to the stack of the focused tile (append).",
+    ),
+    (
+        "general.new_window_position",
+        "Place new tiles",
+        "At the end of the layout, after the focused tile or at the start.",
+    ),
+    (
+        "general.new_window_monitor",
+        "Monitor for new windows",
+        "Without a placement rule: the focused monitor, or the monitor the window opened on.",
+    ),
+    // General: floating windows.
+    (
+        "general.float_override",
+        "Float all windows",
+        "Windows float unless a rule tiles or manages them; useful to tile only a few applications.",
+    ),
+    (
+        "general.float_non_resizable",
+        "Float windows of fixed size",
+        "Windows that cannot be resized (mostly dialogs) float instead of being tiled.",
+    ),
+    // General: moving, resizing and hiding.
+    (
+        "general.cross_monitor_move",
+        "Moving past the edge of a monitor",
+        "Insert the window on the next monitor, swap it with a window there, or do nothing.",
+    ),
+    ("general.resize_delta", "Resize step (px)", "How far one resize command moves the edge of a window."),
+    (
+        "general.window_hiding",
+        "Hide windows of other workspaces",
+        "Hide removes them from the taskbar; minimize keeps them there.",
+    ),
+    // General: more options.
+    (
+        "general.global_work_area_offset",
+        "Space kept free on every monitor",
+        "Pixels at the edges of each monitor that tiled windows leave free, e.g. for another bar.",
+    ),
+    (
+        "general.slow_start_delay_ms",
+        "Delay for slow-starting applications (ms)",
+        "How long Tessera waits before it checks the windows of applications with the slow-start rule option again.",
+    ),
+    (
+        "general.unmanaged_window_operation",
+        "Window commands while a dialog has the focus",
+        "Do nothing (safe: close cannot hit the window behind the dialog), or act on the last tiled window.",
+    ),
+    ("general.default_workspaces", "Default workspaces", "Workspace names of monitors without an entry of their own."),
+    // Layout.
+    ("layout.default", "Default layout", "The layout of workspaces that do not choose one."),
+    ("layout.container_padding", "Gap around each window (px)", "The space between two windows is twice this value."),
+    (
+        "layout.workspace_padding",
+        "Gap at the monitor edges (px)",
+        "The space between the windows and the edges of the monitor.",
+    ),
+    ("layout.smart_gaps", "No gaps around a single window", "A workspace with one window uses the whole monitor."),
+    ("layout.scale_with_dpi", "Scale the gaps with the display scaling", "Gaps are then given in logical pixels."),
+    (
+        "layout.scrolling_columns",
+        "Columns of the scrolling layout",
+        "How many columns the scrolling layout shows at once.",
+    ),
+    (
+        "layout.cycle",
+        "Layouts to cycle through",
+        "The layouts the cycle-layout command switches between, in this order.",
+    ),
+];
+
+/// The label and the help line of a setting from [`SETTINGS`] (`key` as in the file, e.g.
+/// `general.resize_delta`).
+#[must_use]
+pub fn setting_text(key: &str) -> Option<(&'static str, &'static str)> {
+    SETTINGS.iter().find(|(k, _, _)| *k == key).map(|(_, label, help)| (*label, *help))
+}
 
 /// A label for a configuration key: `focus_follows_mouse` → `Focus follows mouse`.
 #[must_use]
@@ -178,5 +322,15 @@ mod tests {
         assert_eq!(humanize("openrgb"), "OpenRGB");
         assert_eq!(humanize("alt+h"), "Alt+h");
         assert_eq!(humanize(""), "");
+    }
+
+    #[test]
+    fn labels_of_settings() {
+        assert_eq!(setting_text("general.float_non_resizable").map(|t| t.0), Some("Float windows of fixed size"));
+        assert_eq!(setting_text("general.nope"), None);
+        for (key, label, help) in SETTINGS {
+            assert!(!label.is_empty() && help.ends_with('.'), "{key}");
+            assert_eq!(SETTINGS.iter().filter(|(k, _, _)| k == key).count(), 1, "{key} twice");
+        }
     }
 }

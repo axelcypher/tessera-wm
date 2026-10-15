@@ -32,13 +32,21 @@ fn is_simple(node: Node<'_>) -> bool {
     }
 }
 
-/// The label of the last path segment.
-fn label_of(path: &KeyPath) -> String {
+/// The label of the last path segment: the label of [`s::SETTINGS`], or the humanized key.
+pub(crate) fn label_of(path: &KeyPath) -> String {
+    if let Some((label, _)) = s::setting_text(&path.to_string()) {
+        return label.to_owned();
+    }
     match path.last() {
         Some(Seg::Key(k)) => humanize(k),
         Some(Seg::Index(i)) => format!("#{}", i + 1),
         None => String::new(),
     }
+}
+
+/// The short help line of a setting ([`s::SETTINGS`]).
+fn help_of(path: &KeyPath) -> Option<&'static str> {
+    s::setting_text(&path.to_string()).map(|(_, help)| help)
 }
 
 /// All fields of the table at `path`, except `skip`.
@@ -62,6 +70,17 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, skip: &[&s
     if let Some(extra) = extra {
         map_entries(ui, ctx, path, extra, &names);
     }
+}
+
+/// The keys [`section`] shows for the table at `path` with `skip` (fixed fields only).
+pub(crate) fn section_keys(ctx: &Ctx<'_>, path: &KeyPath, skip: &[&str]) -> Vec<String> {
+    let schema = ctx.doc.schema_arc();
+    let Some(Kind::Object { fields, .. }) = schema.node_at(path, Some(ctx.doc.user())).map(|n| n.non_null().kind())
+    else {
+        return Vec::new();
+    };
+    let names: Vec<&str> = fields.iter().map(|(n, _)| *n).filter(|n| !skip.contains(n)).collect();
+    ctx.doc.field_order(path, &names)
 }
 
 /// Only the listed keys of the table at `path`, in this order.
@@ -95,8 +114,8 @@ fn render_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, parent: &KeyPath, nodes: &[(Key
             for (path, node) in pending.iter() {
                 let text = label_of(path);
                 let description = node.description().map(str::to_owned);
-                widgets::row(ui, ctx, path, &text, description.as_deref(), |ui, ctx| {
-                    simple_editor(ui, ctx, path, *node)
+                widgets::row_with_help(ui, ctx, path, &text, help_of(path), description.as_deref(), |ui, ctx| {
+                    simple_editor(ui, ctx, path, *node);
                 });
             }
         });
@@ -139,7 +158,7 @@ pub(crate) fn simple_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node
             widgets::edit_command(ui, ctx, path, &text, 260.0);
         }
         Some("Actions" | "Binding") if current.as_ref().is_none_or(|v| !v.is_table()) => {
-            actions_editor(ui, ctx, path, current.as_ref());
+            actions_editor(ui, ctx, path, current.as_ref(), true);
         }
         Some("Matcher") => super::rules_page::matcher_editor(ui, ctx, path, current.as_ref()),
         _ => kind_editor(ui, ctx, path, node, current.as_ref()),
@@ -261,7 +280,8 @@ fn optional_enum(
     });
 }
 
-/// A list of simple values: one editor per element plus add/move/remove buttons.
+/// A list of simple values: one editor per element with a "⋯" menu (move, remove) and an add
+/// button.
 fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) {
     let own = ctx.doc.own_items(path);
     ui.vertical(|ui| {
@@ -270,10 +290,10 @@ fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) 
             let p = path.index(i);
             ui.horizontal(|ui| {
                 simple_editor(ui, ctx, &p, items);
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                widgets::problem_icon(ui, ctx, &p);
+                if let Some(op) = widgets::element_menu(ui, i, len) {
                     widgets::apply_element_op(ctx, path, i, op);
                 }
-                widgets::problem_icon(ui, ctx, &p);
             });
         }
         if ui.small_button(s::ADD).clicked() {
@@ -284,15 +304,22 @@ fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) 
     });
 }
 
-/// Commands of a binding or click action: one command field per command.
-pub(crate) fn actions_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+/// Commands of a binding or click action: one command field per command. With `add_inline`, a
+/// single command has a ➕ button that adds another one (rows with a "⋯" menu offer it there).
+pub(crate) fn actions_editor(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: Option<&Value>,
+    add_inline: bool,
+) {
     let commands = current.map(crate::hotkeys::actions).unwrap_or_default();
     ui.vertical(|ui| {
         if commands.len() <= 1 {
             let text = commands.first().cloned().unwrap_or_default();
             ui.horizontal(|ui| {
                 widgets::edit_command(ui, ctx, path, &text, 260.0);
-                if ui.small_button("➕").on_hover_text("Run another command after this one").clicked() {
+                if add_inline && ui.small_button("➕").on_hover_text(s::ADD_COMMAND).clicked() {
                     // A placeholder the user replaces (it is valid, so nothing turns red).
                     ctx.set(path, crate::hotkeys::actions_value(&[text.clone(), "retile".into()]));
                 }
@@ -303,7 +330,7 @@ pub(crate) fn actions_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
         for i in 0..len {
             ui.horizontal(|ui| {
                 widgets::edit_command(ui, ctx, &path.index(i), &commands[i], 240.0);
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this command")) {
                     if op == widgets::ElementOp::Remove && len == 2 {
                         // Back to a single command (plain string).
                         let rest = commands[1 - i].clone();
@@ -314,7 +341,7 @@ pub(crate) fn actions_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
                 }
             });
         }
-        if ui.small_button(s::ADD).clicked() {
+        if ui.small_button(s::ADD).on_hover_text(s::ADD_COMMAND).clicked() {
             ctx.insert(path, len, Value::String("retile".into()));
         }
     });
@@ -351,7 +378,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
         Kind::Array(items) if is_simple(items) => {
             // A labelled list of simple values.
             ui.horizontal(|ui| {
-                widgets::label(ui, ctx, path, &title, description.as_deref());
+                widgets::label_with_help(ui, ctx, path, &title, help_of(path), description.as_deref());
                 widgets::status(ui, ctx, path);
             });
             ui.indent((path, "list"), |ui| {
@@ -359,16 +386,20 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
             });
         }
         Kind::Array(items) => {
-            egui::CollapsingHeader::new(header).id_salt(path).default_open(true).show(ui, |ui| {
+            let open = ctx.highlight_inside(path).then_some(true);
+            let resp = egui::CollapsingHeader::new(header).id_salt(path).default_open(true).open(open).show(ui, |ui| {
                 if let Some(d) = &description {
                     widgets::hint(ui, d);
                 }
                 object_list(ui, ctx, path, items);
             });
+            ctx.take_highlight(path, &resp.header_response);
         }
         Kind::Object { .. } => {
-            egui::CollapsingHeader::new(header).id_salt(path).default_open(path.len() <= 2).show(ui, |ui| {
-                if let Some(d) = &description {
+            let open = ctx.highlight_inside(path).then_some(true);
+            let header = egui::CollapsingHeader::new(header).id_salt(path).default_open(path.len() <= 2).open(open);
+            let resp = header.show(ui, |ui| {
+                if let Some(d) = help_of(path).or(description.as_deref()) {
                     widgets::hint(ui, d);
                 }
                 ui.horizontal(|ui| {
@@ -376,6 +407,7 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
                 });
                 section(ui, ctx, path, &[]);
             });
+            ctx.take_highlight(path, &resp.header_response);
         }
         _ => {
             widgets::grid(ui, path, |ui| {
@@ -398,34 +430,67 @@ pub(crate) fn element_title(v: &Value, index: usize) -> String {
     }
 }
 
-/// A list of tables: each element is a collapsible section with move/remove buttons.
+/// A collapsible section with `menu` (a "⋯" menu, drawn right of the title) in its header;
+/// it opens when the highlight is inside `path`. Returns what `menu` returned.
+pub(crate) fn collapsing_with_menu<R: Default>(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    title: RichText,
+    default_open: bool,
+    menu: impl FnOnce(&mut Ui, &mut Ctx<'_>) -> R,
+    body: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) -> R {
+    let id = ui.make_persistent_id(path);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
+    if ctx.highlight_inside(path) {
+        state.set_open(true);
+    }
+    let mut chosen = None;
+    let mut title_clicked = false;
+    let mut header = state.show_header(ui, |ui| {
+        let resp = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
+        title_clicked = resp.clicked();
+        ctx.take_highlight(path, &resp);
+        chosen = Some(menu(ui, ctx));
+    });
+    // A click on the title opens and closes the section, like the triangle.
+    if title_clicked {
+        header.toggle();
+    }
+    header.body(|ui| body(ui, ctx));
+    chosen.unwrap_or_default()
+}
+
+/// A list of tables: each element is a collapsible section with a "⋯" menu (move, remove).
 pub(crate) fn object_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) {
     let own = ctx.doc.own_items(path);
     let len = own.len();
     let locked = ctx.locked(path);
     for (i, element) in own.iter().enumerate() {
         let p = path.index(i);
-        ui.horizontal(|ui| {
-            let mut title = RichText::new(element_title(element, i));
-            if let Some(sev) = ctx.doc.worst_under(&p) {
-                title = title.color(if sev == crate::validation::Severity::Error {
-                    widgets::ERROR
-                } else {
-                    widgets::WARNING
-                });
-            }
-            ui.add_enabled_ui(!locked, |ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
-                    widgets::apply_element_op(ctx, path, i, op);
-                }
-            });
-            egui::CollapsingHeader::new(title).id_salt(&p).show(ui, |ui| {
+        let mut title = RichText::new(element_title(element, i));
+        if let Some(sev) = ctx.doc.worst_under(&p) {
+            title =
+                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
+        }
+        let op = collapsing_with_menu(
+            ui,
+            ctx,
+            &p,
+            title,
+            false,
+            |ui, _| ui.add_enabled_ui(!locked, |ui| widgets::element_menu(ui, i, len)).inner,
+            |ui, ctx| {
                 ui.add_enabled_ui(!locked, |ui| match items.non_null().kind() {
                     Kind::Object { .. } => section(ui, ctx, &p, &[]),
                     _ => field(ui, ctx, &p),
                 });
-            });
-        });
+            },
+        );
+        if let Some(op) = op {
+            widgets::apply_element_op(ctx, path, i, op);
+        }
     }
     ui.add_enabled_ui(!locked, |ui| {
         if ui.button(s::ADD).clicked() {
@@ -450,31 +515,34 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
             for key in &entries {
                 let p = path.key(key.clone());
                 widgets::label(ui, ctx, &p, key, extra.description());
-                ui.add_enabled_ui(!ctx.locked(&p), |ui| {
-                    ui.horizontal(|ui| {
-                        simple_editor(ui, ctx, &p, extra);
-                        if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
+                ui.add_enabled_ui(!ctx.locked(&p), |ui| simple_editor(ui, ctx, &p, extra));
+                ui.horizontal(|ui| {
+                    widgets::status_icons(ui, ctx, &p);
+                    ui.add_enabled_ui(!ctx.locked(&p), |ui| {
+                        if remove_menu(ui, ctx, &p, key) {
                             ctx.reset(&p);
                         }
                     });
                 });
-                widgets::status(ui, ctx, &p);
                 ui.end_row();
             }
         });
     } else {
         for key in &entries {
             let p = path.key(key.clone());
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!ctx.locked(&p), |ui| {
-                    if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
-                        ctx.reset(&p);
-                    }
-                });
-                egui::CollapsingHeader::new(RichText::new(key).strong()).id_salt(&p).show(ui, |ui| {
-                    section(ui, ctx, &p, &[]);
-                });
-            });
+            let locked = ctx.locked(&p);
+            let remove = collapsing_with_menu(
+                ui,
+                ctx,
+                &p,
+                RichText::new(key).strong(),
+                false,
+                |ui, ctx| ui.add_enabled_ui(!locked, |ui| remove_menu(ui, ctx, &p, key)).inner,
+                |ui, ctx| section(ui, ctx, &p, &[]),
+            );
+            if remove {
+                ctx.reset(&p);
+            }
         }
     }
     if ctx.locked(path) {
@@ -494,17 +562,31 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
     });
 }
 
+/// The "⋯" menu of a map entry the user file contains: removing it (entries of the machine
+/// defaults cannot be removed from the file). Returns whether removing was chosen.
+fn remove_menu(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath, key: &str) -> bool {
+    if ctx.doc.user_value(path).is_none() {
+        return false;
+    }
+    let label = match ctx.doc.inherited_value(path) {
+        None => format!("Remove \"{key}\""),
+        Some(_) => format!("Restore the default of \"{key}\""),
+    };
+    widgets::menu(ui, &[widgets::MenuItem::new((), label)]).is_some()
+}
+
 /// Every top level section of the configuration (the "All settings" page).
 pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
     for name in sections {
         let p = KeyPath::root().key(name.clone());
         let worst = ctx.doc.worst_under(&p);
-        let mut title = RichText::new(humanize(name)).heading();
+        let mut title = RichText::new(humanize(name)).strong().size(widgets::SECTION_SIZE);
         if let Some(sev) = worst {
             title =
                 title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
         }
-        egui::CollapsingHeader::new(title).id_salt(("all", name)).show(ui, |ui| {
+        let open = ctx.highlight_inside(&p).then_some(true);
+        egui::CollapsingHeader::new(title).id_salt(("all", name)).open(open).show(ui, |ui| {
             let schema = ctx.doc.schema_arc();
             match schema.node_at(&p, None).map(|n| n.non_null().kind()) {
                 Some(Kind::Object { .. }) => section(ui, ctx, &p, &[]),

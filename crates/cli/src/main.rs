@@ -18,6 +18,7 @@ mod leds;
 mod log;
 #[cfg(test)]
 mod reference;
+mod usb;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -282,6 +283,14 @@ enum FxAction {
         #[arg(long)]
         positions: bool,
     },
+    /// List the USB and HID devices of this PC (vendor:product id, usage page, interfaces, name)
+    /// and the RGB devices among them that Tessera recognises. Works without a running Tessera
+    /// (Windows only); send the output when asking for support for a device.
+    UsbDevices {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Pause rendering.
     Pause,
     /// Resume rendering.
@@ -355,6 +364,20 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
     } else {
         let value = if positions { value } else { leds::without_positions(value) };
         outln!("{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
+}
+
+fn cmd_usb_devices(json: bool) -> Result<()> {
+    let hid = tessera_rgb::hid_devices().context("cannot list the HID devices")?;
+    let usb = tessera_rgb::usb_devices().unwrap_or_else(|e| {
+        errln!("cannot list the USB devices: {e}");
+        Vec::new()
+    });
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&usb::json(&hid, &usb))?);
+    } else {
+        outln!("{}", usb::report(&hid, &usb));
     }
     Ok(())
 }
@@ -636,6 +659,42 @@ fn yasb_files(args: &MigrateArgs) -> Result<(Option<String>, Option<String>)> {
     Ok((Some(yaml), styles))
 }
 
+/// Validates a migrated configuration that is to be written to `path`, like `tesserac check` will
+/// see it: with the machine defaults and policy on top. Returns the errors that stop the
+/// migration — errors of the migrated file itself and conflicts with valid machine files — and,
+/// separately, a problem of the machine files themselves (`defaults.toml` or `policy.toml` broken
+/// on their own): that is not the migration's fault and must not stop it. Warnings are printed.
+fn validate_migration(path: &Path, text: &str) -> (Vec<String>, Option<String>) {
+    let messages = |e: ConfigError| -> Vec<String> {
+        match e {
+            ConfigError::Invalid(diagnostics) => diagnostics.iter().map(ToString::to_string).collect(),
+            e => vec![e.to_string()],
+        }
+    };
+    let alone = Sources { machine_defaults: None, user: path.to_path_buf(), policy: None };
+    if let Err(e) = tessera_config::load_from_str(&alone, text, &LoadOptions::standard()) {
+        return (messages(e), None);
+    }
+    let standard = Sources::standard(Some(path));
+    match tessera_config::load_from_str(&standard, text, &LoadOptions::standard()) {
+        Ok(loaded) => {
+            for w in loaded.warnings.iter().filter(|w| w.severity == Severity::Warning) {
+                errln!("{w}");
+            }
+            (Vec::new(), None)
+        }
+        // The machine files fail without any user file: their problem, reported separately.
+        Err(e) if tessera_config::load_from_str(&standard, "", &LoadOptions::standard()).is_err() => {
+            (Vec::new(), Some(e.to_string()))
+        }
+        Err(e) => {
+            let mut errors = vec!["the migrated configuration conflicts with the machine configuration:".to_owned()];
+            errors.extend(messages(e));
+            (errors, None)
+        }
+    }
+}
+
 fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let komorebi_path =
         args.komorebi.clone().map(|p| (p, GIVEN)).or_else(|| discover().komorebi_json.map(|p| (p, FOUND)));
@@ -699,19 +758,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );
     let path = args.output.clone().unwrap_or_else(paths::config_file);
-    // Validate exactly what `tesserac check` would see after writing: the machine defaults and
-    // policy are applied on top of the migrated file.
-    let errors: Vec<String> =
-        match tessera_config::load_from_str(&Sources::standard(Some(&path)), &text, &LoadOptions::standard()) {
-            Ok(loaded) => {
-                for w in loaded.warnings.iter().filter(|w| w.severity == Severity::Warning) {
-                    errln!("{w}");
-                }
-                Vec::new()
-            }
-            Err(ConfigError::Invalid(diagnostics)) => diagnostics.iter().map(ToString::to_string).collect(),
-            Err(e) => vec![e.to_string()],
-        };
+    let (errors, machine_problems) = validate_migration(&path, &text);
     errln!(
         "migrated: {}, approximated: {}, skipped: {}",
         report.count(ReportLevel::Migrated),
@@ -733,6 +780,13 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     }
     for e in &errors {
         errln!("{e}");
+    }
+    if let Some(problem) = &machine_problems {
+        errln!(
+            "warning: the machine configuration (defaults.toml or policy.toml) has a problem of its own; the \
+             migrated configuration is valid. Until an administrator fixes it, Tessera applies what it can (a \
+             policy that cannot be applied locks the settings it names):\n{problem}"
+        );
     }
     if args.dry_run {
         out!("{text}");
@@ -923,6 +977,7 @@ fn run(cli: Cli) -> Result<()> {
                 FxAction::Effect { name } => FxRequest::SetEffect { name },
                 FxAction::Effects => FxRequest::ListEffects,
                 FxAction::Devices { leds, positions } => return cmd_fx_devices(leds, positions),
+                FxAction::UsbDevices { json } => return cmd_usb_devices(json),
                 FxAction::Pause => FxRequest::SetPaused { paused: true },
                 FxAction::Resume => FxRequest::SetPaused { paused: false },
             };

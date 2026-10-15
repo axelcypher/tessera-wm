@@ -199,6 +199,15 @@ pub enum Integrity {
 }
 
 impl Integrity {
+    /// Whether a server process of the current user with this integrity level may serve a
+    /// client: at least medium. A sandboxed (low integrity) process of the same user could create
+    /// the pipe name first; clients refuse it like a pipe of another user and try the private
+    /// name.
+    #[must_use]
+    pub fn may_serve(self) -> bool {
+        self >= Self::Medium
+    }
+
     /// Classifies a mandatory label RID (`SECURITY_MANDATORY_*_RID`).
     #[must_use]
     pub const fn from_rid(rid: u32) -> Self {
@@ -400,5 +409,15 @@ mod tests {
         assert!(Integrity::Medium < Integrity::High);
         assert!(!Peer::unknown().is_elevated());
         assert!(Peer { elevated: Some(true), ..Peer::unknown() }.is_elevated());
+    }
+
+    #[test]
+    fn sandboxed_processes_may_not_serve() {
+        // N8 (phase 2, attempt 3): a low integrity process of the same user is refused as server.
+        assert!(!Integrity::Untrusted.may_serve());
+        assert!(!Integrity::Low.may_serve());
+        assert!(Integrity::Medium.may_serve());
+        assert!(Integrity::High.may_serve());
+        assert!(Integrity::System.may_serve());
     }
 }

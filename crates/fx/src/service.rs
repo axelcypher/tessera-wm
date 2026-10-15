@@ -11,12 +11,12 @@
 //! Nothing here touches Windows, which keeps the complete service behaviour testable.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tessera_config::fx::{ParamValue, RgbSource};
+use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene};
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
 use tessera_core::{MonitorInfo, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
@@ -30,8 +30,8 @@ use crate::package::params::{self, PackedParams};
 use crate::package::{PackageKind, Program, Registry, SearchDir};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, ProxyPlan, RenderPlan, RgbPlan, ShaderStatus,
-    SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
+    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, ProxyPlan, RenderPlan, RgbPlan,
+    ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
 
@@ -148,6 +148,8 @@ struct Assignment {
     key: SurfaceKey,
     monitor: Option<OrderedMonitor>,
     program: Arc<Program>,
+    /// The image layers of a scene.
+    layers: Option<Arc<LayerPlan>>,
     params: PackedParams,
     warnings: Vec<String>,
     fps: u32,
@@ -198,6 +200,31 @@ pub struct Service {
     gpu_epoch: u64,
     /// When the schedule changes next (relative to the last decision).
     wake: Option<Duration>,
+    /// Keys the machine policy locks ([`tessera_config::LoadedConfig::runtime_locked_keys`]):
+    /// requests that would change them are refused (see [`settings_changed_by`]).
+    locked_keys: Vec<String>,
+}
+
+/// The configuration keys an FX request changes at runtime, like
+/// [`tessera_config::policy::settings_changed_by`] for window manager commands. A request is
+/// refused while one of them is locked by the machine policy. The `match` is exhaustive: a new
+/// request does not compile until it is classified.
+#[must_use]
+pub const fn settings_changed_by(request: &FxRequest) -> &'static [&'static str] {
+    match request {
+        // Which wallpaper a monitor shows: the default, the monitor entries and the schedule.
+        FxRequest::SetWallpaper { .. } => &["wallpaper.default", "wallpaper.monitors", "wallpaper.schedule"],
+        FxRequest::SetEffect { .. } => &["rgb.effect"],
+        // Pausing switches the wallpapers off until `resume`; resuming changes no setting.
+        FxRequest::SetPaused { paused: true } => &["wallpaper.enabled"],
+        FxRequest::SetPaused { paused: false }
+        | FxRequest::ListWallpapers
+        | FxRequest::ListEffects
+        | FxRequest::ListDevices
+        | FxRequest::Status
+        | FxRequest::Subscribe
+        | FxRequest::Ping => &[],
+    }
 }
 
 impl std::fmt::Debug for Service {
@@ -268,9 +295,21 @@ impl Service {
             gpu_disabled: None,
             gpu_epoch: 0,
             wake: None,
+            locked_keys: Vec::new(),
         };
         service.rescan();
         service
+    }
+
+    /// Sets the keys the machine policy locks (requests that change them are refused).
+    pub fn set_locked_keys(&mut self, keys: Vec<String>) {
+        self.locked_keys = keys;
+    }
+
+    /// The keys the machine policy locks.
+    #[must_use]
+    pub fn locked_keys(&self) -> &[String] {
+        &self.locked_keys
     }
 
     /// Replaces the local clock (tests use a controllable one).
@@ -480,21 +519,60 @@ impl Service {
         Choice { name, schedule: None }
     }
 
-    /// The wallpaper choice and parameter layers of monitor `index`.
-    fn wallpaper_for(&self, index: usize) -> (Choice, Layers<'_>) {
+    /// The wallpaper choice of monitor `index`, its scene (if the name is one), the package
+    /// that is rendered (the scene's background) and the parameter layers of that package.
+    fn wallpaper_for(&self, index: usize) -> (Choice, Option<&WallpaperScene>, String, Layers<'_>) {
         let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
         let choice = self.choice_for(index);
         let name = choice.name.clone();
+        let scene = self.wallpaper.scenes.get(&name);
+        let package = scene.map_or_else(|| name.clone(), |s| s.background.trim().to_owned());
         let mut layers = Vec::new();
-        if let Some(global) = self.wallpaper.params.get(&name) {
-            layers.push((format!("wallpaper.params.{name}"), global));
+        if let Some(global) = self.wallpaper.params.get(&package) {
+            layers.push((format!("wallpaper.params.{package}"), global));
+        }
+        if let Some(s) = scene.filter(|s| !s.params.is_empty()) {
+            layers.push((format!("wallpaper.scenes.{name}.params"), &s.params));
         }
         // Per monitor parameters belong to the wallpaper configured for that monitor; they do
         // not apply to a different wallpaper chosen at runtime.
         if let Some(e) = entry.filter(|e| e.wallpaper == name) {
             layers.push((format!("wallpaper.monitors[monitor = {index}].params"), &e.params));
         }
-        (choice, layers)
+        (choice, scene, package, layers)
+    }
+
+    /// The directory relative image paths of scenes are resolved against: the directory of
+    /// the configuration file.
+    fn config_dir(&self) -> PathBuf {
+        self.config_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(tessera_config::paths::config_dir, Path::to_path_buf)
+    }
+
+    /// The image layers of `scene` (named `name`), with absolute image paths; `None` without
+    /// layers.
+    fn layer_plan(&self, name: &str, scene: &WallpaperScene) -> Option<Arc<LayerPlan>> {
+        let base = self.config_dir();
+        let layers: Vec<WallpaperLayer> = scene
+            .layers
+            .iter()
+            .filter(|l| !l.image.as_os_str().is_empty())
+            .take(MAX_SCENE_LAYERS)
+            .map(|l| WallpaperLayer { image: l.resolve_image(&base), ..l.clone() })
+            .collect();
+        // A replaced image file gets a new plan (and is loaded again) at the next decision.
+        let modified = layers.iter().map(|l| std::fs::metadata(&l.image).and_then(|m| m.modified()).ok()).collect();
+        (!layers.is_empty()).then(|| {
+            Arc::new(LayerPlan {
+                scene: name.to_owned(),
+                parallax: scene.parallax,
+                layers,
+                modified,
+                fps: self.wallpaper.fps.max(1),
+            })
+        })
     }
 
     fn effective_effect(&self) -> String {
@@ -558,9 +636,10 @@ impl Service {
         targets
             .into_iter()
             .map(|(index, key, monitor, pause, workspace, size)| {
-                let (choice, layers) = self.wallpaper_for(index);
-                let resolved = self.resolve_params(PackageKind::Wallpaper, &choice.name, &layers);
-                let program = self.program(PackageKind::Wallpaper, &choice.name);
+                let (choice, scene, package, layers) = self.wallpaper_for(index);
+                let image_layers = scene.and_then(|s| self.layer_plan(&choice.name, s));
+                let resolved = self.resolve_params(PackageKind::Wallpaper, &package, &layers);
+                let program = self.program(PackageKind::Wallpaper, &package);
                 let fps = program.fps.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
                 Assignment {
                     index,
@@ -569,6 +648,7 @@ impl Service {
                     params: resolved.packed(),
                     warnings: resolved.warnings,
                     program,
+                    layers: image_layers,
                     fps,
                     pause,
                     schedule: choice.schedule,
@@ -688,6 +768,7 @@ impl Service {
                 key: a.key.clone(),
                 monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
                 program: Arc::clone(&a.program),
+                layers: a.layers.clone(),
                 params: a.params,
                 fps: a.fps,
                 paused: a.pause.is_some(),
@@ -826,6 +907,14 @@ impl Service {
     /// Handles an IPC request. `Subscribe` and `Ping` are answered by the transport and only
     /// handled here for completeness.
     pub fn request(&mut self, request: FxRequest, info: &RuntimeInfo) -> (Response, Outputs) {
+        if let Some(key) =
+            tessera_config::policy::locked_setting_among(settings_changed_by(&request), &self.locked_keys)
+        {
+            return (
+                Response::error(format!("the request was refused: the setting {key} is locked by the machine policy")),
+                Outputs::default(),
+            );
+        }
         let response = match request {
             FxRequest::SetWallpaper { monitor, name } => self.set_wallpaper(monitor, name.trim()),
             FxRequest::SetEffect { name } => self.set_effect(name.trim()),
@@ -882,14 +971,17 @@ impl Service {
 
     fn set_wallpaper(&mut self, monitor: Option<usize>, name: &str) -> Response {
         self.rescan();
-        let Some(pkg) = self.wallpapers.get(name) else {
-            return Response::error(format!(
-                "there is no wallpaper named '{name}' (available: {})",
-                Self::known_names(&self.wallpapers)
-            ));
-        };
-        if let Some(e) = &pkg.error {
-            return Response::error(format!("wallpaper '{name}' is invalid: {e}"));
+        if !self.wallpaper.scenes.contains_key(name) {
+            let Some(pkg) = self.wallpapers.get(name) else {
+                let mut known = Self::known_names(&self.wallpapers);
+                for scene in self.wallpaper.scenes.keys() {
+                    known.push_str(&format!(", {scene} (scene)"));
+                }
+                return Response::error(format!("there is no wallpaper named '{name}' (available: {known})"));
+            };
+            if let Some(e) = &pkg.error {
+                return Response::error(format!("wallpaper '{name}' is invalid: {e}"));
+            }
         }
         let target = match monitor {
             Some(_) if self.wallpaper.span => {
@@ -967,6 +1059,7 @@ impl Service {
                     "name": a.monitor.as_ref().map(|m| m.info.name.clone()),
                     "span": a.key == SurfaceKey::Span,
                     "wallpaper": a.program.name,
+                    "scene": a.layers.as_ref().map(|l| l.scene.clone()),
                     "origin": a.program.origin,
                     "schedule": a.schedule,
                     "workspace": (a.workspace.count > 0).then_some(a.workspace.index),
@@ -979,6 +1072,7 @@ impl Service {
                     "resolution": t.map(|t| [t.width, t.height]),
                     "frames": t.map(|t| t.frames),
                     "error": self.program_error(&a.program),
+                    "layer_errors": t.map(|t| t.layer_errors.clone()).unwrap_or_default(),
                     "param_warnings": a.warnings,
                 })
             })

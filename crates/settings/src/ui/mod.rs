@@ -13,10 +13,13 @@ mod import;
 mod monitors;
 mod pages;
 mod rules_page;
+mod scene;
+mod search;
 mod widgets;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 
@@ -77,11 +80,41 @@ enum Dialog {
     StaleText,
 }
 
+/// A message shown over the bottom right corner of the page (it never moves the page).
 struct Notice {
     kind: NoticeKind,
     text: String,
     /// The outcome of saving: replaced by the next outcome.
     about_saving: bool,
+    /// When it was shown or last pointed at.
+    since: Instant,
+}
+
+/// How long information and success messages stay; warnings and errors stay until they are
+/// closed.
+const NOTICE_TIME: Duration = Duration::from_secs(8);
+
+impl Notice {
+    /// How long the notice stays from now (`None`: until it is closed).
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        match self.kind {
+            NoticeKind::Info | NoticeKind::Success => Some(NOTICE_TIME.saturating_sub(now - self.since)),
+            NoticeKind::Warning | NoticeKind::Error => None,
+        }
+    }
+}
+
+/// The text of the "Reload from disk?" question: what reloading drops, and whether Undo brings
+/// it back (unsaved changes: yes; text typed into the TOML editor: no).
+fn reload_question(dirty: bool, typed: bool) -> Vec<&'static str> {
+    let mut lines = Vec::new();
+    if dirty {
+        lines.push(s::RELOAD_TEXT);
+    }
+    if typed {
+        lines.push(s::RELOAD_TEXT_RAW);
+    }
+    lines
 }
 
 struct App {
@@ -102,6 +135,8 @@ struct App {
     raw: RawText,
     import: Option<import::ImportDialog>,
     entered: Option<Page>,
+    /// What the search box finds.
+    search_index: Vec<search::Entry>,
 }
 
 /// Status of the daemon as a coloured label.
@@ -152,7 +187,13 @@ impl App {
             raw: RawText::default(),
             import: None,
             entered: None,
+            search_index: Vec::new(),
         };
+        app.search_index = search::index(app.doc.schema());
+        if let Some(e) = app.load_error.clone() {
+            app.notice(NoticeKind::Error, format!("Cannot read the configuration file: {e}. Saving is disabled."));
+        }
+        app.machine_notes(&[]);
         if let Some(e) = app.doc.layers().error.clone() {
             app.notice(
                 NoticeKind::Error,
@@ -166,10 +207,28 @@ impl App {
     }
 
     fn notice(&mut self, kind: NoticeKind, text: impl Into<String>) {
-        self.notices.push(Notice { kind, text: text.into(), about_saving: false });
+        let text = text.into();
+        // The same message again (e.g. saving twice) shows once, as the newest.
+        self.notices.retain(|n| n.text != text);
+        self.notices.push(Notice { kind, text, about_saving: false, since: Instant::now() });
         if self.notices.len() > 4 {
             self.notices.remove(0);
         }
+    }
+
+    /// Shows the notes about the machine configuration files that are not in `before`.
+    fn machine_notes(&mut self, before: &[String]) {
+        let notes: Vec<String> = self.doc.layers().notes.iter().filter(|n| !before.contains(n)).cloned().collect();
+        for note in notes {
+            self.notice(NoticeKind::Warning, format!("Machine configuration: {note}"));
+        }
+    }
+
+    /// Shows `page`, scrolled to `target` (a setting or a section).
+    fn jump(&mut self, page: Page, target: Option<crate::keypath::KeyPath>) {
+        self.page = page;
+        self.state.highlight = target;
+        self.state.highlight_frames = 0;
     }
 
     /// A notice about the outcome of saving; it replaces the previous one.
@@ -227,7 +286,9 @@ impl App {
                     Err(e) => self.notice(NoticeKind::Error, e.to_string()),
                 },
                 Event::Layers(layers) => {
+                    let before = self.doc.layers().notes.clone();
                     self.doc.set_layers(Arc::new(*layers));
+                    self.machine_notes(&before);
                 }
                 Event::FileChanged => {
                     if !self.saving {
@@ -274,9 +335,11 @@ impl App {
                 if self.doc.is_dirty() || self.raw.has_unapplied() || self.saving {
                     self.external = Some(disk);
                 } else {
+                    // An undo step: Undo goes back to the version before (saving that version
+                    // then is a conflict, see `Document::edited_against`).
                     self.doc.reload(disk);
                     self.raw.revert();
-                    self.notice(NoticeKind::Info, "tessera.toml was changed by another program and has been reloaded.");
+                    self.notice(NoticeKind::Info, s::EXTERNAL_RELOADED);
                 }
             }
         }
@@ -310,7 +373,9 @@ impl App {
             return;
         }
         match raw_text::plan_save(&mut self.doc, &mut self.raw, pending) {
-            SavePlan::Write(text) => self.send_save(text, self.doc.disk().fingerprint),
+            // The version the edits were made against: after Undo went back past a reload of a
+            // version another program wrote, saving is a conflict.
+            SavePlan::Write(text) => self.send_save(text, self.doc.edited_against()),
             SavePlan::Unchanged => {
                 self.save_notice(NoticeKind::Info, s::NOTHING_TO_SAVE);
                 self.close_if_requested(ctx);
@@ -416,6 +481,9 @@ impl App {
         use egui::{Key, KeyboardShortcut, Modifiers};
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S))) {
             self.save(ctx, PendingText::Include);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
+            self.state.focus_search = true;
         }
         let no_focus = ctx.memory(|m| m.focused().is_none());
         if no_focus && self.state.capture.is_none() {
@@ -543,33 +611,42 @@ impl App {
         counts
     }
 
+    /// The search box, and below it the pages in their groups (or, while searching, the matches).
     fn sidebar(&mut self, ui: &mut Ui, has_other: bool) {
-        ui.add_space(6.0);
-        for page in Page::ALL {
-            if page == Page::Other && !has_other {
-                continue;
-            }
-            if page == Page::All {
-                ui.separator();
-            }
-            let (errors, warnings) = self.page_counts(page);
-            let mut text = RichText::new(page.title());
-            if errors > 0 {
-                text = text.color(widgets::ERROR);
-            }
-            ui.horizontal(|ui| {
-                if ui.selectable_label(self.page == page, text).clicked() {
-                    self.page = page;
+        ui.add_space(8.0);
+        if let Some(found) = search::sidebar(ui, &mut self.state, &self.search_index) {
+            let target = (!found.target.is_root()).then_some(found.target);
+            self.jump(found.page, target);
+        }
+        if !self.state.search.trim().is_empty() {
+            return;
+        }
+        for (group, pages) in Page::GROUPS {
+            ui.add_space(10.0);
+            ui.label(RichText::new(group.to_uppercase()).small().weak());
+            for &page in pages {
+                if page == Page::Other && !has_other {
+                    continue;
                 }
+                let (errors, warnings) = self.page_counts(page);
+                let mut text = RichText::new(page.title());
                 if errors > 0 {
-                    ui.label(RichText::new(format!("⛔{errors}")).color(widgets::ERROR).small());
-                } else if warnings > 0 {
-                    ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::WARNING).small());
+                    text = text.color(widgets::ERROR);
                 }
-                if page == Page::Advanced && self.raw.has_unapplied() {
-                    ui.label(RichText::new("⏺").color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
-                }
-            });
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.page == page, text).clicked() {
+                        self.jump(page, None);
+                    }
+                    if errors > 0 {
+                        ui.label(RichText::new(format!("⛔{errors}")).color(widgets::ERROR).small());
+                    } else if warnings > 0 {
+                        ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::WARNING).small());
+                    }
+                    if page == Page::Advanced && self.raw.has_unapplied() {
+                        ui.label(RichText::new("⏺").color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
+                    }
+                });
+            }
         }
     }
 
@@ -594,8 +671,7 @@ impl App {
                         ui.label(RichText::new(icon).color(color));
                         let target = if p.path.is_root() { "tessera.toml".to_owned() } else { p.path.to_string() };
                         if ui.link(RichText::new(target).monospace()).clicked() {
-                            self.page = Page::for_path(&p.path);
-                            self.state.highlight = Some(p.path.clone());
+                            self.jump(Page::for_path(&p.path), Some(p.path.clone()));
                         }
                         ui.label(&p.message);
                     });
@@ -604,57 +680,84 @@ impl App {
         });
     }
 
-    fn banners(&mut self, ui: &mut Ui) {
+    /// The notices and the question about a file changed by another program, over the bottom
+    /// right corner of `area` (the page): they never move the page. Information disappears after
+    /// a few seconds (not while the pointer is on it); warnings, errors and the question stay.
+    fn toasts(&mut self, ctx: &egui::Context, area: egui::Rect) {
+        let now = Instant::now();
+        self.notices.retain(|n| n.remaining(now).is_none_or(|r| !r.is_zero()));
+        if self.notices.is_empty() && self.external.is_none() {
+            return;
+        }
         let mut dismiss = None;
-        for (i, n) in self.notices.iter().enumerate() {
-            let color = match n.kind {
-                NoticeKind::Info => ui.visuals().weak_text_color(),
-                NoticeKind::Success => widgets::OK,
-                NoticeKind::Error => widgets::ERROR,
-            };
-            egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0_f32, color)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.small_button("✖").clicked() {
-                        dismiss = Some(i);
+        let mut hovered = Vec::new();
+        let width = (area.width() - 40.0).clamp(240.0, 520.0);
+        egui::Area::new(egui::Id::new("toasts"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(area.right_bottom() - egui::vec2(16.0, 12.0))
+            .show(ctx, |ui| {
+                ui.set_max_width(width);
+                for (i, n) in self.notices.iter().enumerate() {
+                    let (icon, color) = match n.kind {
+                        NoticeKind::Info => ("ℹ", ui.visuals().text_color()),
+                        NoticeKind::Success => ("✔", widgets::OK),
+                        NoticeKind::Warning => ("⚠", widgets::WARNING),
+                        NoticeKind::Error => ("⛔", widgets::ERROR),
+                    };
+                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, color));
+                    let resp = frame
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(icon).color(color));
+                                ui.add(egui::Label::new(&n.text).wrap());
+                                if ui.small_button("✖").on_hover_text("Close").clicked() {
+                                    dismiss = Some(i);
+                                }
+                            });
+                        })
+                        .response;
+                    if resp.contains_pointer() {
+                        hovered.push(i);
                     }
-                    ui.label(RichText::new(&n.text).color(color));
-                });
+                    ui.add_space(4.0);
+                }
+                if let Some(disk) = self.external.clone() {
+                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::WARNING));
+                    frame.show(ui, |ui| {
+                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::WARNING));
+                        ui.horizontal_wrapped(|ui| {
+                            // Not while a save is in flight: it decides which version is on disk.
+                            let idle = !self.saving;
+                            let reload = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_RELOAD));
+                            if reload.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
+                                self.doc.reload(disk.clone());
+                                self.raw.revert();
+                                self.external = None;
+                            }
+                            let merge = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_MERGE));
+                            if merge.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
+                                self.merge(disk.clone());
+                                self.external = None;
+                            }
+                            if ui.button(s::EXTERNAL_IGNORE).clicked() {
+                                self.external = None;
+                            }
+                        });
+                    });
+                }
             });
+        for i in hovered {
+            if let Some(n) = self.notices.get_mut(i) {
+                n.since = now;
+            }
         }
         if let Some(i) = dismiss {
             self.notices.remove(i);
         }
-        if let Some(e) = &self.load_error {
-            ui.label(
-                RichText::new(format!("Cannot read the configuration file: {e}. Saving is disabled."))
-                    .color(widgets::ERROR),
-            );
-        }
-        if let Some(disk) = self.external.clone() {
-            egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::WARNING)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(s::EXTERNAL_CHANGE).color(widgets::WARNING));
-                    // Not while a save is in flight: it decides which version is on disk.
-                    let idle = !self.saving;
-                    let reload = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_RELOAD));
-                    if reload.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
-                        self.doc.reload(disk.clone());
-                        self.raw.revert();
-                        self.external = None;
-                    }
-                    let merge = ui.add_enabled(idle, egui::Button::new(s::EXTERNAL_MERGE));
-                    if merge.on_disabled_hover_text(s::WAIT_FOR_SAVE).clicked() {
-                        self.merge(disk.clone());
-                        self.external = None;
-                    }
-                    if ui.button(s::EXTERNAL_IGNORE).clicked() {
-                        self.external = None;
-                    }
-                });
-            });
-        }
-        for note in &self.doc.layers().notes {
-            ui.label(RichText::new(format!("Machine configuration: {note}")).color(widgets::WARNING));
+        // Wake up when the next notice is due to disappear (no repaint loop in between).
+        if let Some(next) = self.notices.iter().filter_map(|n| n.remaining(now)).min() {
+            ctx.request_repaint_after(next);
         }
     }
 
@@ -706,9 +809,8 @@ impl App {
     }
 
     fn central(&mut self, ui: &mut Ui) {
-        self.banners(ui);
         if self.doc.syntax_error().is_some() && self.page != Page::Advanced {
-            widgets::heading(ui, "tessera.toml has a syntax error", None);
+            widgets::page_title(ui, "tessera.toml has a syntax error", None);
             ui.label(RichText::new(self.doc.syntax_error().unwrap_or_default()).monospace().color(widgets::ERROR));
             if ui.button("Open the text editor to fix it").clicked() {
                 self.page = Page::Advanced;
@@ -772,9 +874,8 @@ impl App {
                 }
                 Dialog::ConfirmReload => {
                     ui.heading(s::RELOAD_TITLE);
-                    ui.label(s::RELOAD_TEXT);
-                    if self.raw.has_unapplied() {
-                        ui.label(s::RELOAD_TEXT_RAW);
+                    for line in reload_question(self.doc.is_dirty(), self.raw.has_unapplied()) {
+                        ui.label(line);
                     }
                     ui.horizontal(|ui| {
                         if ui.button(s::RELOAD_CONFIRM).clicked() {
@@ -833,7 +934,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui.button(s::SAVE_REFORMATTED).clicked() {
                             match self.doc.render_reformatted() {
-                                Ok(text) => self.send_save(text, self.doc.disk().fingerprint),
+                                Ok(text) => self.send_save(text, self.doc.edited_against()),
                                 Err(e) => self.notice(NoticeKind::Error, e),
                             }
                             keep = false;
@@ -879,6 +980,10 @@ impl App {
                     }
                 }
                 Action::Notice(kind, text) => self.notice(kind, text),
+                Action::Open(page, target) => {
+                    self.jump(page, target);
+                    ctx.request_repaint();
+                }
                 Action::OpenImport => self.import = Some(import::ImportDialog::discovered()),
                 Action::OpenPath(path) => {
                     let _ = std::fs::create_dir_all(&path);
@@ -938,7 +1043,18 @@ impl eframe::App for App {
         });
         egui::TopBottomPanel::bottom("problems").resizable(false).show(ctx, |ui| self.problems_panel(ui));
         egui::SidePanel::left("pages").resizable(false).exact_width(210.0).show(ctx, |ui| self.sidebar(ui, has_other));
-        egui::CentralPanel::default().show(ctx, |ui| self.central(ui));
+        let page = egui::CentralPanel::default().show(ctx, |ui| self.central(ui)).response.rect;
+        self.toasts(ctx, page);
+        // A field to scroll to that the page did not show (e.g. in a closed section) is dropped
+        // after a few frames, so that it does not scroll later by surprise.
+        if self.state.highlight.is_some() {
+            self.state.highlight_frames += 1;
+            if self.state.highlight_frames > 3 {
+                self.state.highlight = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         {
             let mut c = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             hotkeys_page::palette_window(ctx, &mut c);
@@ -946,5 +1062,32 @@ impl eframe::App for App {
         self.dialogs(ctx);
         self.process_actions(ctx);
         self.doc.refresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P6-N21: the question before "Reload from disk" promises Undo only for unsaved changes,
+    /// never for text typed into the TOML editor.
+    #[test]
+    fn reload_question_promises_undo_only_for_changes() {
+        assert_eq!(reload_question(true, false), [s::RELOAD_TEXT]);
+        assert_eq!(reload_question(false, true), [s::RELOAD_TEXT_RAW]);
+        assert_eq!(reload_question(true, true), [s::RELOAD_TEXT, s::RELOAD_TEXT_RAW]);
+        assert!(!s::RELOAD_TEXT_RAW.contains("Undo brings"), "typed text is not part of the undo history");
+    }
+
+    /// Information disappears after a while; warnings and errors stay until they are closed.
+    #[test]
+    fn notices_disappear_unless_they_need_attention() {
+        let since = Instant::now();
+        let notice = |kind| Notice { kind, text: String::new(), about_saving: false, since };
+        let later = since + NOTICE_TIME + Duration::from_millis(1);
+        assert_eq!(notice(NoticeKind::Info).remaining(since), Some(NOTICE_TIME));
+        assert_eq!(notice(NoticeKind::Success).remaining(later), Some(Duration::ZERO));
+        assert_eq!(notice(NoticeKind::Warning).remaining(later), None);
+        assert_eq!(notice(NoticeKind::Error).remaining(later), None);
     }
 }

@@ -311,6 +311,16 @@ Usage: `tesserac fx devices [OPTIONS]`
 | `--leds` | Draw where the LEDs of every device sit on the canvas (a text preview of the layout). |
 | `--positions` | Include the canvas position of every LED (`leds: [[x, y], ...]`, 0-1 from the top-left corner). |
 
+### `tesserac fx usb-devices`
+
+List the USB and HID devices of this PC (vendor:product id, usage page, interfaces, name) and the RGB devices among them that Tessera recognises. Works without a running Tessera (Windows only); send the output when asking for support for a device.
+
+Usage: `tesserac fx usb-devices [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON. |
+
 ### `tesserac fx pause`
 
 Pause rendering.

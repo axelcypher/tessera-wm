@@ -1151,12 +1151,18 @@ impl<P: Platform> Manager<P> {
     }
 
     /// Whether the machine policy locks values a restored session would override: the layout,
-    /// paddings, tiling and flip of the workspaces (the settings `quick-load` and the padding
-    /// commands change, see [`tessera_config::policy::settings_changed_by`]).
+    /// paddings, tiling and flip of the workspaces and the set of workspaces (the settings
+    /// `quick-load`, the padding commands and `new-workspace` change, see
+    /// [`tessera_config::policy::settings_changed_by`]).
     fn workspace_values_locked(&self) -> bool {
-        [Command::QuickLoad, Command::ContainerPadding(0, 0, 0), Command::WorkspacePadding(0, 0, 0)]
-            .iter()
-            .any(|c| tessera_config::locked_setting_for(c, &self.locked_keys).is_some())
+        [
+            Command::QuickLoad,
+            Command::ContainerPadding(0, 0, 0),
+            Command::WorkspacePadding(0, 0, 0),
+            Command::NewWorkspace(String::new()),
+        ]
+        .iter()
+        .any(|c| tessera_config::locked_setting_for(c, &self.locked_keys).is_some())
     }
 
     /// Executes a command (window manager or daemon level). Returns an optional message.
@@ -1219,13 +1225,30 @@ impl<P: Platform> Manager<P> {
     // Configuration
     // ----------------------------------------------------------------------------------------
 
-    /// Reloads the configuration files. On error the running configuration stays active.
+    /// Reloads the configuration files. On error the running configuration stays active, unless
+    /// the machine policy now locks settings the running configuration does not lock (e.g. a
+    /// policy with a mistake was deployed): then what can be applied is applied with the policy's
+    /// locks (fail closed, see [`tessera_config::load_with_fallback`]), and the error is returned
+    /// as well.
     pub fn reload(&mut self) -> Result<(), String> {
-        let loaded = tessera_config::load(self.options.config_path.as_deref()).map_err(|e| e.to_string())?;
-        for w in &loaded.warnings {
-            tracing::warn!("{w}");
+        let path = self.options.config_path.clone();
+        let error = match tessera_config::load(path.as_deref()) {
+            Ok(loaded) => {
+                for w in &loaded.warnings {
+                    tracing::warn!("{w}");
+                }
+                return self.apply_config(loaded);
+            }
+            Err(e) => e.to_string(),
+        };
+        let (fallback, message) = load_config(path.as_deref());
+        let beyond = fallback.locks_beyond(&self.locked_keys);
+        if beyond.is_empty() {
+            return Err(error);
         }
-        self.apply_config(loaded)
+        tracing::warn!(locked = ?beyond, "the machine policy locks more settings: applying what can be applied");
+        self.apply_config(fallback)?;
+        Err(message.unwrap_or(error))
     }
 
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {

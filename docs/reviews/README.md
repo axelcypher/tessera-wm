@@ -11,9 +11,11 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 2 | 7.6 | nicht bestanden | [phase-1-attempt-2.md](phase-1-attempt-2.md) |
 | 1 – tessera-core | 3 | 8.2 | nicht bestanden | [phase-1-attempt-3.md](phase-1-attempt-3.md) |
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
+| 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
+| 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
@@ -23,17 +25,22 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
+| 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
-- **Phase 1:** Die Korrekturen für Versuch 5 sind umgesetzt (alle 19 Tests des Reviewers aus
-  Versuch 4 sind grün); der Review von Versuch 5 steht aus. Der erweiterte Property-Test des
-  Reviewers (`rv4_random_sessions_ext_*`) ist vorerst `#[ignore]`: Er findet bei 50 000+ Fällen
-  noch seltene Fälle, z. B. Vollbild → native Maximierung → `toggle-maximize` (ein maximiertes
-  Fenster wird in eine Kachel gesetzt).
-- **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
-  Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
-  und die niedrigen Befunde N1–N10.
+- **Phase 1:** Mit 8.5 bestanden. Offen sind nur niedrige Befunde: RV5-1 (nach Neustart oder
+  Reload kann ein nativ maximiertes, verstecktes Fenster in Kachelgröße maximiert bleiben),
+  RV5-2 (Parken + App-Hide im Minimize-Modus), RV5-3 (geparkte Fenster verlieren ihren Platz
+  über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; die erweiterten
+  Property-Tests sind `#[ignore]`, das Orakel „maximiert füllt den Monitor“ scheitert bei
+  300 000+ Fällen gelegentlich).
+- **Phase 2:** Versuch 4 mit 8.7 bestanden. Offen sind nur niedrige Befunde: V4-N1
+  (`append = ["monitors"]` schaltet die Workspace-Sperre aus), V4-N2 (Maschinenordner, dessen
+  Rechte Benutzer nicht lesen dürfen, macht die Policy unwirksam; dokumentiert, README zu weit),
+  V4-N3 (Owner-Fallback der IPC-Serverprüfung ohne Integritätsprüfung, vermutet), V4-N4 (Bar lädt
+  beim Hot-Reload strikt) sowie Windows-Integrationstests für Rechteprüfung, Shell-Token und
+  Pipe-Fallback.
 - **Phase 3:** Versuch 2 mit 8.4 knapp nicht bestanden. Die Korrekturen für Versuch 3 sind
   umgesetzt (M1–M4, N1–N7; alle 14 Tests des Reviewers sind als `manager/tests_rv3_2.rs` Teil
   der Crate und grün). Die Simulation bildet jetzt Mover-Fix-ups mit Geometrie-Orakel, den
@@ -42,7 +49,10 @@ abgelegt und begründet die vergebene Note.
   Versuch 3 steht aus.
 - **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
   zur Migration) sowie die `--stats`-Messung unter Windows.
-- **Phase 6:** Korrekturen für Versuch 3 umgesetzt (alle Befunde aus Versuch 2); Review steht aus.
+- **Phase 6:** Mit 8.6 bestanden. Offen: P6-N20 (automatisches Neuladen und das nächste Undo
+  fassen zwei Änderungen zusammen), P6-N21 (Dialogtext) und die Vorschläge zur
+  Übersichtlichkeit (Icon-Gruppen pro Zeile, Gruppierung der allgemeinen Seite, Suche über alle
+  Einstellungen, einzeilige Eingabe neuer Tastenbelegungen).
 - **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
   Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
   Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
