@@ -2,7 +2,7 @@
 //! adaptive threshold, peak picking and two cheap rules that favour the beat over other onsets.
 //!
 //! Per analysis hop the rise of every band level (in the dB scale of the analysis, before the
-//! auto gain) over the higher of its two previous levels is summed, the low bands (40–253 Hz)
+//! auto gain) over the higher of its two previous levels is summed, the low bands (40–260 Hz)
 //! counting twice: a beat makes many bands jump at once, while the random ups and downs of a
 //! steady sound are small and rarely beat both previous hops (rises of about 5 dB or less are
 //! ignored). An onset is a peak of this flux above the running mean of the flux plus a multiple
@@ -12,15 +12,20 @@
 //! To be a beat rather than any onset:
 //!
 //! * The low bands must rise by themselves ([`MIN_LOW_RISE`]): a kick drum or a bass note
-//!   counts; a hi-hat, a clap or a hiss alone does not.
+//!   counts; a hi-hat, a clap or a hiss alone does not. Exception: on a confirmed beat grid
+//!   (one to four beat periods after the last beat, where an onset has come before) any onset
+//!   counts, so that a kick drum under a held bass is not lost.
 //! * After an onset, the next one within [`REFRACTORY`] (0.32 s) needs 1.5 times its flux,
-//!   unless it repeats the interval of the last two onsets (a fast, steady beat). Onsets closer
+//!   unless it comes one beat period (at least [`MIN_BEAT_PERIOD`]) after it. Onsets closer
 //!   than [`MIN_INTERVAL`] need the same.
+//! * A stronger onset with a bass part soon after a beat makes no beat but moves the beat
+//!   phase to itself.
 //!
 //! This is still an onset detector, not a tempo tracker. Speech with a voiced, low-pitched
 //! sound makes pulses on some syllables (about 0.5 to 2.5 per second instead of 3 to 3.5). A
-//! kick drum far below a sustained bass line (about 12 dB) is often missed, because it hardly
-//! raises the levels of the low bands.
+//! kick drum under a held bass line is missed now and then (in synthetic tests 10 to 40 %),
+//! because it hardly raises the levels of the low bands. An off-beat bass as strong as the kick
+//! can take the beat, and a hit shortly before the downbeat takes its place.
 
 use super::analysis::BANDS;
 
@@ -42,21 +47,26 @@ const MIN_PEAK: f32 = 1.0;
 const DEADZONE: f32 = 0.08;
 /// Bands below this sum count as silence.
 const SILENT_SUM: f32 = 0.05;
-/// Number of low bands (40–253 Hz: kick drums, bass notes) that count more.
+/// Number of low bands (40–260 Hz: kick drums, bass notes) that count more.
 const LOW_BANDS: usize = 5;
 /// Weight of the low bands.
 const LOW_WEIGHT: f32 = 2.0;
 /// The least rise of the low bands an onset needs (their unweighted sum beyond the dead zone,
-/// 0.05 = 3 dB): a beat moves the bass; a hi-hat, a clap or a hiss alone does not.
+/// 0.05 = 3 dB): a beat moves the bass; a hi-hat, a clap or a hiss alone does not (but on a
+/// confirmed beat grid).
 const MIN_LOW_RISE: f32 = 0.05;
 /// After an onset, the next one within this time needs [`REFRACTORY_GAIN`] times its flux,
-/// unless it comes on the beat period seen before ([`TEMPO_TOLERANCE`]). Off-beat hi-hats and
-/// most syllables of speech come sooner than this after the previous onset.
+/// unless it comes on the beat period seen before ([`TEMPO_TOLERANCE`], [`MIN_BEAT_PERIOD`]).
+/// Off-beat hi-hats and most syllables of speech come sooner than this after the previous
+/// onset.
 const REFRACTORY: f32 = 0.32;
 /// See [`REFRACTORY`].
 const REFRACTORY_GAIN: f32 = 1.5;
 /// An interval within this fraction of the last beat period counts as on the beat.
 const TEMPO_TOLERANCE: f32 = 0.12;
+/// The shortest interval that counts as a beat period for [`REFRACTORY`] and the beat grid, in
+/// seconds (about 220 BPM); shorter ones are eighth notes.
+const MIN_BEAT_PERIOD: f32 = 0.27;
 
 /// Streaming onset detector, fed once per analysis hop.
 #[derive(Debug, Clone)]
@@ -72,6 +82,9 @@ pub struct OnsetDetector {
     last: f32,
     /// The interval between the last two onsets (the beat period, roughly).
     period: f32,
+    /// The beat grid is confirmed: the last beat, or an onset after it, came a whole number of
+    /// beat periods after the beat before.
+    steady: bool,
 }
 
 impl Default for OnsetDetector {
@@ -85,6 +98,7 @@ impl Default for OnsetDetector {
             since: MIN_INTERVAL,
             last: 0.0,
             period: 0.0,
+            steady: false,
         }
     }
 }
@@ -117,15 +131,37 @@ impl OnsetDetector {
             }
         }
         let threshold = self.mean + (DEVIATIONS * self.deviation).max(MIN_RISE);
+        // Whether the last beat was `m` beat periods ago, within the tolerance. Only a beat
+        // period counts, not the interval of eighth notes: two onsets an eighth apart would
+        // otherwise lock the beat to twice the tempo.
+        let beat_period = self.period >= MIN_BEAT_PERIOD && self.since >= MIN_INTERVAL;
+        let near = |m: f32| beat_period && (self.since - m * self.period).abs() <= TEMPO_TOLERANCE * self.period;
         // Soon after an onset only a clearly stronger one counts, or one on the beat period.
-        let on_tempo = self.period > 0.0
-            && self.since >= MIN_INTERVAL
-            && (self.since - self.period).abs() <= TEMPO_TOLERANCE * self.period;
+        let on_tempo = near(1.0);
+        // On the beat grid, also after up to three missed beats.
+        let skipped = near(2.0) || near(3.0) || near(4.0);
+        let on_grid = on_tempo || skipped;
         let free = self.since >= REFRACTORY || on_tempo || flux >= REFRACTORY_GAIN * self.last;
-        if found.is_none() && self.candidate.is_none() && flux > threshold && low >= MIN_LOW_RISE && free {
+        let onset = found.is_none() && self.candidate.is_none() && flux > threshold;
+        // On a confirmed beat grid the low bands need not rise: a kick drum under a held bass
+        // hardly moves them.
+        if onset && (low >= MIN_LOW_RISE || (on_grid && self.steady)) && free {
             self.candidate = Some(flux);
-            self.period = if self.since < 2.0 { self.since } else { 0.0 };
+            self.steady = on_grid;
+            // Missed beats in between keep the period.
+            if !skipped {
+                self.period = if self.since < 2.0 { self.since } else { 0.0 };
+            }
             self.since = 0.0;
+        } else if onset && low >= MIN_LOW_RISE && self.since >= MIN_INTERVAL && flux > self.last {
+            // A stronger onset soon after the last beat makes no pulse, but the beat moves here:
+            // the line does not stay on an off-beat bass once the kick drum is the stronger one.
+            self.since = 0.0;
+            self.last = flux;
+            self.steady = false;
+        } else if onset && on_grid {
+            // Any onset on the grid confirms it (a kick drum under a held bass, a clap).
+            self.steady = true;
         }
         // Onsets themselves do not raise the threshold much.
         let k = 1.0 - (-dt / STATS_SECONDS).exp();

@@ -14,6 +14,7 @@ use tessera_config::widget::{
     AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, SILENCE_TIMEOUT_RANGE, THICKNESS_RANGE,
     TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
 };
+use tessera_core::snapshot::MonitorSnapshot;
 use toml::{Table, Value};
 
 use crate::keypath::{KeyPath, Seg};
@@ -166,15 +167,17 @@ fn known_monitors(ctx: &Ctx<'_>) -> Vec<(usize, String)> {
         .unwrap_or_default()
 }
 
-/// The size of a monitor in pixels (the first one when `index` is not reported).
-fn monitor_size(ctx: &Ctx<'_>, index: Option<usize>) -> [f32; 2] {
-    let snapshot = ctx.live.snapshot.as_ref();
-    let monitors = snapshot.map(|s| s.monitors.as_slice()).unwrap_or_default();
+/// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
+/// does): the monitor `index`, else the first one reported, else 1920×1080 at 100 %.
+fn monitor_geometry(monitors: &[MonitorSnapshot], index: Option<usize>) -> ([f32; 2], f32) {
     index
         .and_then(|i| monitors.iter().find(|m| m.index == i))
         .or_else(|| monitors.first())
         .filter(|m| m.rect.width > 0 && m.rect.height > 0)
-        .map_or(PREVIEW_MONITOR, |m| [m.rect.width as f32, m.rect.height as f32])
+        .map_or((PREVIEW_MONITOR, 1.0), |m| {
+            let scale = if m.dpi > 0 { (m.dpi as f32 / 96.0).clamp(0.5, 4.0) } else { 1.0 };
+            ([m.rect.width as f32, m.rect.height as f32], scale)
+        })
 }
 
 /// What a "⋯" menu of a widget does.
@@ -288,14 +291,15 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             .color(widgets::WARNING),
         );
     }
-    let size = monitor_size(
-        ctx,
+    let monitors = ctx.live.snapshot.as_ref().map(|s| s.monitors.as_slice()).unwrap_or_default();
+    let monitor = monitor_geometry(
+        monitors,
         widget.monitors.iter().find_map(|m| match m {
             BarMonitor::Index(i) => Some(*i),
             _ => None,
         }),
     );
-    preview(ui, ctx, editor, index, &widget, &path, size);
+    preview(ui, ctx, editor, index, &widget, &path, monitor);
     ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
 }
 
@@ -381,7 +385,7 @@ fn preview(
     index: usize,
     widget: &WallpaperWidget,
     path: &KeyPath,
-    monitor: [f32; 2],
+    (monitor, dpi_scale): ([f32; 2], f32),
 ) {
     let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
     let (rect, response) =
@@ -412,16 +416,19 @@ fn preview(
     preview.time += f64::from(dt);
     preview.trace.step(dt, &simulated_input(preview.time), monitor);
 
-    // Geometry in monitor pixels, scaled into the preview.
+    // Geometry in monitor pixels, scaled into the preview. The sizes given in pixels at 100 %
+    // (thickness, glow, dot) grow with the monitor's DPI scale as on the wallpaper, then shrink
+    // with the zoom of the preview.
     let k = rect.width() / monitor[0];
+    let scale = k * dpi_scale;
     let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
     let color = widget.color.to_f32();
     let opacity = widget.opacity.clamp(0.0, 1.0);
     let thickness = widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1);
-    let half = (thickness * k / 2.0).max(0.5);
+    let half = (thickness * scale / 2.0).max(0.5);
     let glow = widget.glow.clamp(0.0, 1.0);
-    // The renderer's formula, at the zoom of the preview.
-    let glow_radius = glow_radius(thickness, glow, k);
+    // The renderer's formula, at the scale of the preview.
+    let glow_radius = glow_radius(thickness, glow, scale);
     if widget.enabled && opacity > 0.0 {
         let mut segments = Vec::new();
         preview.trace.segments(monitor, &mut segments);
@@ -436,7 +443,7 @@ fn preview(
             }
             painter.add(Shape::line(points, Stroke::new(2.0 * half, color32(color, opacity))));
         }
-        let dot = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * k / 2.0;
+        let dot = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * scale / 2.0;
         if dot > 0.0
             && let Some((p, alpha)) = preview.trace.dot(monitor)
         {
@@ -788,6 +795,35 @@ mod tests {
         let segments = [[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 2.0, 1.0], [5.0, 5.0, 6.0, 5.0]];
         assert_eq!(polylines(&segments), [vec![[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]], vec![[5.0, 5.0], [6.0, 5.0]]]);
         assert!(polylines(&[]).is_empty());
+    }
+
+    /// The preview stands for the widget's monitor with its DPI scale (clamped like the
+    /// renderer's), so that line, glow and dot keep their size relative to the monitor.
+    #[test]
+    fn the_preview_uses_the_monitor_size_and_dpi() {
+        let monitor = |index: usize, width: i32, height: i32, dpi: u32| MonitorSnapshot {
+            index,
+            id: format!("M{index}"),
+            name: format!("Monitor {index}"),
+            alias: None,
+            rect: tessera_core::Rect::new(0, 0, width, height),
+            work_area: tessera_core::Rect::new(0, 0, width, height),
+            dpi,
+            focused_workspace: 0,
+            workspaces: Vec::new(),
+        };
+        let monitors = [monitor(0, 2560, 1440, 120), monitor(1, 3840, 2160, 192), monitor(2, 800, 600, 0)];
+        assert_eq!(monitor_geometry(&monitors, Some(1)), ([3840.0, 2160.0], 2.0));
+        assert_eq!(monitor_geometry(&monitors, Some(7)), ([2560.0, 1440.0], 1.25), "the first one");
+        assert_eq!(monitor_geometry(&monitors, None), ([2560.0, 1440.0], 1.25));
+        assert_eq!(monitor_geometry(&monitors, Some(2)), ([800.0, 600.0], 1.0), "no DPI reported");
+        assert_eq!(monitor_geometry(&[monitor(0, 1920, 1080, 960)], None).1, 4.0, "clamped");
+        assert_eq!(monitor_geometry(&[], Some(0)), (PREVIEW_MONITOR, 1.0), "no window manager");
+        // At 200 % the line of a 3840 px wide monitor in a 640 px wide preview: 2.5 px × 2 / 6.
+        let (size, dpi_scale) = monitor_geometry(&monitors, Some(1));
+        let scale = 640.0 / size[0] * dpi_scale;
+        assert!((2.5 * scale - 2.5 * 2.0 / 6.0).abs() < 1e-6);
+        assert!((glow_radius(2.5, 1.0, scale) - glow_radius(2.5, 1.0, 2.0) / 6.0).abs() < 1e-5);
     }
 
     /// The preview runs the renderer's simulation: with the made-up beat it draws a line.

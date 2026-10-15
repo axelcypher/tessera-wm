@@ -17,7 +17,9 @@
 //! The sample rate follows the speed (about 1000 samples per monitor width, 100 to 480 per
 //! second), but it never exceeds what [`MAX_SAMPLES`] can hold for the whole way from the dot
 //! past the farthest edge. Slow lines on large or tall monitors are therefore sampled more
-//! coarsely instead of being cut off.
+//! coarsely instead of being cut off. Every corner of a pulse (dip, spike, overshoot, end) gets
+//! a sample of its own in place of the next regular one, so the spikes keep their height at any
+//! sampling.
 //!
 //! Everything is a function of the time passed to [`Trace::step`], which makes the behaviour
 //! testable with an injected clock.
@@ -67,16 +69,19 @@ fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { default }
 }
 
+/// The corners of [`pulse`] (fraction of the pulse, displacement): start, dip, spike (the R
+/// peak), overshoot, back on the baseline. In between it is linear.
+const PULSE_KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
+
 /// The heart beat shape over one pulse, `p` = 0..1 (0 outside): a small dip, a tall spike to 1,
 /// an overshoot below the baseline, back to the baseline and a low, round T wave.
 #[must_use]
 pub fn pulse(p: f32) -> f32 {
-    const KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
     if !(0.0..1.0).contains(&p) {
         return 0.0;
     }
-    if p < KEYS[KEYS.len() - 1].0 {
-        for w in KEYS.windows(2) {
+    if p < PULSE_KEYS[PULSE_KEYS.len() - 1].0 {
+        for w in PULSE_KEYS.windows(2) {
             let ((p0, v0), (p1, v1)) = (w[0], w[1]);
             if p < p1 {
                 return v0 + (v1 - v0) * (p - p0) / (p1 - p0);
@@ -420,8 +425,15 @@ impl Trace {
                 self.next_sample = t0;
                 gap = true;
             }
-            while self.next_sample <= t1 {
-                let t = self.next_sample;
+            // Samples at the regular interval, and one on every corner of a pulse (dip, spike,
+            // overshoot, end), so that a coarse sampling does not cut the spikes. A corner takes
+            // the place of the next regular sample: the ring budget holds.
+            let mut after = t0;
+            loop {
+                let t = self.next_corner(after, t1).map_or(self.next_sample, |c| c.min(self.next_sample));
+                if t > t1 {
+                    break;
+                }
                 let (level, gate) = at(t);
                 let d = self.displacement_at(t, level, gate);
                 if self.samples.len() >= MAX_SAMPLES {
@@ -429,6 +441,7 @@ impl Trace {
                 }
                 self.samples.push_back(Sample { t, d, gap });
                 gap = false;
+                after = t;
                 self.next_sample += interval;
             }
             self.stopped_for = 0.0;
@@ -444,6 +457,16 @@ impl Trace {
         self.gate = gate1;
         self.displacement = if emitting { self.displacement_at(t1, level1, gate1) } else { 0.0 };
         self.cull(size);
+    }
+
+    /// The earliest corner of a pulse ([`PULSE_KEYS`] but the start) after `after` and not after
+    /// `until`.
+    fn next_corner(&self, after: f64, until: f64) -> Option<f64> {
+        self.pulses
+            .iter()
+            .flat_map(|(start, _)| PULSE_KEYS[1..].iter().map(move |(p, _)| start + f64::from(p * PULSE_SECONDS)))
+            .filter(|t| *t > after && *t <= until)
+            .min_by(f64::total_cmp)
     }
 
     fn displacement_at(&self, t: f64, level: f32, gate: f32) -> f32 {
@@ -866,6 +889,41 @@ mod tests {
         // At the usual speeds the rate is unchanged: 1000 samples per monitor width.
         let s = TraceSettings::default();
         assert!((s.interval(5.0) - 0.005).abs() < 1e-9);
+    }
+
+    /// Every corner of a pulse gets a sample of its own, so a slow, coarsely sampled line keeps
+    /// the full height of its spikes, dips and overshoots (before: spikes down to 31 %), with no
+    /// more samples than the regular interval gives.
+    #[test]
+    fn coarse_sampling_keeps_the_spikes() {
+        let portrait = [1080.0, 1920.0];
+        let mut trace = Trace::new(settings(|w| {
+            w.direction = TraceDirection::Degrees(120.0);
+            w.position = [1.5, 1.5];
+            w.speed = 0.01;
+            w.jitter = 0.0;
+            w.sensitivity = 0.5;
+        }));
+        // Beats 31 to 37 frames apart, so that the phase of the sampling varies.
+        let (mut beats, mut next) = (0u32, 10usize);
+        for frame in 0..(60.0 / FRAME) as usize {
+            if frame == next {
+                beats += 1;
+                next += 31 + (beats as usize * 5) % 7;
+            }
+            trace.step(FRAME, &music(beats), portrait);
+        }
+        let interval = trace.settings.interval(trace.max_age(portrait));
+        assert!(interval > 0.035, "coarse sampling: {interval}");
+        assert!(trace.len() as f64 <= trace.time() / interval + 2.0, "{} samples", trace.len());
+        let d: Vec<f32> = trace.samples.iter().map(|s| s.d).collect();
+        let tops: Vec<f32> = d.windows(3).filter(|w| w[1] > 0.3 && w[1] >= w[0] && w[1] > w[2]).map(|w| w[1]).collect();
+        assert_eq!(tops.len(), beats as usize, "one spike per beat");
+        assert!(tops.iter().all(|t| *t > 0.99), "{tops:?}");
+        let lows: Vec<f32> =
+            d.windows(3).filter(|w| w[1] < -0.05 && w[1] <= w[0] && w[1] < w[2]).map(|w| w[1]).collect();
+        assert_eq!(lows.len(), 2 * beats as usize, "a dip and an overshoot per beat");
+        assert!(lows.iter().all(|l| (l + 0.12).abs() < 0.01 || (l + 0.3).abs() < 0.01), "{lows:?}");
     }
 
     /// A stopped line starts again only with audio: neither a longer timeout nor the passing

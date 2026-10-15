@@ -162,9 +162,10 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
   seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
   same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
-  The line and its glow are scaled with the preview the way the renderer scales them with the
-  monitor's DPI. Click or drag in it to place the dot. It animates while it is visible and the
-  window has the focus.
+  Line, glow and dot are as large relative to the monitor as on its wallpaper: they grow with
+  the monitor's DPI scale like in the renderer (100 % without a running window manager) and
+  shrink with the preview. Click or drag in it to place the dot. It animates while it is
+  visible and the window has the focus.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
 * **Settings** with sliders and short explanations: name, show, monitors (every monitor, or

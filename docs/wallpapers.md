@@ -700,8 +700,11 @@ live preview ([settings.md](settings.md#widgets)).
   at most 8192 points. A slow line that needs longer to leave the monitor (a low `speed`, a tall
   monitor or a dot far from the edge it runs to) is recorded less often instead, so that it
   always runs out over the edge. At the lowest `speed` of 0.01 that is every 10 to 13 ms on a
-  landscape monitor, and up to about every 40 ms in the most extreme case (a portrait monitor
-  with the dot far outside it, where a spike may look a little lower).
+  landscape monitor with the dot on it, up to about every 22 ms with the dot outside it, and up
+  to about every 40 ms in the most extreme case (a portrait monitor with the dot far outside
+  it). Every corner of a pulse (dip, spike, overshoot, back on the baseline) gets a point of its
+  own in place of the next regular one, so the spikes keep their full height at any rate; only
+  the round wave after a spike and the unrest between beats are drawn more coarsely.
 * The dot moves at a right angle to the direction, towards the top of the screen: up for a line
   that travels left or right, up and to one side for a line at an angle, and to the left for a
   line that travels exactly up or down (90° or 270°). Close to vertical the spikes therefore
@@ -731,19 +734,43 @@ live preview ([settings.md](settings.md#widgets)).
 Beats are found in the system audio by an onset detector, cheap and without a tempo tracker:
 
 * An onset is a moment in which the frequency bands get louder at once, compared with how much
-  they rise otherwise; the low bands (40–253 Hz) count twice.
+  they rise otherwise; the low bands (40–260 Hz) count twice.
 * The low bands must rise as well (by about 3 dB beyond the jitter of a steady sound): a kick
   drum or a bass note makes a beat, a hi-hat, a clap or a hiss alone does not. Off-beat hi-hats
-  therefore no longer double the pulses.
+  therefore do not double the pulses.
+* The beat grid: the interval between the last two beats counts as the beat period if it is at
+  least 0.27 s (at most about 220 beats per minute; shorter intervals are eighth notes). Once an
+  onset has come a whole number of periods (one to four) after a beat, the grid is confirmed,
+  and from then on an onset on the grid makes a beat even if the low bands hardly rise (a kick
+  drum under a held bass). A missed beat keeps the period.
 * After a beat, the next onset within 0.32 s (and within 0.15 s in any case) only counts if it
-  is clearly stronger (1.5 times), or if it repeats the interval of the last two beats (a fast,
-  steady beat). Steady sounds (noise, a held chord) and slow swells make none.
-* What still pulses: every onset with a bass part, not only the beat of the music. Speech with a
-  low voice pulses on some syllables (in synthetic tests 0.6 to 2.3 times a second instead of 3
-  to 3.5), and a fast tremolo or a rhythmic noise pulses with it.
-* What is missed: a kick drum far below a sustained bass line (about 12 dB under it) hardly
-  raises the low bands and is often not found; with clear kicks (a balanced mix, loud hi-hats, a
-  dense mix with the bass 6 dB under the kick) at least 95 % are found in our tests.
+  is clearly stronger (1.5 times), or if it comes one beat period after it. An onset with a
+  bass part that is stronger than the last beat but not 1.5 times makes no pulse, but the beat
+  grid moves to it. Steady sounds (noise, a held chord) and slow swells make none.
+
+How well this follows the music, measured with synthetic tracks (share of the kicks or other
+main hits that pulse; extra pulses are beats where the music has no main hit):
+
+* **Works well** (one pulse per beat, no extra pulses): house or techno with a sidechained bass
+  (93 %), drum and bass (98 %), boom bap (100 %), rock (every quarter note; a kick between two
+  quarters is left out), a balanced mix even with loud hi-hats (100 %), soft chords without
+  drums (100 %).
+* **Kick under a held bass** (no sidechain): 79 % with the kick as loud as the bass, 69 % at
+  6 dB under it, 59 % at 9 dB or more under it. The missing pulses are left out; there are no
+  extra ones.
+* **Off-beat bass** (trance, some house): a bass on the off-beats that is about as strong as the
+  kick (4 dB under it, with a hi-hat on top) takes the beat: the line pulses in tempo, but on
+  the off-beats, half a beat after the kicks. With a quieter bass (9 dB under the kick) 56 % of
+  the kicks pulse, and a few off-beats in between.
+* **Syncopated hip-hop** (trap in half time): two thirds of the 808s pulse. A hit less than
+  0.32 s before the downbeat takes the downbeat's place, and a clap without a bass part only
+  pulses when it lands on the beat grid, which in trap it does not.
+* **Quiet passages**: the minimum rise is absolute, so very quiet music pulses less: with the
+  sidechained house track 20 dB quieter 83 % of the kicks pulse, 30 dB quieter 41 %, 35 dB
+  quieter hardly any.
+* **Speech**: a voice pulses on some syllables, 0.8 to 2.2 times a second (3 to 3.5 without
+  the rules above); a voice over quiet music adds about 8 pulses per 10 s. A fast tremolo or a
+  rhythmic noise pulses with it.
 * The analysis runs once per 21 ms of audio; a beat appears on the screen about one to two
   frames later.
 
@@ -753,9 +780,12 @@ Beats are found in the system audio by an onset detector, cheap and without a te
   segments that run straight (within a quarter of a pixel) are merged into one. They go into a
   coverage texture (two bytes per pixel, as large as the largest monitor area with a widget,
   kept while a widget draws anything), which is then coloured and blended over the frame. Only
-  the rectangle the line and its glow cover is cleared, drawn and blended.
+  the rectangle the line and its glow cover is drawn and blended. It is also the only part
+  cleared if the graphics driver supports Direct3D 11.1 (`ClearView`); otherwise the whole
+  coverage texture is cleared every frame.
 * The glow reaches `(8 + thickness) × scale` pixels beyond the line (`scale` = the monitor's DPI
-  scale), the same in the preview of the settings app.
+  scale). The preview of the settings app uses the same formula with the DPI of the monitor it
+  stands for, scaled down to the preview's size.
 * While the line moves (audio plays, or the rest is still running out), the monitor is
   composited like a scene: the wallpaper package renders into a texture of the monitor's size at
   its own rate, and every frame at `[wallpaper] fps` copies it to the screen and draws the line
