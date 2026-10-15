@@ -35,9 +35,11 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Autostart-Schalter) | 5 | 8.9 | **bestanden** | [phase-6-attempt-5.md](phase-6-attempt-5.md) |
 | 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
+| 6 – Einstellungsanwendung (Nachtrag: P6v6-N1/N2) | 7 | 9.1 | **bestanden** | [phase-6-attempt-7.md](phase-6-attempt-7.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -123,7 +125,13 @@ abgelegt und begründet die vergebene Note.
     Schlüssel `Software\Tessera-Test-<name>-<pid>`; 40 Läufe ohne Fehler.
   - P6v6-N2 (`tesserac autostart enable` ohne Hinweis auf die erhöhte geplante Aufgabe, nicht
     lesbare Aufgaben nur im Debug-Log, `%…%`-Ersetzung als Tatsache dargestellt, Hinweistexte
-    nicht in `strings.rs`) ist nach dem Review in `79b109a` behoben, nicht nachgeprüft.
+    nicht in `strings.rs`) ist nach dem Review in `79b109a` behoben.
+
+  Beides nachgeprüft in Versuch 7 (9.1; 2 × 5000 Läufe der Registry-Tests ohne Fehler). Offen
+  aus Versuch 7, niedrig: P6v7-N1 (Kleinigkeiten: `set_elevated_task` setzt
+  `unreadable_tasks` nicht zurück; unbelegt, dass `GetTasks` Aufgaben ohne Leserecht aufzählt,
+  die Doku verspricht es; `autostart status` liest mit `read`; `daemon.md:52` verschweigt, dass
+  der Hinweis nur bei gesetztem Eintrag kommt).
   - Offen: Nachweis bei einer echten Anmeldung, dass der Explorer `%…%` auch in `REG_SZ` ersetzt.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
@@ -202,6 +210,16 @@ abgelegt und begründet die vergebene Note.
   Nur mit echtem MSI- oder CI-Lauf prüfbar: das Upgrade selbst (volle Oberfläche, `/qn`,
   zwei Sitzungen), die Rechte der von Windows neu gestarteten Programme, ein lokal gebautes MSI
   über einem CI-Build derselben Version, die Tag-auf-`main`-Prüfung und die PR-Checks.
+
+  P7v3-N1 bis N5 sind behoben (`b68402c`, `2a76c80`, `39b9248`), nachgeprüft in Versuch 4 (9.0;
+  Stresstest mit 200 000 Anfragen ohne Schließen bei ungespeichertem Zustand, echter Restart
+  Manager gegen einen Testprozess). Offen aus Versuch 4, niedrig:
+  - P7v4-N1: Lehnt der UI-Thread nach der Zustimmung ab und speichert der Benutzer innerhalb von
+    10 s, beendet der Notausgang den Prozess trotzdem (keine Daten verloren, widerspricht aber
+    dem Hinweis „close the window and retry“).
+  - P7v4-N2: Die Doku verspricht mit `gh attestation verify --repo` einen Nachweis über
+    Workflow und Tag; dafür fehlen `--signer-workflow` und `--source-ref`.
+  - Testlücke: der App-Pfad `installer_requests` → `close_requests` → `CancelClose`.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
