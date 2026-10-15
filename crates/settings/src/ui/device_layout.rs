@@ -274,7 +274,9 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
              window has the focus).",
         );
         if ui.small_button(crate::strings::REFRESH).on_hover_text("Ask the FX service again").clicked() {
+            // Asked on the next frame.
             ed.polled = None;
+            ui.ctx().request_repaint();
         }
         let status = match fetched.map(|f| &f.live) {
             None => RichText::new("asking the FX service…").weak(),
@@ -618,9 +620,11 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
             );
         }
     }
+    // While something is dragged from the list the canvas is not "hovered": take the pointer.
+    let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
     let hover_payload = resp.dnd_hover_payload::<Payload>();
     if let Some(payload) = resp.dnd_release_payload::<Payload>()
-        && let Some(p) = resp.hover_pos().or(resp.interact_pointer_pos())
+        && let Some(p) = pointer
     {
         drop_at(ctx, ed, scene, &payload, to_desktop(&view, p));
     }
@@ -671,7 +675,7 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
             }
         }
     }
-    if let (Some(payload), Some(p)) = (hover_payload, resp.hover_pos()) {
+    if let (Some(payload), Some(p)) = (hover_payload, pointer) {
         let at = to_desktop(&view, p);
         let r = match &*payload {
             Payload::Device(index) => scene
