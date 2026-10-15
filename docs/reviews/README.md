@@ -33,8 +33,10 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
+| 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
+| 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -108,11 +110,16 @@ abgelegt und begründet die vergebene Note.
   (V2-M2; heutige Zertifikate brauchen einen Signaturdienst, Build-Provenance fehlt), V2-N3
   (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
   (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
-- **Phase 8:** Versuch 1 mit 8.0 nicht bestanden. Offen: P8-H1 (eine heruntergeladene Datei mit
-  vielen großen Regex-Bedingungen blockiert den Manager-Thread minutenlang bzw. sprengt den Speicher,
-  dauerhaft über den Cache; Budget und Kompilieren außerhalb des Manager-Threads fehlen), P8-M1
-  (Platzierungsregeln ohne Aktion werden von einem Community-`ignore` still überschattet) und die
-  niedrigen Befunde P8-N1 bis P8-N5.
+- **Phase 8:** Versuch 2 mit 8.6 bestanden (P8-H1, P8-M1 und P8-N2 bis N4 behoben, N1 und N5
+  weitgehend). Offen:
+  - P8v2-M1 (Mittel): Eine Platzierungsregel nach `exe` hebt auch schmale Community-`ignore`s
+    der Anwendung auf (Dialoge, Popups, Plug-in-Fenster; 69 Regeln der echten Datei, 37 davon
+    nicht in `overridden`). Vor dem Release beheben, da die Funktion standardmäßig an ist.
+  - P8v2-N1: `overridden` ist unvollständig (Beispiel-Fenster).
+  - P8v2-N2: `enabled = false` bietet zuvor ignorierte Fenster nicht erneut an.
+  - P8v2-N3: Eine beim Abschalten schon unterwegs befindliche Schicht wird angewendet.
+  - Zugegeben: WinHTTP nicht unter Windows ausgeführt, Simulation ohne Community-Schicht,
+    Fenster, die eine neue Version nicht mehr schweben lässt, bleiben schwebend.
 - **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (Korrekturen
   `a6930f7`) mit 9.0. P9-N1 und N3–N7 sind behoben, P9-N2 nur im Renderer. Offen sind die
   niedrigen Befunde aus Versuch 2:
@@ -125,6 +132,10 @@ abgelegt und begründet die vergebene Note.
 
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
+- **Phase 10:** Versuch 1 (Desktop-Icons) mit 8.0 nicht bestanden. Offen: P10-H1 (Auto-Hide ist
+  ausgesetzt, solange der Desktop den Fokus hat; leere Arbeitsbereiche fokussieren ihn, dort blenden
+  die Icons nie aus), P10-M1 (sichtbare Wirkung der Deckkraft unter Windows unbelegt, Doku verspricht
+  zu viel) und die niedrigen Befunde P10-N1 bis N7.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
