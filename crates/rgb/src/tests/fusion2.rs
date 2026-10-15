@@ -569,3 +569,88 @@ fn other_collections_and_short_reports_are_left_alone() {
     assert!(error.starts_with("no Gigabyte RGB Fusion 2 controller found"), "{error}");
     assert!(error.contains("older boards without the USB controller"), "{error}");
 }
+
+/// What liquidctl describes for a wake from sleep: the controller is reset, the D_LED headers
+/// show their own effect again, the fixed zones a blue of their own and the count classes are
+/// those from the power-on.
+fn reset(c: &mut Controller) {
+    c.mode = 0;
+    c.counts = [0; 3];
+    c.written = [Some([0, 0, 255]); 8];
+    c.shown = [Some([0, 0, 255]); 8];
+    c.strips = Default::default();
+}
+
+/// P5v5-M2: when the PC wakes up (`resumed`), the controller is opened and set up anew right
+/// away – D_LED mode, raised count class, every colour – with an unchanged picture and without
+/// handing it back in between.
+#[test]
+fn a_reset_controller_is_set_up_again_when_the_pc_wakes_up() {
+    let c = Controller::new(0x8297);
+    let devices = json!([device("Board", None, None, 0.0), device("Strip", Some("D_LED1"), Some(40), 0.5)]);
+    let mut m = manager(&c, Some("X570 AORUS ELITE"), devices);
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    let all_red = |c: &Controller| {
+        c.mode == 0x01
+            && c.counts == [0x01, 0, 0]
+            && c.shown.iter().filter(|s| **s == Some([255, 0, 0])).count() == 4
+            && c.strip(0, GRB) == vec![[255, 0, 0]; 40]
+    };
+    render_until(&mut m, &c, &red, "red", all_red);
+    reset(&mut c.lock().unwrap());
+    let start = Instant::now();
+    m.resumed();
+    render_until(&mut m, &c, &red, "red after the reset", all_red);
+    assert!(start.elapsed() < crate::fusion2::REFRESH, "not the refresh: {:?}", start.elapsed());
+    let c = c.lock().unwrap();
+    assert_eq!(c.modes, [0x01, 0x01], "the headers were not handed back in between");
+    assert_eq!(c.count_writes, [[0x01, 0, 0], [0x01, 0, 0]]);
+    assert_eq!(c.commands().iter().filter(|cmd| **cmd == 0x60).count(), 2, "the info was read again");
+    assert!(c.violations.is_empty(), "{:?}", c.violations);
+}
+
+/// P5v5-M2: another program (OpenRGB starting) resets the controller and nothing tells Tessera:
+/// while frames come, everything is sent again every REFRESH; that is a few reports.
+#[test]
+fn everything_is_sent_again_after_a_while() {
+    let c = Controller::new(0x8297);
+    let devices = json!([device("Board", None, None, 0.0), device("Strip", Some("D_LED1"), Some(40), 0.5)]);
+    let mut m = manager(&c, Some("X570 AORUS ELITE"), devices);
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    render_until(&mut m, &c, &red, "red", |c| c.mode == 0x01 && c.shown[0] == Some([255, 0, 0]));
+    std::thread::sleep(MIN_INTERVAL * 2);
+    let before = c.lock().unwrap().reports.len();
+    reset(&mut c.lock().unwrap());
+    let start = Instant::now();
+    while start.elapsed() < crate::fusion2::REFRESH + Duration::from_millis(500) {
+        m.render(&red, 1.0);
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let c = c.lock().unwrap();
+    assert_eq!((c.mode, c.counts), (0x01, [0x01, 0, 0]), "{:02x?}", c.modes);
+    assert_eq!(c.shown.iter().filter(|s| **s == Some([255, 0, 0])).count(), 4, "{:?}", c.shown);
+    assert_eq!(c.strip(0, GRB), vec![[255, 0, 0]; 40]);
+    // Count classes, mode, three colour reports of the strip, four zones and the apply: once
+    // (twice if the refresh came twice).
+    let sent = c.reports.len() - before;
+    assert!(sent == 10 || sent == 20, "{sent} reports in {:?}", start.elapsed());
+    assert!(c.violations.is_empty(), "{:?}", c.violations);
+}
+
+/// P5v5-N1: "off" is confirmed (`wait_off`) only once the black went out, also right after an
+/// update (the black does not wait for the next round of the worker).
+#[test]
+fn off_is_confirmed_after_the_black_was_sent() {
+    let c = Controller::new(0x8297);
+    let mut m = manager(&c, Some("X570 AORUS ELITE"), json!([device("Board", None, None, 0.0)]));
+    for round in 0..5u8 {
+        let level = f32::from(round + 1) / 5.0;
+        let colour = move |_: f32, _: f32| [level, 0.5, 0.5];
+        render_until(&mut m, &c, &colour, "colours", |c| c.shown[0] == Some([byte(level), byte(0.5), byte(0.5)]));
+        m.all_off();
+        assert!(m.wait_off(Duration::from_secs(1)));
+        let shown = c.lock().unwrap().shown;
+        assert!(shown.iter().flatten().all(|s| *s == [0; 3]), "round {round}: {shown:?}");
+    }
+    assert!(c.lock().unwrap().violations.is_empty());
+}

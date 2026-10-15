@@ -253,9 +253,10 @@ pub(crate) struct Session {
     channel: Channel,
     pub(crate) label: String,
     led_count: usize,
-    /// Colours last sent (`None` until the first frame).
-    sent: Option<Vec<Rgb>>,
-    /// Colours waiting for [`MIN_INTERVAL`] to pass.
+    /// Per LED, the colour last sent and answered (empty until the first frame; `None`: not
+    /// known, e.g. its request got no reply).
+    sent: Vec<Option<Rgb>>,
+    /// Colours waiting for [`MIN_INTERVAL`] to pass (or to be sent again).
     pending: Option<Vec<Rgb>>,
     last_write: Option<Instant>,
     /// Replies missing in a row.
@@ -280,29 +281,35 @@ impl Session {
         (0..self.led_count).map(|i| [30.0 * f32::from(u8::try_from(i).unwrap_or(0)), 0.0]).collect()
     }
 
-    /// Writes one LED; a missing reply is tolerated a few times in a row.
-    fn write_led(&mut self, led: u8, mode: u8, colors: &[u8; CYCLE_LEN]) -> Result<(), String> {
+    /// Writes one LED; `Ok(false)`: no reply came. A missing reply is tolerated a few times in a
+    /// row.
+    fn write_led(&mut self, led: u8, mode: u8, colors: &[u8; CYCLE_LEN]) -> Result<bool, String> {
         let ids = [self.channel.id(), self.channel.id(), self.channel.id()];
         match self.channel.exchange(&led_request(ids, led, mode, colors)) {
             Ok(Some(_)) => {
                 self.missed = 0;
-                Ok(())
+                Ok(true)
             }
             Ok(None) => {
                 self.missed += 1;
                 if self.missed >= MAX_MISSED {
                     return Err(format!("{} stopped replying", self.label));
                 }
-                Ok(())
+                Ok(false)
             }
             Err(e) => Err(format!("cannot send to {}: {e}", self.label)),
         }
     }
 
+    /// Whether the cooler shows `colors` (each sent and answered).
+    fn showing(&self, colors: &[Rgb]) -> bool {
+        self.sent.len() == colors.len() && self.sent.iter().zip(colors).all(|(s, c)| *s == Some(*c))
+    }
+
     /// Shows `colors` (one per LED) unless they are shown already; a change that comes sooner
     /// than [`MIN_INTERVAL`] after the last one waits for [`Self::tick`].
     pub(crate) fn show(&mut self, colors: &[Rgb]) -> Result<(), String> {
-        if self.sent.as_deref() == Some(colors) {
+        if self.showing(colors) {
             self.pending = None;
             return Ok(());
         }
@@ -313,18 +320,31 @@ impl Session {
         self.write_colors(colors)
     }
 
+    /// Writes the LEDs whose colour is not shown yet. A colour whose request got no reply (it
+    /// may have been lost) is not booked as shown: it is sent again after [`MIN_INTERVAL`].
     fn write_colors(&mut self, colors: &[Rgb]) -> Result<(), String> {
         self.pending = None;
-        let previous = self.sent.clone().filter(|p| p.len() == colors.len());
+        if self.sent.len() != colors.len() {
+            self.sent = vec![None; colors.len()];
+        }
+        let mut missing = false;
         for (i, color) in colors.iter().enumerate() {
-            if previous.as_ref().is_some_and(|p| p[i] == *color) {
+            if self.sent[i] == Some(*color) {
                 continue;
             }
+            self.sent[i] = None;
             let led = u8::try_from(i).unwrap_or(u8::MAX);
-            self.write_led(led, MODE_STATIC, &cycle_colors(*color))?;
+            if self.write_led(led, MODE_STATIC, &cycle_colors(*color))? {
+                self.sent[i] = Some(*color);
+            } else {
+                missing = true;
+            }
         }
-        self.sent = Some(colors.to_vec());
         self.last_write = Some(Instant::now());
+        if missing {
+            debug!("{}: a colour request got no reply; sent again", self.label);
+            self.pending = Some(colors.to_vec());
+        }
         Ok(())
     }
 
@@ -420,7 +440,7 @@ pub(crate) fn handshake(bus: &dyn HidBus, device: &HidDevice, saved: &mut Saved)
         channel,
         label,
         led_count: usize::from(led_count),
-        sent: None,
+        sent: Vec::new(),
         pending: None,
         last_write: None,
         missed: 0,

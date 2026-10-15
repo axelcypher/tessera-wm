@@ -1,7 +1,6 @@
 //! USB HID access shared by the backends that talk to devices directly (QMK keyboards, Roccat
 //! mice, Corsair coolers, HyperX microphones, Gigabyte RGB Fusion 2 controllers), and the device
-//! listing behind
-//! `tesserac fx usb-devices`.
+//! listing behind `tesserac fx usb-devices`.
 //!
 //! A device is found by its HID interfaces (top-level collections): vendor and product id,
 //! usage page and usage, USB interface number and report lengths. A backend asks the [`HidBus`]
@@ -318,8 +317,9 @@ pub(crate) fn device_key(path: &str) -> String {
     parts.join("#")
 }
 
-/// Which HID device each worker drives, shared by the workers of one manager: two configured
-/// devices never drive one physical device (the second one reports who has it).
+/// Which HID device each worker drives, shared by the workers of one manager: a physical device
+/// (told apart by its path, see [`device_key`]) is driven by one session at a time, whatever the
+/// configured devices are called; another one reports who has it.
 #[derive(Clone, Default)]
 pub(crate) struct Claims(Arc<Mutex<HashMap<String, (String, u64)>>>);
 
@@ -329,17 +329,17 @@ impl fmt::Debug for Claims {
     }
 }
 
-/// Distinguishes the claims of one owner (a successor may take over its predecessor's claim).
+/// Tells the claims apart.
 static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
 
 impl Claims {
-    /// Claims `device` for the configured device `owner`; `Err` names the device that has it.
+    /// Claims `device` for the configured device `owner` (its name, for messages); `Err` names
+    /// the device that has it. A claim is only released when its session ends: a new worker for
+    /// the same device (a changed `match`, a second device of the same name) waits for it.
     pub(crate) fn claim(&self, device: &HidDevice, owner: &str) -> Result<Claim, String> {
         let key = device_key(&device.path);
         let mut map = crate::worker::lock(&self.0);
-        if let Some((other, _)) = map.get(&key)
-            && other != owner
-        {
+        if let Some((other, _)) = map.get(&key) {
             return Err(other.clone());
         }
         let token = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
@@ -454,6 +454,7 @@ pub(crate) fn derive(backend: RgbBackend, specs: &[DeviceSpec], link: &Link, dis
             state: link.state,
             led_count: found.map(|f| u32::try_from(f.points.len()).unwrap_or(u32::MAX)),
             error: link.error.clone(),
+            controller: None,
         },
     });
     out
@@ -540,14 +541,12 @@ mod tests {
         let d = HidDevice { path: "hid#vid_1b1c&pid_0c04".into(), ..HidDevice::default() };
         let first = claims.claim(&d, "AIO").unwrap();
         assert_eq!(claims.claim(&d, "Other").unwrap_err(), "AIO");
-        // The same configured device (a successor of its worker) may take it over; the old
-        // claim then does not release it.
-        let second = claims.claim(&d, "AIO").unwrap();
+        // P5v4-N2: the device is owned by the session, not by a name: a second device of the
+        // same name (or a successor with another `match`) does not get it either.
+        assert_eq!(claims.claim(&d, "AIO").unwrap_err(), "AIO");
         drop(first);
-        assert_eq!(claims.claim(&d, "Other").unwrap_err(), "AIO");
-        drop(second);
-        let third = claims.claim(&d, "Other");
-        assert!(third.is_ok());
+        let second = claims.claim(&d, "Other");
+        assert!(second.is_ok());
         let select = Selector { matcher: None, exclude: vec!["1b1c:0c04".into()] };
         assert_eq!(
             select.claim(&Claims::default(), &HidDevice { vid: 0x1B1C, pid: 0x0C04, ..d }, "X").unwrap_err(),

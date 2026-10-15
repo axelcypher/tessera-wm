@@ -291,6 +291,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: keyboard.map(|k| u32::try_from(k.led_count).unwrap_or(u32::MAX)),
             error: link.error.clone(),
+            controller: None,
         },
     });
     out

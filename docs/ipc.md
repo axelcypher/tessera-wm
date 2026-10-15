@@ -183,7 +183,9 @@ The content of the `json` responses is described in [wallpapers.md](wallpapers.m
 LED in LED order as `[x, y]`, from 0 to 1 measured from the top-left corner of the canvas
 (`tesserac fx devices --leds` draws them), and `geometry`: the geometry the device reports for
 `layout = "auto"` (`"line"`, `{"zones": [{"leds": n, "matrix": {"width", "height", "map"}}]}` or
-`{"points": {"points": [[x, y], …], "aspect": a}}`).
+`{"points": {"points": [[x, y], …], "aspect": a}}`). An OpenRGB controller that was added
+automatically (`auto_add`) has `controller`: its name as OpenRGB reports it (`name` adds ` #2`,
+` #3` … for identical controllers); configured devices have none.
 
 `rgb-preview` is the live preview of the settings app's device layout: `monitors` (`index`,
 `id`, `name`, `primary`, `rect` = `[x, y, width, height]` in desktop pixels), `sample_monitor`,

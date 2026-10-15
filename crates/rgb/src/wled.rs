@@ -129,6 +129,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: leds,
             error: link.error.clone(),
+            controller: None,
         },
     });
     out

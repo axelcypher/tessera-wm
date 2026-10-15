@@ -214,11 +214,13 @@ slows down rendering: only the newest frame is ever waiting to be sent, and fram
 most `[rgb] fps` times per second (Govee lights and CoolIT-made Corsair coolers: at most ten
 colours per second; HyperX microphones: at most one frame every 30 ms; Gigabyte Fusion 2
 controllers: at most 30 updates per second). Colours that did not change are not sent again;
-only WLED, QMK keyboards
-with Tessera's module, Roccat mice and the HyperX QuadCast 2 S get the last frame repeated a
-second after the last report as a keepalive while they show colours (also while the same frame
-keeps coming), the HyperX QuadCast S and DuoCast every 40 ms (without reports they soon return
-to their own lighting), and the Razer session a heartbeat every five seconds. While the LEDs are
+only WLED, QMK keyboards with Tessera's module, Roccat mice and the HyperX QuadCast 2 S get the
+last frame repeated a second after the last report as a keepalive while they show colours (also
+while the same frame keeps coming), the HyperX QuadCast S and DuoCast every 40 ms (without
+reports they soon return to their own lighting), Gigabyte Fusion 2 controllers get everything
+sent again every two seconds while frames come (see [A Gigabyte
+mainboard](#a-gigabyte-mainboard-rgb-fusion-2)), and the Razer session a heartbeat every five
+seconds. While the LEDs are
 off and the black was sent, the connections send nothing and do not wake up (except for the
 Razer heartbeat and the black frame repeated for QMK keyboards with Tessera's module, Roccat
 mice and HyperX microphones, which would otherwise return to their own effect).
@@ -238,8 +240,16 @@ realtime timeout 255 ("stay in realtime mode until the next packet", sent three 
 UDP may lose a packet), Nanoleaf panels, OpenRGB devices, Corsair coolers, Gigabyte mainboards
 and QMK keyboards with SignalRGB's module keep the black frame, QMK keyboards with Tessera's
 module, Roccat mice and the HyperX QuadCast 2 S get it repeated once a second, the HyperX
-QuadCast S and DuoCast every 40 ms, Govee lights are switched off (the command is sent three times as well, 0.1 s apart), and the Razer session keeps showing
-black. Before the PC suspends, the service waits up to 0.4 s until the black was sent.
+QuadCast S and DuoCast every 40 ms, Govee lights are switched off (the command is sent three
+times as well, 0.1 s apart), and the Razer session keeps showing black. Before the PC suspends,
+the service waits up to 0.4 s until the black was sent.
+
+When the PC wakes up from standby, USB devices may have been reset meanwhile (a Gigabyte Fusion
+2 controller then shows its own blue, a Roccat mouse its own effect). Tessera opens every USB
+device it drives (QMK keyboards, Roccat mice, Corsair coolers, HyperX microphones, Gigabyte
+Fusion 2 controllers) anew, sets it up as after a reconnect and sends the last frame again (or
+black, while the LEDs are off), also when the picture does not change. The devices are not
+handed back in between.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
 black, WLED strips get a final black frame and return to their own effect after one second, the
@@ -248,8 +258,9 @@ microphones return to their own effect, Hydro Platinum coolers are set to black,
 coolers get back the LED mode and colours they had before Tessera took over, the D_LED headers
 of Gigabyte mainboards return to their own effect while the board's fixed zones Tessera drove go
 dark, Nanoleaf panels get the effect they showed before Tessera took over (or black, if that
-was a solid colour or a temporary effect from the app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
-(a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
+was a solid colour or a temporary effect from the app), and Govee lights are switched off. The
+Nanoleaf effect is remembered across reconnects (a Wi-Fi drop, the PC waking up); an effect
+picked in the Nanoleaf app meanwhile replaces it.
 Only after an unclean exit of `tessera-fx` (a crash, a forced restart) the effect from before is
 unknown: the panels still show Tessera's stream when it starts again, and they are set to black
 on the next exit.
@@ -281,7 +292,7 @@ to have it always available.
 | `enabled`  | bool    | `true`        | Connect to this server. When `false`, devices that use it are disabled. |
 | `host`     | string  | `"127.0.0.1"` | Host name or IP address of the server. |
 | `port`     | integer | `6742`        | Port of the SDK server. |
-| `auto_add` | bool    | `true`        | Add every controller of this server that no `[[rgb.devices]]` entry uses, stacked in equal, non-overlapping full-width rows covering the canvas (in the server's order). |
+| `auto_add` | bool    | `true`        | Add every controller of this server that no `[[rgb.devices]]` entry uses, stacked in equal, non-overlapping full-width rows covering the canvas (in the server's order). Controllers of devices that a native backend drives are never added (see [Native drivers next to OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)). |
 
 The connection is only opened when it is needed: with `auto_add = true` or when at least one
 enabled `openrgb` device uses it.
@@ -396,6 +407,41 @@ width = 0.2
 height = 1.0
 layout = "vertical"
 ```
+
+### Native drivers next to OpenRGB and SignalRGB
+
+Tessera drives QMK keyboards, Roccat mice, Corsair coolers, HyperX microphones and Gigabyte
+Fusion 2 mainboards itself, over USB; RAM and most graphics cards it can only drive through
+OpenRGB. Both work at the same time, but **only one program may talk to each device**: two
+programs streaming colours to one device make it flicker between them, and some devices are
+set up again by the other program (OpenRGB resets a Fusion 2 controller whenever it starts or
+rescans, and keeps sending a HyperX QuadCast S its own colours every 50 ms, even when no client
+uses it). So in OpenRGB, turn off the detection of the devices Tessera drives itself and keep
+the ones it drives through OpenRGB:
+
+1. In OpenRGB open **Settings → Supported Devices**.
+2. Untick the devices that a native backend of Tessera drives, for example "HyperX Quadcast S"
+   (`hyperx-mic`), "Gigabyte RGB Fusion 2 USB" (`gigabyte-fusion2`), "Roccat Kone Aimo" and
+   "Roccat Kone Aimo 16K" (`roccat`), the "Corsair Hydro …" entry of your cooler, such as
+   "Corsair Hydro H115i Platinum" (`corsair-hydro`), and a QMK keyboard's "QMK OpenRGB" entry
+   (`qmk`). Leave the RAM (for example "G.Skill Trident Z Neo") and the graphics card (for
+   example "Gigabyte RTX2070S Gaming OC") ticked.
+3. Save, then **Rescan Devices** (or restart OpenRGB). OpenRGB lets go of the unticked devices
+   only then.
+
+Tessera checks this when it connects to an OpenRGB server on the same PC: a controller whose
+location names the USB ids of a device a native backend drives (or, for a HID device without
+ids, whose name fits) is not added by `auto_add`. It is listed in `tesserac fx devices` as
+`disabled` with a warning, which is also logged: "OpenRGB still drives this device, which
+'Microphone' drives natively …". As long as that entry is there, OpenRGB still holds the
+device; untick it as above. A configured `openrgb` device can still use such a controller on
+purpose.
+
+**SignalRGB** drives the same devices itself (HyperX microphones, Gigabyte mainboards, Corsair
+coolers, Roccat mice, QMK keyboards with its firmware module). Quit it before Tessera drives
+them – also its icon in the notification area; it starts with Windows unless that is turned off
+in its settings – or switch these devices off in SignalRGB's device list. The same holds for the
+makers' own programs (NGENUITY, RGB Fusion 2.0 / Gigabyte Control Center, iCUE, Roccat Swarm).
 
 ### A WLED strip behind the monitor
 
@@ -546,8 +592,10 @@ mouse's status report before taking control and after every colour report; the a
 the debug log only, and a mouse that does not answer it is driven all the same. When Tessera
 stops (or a report fails) the mouse gets its own effect back – the one stored on the mouse.
 After a crash of `tessera-fx` nothing hands the LEDs back: the mouse probably keeps the last
-colours until it is unplugged or Tessera runs again. Close Roccat Swarm (Turtle Beach Swarm II),
-SignalRGB and OpenRGB first: only one program can drive the LEDs.
+colours until it is unplugged or Tessera runs again. Close Roccat Swarm (Turtle Beach Swarm II)
+and SignalRGB first, and turn off the mouse in OpenRGB if it runs for other devices: only one
+program can drive the LEDs (see [Native drivers next to
+OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)).
 
 **Needs hardware verification.** The backend follows the public protocol knowledge (OpenRGB's
 Roccat controllers) and was tested against simulated mice only. Not verified yet:
@@ -610,8 +658,12 @@ iCUE, before) set. When it connects it reads the cooler's status (firmware versi
 temperature go to the debug log) and sends the LED setup the cooler needs once per power-on;
 after that it sends the colours only when they change (the cooler keeps them, so there is no
 keepalive). On exit the LEDs are set to black: the cooler has no effect of its own to return to
-until iCUE runs or it is power-cycled. Close iCUE, liquidctl, OpenRGB and SignalRGB first – two
-programs talking to the cooler at once make it miss commands, including iCUE's cooling settings.
+until iCUE runs or it is power-cycled. Close iCUE, liquidctl and SignalRGB first, and turn off
+the cooler in OpenRGB if it runs for other devices ([Native drivers next to
+OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)) – two programs talking to the cooler at
+once make it miss commands, including iCUE's cooling settings. A colour whose request got no
+answer (lost on the way, or the cooler was busy) is sent again after 50 ms, also when the
+picture does not change.
 
 **Needs hardware verification.** The backend follows liquidctl's documentation of the protocol
 and was tested against simulated coolers only. Not verified yet: the LED setup tables (observed
@@ -629,8 +681,9 @@ and colours; every colour change then sets the static colour mode with the new c
 ten times a second, and the cooler keeps it (no keepalive). On exit the mode and colours from
 before are written back (a static white if they could not be read); after a crash of
 `tessera-fx` the pump keeps the last colour, and the next start finds that colour as the one to
-restore. Tessera only writes the LED registers, never the fan or pump settings. Close Corsair
-Link, iCUE, liquidctl, OpenCorsairLink, OpenRGB and SignalRGB first.
+restore. A colour whose request got no answer is sent again. Tessera only writes the LED
+registers, never the fan or pump settings. Close Corsair Link, iCUE, liquidctl, OpenCorsairLink
+and SignalRGB first, and turn off the cooler in OpenRGB.
 
 **Needs hardware verification (CoolIT).** The backend follows the public protocol knowledge of
 OpenCorsairLink, liquidctl's `coolit` driver and CorsairLinkPlusPlus and was tested against
@@ -667,10 +720,14 @@ same protocol:
 A microphone shows up as two USB devices: the audio device (with the mute button) and an LED
 controller. `tesserac fx usb-devices` names both (`HyperX QuadCast S, LED controller`,
 `HyperX QuadCast S, audio device`). Tessera opens only the lighting HID collection of the LED
-controller (usage page `ff90` on interface 0; QuadCast 2 S: `ff13:ff00` on interface 1), shared
-with other programs, and sends nothing but lighting reports. The audio device is never opened, so
-recording is not affected, and gain, mute, the polar pattern and the lighting stored in the
-microphone are never touched (nothing is saved to it, no firmware commands).
+controller, shared with other programs, and sends nothing but lighting reports. On the QuadCast S
+and DuoCast that is the vendor collection on interface 0 with 64-byte feature reports: usage page
+`ff90` (the one the QuadCast S has), or another vendor page (`ff00`–`ffff`) if a model has none,
+as OpenRGB opens interface 0 whatever its usage page; on the QuadCast 2 S `ff13:ff00` on
+interface 1. The audio device is never opened for reading or writing, so recording is not
+affected (`tesserac fx usb-devices` opens its HID collection without access rights, only to read
+its names), and gain, mute, the polar pattern and the lighting stored in the microphone are never
+touched (nothing is saved to it, no firmware commands).
 
 ```toml
 [[rgb.devices]]
@@ -698,8 +755,10 @@ QuadCast 2 S gets its frame (seven reports, each answered by the microphone) rep
 second; a frame with a missing answer is sent again after 30 ms, and three missing answers in a
 row end the connection, which is then reopened. When Tessera stops, nothing more is sent and the
 microphone returns to its own lighting (the one set in NGENUITY), also after a crash of
-`tessera-fx`. Close NGENUITY, OpenRGB, SignalRGB and quadcastrgb first: only one program can
-stream colours to the microphone.
+`tessera-fx`. Close NGENUITY, SignalRGB and quadcastrgb first, and turn off "HyperX Quadcast S"
+in OpenRGB if it runs for other devices: only one program can stream colours to the microphone,
+and OpenRGB streams its own as long as it detects the microphone ([Native drivers next to
+OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)).
 
 **Needs hardware verification.** The backend follows the public protocol knowledge (OpenRGB's
 HyperX microphone controllers and quadcastrgb) and was tested against simulated microphones
@@ -726,6 +785,7 @@ only. Not verified yet:
 
 If the microphone is not found or does not react, send the output of `tesserac fx usb-devices`
 and the log (`TESSERA_LOG=tessera_rgb=debug,info`).
+
 ### A Gigabyte mainboard (RGB Fusion 2)
 
 Most Gigabyte mainboards from the X570 and Z390 generation on have their lighting controller on
@@ -745,7 +805,8 @@ so every zone can be placed on the canvas on its own:
 
 * **D_LED headers** (`zone = "D_LED1"`, `"D_LED2"`; `"D_LED3"` and `"D_LED4"` on the 5711): the
   5 V headers for addressable strips and fans. Every LED is driven individually; set `led_count`
-  to the number of LEDs on the strip (at most 1024, 256 on the 5711 and 8950). The LEDs form a
+  to the number of LEDs on the strip (at most 1024 on the 8297, 256 on the 5702, 5711 and 8950,
+  as OpenRGB limits them). The LEDs form a
   row (`layout = "auto"` is horizontal; `vertical`, `ring`, `circle` or `custom` follow the way
   the strip runs in the case).
 * **Fixed zones** (`zone = "LED1"` … `"LED8"`): the lights on the board (I/O cover, chipset and
@@ -833,6 +894,14 @@ report that applies them –, at most 30 updates per second. The controller keep
 there is no keepalive. A report that fails is sent again with the next update; three failures in a
 row end the connection, which is then reopened.
 
+The controller cannot be asked what it shows, and it forgets Tessera's setup when it is reset:
+liquidctl reports that it resets when the PC wakes from standby (all zones back to a fixed blue),
+and OpenRGB resets it whenever it starts or rescans. So Tessera opens the controller anew when the
+PC wakes up (see [Connections and status](#connections-and-status)), and while frames come it
+sends everything – the D_LED switch, a raised LED count class, every header and every fixed zone –
+again every two seconds, about ten reports for the X570 AORUS ELITE example above. Without frames
+(the LEDs off, the service paused) nothing is sent.
+
 When Tessera stops (or RGB is disabled), the D_LED headers return to their own effect (the one
 set in RGB Fusion, kept by the controller), a raised LED count class is written back, and the
 fixed zones Tessera drove are turned off: the controller cannot tell which effect they showed
@@ -842,8 +911,10 @@ exit.
 
 Tessera only sends lighting commands: no calibration, no firmware or flash commands (the lighting
 the board has saved is never overwritten), no "beat" (music) mode, no lamp array or strip scan
-commands. Close RGB Fusion 2.0, Gigabyte Control Center, OpenRGB and SignalRGB first: only one
-program can drive the controller. With newer firmware, Windows' Dynamic Lighting may hold the
+commands. Close RGB Fusion 2.0, Gigabyte Control Center and SignalRGB first, and turn off
+"Gigabyte RGB Fusion 2 USB" in OpenRGB if it runs for RAM or the graphics card ([Native drivers
+next to OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)): only one program can drive the
+controller. With newer firmware, Windows' Dynamic Lighting may hold the
 board: if the colours do not show, turn it off for the board in Settings → Personalization →
 Dynamic Lighting.
 
@@ -874,6 +945,11 @@ simulated controllers only. Not verified yet:
 * how many updates per second the controller takes (Tessera sends at most 30) – if the lighting
   stutters, lower `[rgb] fps`;
 * what the fixed zones show after Tessera stopped, and after the PC was switched off and on;
+* the controller after the PC woke from standby (is it reset, as liquidctl reports for this
+  board, and does it come back to Tessera's colours?), and that sending the D_LED switch and the
+  static colours again every two seconds causes no visible flicker;
+* whether a controller in OpenRGB's "beat" mode or with Windows' lamp array shows Tessera's
+  colours (OpenRGB switches both off when it starts; Tessera does not, as they may be stored);
 * the 5702, 5711 and 8950 controllers (generic layouts only; the 5711's own ARGB zones of the
   board, LED10 and LED11 in OpenRGB, are not driven).
 
@@ -1041,9 +1117,11 @@ Run `tesserac fx devices` first: the error of a device says what went wrong. Com
 | `… is recognised, but not supported: …` | The cooler is not in the Hydro Platinum family (see [A Corsair liquid cooler](#a-corsair-liquid-cooler)). |
 | `… no reply to the status request …` / `… stopped replying` | Close iCUE, liquidctl and other programs that talk to the cooler. |
 | `no HyperX QuadCast S, DuoCast or QuadCast 2 S found …` | `tesserac fx usb-devices` must list the microphone's LED controller (see [A HyperX microphone](#a-hyperx-microphone)); the message names the HyperX devices that were found instead, for example only the audio device. |
-| `HyperX QuadCast 2 S (03f0:02b5) stopped replying …` | Close HyperX NGENUITY, OpenRGB and SignalRGB. |
+| `HyperX QuadCast 2 S (03f0:02b5) stopped replying …` | Close HyperX NGENUITY and SignalRGB; turn the microphone off in OpenRGB. |
+| `OpenRGB still drives this device, which '…' drives natively …` (an OpenRGB controller shown as `disabled`) | OpenRGB detects a device that Tessera drives itself: untick it in OpenRGB (*Settings → Supported Devices*) and rescan, see [Native drivers next to OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb). |
+| `… is already driven by device '…'` | Two configured devices select the same USB device (also two devices of the same name); give each its own `match`. |
 | `no Gigabyte RGB Fusion 2 controller found …` | The board has no Fusion controller on USB (`tesserac fx usb-devices` lists no `048d:8297`, `5702`, `5711` or `8950`): see *Older boards* in [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2). |
-| `… to the info request (is RGB Fusion, Gigabyte Control Center, OpenRGB or SignalRGB using it?)` | Close those programs. |
+| `… to the info request (is RGB Fusion, Gigabyte Control Center, OpenRGB or SignalRGB using it?)` | Close RGB Fusion, Gigabyte Control Center and SignalRGB; turn the controller off in OpenRGB. |
 | `the ITE 8297 has no zone … (zones: …)` / `zone D_LED1 needs led_count …` | Use one of the listed zones; give D_LED zones the number of LEDs of the strip. |
 
 More tips:
@@ -1064,7 +1142,8 @@ More tips:
   the strip over and hands it back properly on exit, or power-cycle the controller.
 * **Another program fights over the LEDs.** Close SignalRGB, iCUE, Armoury Crate, Aura Sync or
   other lighting software that controls the same devices, or make sure OpenRGB is the only
-  program accessing them.
+  program accessing them. For devices Tessera drives natively, turn off their detection in
+  OpenRGB ([Native drivers next to OpenRGB](#native-drivers-next-to-openrgb-and-signalrgb)).
 * **The lighting stutters.** Lower `[rgb] fps`; slow controllers (some RAM sticks, USB hubs)
   cannot take more than 15–30 updates per second.
 * Errors are logged once per change, not on every reconnect attempt, in
@@ -1103,7 +1182,6 @@ More tips:
   colours per second, only when the colour changes; `turn` (on and off, also on exit) is sent
   three times, 0.1 s apart, because a lost datagram is not noticed. Answers (sent by the light
   to port 4002) are not read.
-
 * **Roccat Kone Aimo** (USB HID, vendor collection on interface 0, usage page `0x0B`): feature
   report `0E 06 01 01 00 FF` takes the LEDs over, `0E 06 01 00 00 FF` hands them back, and
   `0D 2E` followed by `r g b 00` for each of the eleven LEDs sets the colours (46 bytes); the
@@ -1127,8 +1205,9 @@ More tips:
   (`0B`); registers written: the selected LED (`04`), the LED mode (`06`, `00` = static colour)
   and the cycle colours (`0B`, 12 bytes). The device id request is tried three times; three
   missing replies in a row end the connection, which is then reopened.
-* **HyperX QuadCast S and DuoCast** (USB HID, the LED controller's collection with usage page
-  `0xFF90` on interface 0, 64-byte feature reports with report id 0): a frame is the display
+* **HyperX QuadCast S and DuoCast** (USB HID, the LED controller's vendor collection on
+  interface 0, usage page `0xFF90` preferred, 64-byte feature reports with report id 0): a frame
+  is the display
   header `04 F2 00 00 00 00 00 00 01` (one colour report follows) and the colour report
   `81 R G B 81 R G B` (upper zone, lower zone), the rest of each report zeros. Frames are sent
   at most every 30 ms and repeated every 40 ms while nothing changes. Nothing else is sent (in
@@ -1147,12 +1226,6 @@ More tips:
   15.10.2026. Tessera's implementation is independent; no code was taken over. The two sources
   agree on the reports; they differ in the order of the two reports of a QuadCast S frame (see
   [A HyperX microphone](#a-hyperx-microphone)) and in `03f0:0294`, which only OpenRGB lists.
-
-The Nanoleaf, Govee, Roccat, Corsair and HyperX backends were developed against published API
-documentation or public protocol knowledge and tested against simulated devices; real hardware
-has not been tested yet (the points that need verification are listed in [A Roccat Kone Aimo
-mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid cooler](#a-corsair-liquid-cooler) and [A
-HyperX microphone](#a-hyperx-microphone)).
 * **Gigabyte RGB Fusion 2** (USB HID, the vendor collection with usage page `0xFF89` and usage
   `0xCC`; 64-byte feature reports that start with the report id `CC` and a command). Read: `60`
   (info; the reply, whose first byte is `CC` or `00`, holds the product at byte 1, the controller
@@ -1166,15 +1239,20 @@ HyperX microphone](#a-hyperx-microphone)).
   `01`, `02`, `08`, `10` for D_LED1–D_LED4), `34` (the LED count classes, 0–4 for 32, 64, 256,
   512 and 1024 LEDs: only raised for a longer `led_count`, written back on exit) and `58`, `59`,
   `62`, `63` (the colours of D_LED1–D_LED4: byte offset `u16`, byte count, at most 19 LEDs in the
-  header's colour order). The protocol follows OpenRGB's Gigabyte RGB Fusion 2 USB controller
-  (`Controllers/GigabyteRGBFusion2USBController`: the controller, its report layouts and the
-  boards in `GigabyteFusion2USB_Devices.cpp`) and liquidctl's `rgb_fusion2` driver (the info and
-  effect reports, captured from Gigabyte's software); Tessera's implementation is independent.
+  header's colour order). While frames come, everything is sent again every two seconds.
+* **Sources of the Gigabyte RGB Fusion 2 protocol:** OpenRGB's Gigabyte RGB Fusion 2 USB
+  controller (`Controllers/GigabyteRGBFusion2USBController`: the controller, its report layouts,
+  the limit of 256 LEDs per header on IT57xx chips and the boards in
+  `GigabyteFusion2USB_Devices.cpp`; GPL-2.0-or-later) and liquidctl's `rgb_fusion2` driver and
+  its guide (the info and effect reports, captured from Gigabyte's software, and the reset on
+  wake from sleep; GPL-3.0-or-later), all read on 15.10.2026. Tessera's implementation is
+  independent; no code was taken over.
 
-The Nanoleaf, Govee, Roccat, Corsair and Gigabyte Fusion 2 backends were developed against
-published API documentation or public protocol knowledge and tested against simulated devices;
-real hardware has not been tested yet (the points that need verification are listed in [A Roccat
-Kone Aimo mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid cooler](#a-corsair-liquid-cooler)
-and [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)).
+The Nanoleaf, Govee, Roccat, Corsair, HyperX and Gigabyte Fusion 2 backends were developed
+against published API documentation or public protocol knowledge and tested against simulated
+devices; real hardware has not been tested yet (the points that need verification are listed in
+[A Roccat Kone Aimo mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid
+cooler](#a-corsair-liquid-cooler), [A HyperX microphone](#a-hyperx-microphone) and [A Gigabyte
+mainboard](#a-gigabyte-mainboard-rgb-fusion-2)).
 Please report problems with the output of `tesserac fx devices`, `tesserac fx usb-devices`
 and the log (`TESSERA_LOG=tessera_rgb=debug,info`).

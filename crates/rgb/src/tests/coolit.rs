@@ -44,6 +44,8 @@ struct CoolIt {
     silent: bool,
     /// Its firmware cannot read the colour block back (answers with length 0).
     no_block_read: bool,
+    /// The next this many requests that write are lost: no effect, no reply.
+    lose: usize,
 }
 
 impl CoolIt {
@@ -65,6 +67,10 @@ impl SimDevice for CoolIt {
         let end = 1 + usize::from(r[0]);
         assert!(end <= 64, "length byte {}", r[0]);
         assert!(r[end..].iter().all(|b| *b == 0), "bytes after the length: {r:?}");
+        if end > 1 && matches!(r[2], WRITE_BYTE | WRITE_BLOCK) && self.lose > 0 {
+            self.lose -= 1;
+            return Ok(());
+        }
         let mut at = 1;
         let mut reply = Vec::new();
         while at < end {
@@ -300,4 +306,24 @@ fn every_led_a_cooler_reports_is_driven() {
     // A row: red grows from the first LED to the second.
     let c = node.lock().unwrap();
     assert!(c.leds[0].colors[0] < c.leds[1].colors[0], "{:?}", c.leds);
+}
+
+/// P5v4-N1: a colour request that got no reply (lost on the way, or the cooler was busy) does
+/// not count as shown: it is sent again, also with a still picture, until it is answered.
+#[test]
+fn a_colour_without_reply_is_sent_again() {
+    let cooler = CoolIt::new(0x42, 1);
+    let mut m = manager(&cooler);
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    wait_for("red", T, || {
+        m.render(&red, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+        (shown(&cooler) == Some([255, 0, 0])).then_some(())
+    });
+    cooler.lock().unwrap().lose = 1;
+    // One frame, then nothing: the retry must not wait for another frame.
+    m.render(&|_: f32, _: f32| [0.0, 0.0, 1.0], 1.0);
+    wait_for("blue", T, || (shown(&cooler) == Some([0, 0, 255])).then_some(()));
+    assert_eq!(status(&m, "Device").state, ConnectionState::Connected);
+    m.shutdown();
 }

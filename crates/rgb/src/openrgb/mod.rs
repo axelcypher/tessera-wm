@@ -33,7 +33,7 @@ use self::protocol::{ControllerData, HEADER_LEN, Header, ProtocolError, packet};
 use crate::color::{BLACK, Calibration, Rgb};
 use crate::mapping::{AutoGeometry, Matrix, Placement, Rect, ZoneGeometry};
 use crate::net::{self, Service};
-use crate::spec::DeviceSpec;
+use crate::spec::{DeviceSpec, NativeDevice, Settings};
 use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
 use crate::{ConnectionState, DeviceStatus};
 
@@ -49,6 +49,8 @@ const LINGER: Duration = Duration::from_millis(500);
 pub(crate) struct Controller {
     pub name: String,
     name_lower: String,
+    /// Where the server found it (`HID: <device path>`, `I2C: …`).
+    pub location: String,
     /// Number of LEDs (`UPDATELEDS` always carries exactly this many colours).
     pub led_count: usize,
     pub zones: Vec<Zone>,
@@ -92,10 +94,24 @@ impl Controller {
         Self {
             name_lower: data.name.to_lowercase(),
             name: data.name,
+            location: data.location,
             led_count,
             zones,
             geometry: Arc::new(geometry),
             direct: data.modes.iter().any(|m| m.eq_ignore_ascii_case("direct")),
+        }
+    }
+
+    /// The configured device of a native USB backend that drives the device this controller
+    /// stands for: by the USB ids in its location (`HID: \\?\hid#vid_03f0&pid_028c…`) or, for a
+    /// HID device whose location names none, by its name.
+    fn native<'a>(&self, native: &'a [NativeDevice]) -> Option<&'a NativeDevice> {
+        let location = self.location.trim();
+        let hid = location.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("hid:"));
+        match crate::hid::ids_from_path(location) {
+            Some((vid, pid)) => native.iter().find(|n| n.has_ids(vid, pid)),
+            None if hid => native.iter().find(|n| n.has_name(&self.name_lower)),
+            None => None,
         }
     }
 
@@ -224,10 +240,16 @@ fn bind(spec: &DeviceSpec, controllers: &[Controller], claims: &mut [Claim], pee
 /// Configured devices are bound in configuration order (see [`bind`]). With `auto_add`, every
 /// controller that no configured device uses becomes a device of its own; these are stacked
 /// in equal, non-overlapping full-width rows covering the canvas, in server order.
+///
+/// A controller that stands for a device a native USB backend drives (`settings.native`, only
+/// for a server on this PC) is never added automatically: OpenRGB still talks to such a device
+/// on its own (it keeps sending a HyperX microphone its colours, it resets a Fusion 2
+/// controller when it starts), so it is reported as `disabled` with a warning instead, unless a
+/// configured device uses it.
 pub(crate) fn derive(
     peer: &str,
     specs: &[DeviceSpec],
-    auto_add: bool,
+    settings: &Settings,
     link: &Link,
     discovered: &Discovered,
 ) -> Derived {
@@ -245,6 +267,7 @@ pub(crate) fn derive(
         state: link.state,
         led_count: led_count.and_then(|n| u32::try_from(n).ok()),
         error: link.error.clone(),
+        controller: None,
     };
 
     for spec in specs {
@@ -278,9 +301,17 @@ pub(crate) fn derive(
         out.statuses.push(Entry { key: StatusKey::Configured(spec.index), status: entry });
     }
 
-    if auto_add && enumerated {
-        let free: Vec<usize> =
-            (0..controllers.len()).filter(|&i| claims[i] == Claim::Free && controllers[i].led_count > 0).collect();
+    // Controllers of natively driven devices that no configured device uses.
+    let native: Vec<(usize, &NativeDevice)> = (0..controllers.len())
+        .filter(|&i| claims[i] == Claim::Free)
+        .filter_map(|i| controllers[i].native(&settings.native).map(|n| (i, n)))
+        .collect();
+    if settings.auto_add && enumerated {
+        let free: Vec<usize> = (0..controllers.len())
+            .filter(|&i| {
+                claims[i] == Claim::Free && controllers[i].led_count > 0 && native.iter().all(|(n, _)| *n != i)
+            })
+            .collect();
         let rows = free.len() as f32;
         let mut names: Vec<String> = Vec::with_capacity(free.len());
         for (row, &index) in free.iter().enumerate() {
@@ -296,11 +327,47 @@ pub(crate) fn derive(
                 geometry: c.geometry.clone(),
                 sink: Sink::OpenRgb { controller: index, offset: 0, zone: None },
             });
-            out.statuses.push(Entry { key: StatusKey::Auto(row), status: status(&name, Some(c.led_count)) });
+            let status = DeviceStatus { controller: Some(c.name.clone()), ..status(&name, Some(c.led_count)) };
+            out.statuses.push(Entry { key: StatusKey::Auto(row), status });
             names.push(name);
         }
     }
+    for (k, (index, device)) in native.into_iter().enumerate() {
+        let c = &controllers[index];
+        let error = format!(
+            "OpenRGB still drives this device, which '{}' drives natively (backend = \"{}\"): Tessera leaves it out, \
+             but OpenRGB keeps talking to it, so the two may fight over its lights – turn off the detection of \
+             \"{}\" in OpenRGB (Settings → Supported Devices) and rescan (see docs/rgb.md, \"Native drivers next to \
+             OpenRGB\")",
+            device.name,
+            backend_name(device.backend),
+            c.name
+        );
+        out.statuses.push(Entry {
+            key: StatusKey::Native(k),
+            status: DeviceStatus {
+                name: c.name.clone(),
+                backend: RgbBackend::Openrgb,
+                state: ConnectionState::Disabled,
+                led_count: None,
+                error: Some(error),
+                controller: None,
+            },
+        });
+    }
     out
+}
+
+/// The configuration name of a native backend.
+fn backend_name(backend: RgbBackend) -> &'static str {
+    match backend {
+        RgbBackend::Qmk => "qmk",
+        RgbBackend::Roccat => "roccat",
+        RgbBackend::CorsairHydro => "corsair-hydro",
+        RgbBackend::HyperxMic => "hyperx-mic",
+        RgbBackend::GigabyteFusion2 => "gigabyte-fusion2",
+        _ => "?",
+    }
 }
 
 /// A received packet.
@@ -792,6 +859,10 @@ mod tests {
         }
     }
 
+    fn auto(auto_add: bool) -> Settings {
+        Settings { auto_add, ..Settings::default() }
+    }
+
     fn connected() -> Link {
         Link { state: ConnectionState::Connected, error: None }
     }
@@ -841,7 +912,7 @@ mod tests {
             spec(6, "Unknown", "razer", None),
             spec(7, "No zone", "aura", Some("argb")),
         ];
-        let d = derive("127.0.0.1:6742", &specs, false, &connected(), &discovered(&cs));
+        let d = derive("127.0.0.1:6742", &specs, &auto(false), &connected(), &discovered(&cs));
         let sinks: Vec<(String, Sink, usize)> =
             d.targets.iter().map(|t| (t.name.clone(), t.sink, t.led_count)).collect();
         assert_eq!(
@@ -887,7 +958,7 @@ mod tests {
             TestController::new("Dark", &[]),
         ];
         let specs = [spec(0, "Strip", "strip", None), spec(1, "Dark", "dark", None)];
-        let d = derive("h:1", &specs, false, &connected(), &discovered(&cs));
+        let d = derive("h:1", &specs, &auto(false), &connected(), &discovered(&cs));
         assert_eq!(d.targets.len(), 1);
         assert_eq!(d.targets[0].sink, Sink::OpenRgb { controller: 1, offset: 0, zone: None });
         assert_eq!(d.statuses[1].status.error.as_deref(), Some("controller \"Dark\" has no LEDs"));
@@ -919,7 +990,7 @@ mod tests {
             TestController::new("Strip", &[("A", 1)]),
         ];
         let specs = [spec(0, "My RAM", "ram", None)];
-        let d = derive("h:1", &specs, true, &connected(), &discovered(&cs));
+        let d = derive("h:1", &specs, &auto(true), &connected(), &discovered(&cs));
         let names: Vec<&str> = d.targets.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["My RAM", "Strip", "Strip #2", "Strip #3"]);
         let rects: Vec<Rect> = d.targets[1..].iter().map(|t| t.placement.rect).collect();
@@ -932,7 +1003,74 @@ mod tests {
         assert_eq!(d.statuses[2].key, StatusKey::Auto(1));
         assert_eq!(d.statuses[2].status.led_count, Some(3));
         // Without auto_add only configured devices appear.
-        assert_eq!(derive("h:1", &specs, false, &connected(), &discovered(&cs)).targets.len(), 1);
+        assert_eq!(derive("h:1", &specs, &auto(false), &connected(), &discovered(&cs)).targets.len(), 1);
+    }
+
+    /// P5v5-M1: the controllers OpenRGB lists for devices that native backends drive are not
+    /// added automatically but reported with a warning; the others are added as before.
+    #[test]
+    fn natively_driven_devices_are_not_added_but_reported() {
+        let at = |name: &str, location: &str| TestController {
+            location: location.into(),
+            ..TestController::new(name, &[("Z", 2)])
+        };
+        let path =
+            |ids: &str| format!(r"HID: \\?\hid#{ids}&mi_00#7&1a2b3c4d&0&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}");
+        let cs = [
+            at("Trident Z Neo", "I2C: PIIX4 (0x2a)"),
+            at("HyperX Quadcast S", &path("vid_03f0&pid_028c")),
+            at("X570 AORUS ELITE", &path("vid_048d&pid_8297&col02")),
+            at("Gigabyte RTX2070S Gaming OC", "I2C: NVIDIA GPU (0x47)"),
+            at("ROCCAT Kone Aimo 16K", &path("vid_1e7d&pid_2e2c")),
+            at("Corsair H115i Platinum", "HID: /dev/hidraw7"),
+            at("Corsair K70 RGB Platinum", "HID: /dev/hidraw8"),
+            at("Some Keyboard", &path("vid_feed&pid_6060")),
+        ];
+        let native = |name: &str, backend: RgbBackend, matcher: Option<&str>| NativeDevice {
+            name: name.into(),
+            backend,
+            matcher: matcher.map(str::to_owned),
+        };
+        let settings = Settings {
+            auto_add: true,
+            native: vec![
+                native("Mic", RgbBackend::HyperxMic, None),
+                native("Board", RgbBackend::GigabyteFusion2, None),
+                native("Mouse", RgbBackend::Roccat, Some("1e7d:2e27")),
+                native("AIO", RgbBackend::CorsairHydro, None),
+                native("Keys", RgbBackend::Qmk, Some("feed:6060")),
+            ]
+            .into(),
+            ..Settings::default()
+        };
+        let d = derive("127.0.0.1:6742", &[], &settings, &connected(), &discovered(&cs));
+        let added: Vec<&str> = d.targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            added,
+            ["Trident Z Neo", "Gigabyte RTX2070S Gaming OC", "ROCCAT Kone Aimo 16K", "Corsair K70 RGB Platinum"],
+            "the mouse's match names another model"
+        );
+        let reported: Vec<(&str, ConnectionState, &str)> = d
+            .statuses
+            .iter()
+            .filter(|e| matches!(e.key, StatusKey::Native(_)))
+            .map(|e| (e.status.name.as_str(), e.status.state, e.status.error.as_deref().unwrap_or_default()))
+            .collect();
+        let names: Vec<&str> = reported.iter().map(|r| r.0).collect();
+        assert_eq!(names, ["HyperX Quadcast S", "X570 AORUS ELITE", "Corsair H115i Platinum", "Some Keyboard"]);
+        assert!(reported.iter().all(|r| r.1 == ConnectionState::Disabled));
+        assert!(
+            reported[0].2.contains("'Mic' drives natively (backend = \"hyperx-mic\")")
+                && reported[0].2.contains("Supported Devices"),
+            "{reported:?}"
+        );
+        // A configured OpenRGB device may still use such a controller (the user asked for it).
+        let quadcast = spec(0, "Mic via OpenRGB", "quadcast", None);
+        let d = derive("127.0.0.1:6742", &[quadcast], &settings, &connected(), &discovered(&cs));
+        assert_eq!(d.targets[0].sink, Sink::OpenRgb { controller: 1, offset: 0, zone: None });
+        assert!(!d.statuses.iter().any(|e| e.status.name == "HyperX Quadcast S"));
+        // Without native devices (or with a remote server: see spec::plan) everything is added.
+        assert_eq!(derive("h:1", &[], &auto(true), &connected(), &discovered(&cs)).targets.len(), cs.len());
     }
 
     #[test]
@@ -940,12 +1078,12 @@ mod tests {
         let specs = [spec(0, "Strip", "strip", None), spec(1, "Missing", "nothing", None)];
         // Before the first enumeration there are no targets.
         let failed = Link { state: ConnectionState::Failed, error: Some("connection refused".into()) };
-        let d = derive("h:1", &specs, true, &failed, &Discovered::Nothing);
+        let d = derive("h:1", &specs, &auto(true), &failed, &Discovered::Nothing);
         assert!(d.targets.is_empty());
         assert!(d.statuses.iter().all(|e| e.status.error.as_deref() == Some("connection refused")));
         // After a disconnect the last enumeration is kept, but the connection error is shown.
         let cs = [TestController::new("Strip", &[("A", 4)])];
-        let d = derive("h:1", &specs, true, &failed, &discovered(&cs));
+        let d = derive("h:1", &specs, &auto(true), &failed, &discovered(&cs));
         assert_eq!(d.targets.len(), 1);
         assert_eq!(d.statuses[0].status.led_count, Some(4));
         assert_eq!(d.statuses[1].status.error.as_deref(), Some("connection refused"));

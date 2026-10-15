@@ -574,6 +574,15 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     for (i, d) in r.devices.iter().enumerate() {
         let base = format!("rgb.devices[{i}]");
+        if r.devices[..i].iter().any(|o| o.name.trim() == d.name.trim()) {
+            c.warn(
+                format!("{base}.name"),
+                format!(
+                    "another RGB device is called '{}' too: `tesserac fx devices` cannot tell them apart",
+                    d.name.trim()
+                ),
+            );
+        }
         let no_host = d.host.as_deref().is_none_or(|h| h.trim().is_empty());
         match d.backend {
             RgbBackend::Wled | RgbBackend::Nanoleaf | RgbBackend::Govee if no_host => {
@@ -703,7 +712,10 @@ fn fusion2_device(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
         Some((_, Some(Fusion2Zone::Strip(_)))) => match d.led_count {
             Some(n) if n > FUSION2_MAX_LEDS => c.error(
                 format!("{base}.led_count"),
-                format!("a D_LED header drives at most {FUSION2_MAX_LEDS} LEDs (is {n})"),
+                format!(
+                    "a D_LED header drives at most {FUSION2_MAX_LEDS} LEDs (is {n}); the ITE 5702, 5711 and 8950 \
+                     drive at most 256"
+                ),
             ),
             Some(_) => {}
             None => c.warn(
@@ -1197,6 +1209,9 @@ mod tests {
         assert_eq!(w.len(), 2, "{w:?}");
         assert!(w[0].contains(".port") && w[1].contains("only used by D_LED zones"), "{w:?}");
         assert!(warnings(&device("led_count = 3\n"))[0].contains("only used by D_LED zones"));
+        let twice = format!("{}{}", device(""), device("zone = \"LED1\"\n"));
+        let w = warnings(&twice);
+        assert!(w.len() == 1 && w[0].contains("rgb.devices[1].name") && w[0].contains("called 'd' too"), "{w:?}");
     }
 
     #[test]

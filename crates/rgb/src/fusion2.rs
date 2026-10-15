@@ -29,10 +29,14 @@
 //! configured `led_count` and switches the driven headers to the host's colours; after that it
 //! sends only what changed: the 19-LED reports of a header that differ, the static colour of a
 //! fixed zone and one apply report. At most one update goes out per [`MIN_INTERVAL`]; the
-//! controller keeps the colours, so there is no keepalive. On exit the D_LED headers return to
-//! their own effect, raised count classes are written back and the fixed zones it drove are left
-//! dark (their effect from before cannot be read back). The details listed in docs/rgb.md have
-//! not been verified on real hardware yet.
+//! controller keeps the colours, so there is no keepalive. The controller cannot be asked what
+//! it shows, and it forgets Tessera's setup when it is reset (when the PC wakes from standby,
+//! or when another program such as OpenRGB starts): while frames come, everything – the D_LED
+//! mode, raised count classes and all colours – is sent again every [`REFRESH`], and the worker
+//! opens the controller anew when the PC wakes up. On exit the D_LED headers return to their
+//! own effect, raised count classes are written back and the fixed zones it drove are left dark
+//! (their effect from before cannot be read back). The details listed in docs/rgb.md have not
+//! been verified on real hardware yet.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -80,6 +84,9 @@ pub(crate) const LEDS_PER_REPORT: usize = 19;
 pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(33);
 /// Time the controller gets after switching the D_LED headers (as OpenRGB waits).
 const MODE_SETTLE: Duration = Duration::from_millis(50);
+/// While frames come, everything is sent again after this long: a reset of the controller (or
+/// another program) may have undone it unnoticed. A few reports.
+pub(crate) const REFRESH: Duration = Duration::from_secs(2);
 /// Info requests tried before the handshake fails.
 const ATTEMPTS: usize = 3;
 /// Updates that may fail in a row before the connection counts as broken.
@@ -120,11 +127,12 @@ impl Chip {
         }
     }
 
-    /// The most LEDs a D_LED header of this chip drives.
+    /// The most LEDs a D_LED header of this chip drives (OpenRGB: "IT57xx only supports 256 LED
+    /// strings").
     pub(crate) fn max_leds(self) -> u16 {
         match self {
-            Self::It8297 | Self::It5702 => 1024,
-            Self::It5711 | Self::It8950 => 256,
+            Self::It8297 => 1024,
+            Self::It5702 | Self::It5711 | Self::It8950 => 256,
         }
     }
 
@@ -649,6 +657,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: None,
             error: link.error.clone(),
+            controller: None,
         };
         match assigned.as_ref().and_then(|a| a.get(i)) {
             Some(Ok((part, leds))) => {
@@ -735,6 +744,10 @@ pub(crate) struct Session {
     counts_touched: bool,
     /// The fixed zones that were sent a colour.
     fixed_touched: u8,
+    /// When everything is sent again ([`REFRESH`]).
+    refresh_at: Instant,
+    /// Raised LED count classes are to be sent again with the next switch of the D_LED headers.
+    recount: bool,
     /// Updates that failed in a row.
     failures: u8,
     /// No other worker drives the controller while the session lasts.
@@ -752,12 +765,30 @@ impl Session {
         self.link.set_feature(report)
     }
 
+    /// Whether the controller shows `state` (as far as Tessera knows).
+    fn showing(&self, state: &State) -> bool {
+        state.strips.iter().zip(&self.sent.strips).all(|(d, s)| d.is_none() || d == s)
+            && state.fixed.iter().zip(&self.sent.fixed).all(|(d, s)| d.is_none() || d == s)
+    }
+
+    /// Forgets what the controller shows, so that the next update sends everything again: the
+    /// D_LED mode, raised LED count classes and all colours. A reset of the controller (waking
+    /// from standby) or another program may have changed them without Tessera noticing.
+    fn forget(&mut self) {
+        self.sent = State::default();
+        self.strip_bits = 0;
+        self.recount = true;
+        self.refresh_at = Instant::now() + REFRESH;
+    }
+
     /// Shows `state` unless it is shown already; an update sooner than [`MIN_INTERVAL`] after
-    /// the last one waits for [`Self::tick`].
+    /// the last one waits for [`Self::tick`]. Every [`REFRESH`] everything is sent again.
     fn show(&mut self, state: State) -> Result<(), String> {
-        let shown = state.strips.iter().zip(&self.sent.strips).all(|(d, s)| d.is_none() || d == s)
-            && state.fixed.iter().zip(&self.sent.fixed).all(|(d, s)| d.is_none() || d == s);
-        if shown {
+        if Instant::now() >= self.refresh_at {
+            debug!("{}: sending everything again", self.label);
+            self.forget();
+        }
+        if self.showing(&state) {
             self.pending = None;
             return Ok(());
         }
@@ -766,6 +797,26 @@ impl Session {
             return Ok(());
         }
         self.write(state)
+    }
+
+    /// Shows `state` before it returns (after the shortest gap since the last update), retrying
+    /// a failed report: "off" is confirmed only once the black was sent.
+    fn show_now(&mut self, state: State, ctx: &Ctx) -> Result<(), WorkerError> {
+        loop {
+            if self.showing(&state) {
+                self.pending = None;
+                return Ok(());
+            }
+            if let Some(at) = self.last_write.map(|t| t + MIN_INTERVAL)
+                && !ctx.sleep_until(at)
+            {
+                return Err(WorkerError::Stopped);
+            }
+            self.write(state.clone()).map_err(WorkerError::Failed)?;
+            if self.pending.is_none() {
+                return Ok(());
+            }
+        }
     }
 
     /// Sends what differs from what the controller shows. A failed report is retried with the
@@ -801,13 +852,15 @@ impl Session {
                 counts = with_class(counts, i, count_class(colors.len()));
             }
         }
-        if counts != self.counts {
+        // After `forget`, raised classes are sent again (a reset brings back the old ones).
+        if counts != self.counts || (self.recount && counts != self.original_counts) {
             debug!("{}: LED count classes {:02x?} -> {counts:02x?}", self.label, self.counts);
             // Handed back on exit also if the report seems to fail; sent again until it works.
             self.counts_touched = true;
             self.send(&led_counts(counts))?;
             self.counts = counts;
         }
+        self.recount = false;
         self.strips_touched = true;
         self.send(&strip_mode(bits))?;
         self.strip_bits = bits;
@@ -980,6 +1033,8 @@ fn handshake(
         strips_touched: false,
         counts_touched: false,
         fixed_touched: 0,
+        refresh_at: Instant::now() + REFRESH,
+        recount: false,
         failures: 0,
         _claim: claim,
     };
@@ -1067,12 +1122,14 @@ impl Backend for Fusion2 {
             return Ok(());
         }
         let total: usize = targets.iter().map(|t| t.led_count).sum();
-        let state = match frame {
-            Some(f) if f.topo_gen == generation && f.colors.len() == total => State::of(&targets, &f.colors),
-            Some(_) => return Ok(()),
-            None => State::of(&targets, &vec![[0; 3]; total]),
-        };
-        session.show(state).map_err(WorkerError::Failed)
+        match frame {
+            Some(f) if f.topo_gen == generation && f.colors.len() == total => {
+                session.show(State::of(&targets, &f.colors)).map_err(WorkerError::Failed)
+            }
+            Some(_) => Ok(()),
+            // Off: black now, so it was sent when this returns (`DeviceManager::wait_off`).
+            None => session.show_now(State::of(&targets, &vec![[0; 3]; total]), ctx),
+        }
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
@@ -1258,6 +1315,11 @@ mod tests {
         assert_eq!(a[5], Err("zone D_LED1 of the controller is already driven by another device".into()));
         let a = assign(&[spec(0, Some("D_LED2"), Some(1025))], &found);
         assert!(a[0].as_ref().unwrap_err().contains("drives 1–1024 LEDs"), "{a:?}");
+        // P5v5-N2: IT57xx chips drive at most 256 LEDs per header (OpenRGB).
+        let ite5702 = Found { chip: Chip::It5702, layout: layout(Chip::It5702, 0, None), ..found.clone() };
+        assert_eq!(assign(&[spec(0, Some("D_LED1"), Some(256))], &ite5702)[0], Ok((Part::Strip(0), 256)));
+        let e = assign(&[spec(0, Some("D_LED1"), Some(257))], &ite5702).remove(0).unwrap_err();
+        assert!(e.contains("a D_LED header of the ITE 5702 drives 1–256 LEDs"), "{e}");
 
         // The I/O cover of a Master is a D_LED header with a known LED count.
         let master = Found { layout: layout(Chip::It8297, 0, Some("X570 AORUS MASTER")), ..found.clone() };
