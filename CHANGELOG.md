@@ -22,8 +22,22 @@ such as `-rc.1`.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
 * New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
+* New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
+  canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
+  Existing devices with `x`, `y`, `width` and `height` work as before.
 
 ### Added
+
+* RGB: devices can be placed on the desktop, in the coordinates of the monitors (`position`,
+  `size`): beside and below the monitors and across several of them. Effects then cover the
+  monitors and all devices, so they continue beyond the screens; with the wallpaper or the
+  screen as the source, a device outside the monitors takes the colour of the nearest monitor
+  edge, and a spanned wallpaper is sampled as a whole. LED positions are computed when the
+  configuration or the monitors change, not per frame. Settings application: the **Device
+  layout** tab of the RGB page shows the monitors and the devices with their LEDs (live colours
+  from the running FX service), with dragging, resizing, rotating, snapping, zoom, exact values
+  and undo; OpenRGB controllers and their zones are placed one by one. New IPC request
+  `rgb-preview` of the FX service.
 
 * RGB: HyperX microphones over USB HID (`backend = "hyperx-mic"`), without NGENUITY or OpenRGB:
   the QuadCast S (Kingston and HP ids, e.g. `03f0:028c`) and DuoCast with their upper and lower

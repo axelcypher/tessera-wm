@@ -580,6 +580,8 @@ pub fn default_size(backend: RgbBackend, razer: Option<RazerDevice>) -> [f32; 2]
     match (backend, razer) {
         (RgbBackend::Qmk, _) | (RgbBackend::Razer, Some(RazerDevice::Keyboard)) => KEYBOARD,
         (RgbBackend::Roccat, _) | (RgbBackend::Razer, Some(RazerDevice::Mouse)) => MOUSE,
+        // A microphone standing upright.
+        (RgbBackend::HyperxMic, _) => [0.15, 0.4],
         (RgbBackend::Razer, Some(RazerDevice::Mousepad)) => [0.9, 0.35],
         (RgbBackend::Razer, Some(RazerDevice::Headset | RazerDevice::Keypad)) => [0.35, 0.3],
         // A pump head with the fans beside it.
@@ -992,6 +994,8 @@ mod tests {
         assert_eq!(default_size(RgbBackend::Qmk, None), default_size(RgbBackend::Razer, Some(RazerDevice::Keyboard)));
         let mouse = default_size(RgbBackend::Roccat, None);
         assert!(mouse[1] > mouse[0], "a mouse is taller than wide");
+        let mic = default_size(RgbBackend::HyperxMic, None);
+        assert!(mic[1] > mic[0], "a microphone stands upright");
         let strip = default_size(RgbBackend::Wled, None);
         assert!(strip[0] > 10.0 * strip[1], "a strip is long and thin");
         assert_eq!(default_size(RgbBackend::Openrgb, None), [0.4, 0.12]);
