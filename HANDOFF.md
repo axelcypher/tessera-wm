@@ -75,6 +75,9 @@ Phasen; ihr Stand steht in der Tabelle von `docs/reviews/README.md`.
 - **Desktop-Icons:**
   - Deckkraft, Ein- und Ausblenden und Auto-Hide, konfiguriert über `[desktop_icons]`;
   - Befehle `toggle-desktop-icons`, `show-desktop-icons` und `hide-desktop-icons`.
+- **Stapel-Gruppen in Regeln** (Wunsch vom 15.10.2026): `stack = "<gruppe>"` in `[[rules]]`
+  legt Fenster derselben Gruppe pro Workspace in einen gemeinsamen Stapel; in den Einstellungen
+  das Feld „Stack group“ auf der Seite „App rules“. Abnahme als Phase 13.
 - **Autostart-Schalter:** in den Einstellungen unter System → Daemon → Startup; `tesserac
   autostart` weist auf eine erhöhte geplante Aufgabe hin.
 - **Upgrade bei laufendem Tessera:** Alle Programme schließen sich für den Restart Manager
@@ -146,6 +149,9 @@ waren dort noch nicht installiert.
   - [ ] Einstellungsseite „App rules“.
 - [ ] **Autostart:** Schalter in den Einstellungen, Anmeldung, „Fix“ nach dem Verschieben der
   Installation.
+- [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
+  einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
+  Fenster draußen?
 - [ ] **Upgrade per MSI bei laufendem Tessera:**
   - [ ] mit voller Oberfläche und mit `/qn`;
   - [ ] Einstellungen offen, mit und ohne ungespeicherte Änderungen (Ablehnung, „Retry“);
