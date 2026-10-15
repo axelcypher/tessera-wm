@@ -47,8 +47,10 @@ use windows::core::{HSTRING, PCSTR, PCWSTR};
 use super::render::{RenderCommand, RenderSender};
 use super::util::{ComGuard, OwnedHandle};
 use crate::cli::COMPILE_FLAG;
+use crate::layers::premultiply;
 use crate::package::files::{MAX_SHADER_SIZE, MAX_TEXTURE_SIZE, read_limited};
 use crate::package::{Origin, PackageKind, Program};
+use crate::plan::ImageKey;
 use crate::shader::{
     AssembledSource, CacheEntry, ENTRY_POINT, FailureCache, PIXEL_TARGET, PREAMBLE_SOURCE_NAME, cache_file_name,
     cache_key, files_to_prune, rewrite_compile_errors,
@@ -63,6 +65,10 @@ const CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BYTECODE: u64 = 4 * 1024 * 1024;
 /// Largest texture edge (keeps a texture below 64 MiB plus mips).
 pub(crate) const MAX_TEXTURE_EDGE: u32 = 4096;
+/// Largest edge of a scene layer image (a span over several 4K monitors fits).
+pub(crate) const MAX_LAYER_EDGE: u32 = 8192;
+/// Largest scene layer image file.
+const MAX_LAYER_FILE: u64 = 128 * 1024 * 1024;
 /// An isolated compilation is stopped after this long.
 pub(crate) const ISOLATED_TIME: Duration = Duration::from_secs(30);
 /// Memory limit of the compiler process.
@@ -406,12 +412,17 @@ pub(crate) struct DecodedImage {
     pub(crate) rgba: Vec<u8>,
 }
 
-/// Decodes a PNG or JPEG into RGBA8 (straight alpha; values are used as stored, i.e. sRGB
-/// encoded, like the swap chain).
-fn decode_image(factory: &IWICImagingFactory, path: &Path) -> Result<DecodedImage, String> {
+/// Decodes a PNG or JPEG of at most `max_bytes` and `max_edge` pixels per side into RGBA8
+/// (straight alpha; values are used as stored, i.e. sRGB encoded, like the swap chain).
+fn decode_image(
+    factory: &IWICImagingFactory,
+    path: &Path,
+    max_bytes: u64,
+    max_edge: u32,
+) -> Result<DecodedImage, String> {
     let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-    if size > MAX_TEXTURE_SIZE {
-        return Err(format!("{} is larger than {} MiB", path.display(), MAX_TEXTURE_SIZE / (1024 * 1024)));
+    if size > max_bytes {
+        return Err(format!("{} is larger than {} MiB", path.display(), max_bytes / (1024 * 1024)));
     }
     let wide = HSTRING::from(path);
     let fail = |what: &str, e: windows::core::Error| format!("{}: {what}: {e}", path.display());
@@ -424,11 +435,8 @@ fn decode_image(factory: &IWICImagingFactory, path: &Path) -> Result<DecodedImag
         let frame = decoder.GetFrame(0).map_err(|e| fail("no image frame", e))?;
         let (mut width, mut height) = (0u32, 0u32);
         frame.GetSize(&raw mut width, &raw mut height).map_err(|e| fail("GetSize", e))?;
-        if width == 0 || height == 0 || width > MAX_TEXTURE_EDGE || height > MAX_TEXTURE_EDGE {
-            return Err(format!(
-                "{}: {width}x{height} is outside 1..={MAX_TEXTURE_EDGE} pixels per side",
-                path.display()
-            ));
+        if width == 0 || height == 0 || width > max_edge || height > max_edge {
+            return Err(format!("{}: {width}x{height} is outside 1..={max_edge} pixels per side", path.display()));
         }
         let converter = factory.CreateFormatConverter().map_err(|e| fail("CreateFormatConverter", e))?;
         converter
@@ -446,6 +454,22 @@ fn decode_image(factory: &IWICImagingFactory, path: &Path) -> Result<DecodedImag
         converter.CopyPixels(std::ptr::null(), stride, &mut rgba).map_err(|e| fail("CopyPixels", e))?;
         Ok(DecodedImage { width, height, rgba })
     }
+}
+
+/// A job for the worker.
+#[derive(Debug, Clone)]
+pub(crate) enum WorkerJob {
+    /// Compile a program and decode its textures.
+    Program(PrepareJob),
+    /// Decode the image of a scene layer.
+    Image(ImageKey),
+}
+
+/// A decoded scene layer image (premultiplied alpha), or why it cannot be shown.
+#[derive(Debug)]
+pub(crate) struct LoadedImage {
+    pub(crate) key: ImageKey,
+    pub(crate) result: Result<DecodedImage, String>,
 }
 
 /// A program to prepare.
@@ -509,19 +533,20 @@ fn prepare(
     let mut textures = Vec::with_capacity(program.textures.len());
     for t in &program.textures {
         let wic = wic.ok_or("the Windows Imaging Component is not available")?;
-        textures.push((t.slot, decode_image(wic, &t.path).map_err(|e| format!("textures.t{}: {e}", t.slot))?));
+        let image = decode_image(wic, &t.path, MAX_TEXTURE_SIZE, MAX_TEXTURE_EDGE);
+        textures.push((t.slot, image.map_err(|e| format!("textures.t{}: {e}", t.slot))?));
     }
     Ok(PreparedProgram { bytecode: compiled.bytecode, from_cache: compiled.from_cache, textures })
 }
 
 /// Starts the worker; it ends when the returned sender is dropped.
-pub(crate) fn spawn_worker(render: RenderSender) -> std::io::Result<(Sender<PrepareJob>, JoinHandle<()>)> {
-    let (tx, rx) = crossbeam_channel::unbounded::<PrepareJob>();
+pub(crate) fn spawn_worker(render: RenderSender) -> std::io::Result<(Sender<WorkerJob>, JoinHandle<()>)> {
+    let (tx, rx) = crossbeam_channel::unbounded::<WorkerJob>();
     let handle = std::thread::Builder::new().name("fx-shaders".into()).spawn(move || worker(&rx, &render))?;
     Ok((tx, handle))
 }
 
-fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
+fn worker(rx: &Receiver<WorkerJob>, render: &RenderSender) {
     let _com = ComGuard::mta().inspect_err(|e| tracing::warn!("textures are unavailable: {e}")).ok();
     // SAFETY: creating the in-process WIC factory on this MTA thread.
     let wic: Option<IWICImagingFactory> =
@@ -535,7 +560,17 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
         let mut jobs = vec![first];
         jobs.extend(rx.try_iter());
         let mut latest: Vec<PrepareJob> = Vec::with_capacity(jobs.len());
+        let mut images: Vec<ImageKey> = Vec::new();
         for job in jobs {
+            let job = match job {
+                WorkerJob::Program(job) => job,
+                WorkerJob::Image(key) => {
+                    if !images.contains(&key) {
+                        images.push(key);
+                    }
+                    continue;
+                }
+            };
             let same = |j: &PrepareJob| j.program.kind == job.program.kind && j.program.name == job.program.name;
             match latest.iter_mut().find(|j| same(j)) {
                 Some(slot) => *slot = job,
@@ -552,6 +587,21 @@ fn worker(rx: &Receiver<PrepareJob>, render: &RenderSender) {
                 return;
             }
         }
+        for key in images {
+            let started = std::time::Instant::now();
+            let result = wic
+                .as_ref()
+                .ok_or_else(|| "the Windows Imaging Component is not available".to_owned())
+                .and_then(|wic| decode_image(wic, &key.0, MAX_LAYER_FILE, MAX_LAYER_EDGE))
+                .map(|mut image| {
+                    premultiply(&mut image.rgba);
+                    image
+                });
+            tracing::debug!(path = %key.0.display(), ok = result.is_ok(), elapsed = ?started.elapsed(), "layer image decoded");
+            if !render.send(RenderCommand::Image(Box::new(LoadedImage { key, result }))) {
+                return;
+            }
+        }
     }
 }
 
@@ -560,7 +610,7 @@ mod tests {
     use super::*;
     use crate::package::Package;
     use crate::package::builtin::{EFFECTS, WALLPAPERS};
-    use crate::shader::{BLIT_PS, CAPTURE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, VERTEX_TARGET};
+    use crate::shader::{BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, VERTEX_TARGET};
 
     /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
     /// (the targets used at runtime); DXC (shader model 6) is checked outside the test suite
@@ -578,6 +628,7 @@ mod tests {
             ("blit", BLIT_PS, PIXEL_TARGET),
             ("downsample", DOWNSAMPLE_PS, PIXEL_TARGET),
             ("capture", CAPTURE_PS, PIXEL_TARGET),
+            ("composite", COMPOSITE_PS, PIXEL_TARGET),
         ] {
             let bytecode = d3d_compile(source, target, None);
             assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{name}: {bytecode:?}");

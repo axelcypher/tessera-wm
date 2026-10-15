@@ -18,6 +18,7 @@ pub mod fx;
 pub mod hotkey;
 mod load;
 pub mod migrate;
+pub mod parallax;
 pub mod paths;
 pub mod policy;
 pub mod trust;

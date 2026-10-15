@@ -488,6 +488,7 @@ fn lists_status_and_devices() {
                 frame_ms: 0.4,
                 gpu_ms: Some(1.25),
                 frames: 100,
+                layer_errors: vec!["layers[0]: cannot decode".into()],
             }],
             ..Telemetry::default()
         },
@@ -764,4 +765,61 @@ fn render_height_limit_and_epoch_are_planned() {
     assert_eq!(f.plan().max_render_height, 1440);
     let f = Fixture::new(ENABLED);
     assert_eq!(f.plan().max_render_height, 1080, "the default caps 4K at 1080p");
+}
+
+#[test]
+fn scenes_render_their_background_with_image_layers() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"lake\"\n\
+         [wallpaper.params.plasma]\nspeed = 2\n\
+         [wallpaper.scenes.lake]\nbackground = \"plasma\"\nparams = { scale = 3 }\n\
+         parallax = { strength = 0.05, invert = true }\n\
+         [[wallpaper.scenes.lake.layers]]\nimage = \"fg.png\"\ndepth = 0.5\n\
+         [[wallpaper.scenes.lake.layers]]\nimage = \"\"\n\
+         [wallpaper.scenes.empty]\nbackground = \"waves\"\n\
+         [[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"empty\"\n",
+    );
+    assert_eq!(f.names(), ["plasma", "waves"], "scenes render their background package");
+    let plan = f.plan().clone();
+    let layers = plan.surfaces[0].layers.as_ref().expect("monitor 0 shows the scene's layers");
+    assert_eq!(layers.scene, "lake");
+    assert!(layers.parallax.invert && (layers.parallax.strength - 0.05).abs() < 1e-6);
+    assert_eq!(layers.layers.len(), 1, "layers without an image are left out");
+    assert_eq!(layers.layers[0].depth, 0.5);
+    assert_eq!(layers.fps, 30, "layers move at [wallpaper] fps");
+    assert_eq!(plan.surfaces[0].fps, 30, "plasma has no own cap");
+    // Relative image paths are relative to the configuration file's directory.
+    assert_eq!(layers.layers[0].image, tessera_config::paths::config_dir().join("fg.png"));
+    assert!(plan.surfaces[1].layers.is_none(), "a scene without layers is just its background");
+    // Parameters: [wallpaper.params.plasma], then the scene's own.
+    assert_eq!(plan.surfaces[0].params[0][0], 2.0, "speed from wallpaper.params.plasma");
+    assert_eq!(plan.surfaces[0].params[1][0], 3.0, "scale from the scene");
+
+    let status = f.status();
+    assert_eq!(status["wallpaper"]["monitors"][0]["scene"], "lake");
+    assert_eq!(status["wallpaper"]["monitors"][0]["wallpaper"], "plasma");
+    assert_eq!(status["wallpaper"]["monitors"][1]["scene"], Value::Null);
+
+    // Scenes can be chosen at runtime like packages.
+    f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "lake".into() });
+    assert!(f.plan().surfaces.iter().all(|s| s.layers.is_some()));
+    let error = f.error(FxRequest::SetWallpaper { monitor: None, name: "nope".into() });
+    assert!(error.contains("lake (scene)"), "{error}");
+
+    // Editing the scene changes the plan (the render thread reloads what changed); absolute
+    // paths stay, and the file's modification time identifies its version.
+    f.tmp.write("pictures/fg.png", "png");
+    let image = f.tmp.path().join("pictures").join("fg.png");
+    let text = format!(
+        "[wallpaper]\nenabled = true\ndefault = \"lake\"\n[wallpaper.scenes.lake]\nbackground = \"plasma\"\n\
+         [[wallpaper.scenes.lake.layers]]\nimage = '{}'\nopacity = 0.5\n",
+        image.display()
+    );
+    let out = f.input(Input::Config(Ok(Box::new(config(&text)))));
+    let plan = out.plan.expect("a new plan");
+    let layers = plan.surfaces[0].layers.as_ref().unwrap();
+    assert_eq!(layers.layers[0].image, image);
+    assert_eq!(layers.layers[0].opacity, 0.5);
+    assert!(layers.modified[0].is_some(), "the file exists");
+    assert!(f.plan().surfaces[0].layers.as_ref().unwrap().images().all(|(p, m)| p == image && m.is_some()));
 }

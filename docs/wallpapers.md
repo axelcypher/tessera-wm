@@ -15,6 +15,7 @@ effects use the same format and are described in [effects.md](effects.md).
 * [Built-in wallpapers](#built-in-wallpapers) · [When wallpapers pause](#when-wallpapers-pause)
 * [Multiple monitors and span mode](#multiple-monitors-and-span-mode)
 * [Schedules and playlists](#schedules-and-playlists)
+* [Scenes: image layers with parallax](#scenes-image-layers-with-parallax) and the scene editor
 * [Commands and configuration](#commands-and-configuration)
 
 ## Five-minute quick start
@@ -564,6 +565,81 @@ chose each monitor's wallpaper (`schedule`, its index) and the seconds until the
 every scheduled wallpaper, and a `[[wallpaper.monitors]]` entry's `params` only while that
 monitor shows the wallpaper the entry names.
 
+## Scenes: image layers with parallax
+
+A *scene* puts up to four images over a background wallpaper, for example a foreground with
+transparency (a mountain ridge, branches, a skyline) over an animated sky. The images move a
+little with the mouse, and layers that move by different amounts look three-dimensional
+(parallax). A scene has a name and is used wherever a wallpaper name is: as `default`, in
+`[[wallpaper.monitors]]`, in schedules and playlists, and with `tesserac fx wallpaper`.
+
+```toml
+[wallpaper]
+enabled = true
+default = "lake"                  # the scene below
+
+[wallpaper.scenes.lake]
+background = "aurora"             # a wallpaper package
+params = { speed = 0.5 }          # parameters of the background (optional)
+
+[wallpaper.scenes.lake.parallax]
+strength = 0.03                   # a layer at depth 1 moves up to 3 % of the screen size
+smoothing = 0.3                   # seconds to catch up with the mouse (0 = immediately)
+invert = false                    # true: towards the cursor instead of away from it
+x = true                          # follow horizontal mouse movement
+y = true                          # follow vertical mouse movement
+
+[[wallpaper.scenes.lake.layers]]  # drawn first: the back
+image = "pictures/mountains.png"  # relative to the folder of tessera.toml
+depth = 0.4                       # moves less: looks further away
+
+[[wallpaper.scenes.lake.layers]]
+image = 'C:\Users\me\Pictures\branch.png'
+depth = 1.2
+opacity = 0.9
+scale = 0.6                       # 60 % of the size that covers the screen
+offset = [0.3, 0.25]              # right of and below the screen centre
+```
+
+The easiest way to build a scene is the scene editor of the settings application (Wallpaper page,
+**Scenes (parallax)** tab, see [settings.md](settings.md#scene-editor)): it shows a preview in
+which the layers follow the mouse exactly like on the desktop, and image files can be dropped
+onto it.
+
+**Placement.** With `scale = 1` an image covers the whole screen like the Windows *Fill* mode
+(aspect ratio kept, centred, cropped where it does not fit), and it is enlarged by
+`2 × strength × |depth|` so that its edges never show, however far it moves. An overlay made for
+the monitor's resolution (or, in span mode, for the size of all monitors together) fits best.
+`scale` below 1 and `offset` place a smaller image anywhere; then the background shows around it.
+
+**Movement.** The cursor position relative to the centre of the monitor (in span mode: of all
+monitors) decides where the layers are: at the right edge, a layer at depth 1 is
+`strength × width` to the left of its resting place (to the right with `invert = true`). While
+the cursor is on another monitor, the layers there stay at the edge closest to it. `depth`
+scales the movement per layer: 0 keeps a layer still, values above 1 move it more, negative
+values move it the other way. The layers follow the cursor with exponential smoothing: after
+`smoothing` seconds they have covered about two thirds of the way.
+
+**Resource use.** The background renders at its own frame rate (and internal resolution, see
+`render_scale` and `max_render_height`) into a texture, and the layers are drawn over it at the
+monitor's resolution, so a 4K monitor gets sharp layers over a 1080p shader. While the mouse
+moves, frames are drawn at `[wallpaper] fps`; once the cursor rests and the smoothing has
+settled, only the background's own frames are drawn, and over a background that does not
+change (for now: a package showing the fallback colour) nothing is drawn at all. The cursor is
+only read while the wallpaper renders, i.e. while it is visible and not paused; the pause rules
+above apply to scenes unchanged. The images are decoded once (PNG or JPEG, at most 8192 pixels
+per side and 128 MiB), kept on the GPU with mipmaps, and loaded again when the file changes
+(noticed the next time the service re-evaluates the wallpapers, e.g. when `tessera.toml` is
+saved or the workspace changes).
+
+**Problems.** A layer whose image is missing or cannot be decoded is left out: the configuration
+check warns about missing files, and `tesserac fx status` names the scene of each monitor
+(`scene`) and lists layers that cannot be shown (`layer_errors`). `[rgb] source = "wallpaper"`
+samples the picture with its layers; while the wallpaper is paused, the LEDs follow the
+background alone.
+
+The background is a wallpaper package for now; image and video backgrounds are planned.
+
 ## Commands and configuration
 
 ```text
@@ -591,7 +667,7 @@ max_render_height = 1080     # 240-4320, or 0 for no limit (see Performance tips
 span = false
 default = "aurora"
 directories = []             # extra package folders (highest priority)
-# [[wallpaper.monitors]] and [[wallpaper.schedule]]: see above
+# [[wallpaper.monitors]], [[wallpaper.schedule]] and [wallpaper.scenes.<name>]: see above
 pause_on_fullscreen = true
 pause_on_battery = true
 pause_when_covered = true

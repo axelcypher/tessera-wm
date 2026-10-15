@@ -512,6 +512,7 @@ fn fx(c: &mut Checker, cfg: &Config) {
         }
     }
     wallpaper_schedule(c, w);
+    wallpaper_scenes(c, w, &crate::paths::config_dir());
     let r = &cfg.rgb;
     c.range_i("rgb.fps", i64::from(r.fps), 1, 120);
     c.range_f("rgb.brightness", f64::from(r.brightness), 0.0, 1.0);
@@ -593,6 +594,74 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
 
 /// Longest playlist interval (a week).
 const MAX_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
+
+/// Scene names follow the package name rules (they are used in the same places).
+fn valid_scene_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// `[wallpaper.scenes.*]`; relative image paths are relative to `config_dir`.
+fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir: &std::path::Path) {
+    use crate::fx::MAX_SCENE_LAYERS;
+    use crate::parallax::{DEPTH_RANGE, MAX_SMOOTHING, MAX_STRENGTH, SCALE_RANGE};
+    for (name, scene) in &w.scenes {
+        let base = format!("wallpaper.scenes.{name}");
+        if !valid_scene_name(name) {
+            c.error(&base, "scene names have 1-64 characters from a-z, 0-9, _ and - and start with a letter or digit");
+            continue;
+        }
+        let background = scene.background.trim();
+        if background.is_empty() {
+            c.error(format!("{base}.background"), "must name a wallpaper package");
+        } else if w.scenes.contains_key(background) {
+            c.error(
+                format!("{base}.background"),
+                format!("'{background}' is a scene; the background must be a wallpaper package"),
+            );
+        }
+        let p = &scene.parallax;
+        c.range_f(&format!("{base}.parallax.strength"), f64::from(p.strength), 0.0, f64::from(MAX_STRENGTH));
+        c.range_f(&format!("{base}.parallax.smoothing"), f64::from(p.smoothing), 0.0, f64::from(MAX_SMOOTHING));
+        if scene.layers.len() > MAX_SCENE_LAYERS {
+            c.error(format!("{base}.layers"), format!("a scene has at most {MAX_SCENE_LAYERS} layers"));
+        }
+        for (i, layer) in scene.layers.iter().enumerate() {
+            let lb = format!("{base}.layers[{i}]");
+            if layer.image.as_os_str().is_empty() {
+                c.error(format!("{lb}.image"), "needs an image file (PNG or JPEG)");
+            } else {
+                let path = layer.resolve_image(config_dir);
+                let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
+                    c.warn(format!("{lb}.image"), "expected a .png or .jpg file (PNG keeps transparency)");
+                }
+                if !path.is_file() {
+                    c.warn(format!("{lb}.image"), format!("{} does not exist; the layer is not shown", path.display()));
+                }
+            }
+            c.range_f(
+                &format!("{lb}.depth"),
+                f64::from(layer.depth),
+                f64::from(DEPTH_RANGE.0),
+                f64::from(DEPTH_RANGE.1),
+            );
+            c.range_f(&format!("{lb}.opacity"), f64::from(layer.opacity), 0.0, 1.0);
+            c.range_f(
+                &format!("{lb}.scale"),
+                f64::from(layer.scale),
+                f64::from(SCALE_RANGE.0),
+                f64::from(SCALE_RANGE.1),
+            );
+            for (axis, v) in ["x", "y"].iter().zip(layer.offset) {
+                if !v.is_finite() || !(-1.0..=1.0).contains(&v) {
+                    c.error(format!("{lb}.offset"), format!("{axis} must be between -1 and 1 (is {v})"));
+                }
+            }
+        }
+    }
+}
 
 fn wallpaper_schedule(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     for (i, s) in w.schedule.iter().enumerate() {
@@ -908,6 +977,59 @@ mod tests {
         let w = warnings(&format!("{device}layout = \"circle\"\nleds = [[0.5, 0.5]]"));
         assert!(w[0].contains("only used with layout = \"custom\""), "{w:?}");
         assert!(errors(&format!("{device}layout = \"circle\"\nrotation = -90")).is_empty());
+    }
+
+    #[test]
+    fn scenes_are_validated() {
+        let dir = std::env::temp_dir().join(format!("tessera-scene-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fg.png"), b"not really a png").unwrap();
+        let ok = "[wallpaper]\ndefault = \"lake\"\n[wallpaper.scenes.lake]\nbackground = \"aurora\"\n\
+                  parallax = { strength = 0.05, smoothing = 0.5, invert = true, y = false }\n\
+                  [[wallpaper.scenes.lake.layers]]\nimage = \"fg.png\"\ndepth = -1.5\nopacity = 0.8\n\
+                  scale = 0.5\noffset = [0.1, -0.2]\n";
+        let cfg = crate::parse_str(ok, "test").unwrap();
+        let scene = &cfg.wallpaper.scenes["lake"];
+        assert_eq!(scene.layers[0].offset, [0.1, -0.2]);
+        assert!(scene.parallax.invert && !scene.parallax.y && scene.parallax.x);
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir);
+        assert!(c.out.is_empty(), "{:?}", c.out);
+        // Relative to another directory the image is missing: a warning, not an error.
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir.join("elsewhere"));
+        assert_eq!(c.out.len(), 1, "{:?}", c.out);
+        assert_eq!(c.out[0].severity, Severity::Warning);
+        assert!(c.out[0].to_string().starts_with("warning: wallpaper.scenes.lake.layers[0].image: "), "{}", c.out[0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let five = "[[wallpaper.scenes.big.layers]]\nimage = \"a.png\"\n".repeat(5);
+        let bad = format!(
+            "[wallpaper.scenes.big]\nbackground = \"lake\"\nparallax = {{ strength = 0.5, smoothing = -1 }}\n\
+             {five}\
+             [wallpaper.scenes.lake]\nbackground = \" \"\n\
+             [[wallpaper.scenes.lake.layers]]\nimage = \"\"\ndepth = 3\nopacity = 2\nscale = 0\noffset = [2, 0]\n\
+             [wallpaper.scenes.Bad]\nbackground = \"x\"\n"
+        );
+        assert_eq!(
+            errors(&bad),
+            [
+                "error: wallpaper.scenes.Bad: scene names have 1-64 characters from a-z, 0-9, _ and - and start with a \
+                 letter or digit",
+                "error: wallpaper.scenes.big.background: 'lake' is a scene; the background must be a wallpaper package",
+                "error: wallpaper.scenes.big.parallax.strength: must be between 0 and 0.25 (is 0.5)",
+                "error: wallpaper.scenes.big.parallax.smoothing: must be between 0 and 5 (is -1)",
+                "error: wallpaper.scenes.big.layers: a scene has at most 4 layers",
+                "error: wallpaper.scenes.lake.background: must name a wallpaper package",
+                "error: wallpaper.scenes.lake.layers[0].image: needs an image file (PNG or JPEG)",
+                "error: wallpaper.scenes.lake.layers[0].depth: must be between -2 and 2 (is 3)",
+                "error: wallpaper.scenes.lake.layers[0].opacity: must be between 0 and 1 (is 2)",
+                "error: wallpaper.scenes.lake.layers[0].scale: must be between 0.10000000149011612 and 10 (is 0)",
+                "error: wallpaper.scenes.lake.layers[0].offset: x must be between -1 and 1 (is 2)",
+            ]
+        );
+        let unknown = crate::parse_str("[wallpaper.scenes.a]\nbackground = \"b\"\nfoo = 1\n", "test");
+        assert!(unknown.is_err(), "unknown keys are rejected");
     }
 
     #[test]

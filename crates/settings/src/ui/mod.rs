@@ -13,6 +13,7 @@ mod import;
 mod monitors;
 mod pages;
 mod rules_page;
+mod scene;
 mod widgets;
 
 use std::path::PathBuf;

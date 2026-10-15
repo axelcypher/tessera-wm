@@ -797,6 +797,7 @@ packages and their parameters.
 | `pause_on_lock` | bool | `true` | Pause while the session is locked. |
 | `pause_when_covered` | bool | `true` | Pause monitors whose wallpaper is completely covered by windows. |
 | `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
+| `scenes` | table of WallpaperScene | `{}` | Composed wallpapers: a background with image layers that follow the mouse (see below). |
 | `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
 | `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
 
@@ -807,6 +808,32 @@ packages and their parameters.
 | `monitor` | integer |  | Monitor index (same order as the window manager). |
 | `params` | table of ParamValue |  | Parameter overrides. |
 | `wallpaper` | string |  | Name of the wallpaper package. |
+
+### [wallpaper.scenes.\<name>]
+
+A scene's name is used like a wallpaper name (`default`, `[[wallpaper.monitors]]`, schedules,
+`tesserac fx wallpaper`). Scene names follow the package name rules (1–64 characters from `a-z`,
+`0-9`, `_`, `-`). See [wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `background` | string |  | The wallpaper package drawn behind the layers (not another scene). |
+| `params` | table of ParamValue | `{}` | Parameter overrides of the background, applied over `[wallpaper.params.<background>]`. |
+| `parallax.strength` | number | `0.03` | Largest shift of a layer at depth 1, as a fraction of the screen size per axis (0–0.25). |
+| `parallax.smoothing` | number | `0.3` | Time constant in seconds with which the layers follow the mouse (0 = immediately; 0–5). |
+| `parallax.invert` | bool | `false` | Move the layers towards the cursor instead of away from it. |
+| `parallax.x`, `parallax.y` | bool | `true` | Follow horizontal / vertical mouse movement. |
+| `layers` | list of WallpaperLayer | `[]` | Image layers over the background, back to front (at most 4). |
+
+Each `[[wallpaper.scenes.<name>.layers]]` entry:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `image` | path |  | PNG (transparency is kept) or JPEG, absolute or relative to the folder of `tessera.toml`; at most 8192 pixels per side. A missing file is a warning and the layer is left out. |
+| `depth` | number | `1.0` | How strongly the layer follows the mouse: 1 = `parallax.strength`, 0 = fixed, negative = the other way round (−2–2). |
+| `opacity` | number | `1.0` | Opacity (0–1). |
+| `scale` | number | `1.0` | Size relative to covering the screen (0.1–10); 1 covers it, keeping the aspect ratio. |
+| `offset` | `[x, y]` | `[0, 0]` | Position of the image centre relative to the screen centre, as a fraction of the screen size (each −1–1). |
 
 ### [[wallpaper.schedule]]
 
