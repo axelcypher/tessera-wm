@@ -338,7 +338,8 @@ Tessera drives every LED of a QMK keyboard's RGB matrix directly over USB (raw H
 positions the firmware knows — no OpenRGB, no extra program. The keyboard needs Tessera's small
 firmware module, [`firmware/qmk/tessera_rgb.c`](../firmware/qmk/tessera_rgb.c) and
 [`tessera_rgb.h`](../firmware/qmk/tessera_rgb.h), built into its QMK firmware (QMK 0.19 or newer,
-RGB Matrix):
+RGB Matrix). Both files come with every release: in the folder `firmware\qmk` of the zip, and
+in `C:\Program Files\Tessera\firmware\qmk` with the installer.
 
 1. Copy both files into your keymap folder.
 2. In the keymap's `rules.mk`:

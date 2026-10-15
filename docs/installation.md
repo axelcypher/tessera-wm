@@ -12,20 +12,79 @@ Tessera consists of a few executables that must live in the **same directory**:
 
 Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica/acrylic bar backdrops) need Windows 11.
 
+## Contents
+
+- [Install](#install): [installer or zip](#installer-or-zip), [verifying a download](#verifying-a-download), [from source](#from-source)
+- [Silent installation and software distribution](#silent-installation-and-software-distribution)
+- [First start](#first-start), [start at login](#start-at-login), [machine wide configuration](#machine-wide-configuration-administrators)
+- [Upgrade](#upgrade): [installer](#upgrading-with-the-installer), [zip](#upgrading-the-portable-installation), [configuration across versions](#configuration-across-versions)
+- [Uninstall](#uninstall)
+
 ## Install
 
-### From a release
+### Installer or zip
 
-* **Installer (`Tessera-<version>-x64.msi`):** installs per machine into `Program Files\Tessera`,
-  adds it to the `PATH` and creates Start menu entries. It also creates
-  `C:\ProgramData\Tessera` for [machine wide files](#machine-wide-configuration-administrators)
-  with the permissions Tessera requires (owner `Administrators`; full control for
-  `Administrators` and `SYSTEM`, read for `Users`; no inherited entries), and resets them if
-  the directory already exists.
+Every [release](https://github.com/axelcypher/windowmanager/releases) has three files:
+
+| File | Content |
+|---|---|
+| `Tessera-<version>-windows-x64.msi` | The installer. |
+| `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md` and the documentation (`docs\`). |
+| `SHA256SUMS.txt` | The SHA-256 checksums of both (see [Verifying a download](#verifying-a-download)). |
+
+Both contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
+libraries compiled into the programs), the JSON schema of `tessera.toml` and the QMK firmware
+module (`firmware\qmk`, see [rgb.md](rgb.md#a-qmk-keyboard)).
+
+| | Installer (MSI) | Portable zip |
+|---|---|---|
+| Needs administrator rights | Yes (installs per machine; there is no per-user MSI) | No |
+| Location | `C:\Program Files\Tessera` (changeable with `INSTALLFOLDER`) | Any folder, e.g. `%LOCALAPPDATA%\Programs\Tessera` |
+| `PATH`, Start menu entries | Set up (system `PATH`) | By hand |
+| `C:\ProgramData\Tessera` for machine files | Created with the required permissions | By hand ([configuration.md](configuration.md#the-files-must-be-protected)) |
+| Upgrade | Install the new MSI ([below](#upgrading-with-the-installer)) | Replace the files ([below](#upgrading-the-portable-installation)) |
+| Uninstall | Apps & Features or `msiexec /x` | Delete the folder |
+| Software distribution (Intune, SCCM, GPO) | Yes ([below](#silent-installation-and-software-distribution)) | No |
+
+Either way your configuration (`%USERPROFILE%\.config\tessera`), logs and session state
+(`%LOCALAPPDATA%\Tessera`) live outside the program folder, are shared by both kinds of
+installation and are never touched by installing, upgrading or uninstalling.
+
+* **Installer:** installs per machine into `Program Files\Tessera`, adds it to the `PATH` and
+  creates Start menu entries. It also creates `C:\ProgramData\Tessera` for
+  [machine wide files](#machine-wide-configuration-administrators) with the permissions Tessera
+  requires (owner `Administrators`; full control for `Administrators` and `SYSTEM`, read for
+  `Users`; no inherited entries), and resets them if the directory already exists. Without
+  administrator rights, use the zip.
 * **Portable archive:**
   1. Extract it to a directory, e.g. `%LOCALAPPDATA%\Programs\Tessera`.
   2. Add that directory to your `PATH` (Settings → System → About → Advanced system settings →
      Environment Variables), so that `tesserac` works in every terminal.
+
+### Verifying a download
+
+**Code signing:** the programs and the installer are not signed with an Authenticode
+certificate yet. Windows SmartScreen therefore warns when you open the downloaded MSI ("Windows
+protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App Control) can only
+allow Tessera with path or hash rules, not with a publisher rule. The release workflow signs the
+programs and the MSI as soon as a certificate is configured for it; whether a file is signed
+shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+
+**Checksums:** `SHA256SUMS.txt` lists the SHA-256 checksum of every file of the release. Check
+the files you downloaded with PowerShell (in the download folder):
+
+```powershell
+Get-Content SHA256SUMS.txt | ForEach-Object {
+    $expected, $name = $_ -split '\s+', 2
+    if (Test-Path $name) {
+        $actual = (Get-FileHash $name -Algorithm SHA256).Hash
+        '{0}  {1}' -f $(if ($actual -eq $expected) { 'OK      ' } else { 'MISMATCH' }), $name
+    }
+}
+```
+
+Every file must show `OK`. The checksums come from the same release page as the files: they
+detect a damaged download, not a tampered release.
 
 ### From source
 
@@ -37,6 +96,51 @@ $dest = "$env:LOCALAPPDATA\Programs\Tessera"
 New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item target\release\tessera*.exe $dest
 ```
+
+## Silent installation and software distribution
+
+The MSI installs per machine and needs administrator rights (or a deployment tool that runs it
+as `SYSTEM`). From an elevated prompt:
+
+```powershell
+# Install or upgrade, without user interface, with a log
+msiexec /i Tessera-0.1.0-windows-x64.msi /qn /norestart /l*v "$env:TEMP\tessera-install.log"
+# Another folder (pass it again with every upgrade, or the upgrade moves Tessera back)
+msiexec /i Tessera-0.1.0-windows-x64.msi /qn /norestart INSTALLFOLDER="D:\Apps\Tessera"
+# Uninstall with the same MSI file
+msiexec /x Tessera-0.1.0-windows-x64.msi /qn /norestart
+```
+
+In PowerShell, `msiexec` returns before it is done; to wait for it and get its exit code use
+`$p = Start-Process msiexec.exe -ArgumentList '/i Tessera-0.1.0-windows-x64.msi /qn /norestart' -Wait -PassThru; $p.ExitCode`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Done. |
+| 3010 | Done; files that were in use are cleaned up at the next restart (see [Upgrade](#upgrading-with-the-installer)). Tessera works without that restart. |
+| 1603 | Failed, e.g. without administrator rights (the log says why); nothing was changed. |
+| 1618 | Another installation is running; try again later. |
+
+* **Always pass `/norestart`**: without it, a silent installation that ends with 3010 may
+  restart the computer.
+* **Identification:** the *upgrade code* `{8D4FE21D-5C60-487B-9497-97AAF47CE2CE}` is the same
+  for every version; the *product code* changes with every build. The entry in Apps & Features
+  is called *Tessera*, its version is `<major>.<minor>.<patch>.<build>` (the full version,
+  e.g. `0.2.0-rc.1`, is in its comment). Intune detects the MSI by its product code by itself.
+* **Machine wide configuration:** deploy `defaults.toml` and `policy.toml` into
+  `C:\ProgramData\Tessera` after the MSI, which creates the folder with the right permissions
+  (see [configuration.md](configuration.md#the-files-must-be-protected)).
+* **Start at login for all users:** the MSI does not enable autostart (users do that with
+  `tesserac enable-autostart`). To start Tessera for everyone, add it to the machine's Run key,
+  e.g. with a Group Policy Preference, an Intune script or:
+
+  ```powershell
+  reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v Tessera /t REG_SZ /d "\"C:\Program Files\Tessera\tessera.exe\"" /f
+  ```
+
+  Users cannot turn that entry off with `tesserac disable-autostart` (it only removes their own
+  entry). A user who also has their own entry is not affected: the second instance exits right
+  away ("already running").
 
 ## First start
 
@@ -91,17 +195,119 @@ otherwise the files are ignored — see
 [configuration.md](configuration.md#machine-defaults-and-policy). The MSI installer creates it
 that way; with the portable archive, create it with the PowerShell commands shown there.
 
+
+## Upgrade
+
+Read the release's section in `CHANGELOG.md` first: changes to the configuration are listed
+under *Configuration*.
+
+### Upgrading with the installer
+
+Run the new MSI (double click, or `msiexec /i … /qn /norestart`); there is no need to uninstall
+the old version first. The new version replaces the old one in the same folder.
+
+* **The reliable way, also for scripts:** stop Tessera first and start it afterwards.
+
+  ```powershell
+  tesserac stop            # restores every window
+  msiexec /i Tessera-0.2.0-windows-x64.msi /qn /norestart
+  tesserac start
+  ```
+
+* **If Tessera is running** when the installer replaces its files, Windows Installer asks it to
+  close through the Windows Restart Manager. Tessera handles that like the end of a session: it
+  restores every window and exits; the bar, the wallpaper/RGB service and the settings
+  application close as well. Tessera registers itself for this case, so Windows starts it again
+  when the installation is done (with the same `--config`, and the window arrangement of the
+  session is restored). With the full user interface Windows may first show which programs it
+  will close.
+* **If Windows cannot close it** — Tessera runs in another user's session (several users signed
+  in, Remote Desktop servers), or the installation runs as `SYSTEM` from a deployment tool — the
+  installer replaces the files anyway: the old files are moved aside and deleted at the next
+  restart, and msiexec ends with exit code **3010**. The running instances keep the old version
+  until they are restarted, at the next sign-in or with `tesserac stop` and `tesserac start`.
+  Pass `/norestart`, or the computer may be restarted at the end of a silent installation.
+  Restart Tessera after such an upgrade rather than leaving it running: a bar or wallpaper
+  service restarted by an old daemon would be the new version.
+* **An elevated Tessera** (the scheduled task of [Running elevated](#running-elevated)) may not
+  get its administrator rights back when Windows starts it again. Stop it before the upgrade and
+  start the task afterwards: `tesserac stop`, install, `schtasks /Run /TN Tessera`.
+* **Prereleases and rebuilds:** a prerelease (e.g. `0.2.0-rc.1`) and the release of the same
+  version (`0.2.0`) replace each other, and so does a rebuild of the same version: there is
+  only ever one *Tessera* in Apps & Features.
+* **Going back to an older version** (e.g. `0.2.0` → `0.1.0`): the installer refuses to install
+  an older version over a newer one. Stop Tessera (`tesserac stop`, so that no window stays
+  hidden), uninstall the newer version, then install the older one. Your configuration is kept;
+  see [Configuration across versions](#configuration-across-versions).
+
+### Upgrading the portable installation
+
+```powershell
+tesserac stop                                        # restores every window
+$dest = "$env:LOCALAPPDATA\Programs\Tessera"          # where you extracted it
+Remove-Item "$dest\*" -Recurse                         # drops files the new version no longer has
+Expand-Archive Tessera-0.2.0-windows-x64.zip -DestinationPath $dest
+tesserac start
+```
+
+Programs in use cannot be replaced, so stop Tessera first (also the settings application, if it
+is open). The autostart entry points to the folder, not to a version, and stays valid.
+
+### Configuration across versions
+
+* **Upgrade:** a newer version reads the configuration of an older one. When a key is renamed
+  or removed, `CHANGELOG.md` says so and `tesserac check` points at it.
+* **Going back** to an older version, or sharing one `tessera.toml` between computers with
+  different versions: a key the older version does not know is an **error** in the user file
+  (typos never pass silently). The older version then runs without the whole user file — with
+  the machine and built-in defaults — and reports it ([When a file cannot be applied](configuration.md#when-a-file-cannot-be-applied)).
+  `tesserac check` lists the keys; remove them, or keep a copy of the file from before the
+  upgrade. In `defaults.toml` and `policy.toml` unknown keys are only warnings, so machine
+  files written for a newer version still apply to the keys the older version knows.
+* **State files:** a session file (`session.json`) that an older version cannot read is ignored:
+  the windows stay where they are and Tessera arranges them anew. Stop Tessera with
+  `tesserac stop` before switching versions, so that no window is left hidden for the other
+  version to restore.
+
 ## Uninstall
+
+### Installed with the MSI
+
+Stop Tessera and turn off its autostart (for every user who enabled it), then uninstall it in
+*Settings → Apps → Installed apps → Tessera* or from an elevated prompt:
+
+```powershell
+tesserac stop
+tesserac disable-autostart
+schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
+# With the MSI file of the installed version:
+msiexec /x Tessera-0.1.0-windows-x64.msi /qn /norestart
+# Without it (any installed build):
+Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
+    Where-Object DisplayName -eq 'Tessera' |
+    ForEach-Object { Start-Process msiexec.exe -ArgumentList "/x $($_.PSChildName) /qn /norestart" -Wait }
+```
+
+This removes the programs, the Start menu entries and the `PATH` entry. It keeps
+`C:\ProgramData\Tessera` (the administrator's machine files) and every user's configuration,
+logs and session state; remove those by hand if you no longer need them (see below).
+
+### Portable installation
 
 ```powershell
 tesserac stop
 tesserac disable-autostart
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
 Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Tessera"   # the executables
-# Optional: your configuration, logs and session state
-Remove-Item -Recurse "$env:USERPROFILE\.config\tessera", "$env:LOCALAPPDATA\Tessera"
-# Optional (elevated): machine wide files
-Remove-Item -Recurse "$env:ProgramData\Tessera"
 ```
 
 Remove the directory from your `PATH` as well.
+
+### Your data
+
+```powershell
+# Your configuration, logs and session state
+Remove-Item -Recurse "$env:USERPROFILE\.config\tessera", "$env:LOCALAPPDATA\Tessera"
+# Elevated: machine wide files
+Remove-Item -Recurse "$env:ProgramData\Tessera"
+```

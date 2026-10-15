@@ -28,7 +28,11 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   formatting when it saves (see [settings.md](settings.md)).
 * **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json`
   enables completion and validation in editors with a TOML language server (Even Better TOML,
-  taplo). `tesserac schema` prints the same JSON schema.
+  taplo). `tesserac schema` prints the same JSON schema. That URL follows the development
+  branch, which may already know keys your version rejects. For the schema of exactly your
+  version, replace `main` with your release tag (e.g. `v0.1.0`), or point the line at the copy
+  that comes with every release (`tessera.schema.json` in the zip and in
+  `C:\Program Files\Tessera`), e.g. `#:schema file:///C:/Program%20Files/Tessera/tessera.schema.json`.
 * **Encoding:** UTF-8 (with or without byte order mark). Files saved as UTF-16 — the default of
   Windows PowerShell 5 `Out-File` and Notepad's "Unicode" — are decoded as well; other encodings
   are rejected with a message that says how to fix them.

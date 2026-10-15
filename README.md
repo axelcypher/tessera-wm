@@ -18,14 +18,25 @@ commands, and able to migrate a komorebi setup in one step.
 * **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always
   restored, the configuration is validated (with line numbers and "did you mean" hints) and
   hot-reloaded, an invalid configuration is never applied.
-* **Status bar** (`tessera-bar`): workspaces, layout, title, clock, CPU, memory, network,
-  battery, volume, media and custom command widgets.
-* **Animated wallpapers and RGB** (`tessera-fx`): shader wallpapers with schedules and
-  playlists, and OpenRGB, WLED, Razer Chroma, Nanoleaf and Govee devices, optionally
-  synchronized with the wallpaper or the screen.
+* **Status bar** (`tessera-bar`): workspaces, layout, window title, clock, CPU, GPU, memory,
+  disk, network, Wi-Fi, Bluetooth, battery, power menu, volume, microphone, brightness, media,
+  weather, keyboard layout, uptime, notification area, custom commands, text and separators;
+  mouse actions, popups and different bars per monitor.
+* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, span
+  mode across monitors, and *scenes*: up to four image layers over a wallpaper that move with
+  the mouse (parallax).
+* **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
+  native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
+  SignalRGB's), **Roccat Kone Aimo** mice and **Corsair Hydro** Platinum / Pro XT / Elite RGB
+  coolers, everything **OpenRGB** supports (e.g. mainboards and RAM), and Razer Chroma, Nanoleaf
+  and Govee.
+* **Settings application** (`tessera-settings`): every setting with a search over all pages
+  (Ctrl+F), editors for rules, hotkeys and scenes, import from komorebi and yasb, and a text
+  editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine
+  policy locks.
 * **komorebi compatible:** `tesserac` accepts komorebic's commands, and `tesserac migrate`
-  converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk` and
-  `komorebi.bar.json` with a detailed report.
+  converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk`, `komorebi.bar.json`
+  and a yasb configuration (`config.yaml`, `styles.css`) with a detailed report.
 * **Enterprise ready:** machine wide defaults and a policy whose settings users cannot change in
   their file (also not per workspace); runtime commands and wallpaper/RGB requests that would
   change a locked setting are refused (every command and request is classified). Machine files
@@ -34,6 +45,10 @@ commands, and able to migrate a komorebi setup in one step.
 * **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
 
 ## Quick start
+
+Install the MSI or extract the zip of a [release](https://github.com/axelcypher/windowmanager/releases)
+([docs/installation.md](docs/installation.md) compares them and covers silent installation and
+upgrades), then:
 
 ```powershell
 tesserac quickstart      # write a commented %USERPROFILE%\.config\tessera\tessera.toml
@@ -47,19 +62,21 @@ From komorebi:
 ```powershell
 tesserac migrate --dry-run --report   # preview
 tesserac migrate                      # write tessera.toml and tessera.migration-report.md
+tesserac migrate --yasb $env:USERPROFILE\.config\yasb\config.yaml   # with a yasb bar
 komorebic stop --whkd                 # stop komorebi and whkd
 tesserac start
 ```
 
-Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switch workspace,
-`alt+shift+1..5` move to workspace, `alt+t` float, `alt+shift+f` monocle, `alt+r` resize mode,
-`alt+enter` terminal.
+The configuration that `tesserac quickstart` (or `init`) writes binds `alt+h/j/k/l` focus,
+`alt+shift+h/j/k/l` move, `alt+1..5` switch workspace, `alt+shift+1..5` move to workspace,
+`alt+t` float, `alt+shift+f` monocle, `alt+r` resize mode and `alt+enter` terminal. Without a
+configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 
 ## Documentation
 
 | Document | Content |
 |---|---|
-| [docs/installation.md](docs/installation.md) | Install, autostart (also elevated), uninstall |
+| [docs/installation.md](docs/installation.md) | Installer or zip, verifying a download, silent installation, autostart (also elevated), upgrade, uninstall |
 | [docs/daemon.md](docs/daemon.md) | Running Tessera: what it does to windows, crash recovery, monitors, files, limits |
 | [docs/configuration.md](docs/configuration.md) | Every section and key, layering, machine defaults and policy |
 | [docs/commands.md](docs/commands.md) | Every command for `tesserac`, hotkeys, bar actions and scripts |
@@ -68,8 +85,8 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
 | [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
 | [docs/bar.md](docs/bar.md) | The status bar and its widgets |
-| [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers |
-| [docs/rgb.md](docs/rgb.md) | RGB device control |
+| [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax |
+| [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
 
 ## Command line
@@ -81,7 +98,7 @@ Default hotkeys: `alt+h/j/k/l` focus, `alt+shift+h/j/k/l` move, `alt+1..5` switc
 | `tesserac state [--json]`, `query <key>`, `visible-windows` | Inspect the state |
 | `tesserac subscribe` | Print state changes as JSON lines |
 | `tesserac check`, `init`, `quickstart`, `schema`, `paths` | Configuration |
-| `tesserac migrate` | Convert a komorebi configuration |
+| `tesserac migrate` | Convert a komorebi (and yasb) configuration |
 | `tesserac monitor-information` | Monitor ids and serial numbers for `[monitors.match]` |
 | `tesserac log [-n N] [--follow] [--app bar]` | Logs (of the daemon, or of the bar, FX service or settings) |
 | `tesserac enable-autostart` / `disable-autostart` | Start at login |
@@ -110,6 +127,10 @@ and test on Linux and macOS as well.
 | `crates/cli` | `tesserac.exe` |
 | `crates/bar`, `crates/fx`, `crates/rgb`, `crates/settings` | Status bar, wallpapers/RGB service, RGB device backends, settings application |
 
-## License
+## Changes, security, license
 
-MIT
+[CHANGELOG.md](CHANGELOG.md) lists the changes of every release, configuration changes first.
+[SECURITY.md](SECURITY.md) says how to report a vulnerability.
+
+Tessera is licensed under the [MIT license](LICENSE). Releases include
+`THIRD-PARTY-NOTICES.html` with the licenses of the libraries compiled into the programs.

@@ -1,5 +1,5 @@
 // Tessera RGB module for QMK: lets Tessera drive every LED of the RGB matrix over raw HID.
-// See docs/rgb.md ("QMK keyboards") for the setup.
+// See docs/rgb.md, section "A QMK keyboard", for the setup.
 #pragma once
 
 #include <stdbool.h>

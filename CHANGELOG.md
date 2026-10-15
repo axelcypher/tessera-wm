@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to Tessera are listed here, newest first. Every release has the sections
+that apply, in this order:
+
+* **Configuration** — keys that were added, renamed or removed, and changed defaults. Read this
+  before an upgrade, and before going back to an older version (see
+  [docs/installation.md](docs/installation.md#configuration-across-versions)).
+* **Added**, **Changed**, **Fixed**, **Removed**, **Security**.
+
+Versions follow [Semantic Versioning](https://semver.org); before 1.0, a minor version (0.x)
+may change the configuration format. Release tags are `v<version>`; prereleases have a suffix
+such as `-rc.1`.
+
+## [Unreleased]
+
+## [0.1.0] — first release (not yet published)
+
+### Configuration
+
+* First version of the format: `tessera.toml`, `defaults.toml` and `policy.toml`, described in
+  [docs/configuration.md](docs/configuration.md) and by the JSON schema
+  (`schema/tessera.schema.json`, `tesserac schema`).
+
+### Added
+
+* Tiling window manager (`tessera.exe`): layouts, stacks, floating and sticky windows,
+  scratchpad, workspaces per monitor, window rules, built-in hotkeys with binding modes, crash
+  recovery and session restore, monitor hot-plugging.
+* Command line client `tesserac` with komorebic compatible commands, configuration checks and
+  migration from komorebi and yasb.
+* Status bar `tessera-bar` with 24 widget types.
+* Wallpaper and RGB service `tessera-fx`: shader wallpapers, scenes with parallax, RGB effects
+  and native drivers for WLED, QMK (with a firmware module), Roccat Kone Aimo and Corsair Hydro
+  coolers, plus OpenRGB, Razer Chroma, Nanoleaf and Govee.
+* Settings application `tessera-settings`.
+* Machine wide defaults and policy for administrators.
+* MSI installer and portable zip with checksums and third-party license notices.
