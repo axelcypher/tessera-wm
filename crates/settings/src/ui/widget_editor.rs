@@ -702,7 +702,10 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             ctx,
             &p,
             "Reacts to",
-            Some("Beat: a heart beat pulse per beat. Level: the dot follows the loudness."),
+            Some(
+                "Beat: a heart beat pulse per beat. Loudness: the dot follows the loudness; better for music whose \
+                 pulses do not match the beat (trap, trance with an off-beat bass).",
+            ),
             None,
             |ui, ctx| choice(ui, ctx, &p, mode, &[("beat", "the beat (heart beats)"), ("level", "the loudness")]),
         );
