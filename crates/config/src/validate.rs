@@ -11,7 +11,7 @@ use tessera_core::layout::Layout;
 use tessera_core::rules::{MonitorRef, RuleSet, WorkspaceRef};
 
 use crate::Config;
-use crate::bar::WidgetKind;
+use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
 use crate::fx::RgbBackend;
 use crate::hotkey::{Binding, Hotkey, app_key};
 
@@ -475,56 +475,218 @@ fn bar(c: &mut Checker, cfg: &Config) {
 }
 
 /// A bar with `reserve_space = false` floats above the windows: Windows does not shrink the work
-/// area for it, so only a work area offset keeps tiled windows clear of it. Warns when no monitor
-/// has an offset at the bar's edge that is at least as large as the bar, for `[bar]` and for
-/// every `[[bar.overrides]]` entry (applied to `[bar]`) that moves the bar or makes it larger.
-/// With `layout.scale_with_dpi = false` the offsets are physical pixels while the bar's height is
-/// logical, so the offset must cover the bar on scaled monitors, too.
+/// area for it, so only a work area offset keeps tiled windows clear of it. Checked per monitor
+/// (P4v4-N2): the monitor of `[[monitors]]` entry `i` has the index `i` and the global offset
+/// plus its own; the monitors without an entry have the global offset (they are looked at when
+/// there are no entries, or when the bar or an override names an index beyond them). On a monitor
+/// the bar is `[bar]` with the `[[bar.overrides]]` entries that select it applied in order. A
+/// selection that cannot be decided without the hardware (`"primary"`, a model name) only warns
+/// when every monitor it might select lacks the space. With `layout.scale_with_dpi = false` the
+/// offsets are physical pixels while the bar's height is logical, so the offset must cover the
+/// bar on scaled monitors, too.
 fn floating_bar(c: &mut Checker, cfg: &Config) {
     let b = &cfg.bar;
     if !b.enabled || b.reserve_space {
         return;
     }
-    let base = floating_bar_gap(cfg, b);
-    if let Some(message) = &base {
-        c.warn("bar.reserve_space", message.clone());
+    let entries = cfg.monitors.len();
+    let beyond = |sel: &BarMonitors| match sel {
+        BarMonitors::List(list) => list.iter().any(|m| matches!(m, BarMonitor::Index(k) if *k >= entries)),
+        BarMonitors::Keyword(_) => false,
+    };
+    let mut slots: Vec<BarSlot<'_>> = cfg
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| BarSlot { entry: Some(i), alias: m.name.as_deref(), offset: Some(&m.work_area_offset) })
+        .collect();
+    if entries == 0 || beyond(&b.monitors) || b.overrides.iter().any(|o| beyond(&o.monitors)) {
+        slots.push(BarSlot { entry: None, alias: None, offset: None });
     }
-    for (i, o) in b.overrides.iter().enumerate() {
+    let aliases: Vec<Option<&str>> = cfg.monitors.iter().map(|m| m.name.as_deref()).collect();
+    let mut found = Found::default();
+    for slot in &slots {
+        let shown = slot.pick(&b.monitors, &aliases);
+        if shown == Pick::No {
+            continue;
+        }
+        // The bar itself: on a monitor of an entry with every override that selects it; on the
+        // monitors without an entry with the overrides for all monitors (the others select only
+        // some of them and are looked at by themselves below).
         let mut bar = b.clone();
-        o.apply(&mut bar);
-        if let Some(message) = floating_bar_gap(cfg, &bar)
-            && base.as_ref() != Some(&message)
-        {
-            c.warn(format!("bar.overrides[{i}]"), format!("on the monitors of this entry: {message}"));
+        let mut path = "bar.reserve_space".to_owned();
+        let mut alone = Vec::new();
+        for (i, o) in b.overrides.iter().enumerate() {
+            let pick = slot.pick(&o.monitors, &aliases);
+            let everywhere = slot.entry.is_some() || matches!(o.monitors, BarMonitors::Keyword(BarMonitorKeyword::All));
+            match pick {
+                Pick::Yes if everywhere => {
+                    o.apply(&mut bar);
+                    if moves(o) {
+                        path = format!("bar.overrides[{i}]");
+                    }
+                }
+                Pick::No => {}
+                Pick::Yes | Pick::Maybe => alone.push((i, pick)),
+            }
+        }
+        let sure = shown == Pick::Yes && (slot.entry.is_some() || entries == 0 || beyond(&b.monitors));
+        found.add(path, sure, floating_bar_gap(cfg, &bar, slot));
+        for (i, pick) in alone {
+            let Some(o) = b.overrides.get(i).filter(|o| moves(o)) else { continue };
+            let mut with = bar.clone();
+            o.apply(&mut with);
+            let gap = floating_bar_gap(cfg, &with, slot).map(|g| format!("on the monitors of this entry: {g}"));
+            found.add(format!("bar.overrides[{i}]"), shown == Pick::Yes && pick == Pick::Yes, gap);
+        }
+    }
+    for (path, message) in found.warnings() {
+        c.warn(path, message);
+    }
+}
+
+/// Whether an override changes what the floating bar covers.
+fn moves(o: &crate::bar::BarOverride) -> bool {
+    o.position.is_some() || o.height.is_some() || o.margin.is_some()
+}
+
+/// Whether a selection of monitors selects the monitors of a [`BarSlot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Yes,
+    No,
+    /// Not known without the hardware.
+    Maybe,
+}
+
+/// A monitor as far as the configuration knows it: the one of a `[[monitors]]` entry (its index
+/// is the monitor index), or the monitors without an entry (`entry: None`, all with the global
+/// offset).
+struct BarSlot<'a> {
+    entry: Option<usize>,
+    alias: Option<&'a str>,
+    offset: Option<&'a tessera_core::Sides>,
+}
+
+impl BarSlot<'_> {
+    /// Whether `sel` selects this monitor; for the monitors without an entry, whether it
+    /// selects one of them. `aliases`: the names of all entries (a name of another entry does
+    /// not select this monitor).
+    fn pick(&self, sel: &BarMonitors, aliases: &[Option<&str>]) -> Pick {
+        let entries = aliases.len();
+        let alias_of = |a: Option<&str>, name: &str| {
+            a.is_some_and(|a| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(name.trim()))
+        };
+        let one = |m: &BarMonitor| match (m, self.entry) {
+            (BarMonitor::Index(k), Some(i)) => {
+                if *k == i {
+                    Pick::Yes
+                } else {
+                    Pick::No
+                }
+            }
+            (BarMonitor::Index(k), None) => {
+                if *k >= entries {
+                    Pick::Yes
+                } else {
+                    Pick::No
+                }
+            }
+            (BarMonitor::Primary, None) if entries == 0 => Pick::Yes,
+            (BarMonitor::Name(name), Some(_)) if alias_of(self.alias, name) => Pick::Yes,
+            (BarMonitor::Name(name), _) if aliases.iter().any(|a| alias_of(*a, name)) => Pick::No,
+            (BarMonitor::Primary | BarMonitor::Name(_), _) => Pick::Maybe,
+        };
+        let picks: Vec<Pick> = match sel {
+            BarMonitors::Keyword(BarMonitorKeyword::All) => return Pick::Yes,
+            BarMonitors::Keyword(BarMonitorKeyword::Primary) => vec![one(&BarMonitor::Primary)],
+            BarMonitors::List(list) => list.iter().map(one).collect(),
+        };
+        if picks.contains(&Pick::Yes) {
+            Pick::Yes
+        } else if picks.contains(&Pick::Maybe) {
+            Pick::Maybe
+        } else {
+            Pick::No
         }
     }
 }
 
-/// What is wrong with the work area offsets for a floating bar with the options of `bar`.
-fn floating_bar_gap(cfg: &Config, bar: &crate::bar::BarConfig) -> Option<String> {
+/// The problems found: the sure ones, and for each path the possible ones with the number of
+/// monitors they were looked for on.
+#[derive(Default)]
+struct Found {
+    sure: Vec<(String, String)>,
+    possible: BTreeMap<String, (usize, Vec<String>)>,
+}
+
+impl Found {
+    fn add(&mut self, path: String, sure: bool, gap: Option<String>) {
+        if sure {
+            if let Some(message) = gap {
+                self.sure.push((path, message));
+            }
+        } else {
+            let (looked, gaps) = self.possible.entry(path).or_default();
+            *looked += 1;
+            gaps.extend(gap);
+        }
+    }
+
+    /// The sure problems, and a possible one where every monitor it might be on lacks the space;
+    /// each once.
+    fn warnings(self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let possible = self.possible.into_iter().filter_map(|(path, (looked, gaps))| {
+            let all = gaps.len() == looked;
+            gaps.into_iter().next().filter(|_| all).map(|message| (path, message))
+        });
+        for warning in self.sure.into_iter().chain(possible) {
+            if !out.contains(&warning) {
+                out.push(warning);
+            }
+        }
+        out
+    }
+}
+
+/// What is wrong with the work area offset of `slot` for a floating bar with the options of
+/// `bar`.
+fn floating_bar_gap(cfg: &Config, bar: &crate::bar::BarConfig, slot: &BarSlot<'_>) -> Option<String> {
     let band = i64::from(bar.height) + i64::from(bar.margin.top.max(0)) + i64::from(bar.margin.bottom.max(0));
     let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match bar.position {
         crate::bar::BarPosition::Top => ("top", cfg.general.global_work_area_offset.top, |s| s.top),
         crate::bar::BarPosition::Bottom => ("bottom", cfg.general.global_work_area_offset.bottom, |s| s.bottom),
     };
-    let largest = cfg
-        .monitors
-        .iter()
-        .map(|m| i64::from(global) + i64::from(of(&m.work_area_offset)))
-        .fold(i64::from(global), i64::max);
-    if largest < band {
+    let offset = i64::from(global) + slot.offset.map_or(0, |s| i64::from(of(s)));
+    let (on, fix) = match slot.entry {
+        Some(i) => (
+            format!("on monitor {i} ([[monitors]] entry {i}) "),
+            format!(
+                "the work_area_offset.{edge} of that entry to {} (it adds to the global offset)",
+                band - i64::from(global)
+            ),
+        ),
+        None if cfg.monitors.is_empty() => (
+            String::new(),
+            format!("general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset)"),
+        ),
+        None => (
+            "on the monitors without a [[monitors]] entry ".to_owned(),
+            format!("general.global_work_area_offset.{edge} = {band}"),
+        ),
+    };
+    if offset < band {
         return Some(format!(
-            "the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
-             work area offset is {largest} px: tiled windows reach under the bar. Set \
-             general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset), or \
-             reserve_space = true"
+            "{on}the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
+             work area offset is {offset} px: tiled windows reach under the bar. Set {fix}, or reserve_space = true"
         ));
     }
-    if !cfg.layout.scale_with_dpi && largest < band * 2 {
+    if !cfg.layout.scale_with_dpi && offset < band * 2 {
         return Some(format!(
-            "the bar does not reserve space and floats above the {edge} {band} logical px of the windows, but with \
-             layout.scale_with_dpi = false the {edge} work area offset of {largest} px is in physical pixels: on a \
-             monitor scaled to 150 % the bar covers {} px, at 200 % {} px, and tiled windows reach under it. Set \
+            "{on}the bar does not reserve space and floats above the {edge} {band} logical px of the windows, but \
+             with layout.scale_with_dpi = false the {edge} work area offset of {offset} px is in physical pixels: on \
+             a monitor scaled to 150 % the bar covers {} px, at 200 % {} px, and tiled windows reach under it. Set \
              layout.scale_with_dpi = true, a larger {edge} offset, or reserve_space = true",
             (band * 3 + 1) / 2,
             band * 2
@@ -1494,6 +1656,7 @@ mod tests {
     #[test]
     fn scenes_are_validated() {
         let dir = std::env::temp_dir().join(format!("tessera-scene-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fg.png"), b"not really a png").unwrap();
         let ok = "[wallpaper]\ndefault = \"lake\"\n[wallpaper.scenes.lake]\nbackground = \"aurora\"\n\
@@ -1595,6 +1758,7 @@ mod tests {
     fn media_backgrounds_are_validated() {
         use crate::fx::{MediaFit, SceneBackground};
         let dir = std::env::temp_dir().join(format!("tessera-media-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lake.jpg"), b"x").unwrap();
         std::fs::write(dir.join("sea.mp4"), b"x").unwrap();

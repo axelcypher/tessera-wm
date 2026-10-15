@@ -60,9 +60,10 @@ impl FetchPolicy {
     }
 
     /// `None` if a request may be made now (see [`Self::wait`]), else when to read again: after a
-    /// failure when the backoff allows it, otherwise when the regular `interval` after the last
-    /// forecast has passed. A refresh shortly after a forecast must not turn into a request
-    /// [`MIN_REFETCH`] later that the interval did not ask for (V3-N2).
+    /// failure when a refresh may request (see [`Self::wait`]: during a backoff longer than
+    /// [`MIN_REFETCH`] that is earlier than the next retry, P4v4-N3), otherwise when the regular
+    /// `interval` after the last forecast has passed. A refresh shortly after a forecast must not
+    /// turn into a request [`MIN_REFETCH`] later that the interval did not ask for (V3-N2).
     #[must_use]
     pub fn deferred(&self, now: Instant, interval: Duration) -> Option<Duration> {
         let wait = self.wait(now)?;

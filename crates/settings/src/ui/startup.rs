@@ -74,7 +74,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use tessera_common::autostart::{MemoryRunKey, RunKey, Target, VALUE_NAME};
+    use tessera_common::autostart::{MemoryRunKey, RunKey, ScheduledTask, Target, TaskSearch, VALUE_NAME};
 
     use super::*;
     use crate::backend::config::{Layers, schema_json};
@@ -166,7 +166,8 @@ mod tests {
         for (key, config) in keys {
             for task in [None, Some(r"\Tessera")] {
                 let mut a = Autostart::new(Box::new(key.clone()), target(config));
-                a.set_elevated_task(task.map(str::to_owned));
+                let elevated = task.map(|path| ScheduledTask { path: path.into(), ..ScheduledTask::default() });
+                a.set_task_search(&TaskSearch { elevated, unreadable: Vec::new() });
                 let mut d = doc();
                 let mut state = UiState::default();
                 let c = egui::Context::default();
@@ -186,7 +187,8 @@ mod tests {
     fn the_elevated_task_is_pointed_out() {
         let key = MemoryRunKey::default();
         let mut a = Autostart::new(Box::new(key.clone()), target(None));
-        a.set_elevated_task(Some(r"\Tessera".to_owned()));
+        let task = ScheduledTask { path: r"\Tessera".into(), ..ScheduledTask::default() };
+        a.set_task_search(&TaskSearch { elevated: Some(task), unreadable: Vec::new() });
         let mut d = doc();
         let mut state = UiState::default();
         let c = egui::Context::default();
