@@ -57,6 +57,10 @@
 //! * **Every window where Tessera believes it**: once everything has settled (fix-ups included),
 //!   every window Tessera arranges is at the frame Tessera last asked for, unless the user or its
 //!   application moved, maximized or fullscreened it since.
+//! * **No other window moved**: Tessera (the manager, the executor and its mover thread) asks
+//!   only windows the core manages to move, never one it gave up or never managed (e.g. when the
+//!   user restores it from the taskbar). Checked after every manager call and every run of the
+//!   mover.
 //! * The invariants of the core hold after every step.
 //!
 //! # Accepted limitations
@@ -471,6 +475,12 @@ struct Sim {
     recovering: bool,
     /// Oracle violations found while requests ran (reported after the step).
     violations: Vec<String>,
+    /// The windows the core of the running instance manages, as of the latest manager call (the
+    /// mover thread runs in between).
+    managed: BTreeSet<WindowId>,
+    /// Windows Tessera asked to move (`Why::Layout`) since the last check (see
+    /// `World::check_moves`).
+    moved: Vec<WindowId>,
     /// Process of the previous window of each handle (a handle is never reused by its process).
     previous_process: BTreeMap<WindowId, (u32, u64)>,
     next_process: u64,
@@ -519,6 +529,8 @@ impl Sim {
             explode: false,
             recovering: false,
             violations: Vec::new(),
+            managed: BTreeSet::new(),
+            moved: Vec::new(),
             previous_process: BTreeMap::new(),
             next_process: 0,
             boot: 1,
@@ -855,6 +867,9 @@ impl Sim {
     fn post(&mut self, w: WindowId, req: Req, why: Why) {
         let why = if self.recovering { Why::Recovery } else { why };
         self.log(format!("  post {req:?} {w} ({why:?})"));
+        if matches!(req, Req::Move(_)) && why == Why::Layout {
+            self.moved.push(w);
+        }
         self.touch(w);
         let stale = why == Why::Recovery
             && self
@@ -1267,6 +1282,12 @@ impl Sim {
                         self.post(w, Req::Move(frame), Why::Layout);
                     }
                 }
+            }
+        }
+        // The mover thread runs between manager calls: what the core managed after the latest.
+        for w in std::mem::take(&mut self.moved) {
+            if !self.managed.contains(&w) {
+                self.violation(format!("the mover moved {w}, which Tessera does not manage"));
             }
         }
     }
@@ -1793,6 +1814,7 @@ impl World {
         m.start();
         m.platform.recovering = false;
         self.m = Some(m);
+        self.check_moves();
     }
 
     fn m(&mut self) -> &mut Manager<Sim> {
@@ -1817,6 +1839,8 @@ impl World {
             if !payload.is::<SimulatedError>() {
                 std::panic::resume_unwind(payload);
             }
+            // Requested by a state machine that is gone now (it managed those windows).
+            m.platform.moved.clear();
             // The daemon's panic hook shows the windows of the hidden mirror (`win::restore_hidden`).
             let mirror: Vec<(WindowId, HidingBehaviour)> =
                 m.options.hidden_mirror.lock().map(|s| s.iter().map(|(w, h)| (*w, *h)).collect()).unwrap_or_default();
@@ -1828,9 +1852,23 @@ impl World {
             m.platform.recovering = false;
             m.platform.mark_unattributable();
         }
+        self.check_moves();
         if self.m().stopping().is_some() {
             self.stop(true);
         }
+    }
+
+    /// Tessera moves only windows it manages: never one the user or its application placed after
+    /// Tessera stopped managing it (also when it is restored from the taskbar).
+    fn check_moves(&mut self) {
+        let Some(m) = self.m.as_mut() else { return };
+        for w in std::mem::take(&mut m.platform.moved) {
+            if !m.wm().is_managed(w) {
+                let d = m.platform.windows.get(&w).map(OsWindow::describe).unwrap_or_default();
+                m.platform.violation(format!("Tessera moved {w}, which it does not manage: {d}"));
+            }
+        }
+        m.platform.managed = m.wm().managed_windows().collect();
     }
 
     fn deliver(&mut self, n: usize) {
@@ -2996,6 +3034,59 @@ fn regressions_hide() {
                 Deliver(4),
             ],
         ),
+        // Phase 3 review, attempt 3 (R3-2a): a window in the scratchpad was shown by its
+        // application and minimized by the user, and Tessera processed the show; the application
+        // hid it again before Tessera processed the minimize, which was taken for the user's
+        // minimize of a window Tessera hid with `SW_HIDE`: Tessera showed it.
+        (
+            &[],
+            &[
+                Spawn { slot: 7, kind: Player, variant: 1, share: Some(1) },
+                Command(26),
+                Settle,
+                AppShow(7),
+                Minimize(7),
+                Deliver(1),
+                AppHide(7),
+                Run(0),
+            ],
+        ),
+        // R3-1: a window the user unmanaged and dragged away was moved back to its old tile
+        // when it was restored from the taskbar.
+        (
+            &[(0, App), (1, App)],
+            &[
+                Settle,
+                Click(1),
+                Settle,
+                Command(31),
+                Settle,
+                Drag(1, 300, 120),
+                Settle,
+                Minimize(1),
+                Settle,
+                Restore(1),
+                Settle,
+            ],
+        ),
+        // R3-2b: a hidden window on another virtual desktop was shown and hidden again by two
+        // quick workspace switches; its show notification, processed while the hide was still
+        // queued, parked it and dropped it from the recovery list. It stayed hidden after the stop.
+        (
+            &[(3, Player)],
+            &[
+                Spawn { slot: 4, kind: Follow, variant: 3, share: None },
+                Deliver(1),
+                Cloak(3),
+                Run(242),
+                Deliver(3),
+                Command(0),
+                Hotkey(61),
+                Deliver(1),
+                RunAll,
+                Run(0),
+            ],
+        ),
     ];
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Hide, initial, steps);
@@ -3427,3 +3518,7 @@ fn regressions_minimize() {
         run_session(HidingBehaviour::Minimize, initial, steps);
     }
 }
+
+/// The tests of the phase 3 review, attempt 3 (they use the simulation).
+#[path = "tests_rv3_3.rs"]
+mod tests_rv3_3;

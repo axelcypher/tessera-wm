@@ -64,7 +64,9 @@ list, and the next start of Tessera gives it back its title bar and opacity.
 later (the application resizes itself for the new DPI) and corrects it. Every later position
 request replaces that correction, so a window never jumps back to an earlier place, also while
 a `move` key is held across the monitor border. A position requested while a window is
-minimized is applied when it is shown or restored again.
+minimized is applied when it is shown or restored again. Only windows Tessera manages are moved
+when they are restored, and only to a place Tessera asked for since you last dragged them: a
+window you unmanaged and moved stays where you put it.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 

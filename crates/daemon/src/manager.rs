@@ -168,6 +168,9 @@ pub struct Manager<P: Platform> {
     reported_hotkey_errors: BTreeSet<Hotkey>,
     monitors: Vec<MonitorInfo>,
     moving: Option<WindowId>,
+    /// Windows the executor was asked to position. When the core stops managing one (`unmanage`,
+    /// its application hid it, …) the executor is told to forget where Tessera wanted it.
+    positioned: BTreeSet<WindowId>,
     watched: Vec<u32>,
     ffm: bool,
     tray: TrayStatus,
@@ -225,6 +228,7 @@ impl<P: Platform> Manager<P> {
             reported_hotkey_errors: BTreeSet::new(),
             monitors: Vec::new(),
             moving: None,
+            positioned: BTreeSet::new(),
             watched: Vec::new(),
             ffm: false,
             tray: TrayStatus::default(),
@@ -737,6 +741,10 @@ impl<P: Platform> Manager<P> {
                     }
                 }
                 Effect::StateChanged(r) => reason = Some(*r),
+                Effect::Position { window, .. } => {
+                    self.positioned.insert(*window);
+                    self.platform.apply(e);
+                }
                 Effect::Hide(w) => {
                     // Recorded before the window is hidden: a crash in between must not lose it.
                     // How it is hidden too: the next instance may hide windows differently.
@@ -851,11 +859,31 @@ impl<P: Platform> Manager<P> {
             self.mirror_hidden();
             self.tracked_dirty = true;
         }
+        self.release_unmanaged();
         if self.tracked_dirty {
             self.save_recovery();
         }
         if let Some(r) = reason {
             self.state_changed(r);
+        }
+    }
+
+    /// The executor forgets the windows the core no longer manages (`unmanage`, closed to the
+    /// tray, released after an internal error): the frame Tessera last asked for no longer says
+    /// where such a window belongs, and restoring it from the taskbar must not move it there.
+    /// (Windows the core gave up while it kept them hidden were released above already.)
+    fn release_unmanaged(&mut self) {
+        let wm = &self.wm;
+        let mut released = Vec::new();
+        self.positioned.retain(|w| {
+            let managed = wm.is_managed(*w);
+            if !managed {
+                released.push(*w);
+            }
+            managed
+        });
+        for w in released {
+            self.platform.release_window(w);
         }
     }
 
@@ -879,7 +907,10 @@ impl<P: Platform> Manager<P> {
                 info => info.map(Event::WindowShown),
             },
             RawKind::MinimizeEnd => {
-                self.platform.window_restored(w);
+                if managed {
+                    // Not for other windows: Tessera does not decide where they are.
+                    self.platform.window_restored(w);
+                }
                 self.platform.window_info(w).map(Event::WindowRestored)
             }
             RawKind::Hidden | RawKind::Cloaked if managed || foreground => match self.platform.window_info(w) {
@@ -898,6 +929,7 @@ impl<P: Platform> Manager<P> {
                     self.mirror_hidden();
                 }
                 self.titlebar_restores.remove(&w);
+                self.positioned.remove(&w);
                 // Also windows Tessera no longer manages: the executor may still remember them
                 // (a window the core released while it was hidden), and handles are reused.
                 self.platform.forget_window(w);
@@ -916,17 +948,21 @@ impl<P: Platform> Manager<P> {
                 }
                 Some(Event::WindowFocused(info))
             }
-            RawKind::MoveSizeStart if managed => {
-                self.moving = Some(w);
+            RawKind::MoveSizeStart => {
+                // Also windows Tessera does not manage (any more): where the user puts one is
+                // where it is.
                 self.platform.moved_by_user(w);
-                Some(Event::MoveResizeStarted(w))
+                managed.then(|| {
+                    self.moving = Some(w);
+                    Event::MoveResizeStarted(w)
+                })
             }
             RawKind::MoveSizeEnd => {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
+                self.platform.moved_by_user(w);
                 if managed {
-                    self.platform.moved_by_user(w);
                     let cursor = self.platform.cursor_position();
                     self.platform.window_info(w).map(|info| Event::MoveResizeEnded {
                         window: w,
@@ -948,11 +984,7 @@ impl<P: Platform> Manager<P> {
                     self.platform.window_info(w).map(Event::WindowStateChanged)
                 }
             }
-            RawKind::Hidden
-            | RawKind::Cloaked
-            | RawKind::MinimizeStart
-            | RawKind::MoveSizeStart
-            | RawKind::LocationChanged => None,
+            RawKind::Hidden | RawKind::Cloaked | RawKind::MinimizeStart | RawKind::LocationChanged => None,
         };
         if let Some(event) = event {
             let now = self.now();
