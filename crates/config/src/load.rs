@@ -238,10 +238,9 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, String> {
         if !rest.len().is_multiple_of(2) {
             return Err("the file looks like UTF-16 but has an odd number of bytes; save it as UTF-8".into());
         }
-        let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
-            .collect();
+        let (pairs, _) = rest.as_chunks::<2>();
+        let units: Vec<u16> =
+            pairs.iter().map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) }).collect();
         String::from_utf16(&units).map_err(|_| "the file is not valid UTF-16; save it as UTF-8".to_owned())
     };
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {

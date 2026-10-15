@@ -166,8 +166,6 @@ pub(crate) fn cmd_log(lines: Option<usize>, follow_log: bool, app: App) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
-
     use super::*;
 
     fn append(path: &Path, text: &str) {
