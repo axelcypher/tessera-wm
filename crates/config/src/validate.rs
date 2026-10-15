@@ -234,6 +234,31 @@ fn rules(c: &mut Checker, cfg: &Config) {
                 "geometry only applies to floating windows; it is ignored with action = \"tile\"",
             );
         }
+        stack_group(c, &path, r);
+    }
+}
+
+/// `stack` of a rule: a blank group name, or a group for windows that are never stacked.
+fn stack_group(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
+    use tessera_core::rules::RuleAction;
+    if r.stack.is_some() && r.stack_group().is_none() {
+        c.warn(format!("{path}.stack"), "the stack group name is empty; the rule sets no stack group");
+        return;
+    }
+    if r.stack_group().is_none() {
+        return;
+    }
+    let reason = if r.action == Some(RuleAction::Ignore) {
+        Some("ignored windows")
+    } else if r.sticky == Some(true) {
+        Some("sticky windows")
+    } else if r.effective_action() == Some(RuleAction::Float) {
+        Some(if r.action.is_none() { "floating windows (the rule's geometry floats them)" } else { "floating windows" })
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        c.warn(format!("{path}.stack"), format!("{reason} are not stacked; the stack group has no effect"));
     }
 }
 
@@ -1156,6 +1181,25 @@ mod tests {
         assert!(e[2].contains("rules[3]") && e[2].contains("rule 3 (x)"), "{e:?}");
         let w = warnings("[[rules]]\nexe = \"x.exe\"\nworkspace = \"nowhere\"");
         assert!(w[0].contains("nowhere"));
+    }
+
+    #[test]
+    fn stack_groups_are_checked() {
+        assert!(warnings("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"").is_empty());
+        assert!(warnings("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\naction = \"tile\"").is_empty());
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nstack = \"  \"");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("rules[0].stack") && w[0].contains("empty"), "{w:?}");
+        for (setting, what) in [
+            ("action = \"float\"", "floating windows are not stacked"),
+            ("action = \"ignore\"", "ignored windows are not stacked"),
+            ("sticky = true", "sticky windows are not stacked"),
+            ("geometry = { width = 100, height = 100 }", "geometry floats them"),
+        ] {
+            let w = warnings(&format!("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\n{setting}"));
+            assert_eq!(w.len(), 1, "{setting}: {w:?}");
+            assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
+        }
     }
 
     #[test]

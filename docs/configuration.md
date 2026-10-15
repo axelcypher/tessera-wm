@@ -569,6 +569,7 @@ tool windows and popups are ignored, see [Actions](#actions)).
 | `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
 | `path` | matcher |  | Condition on the full executable path. |
 | `slot` | integer |  | Preferred container index within the layout (0 = main position). |
+| `stack` | string |  | Stack group: a tiled window joins the stack of another window of the same group on its workspace when Tessera places it (instead of getting a tile of its own). See [Stack groups](#stack-groups). |
 | `sticky` | bool |  | Keep the window visible on every workspace of its monitor (floating). |
 | `title` | matcher |  | Condition on the window title. |
 | `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
@@ -622,6 +623,48 @@ window. `enforce = "initial"` (default) applies the placement once, when the win
 appears; `enforce = "always"` also whenever the window is shown again or changes its title.
 `slot = 0` puts the window into the main position of the layout, `follow = true` switches to the
 target workspace when the window opens there.
+
+### Stack groups
+
+`stack` names a group of windows that share one stack (one tile, with the stackbar to switch
+between them):
+
+```toml
+[[rules]]
+exe = "Discord.exe"
+stack = "chat"
+
+[[rules]]
+exe = "Telegram.exe"
+stack = "chat"
+
+[[rules]]
+exe = "Spotify.exe"
+stack = "media"
+workspace = "music"
+# Discord and Telegram share a stack; Spotify gets a stack of its own on "music".
+```
+
+* When Tessera places a tiled window of a group on a workspace (when it starts managing the
+  window, or when a rule with `enforce = "always"` brings it to another workspace) and a tiled
+  window of the same group is already there, the new window joins that window's stack: on top,
+  with the focus of the workspace, as with `general.new_window = "append"`. With several stacks
+  of the group on the workspace, it joins the one that had the focus last.
+* Otherwise the window gets a tile of its own as usual (by `slot` and
+  `general.new_window_position`; also with `new_window = "append"`, so that it does not end up in
+  the stack of an unrelated window).
+* The group goes before `general.new_window`, and `slot` is ignored while the group's stack
+  exists. Windows without a group behave as before.
+* Groups apply per workspace: a window of the group on another workspace does not count.
+* Floating (`action = "float"`, `geometry`), sticky and ignored windows are not stacked;
+  `tesserac check` warns about a rule that combines `stack` with one of them, and about an empty
+  group name (which Tessera ignores).
+* Group names ignore case and surrounding spaces. Like every attribute, the last matching rule
+  that sets `stack` wins (rules that the policy appends come last), and a rule with `stack`
+  counts as placement: it lifts a community `ignore` it covers, like `workspace`.
+* You can move a window out of its stack at any time; Tessera does not put it back on its own,
+  only the next time it places the window. Restoring a session after a restart and reconnecting a
+  monitor keep the stacks as they were.
 
 ### Geometry and sticky windows
 

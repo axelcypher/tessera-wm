@@ -4299,3 +4299,6 @@ include!("tests_rv4.rs");
 
 // Review 5 (phase 1): the reviewer's tests (RV5-1 to RV5-3) as regression tests.
 include!("tests_rv5.rs");
+
+// Stack groups of window rules: scenario and property tests.
+include!("tests_stack.rs");

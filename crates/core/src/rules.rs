@@ -294,6 +294,10 @@ pub struct Rule {
     /// Preferred container index within the layout (0 = main position).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<usize>,
+    /// Stack group: a tiled window joins the stack of another window of the same group on its
+    /// workspace when Tessera places it (instead of getting a tile of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<String>,
     /// Fixed geometry for floating windows (implies `action = "float"` if no action is set).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Geometry>,
@@ -320,7 +324,7 @@ pub struct Rule {
 
 impl Rule {
     /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
-    /// `monitor`, `slot`, `follow`), gives it a geometry or makes it sticky, sets its border,
+    /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry or makes it sticky, sets its border,
     /// transparency or title bar, or sets the option `layered` or `slow-start`. Such a configured
     /// rule lifts an `ignore` of the base layer (the community rules) that it covers (see
     /// [`Rule::covers`]): the window is managed.
@@ -329,6 +333,7 @@ impl Rule {
         self.workspace.is_some()
             || self.monitor.is_some()
             || self.slot.is_some()
+            || self.stack_group().is_some()
             || self.follow.is_some()
             || self.geometry.is_some()
             || self.sticky.is_some()
@@ -336,6 +341,13 @@ impl Rule {
             || self.border.is_some()
             || self.titlebar.is_some()
             || self.options.iter().any(|o| matches!(o, RuleOption::Layered | RuleOption::SlowStart))
+    }
+
+    /// The stack group of the rule (`stack`) without surrounding spaces; `None` if the rule sets
+    /// none or only a blank name (the validation warns about that, Tessera ignores it).
+    #[must_use]
+    pub fn stack_group(&self) -> Option<&str> {
+        self.stack.as_deref().map(str::trim).filter(|g| !g.is_empty())
     }
 
     /// Whether the action, placement or style of the rule wants the window managed: an action
@@ -1056,6 +1068,8 @@ pub struct RuleOutcome {
     pub enforce: Enforce,
     /// Preferred container index within the layout (0 = main position).
     pub slot: Option<usize>,
+    /// Stack group of the window (see [`Rule::stack`]), without surrounding spaces.
+    pub stack: Option<String>,
     /// Fixed geometry for floating windows.
     pub geometry: Option<Geometry>,
     /// Keep the window visible on every workspace of its monitor.
@@ -1082,6 +1096,7 @@ impl Default for RuleOutcome {
             monitor: None,
             enforce: Enforce::Initial,
             slot: None,
+            stack: None,
             geometry: None,
             sticky: false,
             follow: false,
@@ -1258,6 +1273,9 @@ impl RuleSet {
             }
             if rule.slot.is_some() {
                 out.slot = rule.slot;
+            }
+            if let Some(g) = rule.stack_group() {
+                out.stack = Some(g.to_owned());
             }
             if rule.geometry.is_some() {
                 out.geometry.clone_from(&rule.geometry);
