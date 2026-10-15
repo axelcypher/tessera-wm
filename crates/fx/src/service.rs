@@ -228,6 +228,11 @@ pub struct Service {
     programs: HashMap<(PackageKind, String), Arc<Program>>,
     /// Scans the packages on a helper thread (`None`: on the caller).
     scanner: Option<PackageScanner>,
+    /// Whether a scan was applied (until then no plan is emitted: it would name packages that
+    /// are not known yet).
+    scanned_once: bool,
+    /// The number of the last scan applied ([`PackageScan::generation`]).
+    scan_generation: u64,
     /// The versions of image and video files (a replaced file is loaded again).
     versions: FileVersions,
     overrides: Overrides,
@@ -362,7 +367,7 @@ impl Service {
     /// failed and defaults are used).
     #[must_use]
     pub fn new(config: &Config, config_path: PathBuf, config_error: Option<String>, search: SearchFn) -> Self {
-        let mut service = Self {
+        let service = Self {
             wallpaper: config.wallpaper.clone(),
             widgets: config.wallpaper.widgets.iter().cloned().map(Arc::new).collect(),
             rgb: Arc::new(config.rgb.clone()),
@@ -374,6 +379,8 @@ impl Service {
             scanned: HashMap::new(),
             programs: HashMap::new(),
             scanner: None,
+            scanned_once: false,
+            scan_generation: 0,
             versions: FileVersions::direct(),
             overrides: Overrides::default(),
             raw_monitors: Vec::new(),
@@ -395,7 +402,8 @@ impl Service {
             wake: None,
             locked_keys: Vec::new(),
         };
-        service.rescan();
+        // The packages are scanned before the first decision: on the scanner thread with
+        // `work_in_background`, otherwise on the first input.
         service
     }
 
@@ -405,6 +413,9 @@ impl Service {
     /// image and video files. Their results come back as inputs through `post`. Without a
     /// helper thread (it cannot be started) the work stays on the caller.
     pub fn work_in_background(&mut self, post: impl Fn(Input) + Send + Sync + 'static) {
+        if self.scanner.is_some() {
+            return;
+        }
         let post = Arc::new(post);
         let (done, changed, files) = (Arc::clone(&post), Arc::clone(&post), post);
         match FileVersions::spawn(crate::offload::modified_time, move || files(Input::FilesChanged)) {
@@ -451,13 +462,45 @@ impl Service {
         self.wake
     }
 
-    /// The outputs for the initial state (everything is "changed").
+    /// The outputs for the initial state (everything is "changed"). With the scanner nothing is
+    /// emitted until its first scan arrived.
     pub fn start(&mut self) -> Outputs {
+        self.ensure_scanned();
         self.emit(Vec::new())
+    }
+
+    /// Without the scanner thread the packages are scanned before the first decision, here.
+    fn ensure_scanned(&mut self) {
+        if !self.scanned_once && self.scanner.is_none() {
+            self.rescan();
+        }
+    }
+
+    /// For a request that names or lists packages (`fx wallpapers`, `fx effects`, `wallpaper
+    /// set`, `effect set`) with the scanner thread: asks it for a scan and returns its number.
+    /// The answer should wait until that scan arrived ([`Service::has_scan`]), so that a
+    /// package installed just before is found; the controller waits a short while at most.
+    pub fn scan_for(&mut self, request: &FxRequest) -> Option<u64> {
+        let names_packages = matches!(
+            request,
+            FxRequest::ListWallpapers
+                | FxRequest::ListEffects
+                | FxRequest::SetWallpaper { .. }
+                | FxRequest::SetEffect { .. }
+        );
+        let directories = self.wallpaper.directories.clone();
+        self.scanner.as_mut().filter(|_| names_packages).map(|s| s.request(directories))
+    }
+
+    /// Whether the scan `generation` (or a later one) was applied.
+    #[must_use]
+    pub const fn has_scan(&self, generation: u64) -> bool {
+        self.scan_generation >= generation
     }
 
     /// Handles an input.
     pub fn handle(&mut self, input: Input, now: Instant) -> Outputs {
+        self.ensure_scanned();
         let mut notes = Vec::new();
         match input {
             Input::Monitors(monitors) => {
@@ -594,8 +637,10 @@ impl Service {
     /// thread when there is one (the result arrives as [`Input::Packages`]; until then the last
     /// scan stays), otherwise right here.
     fn rescan(&mut self) {
-        match &self.scanner {
-            Some(scanner) => scanner.request(self.wallpaper.directories.clone()),
+        match &mut self.scanner {
+            Some(scanner) => {
+                let _ = scanner.request(self.wallpaper.directories.clone());
+            }
             None => {
                 let scan = scan_packages(&self.search, &self.wallpaper.directories);
                 self.apply_scan(scan);
@@ -603,8 +648,19 @@ impl Service {
         }
     }
 
+    /// The packages as they are now, for a request that names or lists them: scanned here
+    /// without the scanner thread; with it the controller waited for the scan it asked for
+    /// ([`Service::scan_for`]).
+    fn rescan_for_request(&mut self) {
+        if self.scanner.is_none() {
+            self.rescan();
+        }
+    }
+
     /// Takes over a scan: the registries, and the programs in use that changed.
     fn apply_scan(&mut self, scan: PackageScan) {
+        self.scanned_once = true;
+        self.scan_generation = self.scan_generation.max(scan.generation);
         self.wallpapers = scan.wallpapers;
         self.effects = scan.effects;
         self.scanned = scan.programs;
@@ -1062,6 +1118,11 @@ impl Service {
 
     /// Computes the desired outputs and emits what changed.
     fn emit(&mut self, mut notifications: Vec<Notification>) -> Outputs {
+        if !self.scanned_once {
+            // The first scan is still on its way (the scanner thread): a plan now would show
+            // the user's packages as missing. The desktop keeps its wallpaper meanwhile.
+            return Outputs { notifications, ..Outputs::default() };
+        }
         self.local = self.clock.now();
         let decision = self.pause_decision();
         let assignments = self.assignments(&decision);
@@ -1231,6 +1292,7 @@ impl Service {
     /// Handles an IPC request. `Subscribe` and `Ping` are answered by the transport and only
     /// handled here for completeness.
     pub fn request(&mut self, request: FxRequest, info: &RuntimeInfo) -> (Response, Outputs) {
+        self.ensure_scanned();
         if let Some(key) =
             tessera_config::policy::locked_setting_among(settings_changed_by(&request), &self.locked_keys)
         {
@@ -1265,7 +1327,7 @@ impl Service {
                 Response::Ok { message: Some(message) }
             }
             FxRequest::ListWallpapers => {
-                self.rescan();
+                self.rescan_for_request();
                 let in_use: Vec<(usize, String)> = self.emitted.wallpapers.clone().unwrap_or_default();
                 Response::Json {
                     value: self.wallpapers.list_json(|name| {
@@ -1274,7 +1336,7 @@ impl Service {
                 }
             }
             FxRequest::ListEffects => {
-                self.rescan();
+                self.rescan_for_request();
                 let active = self.emitted.effect.clone().flatten();
                 Response::Json {
                     value: self.effects.list_json(|name| json!(active.as_deref() == Some(name) && self.rgb.enabled)),
@@ -1295,7 +1357,7 @@ impl Service {
     }
 
     fn set_wallpaper(&mut self, monitor: Option<usize>, name: &str) -> Response {
-        self.rescan();
+        self.rescan_for_request();
         if !self.wallpaper.scenes.contains_key(name) {
             let Some(pkg) = self.wallpapers.get(name) else {
                 let mut known = Self::known_names(&self.wallpapers);
@@ -1339,7 +1401,7 @@ impl Service {
     }
 
     fn set_effect(&mut self, name: &str) -> Response {
-        self.rescan();
+        self.rescan_for_request();
         let Some(pkg) = self.effects.get(name) else {
             return Response::error(format!(
                 "there is no effect named '{name}' (available: {})",

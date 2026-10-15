@@ -45,9 +45,16 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-#[derive(Default)]
 struct Checker {
     out: Vec<Diagnostic>,
+    /// Look for the files the configuration names (see [`validate_with`]).
+    check_files: bool,
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self { out: Vec::new(), check_files: true }
+    }
 }
 
 impl Checker {
@@ -91,7 +98,15 @@ fn number(v: f64) -> String {
 /// Validates a configuration. Errors make the configuration unusable; warnings are reported.
 #[must_use]
 pub fn validate(cfg: &Config) -> Vec<Diagnostic> {
-    let mut c = Checker::default();
+    validate_with(cfg, true)
+}
+
+/// Validates a configuration like [`validate`]; `check_files` warns about image and video files
+/// the configuration names that do not exist (reading a file on a network drive that is away can
+/// take about 20 seconds; the start of the FX service does without).
+#[must_use]
+pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
+    let mut c = Checker { check_files, ..Checker::default() };
     general(&mut c, cfg);
     layouts(&mut c, cfg);
     monitors(&mut c, cfg);
@@ -1092,7 +1107,7 @@ fn scene_media(
         if !ext.as_deref().is_some_and(|e| known.contains(&e)) {
             c.warn(format!("{base}.{key}"), format!("not a known {key} type (expected .{})", known.join(", .")));
         }
-        if !path.is_file() {
+        if c.check_files && !path.is_file() {
             let instead = media.fallback_package().map_or_else(|| "color".to_owned(), |f| format!("'{f}'"));
             c.warn(format!("{base}.{key}"), format!("{} does not exist; {instead} is shown instead", path.display()));
         }
@@ -1151,7 +1166,7 @@ fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir:
                 if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
                     c.warn(format!("{lb}.image"), "expected a .png or .jpg file (PNG keeps transparency)");
                 }
-                if !path.is_file() {
+                if c.check_files && !path.is_file() {
                     c.warn(format!("{lb}.image"), format!("{} does not exist; the layer is not shown", path.display()));
                 }
             }
@@ -1912,5 +1927,18 @@ mod tests {
         assert!(w[1].contains("wallpaper.monitors[1]: changes nothing"), "{w:?}");
         let e = crate::parse_str("[wallpaper]\nspan = \"everywhere\"\n", "test").unwrap_err().to_string();
         assert!(e.contains("unknown span 'everywhere'"), "{e}");
+    }
+
+    /// Without file checks (the start of the FX service) the image and video files are not
+    /// looked for: no warning about a missing one, the rest is checked as usual.
+    #[test]
+    fn file_checks_can_be_left_out() {
+        let text = "[wallpaper.scenes.sea]\nbackground = { video = 'C:/nowhere/sea.mp4' }\n\
+                    [wallpaper.scenes.lake]\nbackground = \"aurora\"\nlayers = [{ image = 'C:/nowhere/lake.png' }]\n";
+        let cfg = crate::parse_str(text, "test").unwrap();
+        let missing = |d: &[Diagnostic]| d.iter().filter(|d| d.message.contains("does not exist")).count();
+        assert_eq!(missing(&validate(&cfg)), 2, "{:?}", validate(&cfg));
+        assert_eq!(missing(&validate_with(&cfg, false)), 0);
+        assert_eq!(validate_with(&cfg, false).len(), validate(&cfg).len() - 2);
     }
 }

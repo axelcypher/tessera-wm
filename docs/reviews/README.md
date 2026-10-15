@@ -75,6 +75,7 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
+| 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -96,8 +97,15 @@ abgelegt und begründet die vergebene Note.
     maximiert wird nicht mehr erzeugt.
 - **Nachprüfung Kern und Daemon (Versuche 1/7, 3/5, 8/6, 10/5):** `ee8907f` ist bestanden
   (8.9, 8.8, 8.8, 9.1); RV6-1, T-4, P3v4-N1, P8v5-N1/N2, P10v4-N1 und die beiden Vermutungen
-  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Neu, alle niedrig
-  (in Arbeit): D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
+  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Die neuen Befunde
+  unten sind in `73102ad` behoben, nicht nachgeprüft (P8v6-N1: 11 statt 66 von 143 `ignore`s,
+  wie vor `ee8907f`; Ableton wird weiter aufgehoben). Beim Prüfen dieser Korrekturen fanden die
+  Property-Tests zwei offene Fälle für die Nachprüfung am 17.10.2026: die Daemon-Simulation im
+  Modus `hide` (nach `toggle-float` verwirft ein veraltetes `LocationChanged` über
+  `moved_elsewhere` das neue Ziel; schon seit `c8e6f7d`, Seed in
+  `review-tests/open-random-desktop-sessions-hide.txt`) und ein einmaliger Fehlschlag von
+  `rv4_random_sessions_ext_hide` (Orakel „maximiert füllt den Monitor“, mit 4,8 Mio. weiteren
+  Fällen nicht wieder erzeugt). Die Befunde der Nachprüfung, alle niedrig: D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
   verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
   P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
   `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
@@ -412,6 +420,18 @@ abgelegt und begründet die vergebene Note.
     automatisches Neuladen schreibt an einen veralteten Index (vermutet); N3 gedrehte alte
     Geräte nicht bitgleich (≤ 1,8·10⁻⁷); N4 Effekte werden auf das Desktop-Rechteck gestreckt
     (`aspect` bleibt 2); N5 Doku-Reste.
+- **Phase 13:** Versuch 1 (Stapel-Gruppen in Fensterregeln, `stack = "<gruppe>"`, Wunsch des
+  Auftraggebers vom 15.10.2026) mit 8.7 bestanden. Alle Vorgaben umgesetzt und mit Tests belegt;
+  je 200 000 Fälle der Property-Tests grün. Offen (in Arbeit):
+  - P13-M1 (Mittel): Auf einem Workspace ohne Kachelung wird trotzdem gestapelt; das ältere
+    Fenster verschwindet ohne Stackbar (im Modus `hide` auch ohne Taskleisten-Knopf).
+  - P13-N1: Eine `enforce = "always"`-Regel legt ein Fenster oben auf den fokussierten Stapel,
+    aktiviert es aber nicht; der Fokus landet auf einem beliebigen Fenster.
+  - P13-N2: Groß-/Kleinschreibung der Gruppennamen nur für ASCII ignoriert.
+  - P13-N3: Orakel prüft nicht „oben im Stapel“/„kein Umstapeln“; Daemon-Simulation ohne
+    Stapel-Regel; Einstellungsseite nur auf Rendern getestet.
+  - P13-N4: Doku zu Tray-Rückkehr im Modus `hide`, nicht stapelnden Wegen und Workspaces ohne
+    Kachelung.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
