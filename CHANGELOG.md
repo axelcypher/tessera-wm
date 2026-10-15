@@ -25,6 +25,8 @@ such as `-rc.1`.
 * New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
   canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
   Existing devices with `x`, `y`, `width` and `height` work as before.
+* `[[rgb.devices]]`: new backend `gigabyte-fusion2`; for it `zone` names a zone of the board
+  (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
 
 ### Added
 
@@ -48,6 +50,15 @@ such as `-rc.1`.
   returns to its own lighting. `tesserac fx usb-devices` names the LED controller and the audio
   device, and the original QuadCast and the QuadCast 2 as not controllable. Not yet tried on a
   real microphone; docs/rgb.md lists what needs verification.
+* RGB: Gigabyte mainboards with an RGB Fusion 2 USB controller (ITE `048d:8297`, `5702`, `5711`,
+  `8950`) are driven directly (`backend = "gigabyte-fusion2"`), one device per zone so each can
+  be placed on the canvas: the addressable D_LED headers LED by LED and the board's fixed zones
+  and 12 V headers with one colour each. The zones of known boards (X570, Z390, B450 and TRX40
+  boards with the 8297) are read from the board's name; other boards get the controller's
+  generic layout. Only lighting commands are sent, at most 30 updates per second and only when
+  colours change; on exit the D_LED headers return to their own effect and the fixed zones go
+  dark. `tesserac fx usb-devices` names the controller and its chip. Tested against simulated
+  controllers only; boards with the older SMBus controller stay with OpenRGB.
 
 * Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows

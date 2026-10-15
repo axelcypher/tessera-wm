@@ -42,9 +42,9 @@ commands, and able to migrate a komorebi setup in one step.
   Tessera stops, also after a crash.
 * **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
   native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
-  SignalRGB's), **Roccat Kone Aimo** mice and **Corsair Hydro** Platinum / Pro XT / Elite RGB
-  coolers, everything **OpenRGB** supports (e.g. mainboards and RAM), and Razer Chroma, Nanoleaf
-  and Govee.
+  SignalRGB's), **Roccat Kone Aimo** mice, **Corsair Hydro** Platinum / Pro XT / Elite RGB
+  coolers and **Gigabyte RGB Fusion 2** mainboards, everything **OpenRGB** supports (e.g.
+  mainboards and RAM), and Razer Chroma, Nanoleaf and Govee.
 * **Settings application** (`tessera-settings`): every setting with a search over all pages
   (Ctrl+F), editors for rules, hotkeys, scenes and wallpaper widgets (with live previews), import from komorebi and yasb, and a text
   editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine

@@ -2,7 +2,7 @@
 
 Tessera can drive the RGB lighting of your PC and room in sync with what is on screen, in the
 spirit of SignalRGB: keyboards, mice, RAM, fans, LED strips and monitor backlights all show one
-shared, animated picture. Nine backends are supported:
+shared, animated picture. These backends are supported:
 
 | backend    | covers                                                         | transport                   |
 |------------|----------------------------------------------------------------|-----------------------------|
@@ -12,6 +12,7 @@ shared, animated picture. Nine backends are supported:
 | `roccat`   | Roccat Kone Aimo and Kone Aimo Remastered mice; every LED individually, at its place on the mouse | USB HID feature reports |
 | `corsair-hydro` | Corsair Hydro Platinum, Pro XT and iCUE Elite RGB liquid coolers (pump head, and the fans of the Platinum models); the pump LED of the CoolIT-made H80i, H100i, H100i GT, H110i and H110i GT | USB HID |
 | `hyperx-mic` | HyperX QuadCast S and DuoCast microphones (the upper and the lower zone), HyperX QuadCast 2 S (108 LEDs) | USB HID |
+| `gigabyte-fusion2` | Gigabyte mainboards with an RGB Fusion 2 USB controller: the addressable D_LED headers (every LED individually) and the board's fixed lighting zones and 12 V headers (one colour each) | USB HID feature reports |
 | `razer`    | Razer devices through Synapse's Chroma SDK                     | Chroma SDK REST API (HTTP)  |
 | `nanoleaf` | Nanoleaf Light Panels, Canvas, Shapes, Elements and Lines; every panel is one LED | Nanoleaf OpenAPI (HTTP) + UDP streaming |
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
@@ -206,12 +207,14 @@ this order:
 ### Connections and status
 
 Each connection – one per OpenRGB server, WLED controller, Nanoleaf controller, Govee light and
-USB device (QMK keyboard, Roccat mouse, Corsair cooler, HyperX microphone), one for the Razer
-Chroma SDK – runs in the background and reconnects automatically (after 1 s, doubling up to
-30 s). A slow or unreachable device never slows down rendering: only the newest frame is ever
-waiting to be sent, and frames are sent at most `[rgb] fps` times per second (Govee lights and
-CoolIT-made Corsair coolers: at most ten colours per second; HyperX microphones: at most one
-frame every 30 ms). Colours that did not change are not sent again; only WLED, QMK keyboards
+USB device (QMK keyboard, Roccat mouse, Corsair cooler, HyperX microphone, Gigabyte Fusion 2
+controller with all its zones), one for the Razer Chroma SDK – runs in the background and
+reconnects automatically (after 1 s, doubling up to 30 s). A slow or unreachable device never
+slows down rendering: only the newest frame is ever waiting to be sent, and frames are sent at
+most `[rgb] fps` times per second (Govee lights and CoolIT-made Corsair coolers: at most ten
+colours per second; HyperX microphones: at most one frame every 30 ms; Gigabyte Fusion 2
+controllers: at most 30 updates per second). Colours that did not change are not sent again;
+only WLED, QMK keyboards
 with Tessera's module, Roccat mice and the HyperX QuadCast 2 S get the last frame repeated a
 second after the last report as a keepalive while they show colours (also while the same frame
 keeps coming), the HyperX QuadCast S and DuoCast every 40 ms (without reports they soon return
@@ -232,21 +235,20 @@ next frame. Removed devices are turned off before their connection closes.
 When the session locks, the displays sleep or the PC suspends (with `off_when_idle = true`), the
 LEDs are set to black and stay black with little or no further traffic: WLED gets black with the
 realtime timeout 255 ("stay in realtime mode until the next packet", sent three times because
-UDP may lose a packet), Nanoleaf panels, OpenRGB devices, Corsair coolers and QMK keyboards with
-SignalRGB's module keep the black frame, QMK keyboards with Tessera's module, Roccat mice and
-the HyperX QuadCast 2 S get it repeated once a second, the HyperX QuadCast S and DuoCast every
-40 ms, Govee lights are switched
-off (the command is sent three times as well, 0.1 s apart), and the Razer session keeps showing
+UDP may lose a packet), Nanoleaf panels, OpenRGB devices, Corsair coolers, Gigabyte mainboards
+and QMK keyboards with SignalRGB's module keep the black frame, QMK keyboards with Tessera's
+module, Roccat mice and the HyperX QuadCast 2 S get it repeated once a second, the HyperX
+QuadCast S and DuoCast every 40 ms, Govee lights are switched off (the command is sent three times as well, 0.1 s apart), and the Razer session keeps showing
 black. Before the PC suspends, the service waits up to 0.4 s until the black was sent.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
 black, WLED strips get a final black frame and return to their own effect after one second, the
 Razer session is ended (Synapse takes over again), QMK keyboards, Roccat mice and HyperX
 microphones return to their own effect, Hydro Platinum coolers are set to black, CoolIT-made
-coolers get back the LED mode and colours they had before Tessera took over, Nanoleaf panels
-get the effect they showed
-before Tessera took over (or black, if that was a solid colour or a temporary effect from the
-app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
+coolers get back the LED mode and colours they had before Tessera took over, the D_LED headers
+of Gigabyte mainboards return to their own effect while the board's fixed zones Tessera drove go
+dark, Nanoleaf panels get the effect they showed before Tessera took over (or black, if that
+was a solid colour or a temporary effect from the app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
 (a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
 Only after an unclean exit of `tessera-fx` (a crash, a forced restart) the effect from before is
 unknown: the panels still show Tessera's stream when it starts again, and they are set to black
@@ -291,15 +293,15 @@ One table per device. Keys that only apply to some backends are marked.
 | key            | type            | default      | description |
 |----------------|-----------------|--------------|-------------|
 | `name`         | string          | required     | Display name. For OpenRGB it is also the default `match`. |
-| `backend`      | string          | required     | `openrgb`, `wled`, `qmk`, `roccat`, `corsair-hydro`, `hyperx-mic`, `razer`, `nanoleaf` or `govee`. |
+| `backend`      | string          | required     | `openrgb`, `wled`, `qmk`, `roccat`, `corsair-hydro`, `hyperx-mic`, `gigabyte-fusion2`, `razer`, `nanoleaf` or `govee`. |
 | `enabled`      | bool            | `true`       | Disabled devices open no connection and show as `disabled`. |
 | `host`         | string          | –            | **wled**, **nanoleaf**, **govee** (required): IP address or host name of the controller or light. **openrgb**: another OpenRGB server than `[rgb.openrgb]`. |
 | `port`         | integer         | –            | **wled**: realtime UDP port (default `21324`). **nanoleaf**: OpenAPI port (default `16021`). **govee**: LAN API port (default `4003`). **openrgb**: server port (default: `[rgb.openrgb] port`). |
 | `token`        | string          | –            | **nanoleaf** (required): the auth token of the local API (see [Nanoleaf panels](#nanoleaf-panels)). Never shown in the status or the log. |
-| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. **roccat**, **corsair-hydro**, **hyperx-mic**: the same, to pick one of several mice, coolers or microphones (without it the first one found is used). |
+| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. **roccat**, **corsair-hydro**, **hyperx-mic**, **gigabyte-fusion2**: the same, to pick one of several mice, coolers, microphones or controllers (without it the first one found is used). |
 | `layout_file`  | string          | –            | **qmk**: path of the keyboard's `keyboard.json` (or `info.json`) in your QMK sources. Gives the key positions of keyboards with SignalRGB's firmware module (see [A QMK keyboard](#a-qmk-keyboard)). |
-| `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). |
-| `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). |
+| `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). **gigabyte-fusion2**: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)). |
+| `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). **gigabyte-fusion2** D_LED zones: the number of LEDs on the strip (at most 1024; 256 on the 5711 and 8950). |
 | `razer_device` | string          | –            | **razer** (required): `keyboard`, `mouse`, `mousepad`, `headset`, `keypad` or `chromalink`. |
 | `x`, `y`       | float −1.0–2.0  | `0.0`        | Top-left corner of the device on the canvas. Not used with `position`. |
 | `width`        | float 0.0–4.0   | `1.0`        | Width on the canvas. Not used with `position`. |
@@ -344,6 +346,11 @@ Rules per backend:
   `match` leaves the devices alone that another device of its backend selects with `match` and
   takes the next one found, and a device that is already driven is reported (`… is already
   driven by device '…'`) instead of being opened twice.
+* **Gigabyte Fusion 2.** A USB device as above, but one device per zone of the board: all
+  devices with the same `match` (or none) share one connection to one controller, each with its
+  own `zone` (`D_LED1`–`D_LED4` with `led_count`, or `LED1`–`LED8`); one device without `zone`
+  takes the fixed zones no other device names. A zone can be used by one device. Changing a
+  `zone` or `led_count` reconnects (the controller is handed back and taken over again).
 * **Govee.** Each light (`host` and `port`) can be used by one device. Enable *LAN Control*
   for the light in the Govee Home app (Settings of the device). A light shows one colour at a
   time, the average of its sample points; Tessera switches it on and sets its own brightness to
@@ -719,6 +726,156 @@ only. Not verified yet:
 
 If the microphone is not found or does not react, send the output of `tesserac fx usb-devices`
 and the log (`TESSERA_LOG=tessera_rgb=debug,info`).
+### A Gigabyte mainboard (RGB Fusion 2)
+
+Most Gigabyte mainboards from the X570 and Z390 generation on have their lighting controller on
+the board's internal USB: an ITE chip that Windows lists as a HID device with the vendor id
+`048d`. Tessera drives it directly – no RGB Fusion, Gigabyte Control Center or OpenRGB:
+
+| controller | id | zones |
+|------------|----|-------|
+| ITE 8297 (X570, Z390, B450 and TRX40 boards; Windows may show another chip name, e.g. "ITE Device(8595)") | `048d:8297` | D_LED1, D_LED2 and the board's fixed zones; the boards in the table below are known |
+| ITE 5702 (later boards) | `048d:5702` | D_LED1, D_LED2, the fixed zones LED1–LED5 and LED8 |
+| ITE 5711 (later boards with four ARGB headers) | `048d:5711` | D_LED1–D_LED4, the fixed zones LED1–LED5 |
+| ITE 8950 | `048d:8950` | D_LED1, D_LED2 |
+
+`tesserac fx usb-devices` shows which one the board has (`048d:8297 Gigabyte RGB Fusion 2
+controller (ITE 8297): backend = "gigabyte-fusion2" …`). Each configured device drives one zone,
+so every zone can be placed on the canvas on its own:
+
+* **D_LED headers** (`zone = "D_LED1"`, `"D_LED2"`; `"D_LED3"` and `"D_LED4"` on the 5711): the
+  5 V headers for addressable strips and fans. Every LED is driven individually; set `led_count`
+  to the number of LEDs on the strip (at most 1024, 256 on the 5711 and 8950). The LEDs form a
+  row (`layout = "auto"` is horizontal; `vertical`, `ring`, `circle` or `custom` follow the way
+  the strip runs in the case).
+* **Fixed zones** (`zone = "LED1"` … `"LED8"`): the lights on the board (I/O cover, chipset and
+  PCIe accents, logos) and the 12 V RGB headers (`LED_C1`/`LED_C2`, `LED_CPU`), one colour each.
+  A device without `zone` takes every fixed zone of the board that no other device names, as a
+  row with one LED per zone, in zone order.
+
+The controller does not tell which zones the board has. Tessera reads the board's name from the
+firmware tables (as Windows keeps them in the registry; it only reads them) and knows these
+boards, from OpenRGB's table of Gigabyte boards:
+
+| boards (8297 controller) | D_LED1 | D_LED2 | fixed zones |
+|--------------------------|--------|--------|-------------|
+| X570 AORUS ELITE, ELITE WIFI, PRO, PRO WIFI, ULTRA | header | header | LED1 I/O cover, LED2 LED_CPU header, LED4 PCIe accent, LED5 LED_C1/LED_C2 headers |
+| X570 AORUS MASTER | D_LED1 and D_LED2 headers | I/O cover (6 LEDs) | LED4 PCIe accent, LED5 LED_C1/LED_C2 headers |
+| X570 AORUS XTREME | D_LED1 and D_LED2 headers | I/O cover (6 LEDs) | LED3 PCIe accent, LED4 chipset accent, LED5 LED_C1/LED_C2 headers |
+| X570 GAMING X | header | header | LED3 LED_CPU header, LED5 LED_C1/LED_C2 headers |
+| X570 I AORUS PRO WIFI | header | – | LED1–LED4 board accent (right side, top to bottom), LED5 LED_C header |
+| Z390 AORUS ELITE, PRO, PRO WIFI | D_LED1 and D_LED2 headers | – | LED1 I/O cover, LED2 RAM accent, LED3 chipset accent, LED4 PCIe accent, LED5 LED_C1/LED_C2 headers |
+| Z390 AORUS ULTRA | D_LED1 and D_LED2 headers | – | LED1 I/O cover, LED2 XMP logo, LED3 chipset accent, LED4 AMP-UP logo, LED5 LED_C1/LED_C2 headers |
+| Z390 AORUS MASTER, MASTER G2 EDITION | D_LED1 and D_LED2 headers | I/O cover (6 LEDs) | LED3 chipset accent, LED4 PCIe accent, LED5 LED_C1/LED_C2 headers |
+| Z390 AORUS XTREME, XTREME WATERFORCE, XTREME WATERFORCE 5G | D_LED1 and D_LED2 headers | – | LED2 XMP logo, LED3 XTREME logo, LED4 ESS logo, LED5 LED_C1/LED_C2 headers, LED7 chipset accent, LED8 board accent (right side) |
+| Z390 I AORUS PRO WIFI | header | header | LED3 board accent (right side), LED5 LED_C header |
+| B450 GAMING X, B450M DS3H WIFI | D_LED1 and D_LED2 headers | – | LED2 LED_CPU header, LED5 LED_C header |
+| TRX40 AORUS MASTER, TRX40 DESIGNARE | header | header | LED1 I/O cover, LED2 LED_C1 header, LED5 LED_C2 header |
+| TRX40 AORUS PRO WIFI | header | header | LED1 I/O cover, LED2 LED_C1 header, LED4 PCIe accent, LED5 LED_C2 header |
+| TRX40 AORUS XTREME | header | header with two LEDs of the board | LED2 LED_C1 header, LED5 LED_C2 header; its second controller: LED3 AORUS logo, LED4 chipset accent, LED8 board accent |
+
+On other boards Tessera uses the controller's generic layout (the first table); a fixed zone the
+board does not have just shows nothing. Where the I/O cover is on D_LED2, `zone = "D_LED2"`
+needs no `led_count`. A zone the board does not have is reported in `tesserac fx devices`,
+together with the zones it has.
+
+An X570 AORUS ELITE with a strip on D_LED1 along the front of the case and fans on D_LED2 at the
+top; the I/O cover gets a device of its own, the other fixed zones form the "Mainboard" row:
+
+```toml
+[[rgb.devices]]
+name = "I/O cover"
+backend = "gigabyte-fusion2"
+zone = "LED1"
+x = 0.3
+y = 0.2
+width = 0.05
+height = 0.05
+
+[[rgb.devices]]
+name = "Mainboard"          # LED2, LED4, LED5: LED_CPU header, PCIe accent, LED_C1/LED_C2
+backend = "gigabyte-fusion2"
+x = 0.35
+y = 0.3
+width = 0.3
+height = 0.4
+layout = "vertical"
+
+[[rgb.devices]]
+name = "Front strip"
+backend = "gigabyte-fusion2"
+zone = "D_LED1"
+led_count = 30
+x = 0.0
+y = 0.0
+width = 0.05
+height = 1.0
+layout = "vertical"
+
+[[rgb.devices]]
+name = "Top fans"
+backend = "gigabyte-fusion2"
+zone = "D_LED2"
+led_count = 24              # two fans with 12 LEDs each
+x = 0.2
+y = 0.0
+width = 0.6
+height = 0.1
+```
+
+When it connects, Tessera reads the controller's info report – firmware version, chip name, the
+LED count class and the colour order of each D_LED header (debug log) – and nothing else. With
+the first frame it switches the D_LED headers it drives to its colours and raises a header's LED
+count class (32, 64, 256, 512 or 1024 LEDs) that is smaller than `led_count`, so that the
+controller drives every LED of the strip. After that it sends only what changed – the D_LED
+reports (19 LEDs each) whose colours changed, the static colour of each changed fixed zone and one
+report that applies them –, at most 30 updates per second. The controller keeps the colours, so
+there is no keepalive. A report that fails is sent again with the next update; three failures in a
+row end the connection, which is then reopened.
+
+When Tessera stops (or RGB is disabled), the D_LED headers return to their own effect (the one
+set in RGB Fusion, kept by the controller), a raised LED count class is written back, and the
+fixed zones Tessera drove are turned off: the controller cannot tell which effect they showed
+before, so RGB Fusion or Gigabyte Control Center have to set it again. After a crash of
+`tessera-fx` the board keeps Tessera's last colours until Tessera runs again and hands it back on
+exit.
+
+Tessera only sends lighting commands: no calibration, no firmware or flash commands (the lighting
+the board has saved is never overwritten), no "beat" (music) mode, no lamp array or strip scan
+commands. Close RGB Fusion 2.0, Gigabyte Control Center, OpenRGB and SignalRGB first: only one
+program can drive the controller. With newer firmware, Windows' Dynamic Lighting may hold the
+board: if the colours do not show, turn it off for the board in Settings → Personalization →
+Dynamic Lighting.
+
+**Older boards.** Boards whose RGB Fusion controller sits on the SMBus instead of USB (most boards
+before the X570 and Z390 generation; `tesserac fx usb-devices` then lists no `048d` controller),
+and the lighting of Gigabyte RAM and graphics cards, are not supported directly: they need a
+kernel driver for raw SMBus access, which Tessera does not install for safety. Use OpenRGB for
+them (`backend = "openrgb"`), which brings its own SMBus access.
+
+**Needs hardware verification.** The backend follows the public protocol knowledge of OpenRGB's
+Gigabyte RGB Fusion 2 USB controller and liquidctl's `rgb_fusion2` driver and was tested against
+simulated controllers only. Not verified yet:
+
+* that the controller answers the info request as described in [Supported protocol
+  versions](#supported-protocol-versions) (both projects were developed on 8297 boards, the X570
+  AORUS ELITE among them);
+* the zones of the boards (OpenRGB's table): which fixed zone lights which part, and that Windows
+  keeps the board's name (`BaseBoardProduct`) as the table spells it – `tesserac fx devices`
+  names the zones Tessera uses, the debug log the board;
+* the colour order of the D_LED headers (read from the controller; GRB if it reports none) – if
+  red and green are swapped, report it;
+* the fixed zones: the static colour with brightness `FF` (OpenRGB sends `FF`, liquidctl 90 of
+  100) and the apply report with the mask of the changed zones;
+* the LED count classes: that a strip longer than its class needs the raise, and whether the
+  controller keeps a class when it is switched off (Tessera writes the old one back on exit);
+* switching the D_LED headers (with a 50 ms pause, as OpenRGB waits), that they keep the colours
+  without a keepalive and return to their own effect;
+* how many updates per second the controller takes (Tessera sends at most 30) – if the lighting
+  stutters, lower `[rgb] fps`;
+* what the fixed zones show after Tessera stopped, and after the PC was switched off and on;
+* the 5702, 5711 and 8950 controllers (generic layouts only; the 5711's own ARGB zones of the
+  board, LED10 and LED11 in OpenRGB, are not driven).
 
 ### Which USB device is it?
 
@@ -885,6 +1042,9 @@ Run `tesserac fx devices` first: the error of a device says what went wrong. Com
 | `… no reply to the status request …` / `… stopped replying` | Close iCUE, liquidctl and other programs that talk to the cooler. |
 | `no HyperX QuadCast S, DuoCast or QuadCast 2 S found …` | `tesserac fx usb-devices` must list the microphone's LED controller (see [A HyperX microphone](#a-hyperx-microphone)); the message names the HyperX devices that were found instead, for example only the audio device. |
 | `HyperX QuadCast 2 S (03f0:02b5) stopped replying …` | Close HyperX NGENUITY, OpenRGB and SignalRGB. |
+| `no Gigabyte RGB Fusion 2 controller found …` | The board has no Fusion controller on USB (`tesserac fx usb-devices` lists no `048d:8297`, `5702`, `5711` or `8950`): see *Older boards* in [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2). |
+| `… to the info request (is RGB Fusion, Gigabyte Control Center, OpenRGB or SignalRGB using it?)` | Close those programs. |
+| `the ITE 8297 has no zone … (zones: …)` / `zone D_LED1 needs led_count …` | Use one of the listed zones; give D_LED zones the number of LEDs of the strip. |
 
 More tips:
 
@@ -993,5 +1153,28 @@ documentation or public protocol knowledge and tested against simulated devices;
 has not been tested yet (the points that need verification are listed in [A Roccat Kone Aimo
 mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid cooler](#a-corsair-liquid-cooler) and [A
 HyperX microphone](#a-hyperx-microphone)).
+* **Gigabyte RGB Fusion 2** (USB HID, the vendor collection with usage page `0xFF89` and usage
+  `0xCC`; 64-byte feature reports that start with the report id `CC` and a command). Read: `60`
+  (info; the reply, whose first byte is `CC` or `00`, holds the product at byte 1, the controller
+  number at 2, the firmware version at 4–7, the LED count classes of the D_LED headers at 8–10
+  as nibbles, D_LED1 in the low nibble of byte 8, the chip name at 12–39, the colour orders of
+  D_LED1 and D_LED2 at 44–47 and 48–51 as `u32` holding the positions of blue, green and red, and
+  the chip id at 56–59) and, on the 5711, `61` (the colour orders of D_LED3 and D_LED4 at 4–11).
+  Written: `20`–`27` (the effect of fixed zone 0–7, always a static colour: zone mask `u32` at
+  2–5, effect `01` at 11, brightness `FF` and `00` at 12–13, colour `b g r 00` at 14–17), `28`
+  (apply the effects of a zone mask `u32`), `32` (which D_LED headers show the host's colours:
+  `01`, `02`, `08`, `10` for D_LED1–D_LED4), `34` (the LED count classes, 0–4 for 32, 64, 256,
+  512 and 1024 LEDs: only raised for a longer `led_count`, written back on exit) and `58`, `59`,
+  `62`, `63` (the colours of D_LED1–D_LED4: byte offset `u16`, byte count, at most 19 LEDs in the
+  header's colour order). The protocol follows OpenRGB's Gigabyte RGB Fusion 2 USB controller
+  (`Controllers/GigabyteRGBFusion2USBController`: the controller, its report layouts and the
+  boards in `GigabyteFusion2USB_Devices.cpp`) and liquidctl's `rgb_fusion2` driver (the info and
+  effect reports, captured from Gigabyte's software); Tessera's implementation is independent.
+
+The Nanoleaf, Govee, Roccat, Corsair and Gigabyte Fusion 2 backends were developed against
+published API documentation or public protocol knowledge and tested against simulated devices;
+real hardware has not been tested yet (the points that need verification are listed in [A Roccat
+Kone Aimo mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid cooler](#a-corsair-liquid-cooler)
+and [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)).
 Please report problems with the output of `tesserac fx devices`, `tesserac fx usb-devices`
 and the log (`TESSERA_LOG=tessera_rgb=debug,info`).

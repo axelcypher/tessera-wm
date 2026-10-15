@@ -722,27 +722,27 @@ mod tests {
         }
     }
 
-    /// The registry tests work in private keys `HKCU\Software\Tessera\Test-<name>-<pid>`, never
+    /// The registry tests work in private keys `HKCU\Software\Tessera-Test-<name>-<pid>`, never
     /// in the Run key (whose entries Windows would start at the next sign-in).
     #[cfg(windows)]
     mod registry {
         use super::*;
         use crate::autostart::imp::testing;
 
-        const PARENT: &str = r"Software\Tessera";
-
         /// A private key used like the Run key. Dropping it deletes it, also when the test fails
-        /// (the panic unwinds through the drop), and `Software\Tessera` when nothing is left in it.
+        /// (the panic unwinds through the drop). Each test has its own key directly under
+        /// `Software`: a shared parent key would have to be deleted when the last test is done,
+        /// which races with another test creating its key below it (`ERROR_KEY_DELETED`).
         struct TestKey(RegistryRunKey);
 
         impl TestKey {
             fn subkey(name: &str) -> String {
-                format!(r"{PARENT}\Test-{name}-{}", std::process::id())
+                format!(r"Software\Tessera-Test-{name}-{}", std::process::id())
             }
 
             fn new(name: &str) -> Self {
                 let key = RegistryRunKey::at(Self::subkey(name));
-                assert!(key.subkey().starts_with(r"Software\Tessera\Test-"), "{}", key.subkey());
+                assert!(key.subkey().starts_with(r"Software\Tessera-Test-"), "{}", key.subkey());
                 // Left over by a killed run with the same process id.
                 testing::delete_key(key.subkey()).unwrap();
                 Self(key)
@@ -761,10 +761,6 @@ mod tests {
             fn drop(&mut self) {
                 if let Err(e) = testing::delete_key(self.0.subkey()) {
                     eprintln!("cannot delete HKCU\\{}: {e}", self.0.subkey());
-                }
-                // Not while another test still has its key there (that test deletes it then).
-                if testing::contents(PARENT).ok().flatten() == Some((0, 0)) {
-                    let _ = testing::delete_key(PARENT);
                 }
             }
         }

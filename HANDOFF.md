@@ -87,8 +87,10 @@ Jede wesentliche Änderung braucht wieder einen Review-Agenten (siehe `CLAUDE.md
 
 ## Test-Checkliste unter Windows (Windows 11 25H2)
 
-Nichts davon lief bisher auf echter Hardware oder echtem Windows. Die CI baut und testet
-unter Windows, die Release-Builds laufen.
+Tessera läuft seit dem 14.10.2026 auf dem Rechner des Auftraggebers (MSI-Installation unter
+`C:\Program Files\Tessera`, Daemon, Bar, fx und Einstellungen). Welche Punkte dabei schon
+bestätigt sind, steht noch aus; die Neuerungen auf `dev` (Fusion 2, QuadCast, Canvas,
+Bild/Video-Hintergrund) waren dort noch nicht installiert.
 
 - [ ] `tesserac fx usb-devices`: Werden H115i Platinum (`1b1c:0c17`), Fusion-Controller
   (`048d:8297`) und QuadCast S erkannt? Bitte die **Text**-Ausgabe weitergeben; die JSON-Ausgabe
@@ -149,8 +151,10 @@ cargo fmt --all -- --check
   Mikrofon ein HyperX QuadCast S (`03f0:028c`/`03f0:0294`).
 - Entschieden am 15.10.2026: Die GMMK V2 96 ISO (`320f:505a`) ist die QMK-Tastatur. RAM
   (G.Skill Trident Z Neo) und Grafikkarte (Gigabyte RTX 2070 SUPER, `1458:4001`) laufen über
-  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`) kommt dazu; Protokoll bzw. Firmware werden
-  gerade recherchiert.
+  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`, ein TMR-Modell der RongYuan-Plattform RY5088)
+  bleibt außen vor. Falls sie doch kommt: Die Werks-Firmware kann nur eine Farbe für die ganze
+  Tastatur live setzen (Modus „Screen Sync“, Befehl `0x0E`). Farben pro Taste brauchen eine
+  gepatchte Firmware; der öffentliche Patch zielt auf die M1 V5 TMR mit Firmware v407/v408.
 
 ## Hinweise für die nächste Session
 
