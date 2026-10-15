@@ -536,7 +536,8 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             });
         }
     });
-    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path"]);
+    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path", "stack"]);
+    stack_group(ui, ctx, p);
     if let Some(rule) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() {
         match rules::matching_windows(&rule, &ctx.live.windows) {
             Ok(m) if ctx.live.windows.is_empty() => {
@@ -567,6 +568,51 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             ui.label(RichText::new(uncovered_text(u)).color(widgets::WARNING));
         }
     }
+}
+
+/// The stack group of the rule at `p`: a text field and a choice of the groups the rules use.
+fn stack_group(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
+    let kp = p.key("stack");
+    let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
+    let groups = rules::stack_groups(ctx.doc.effective());
+    widgets::grid(ui, (p, "stack"), |ui| {
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &kp,
+            s::STACK_GROUP,
+            Some(s::STACK_GROUP_HELP),
+            description.as_deref(),
+            |ui, ctx| {
+                let current = ctx.value(&kp).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                let mut text = current.clone();
+                let resp = ui.add(egui::TextEdit::singleline(&mut text).hint_text("none").desired_width(160.0));
+                if resp.changed() {
+                    match rules::stack_value(&text) {
+                        Some(v) => ctx.set(&kp, v),
+                        None => ctx.reset(&kp),
+                    }
+                }
+                if resp.lost_focus() {
+                    ctx.doc.end_edit();
+                }
+                let others: Vec<String> =
+                    groups.into_iter().filter(|g| !g.eq_ignore_ascii_case(current.trim())).collect();
+                if !others.is_empty() {
+                    egui::ComboBox::from_id_salt((&kp, "groups"))
+                        .selected_text(s::STACK_GROUPS_IN_USE)
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for g in others {
+                                if ui.selectable_label(false, &g).clicked() {
+                                    ctx.set(&kp, Value::String(g));
+                                }
+                            }
+                        });
+                }
+            },
+        );
+    });
 }
 
 /// Editor of a window condition: operator, text, "not" and case sensitivity. Lists of
@@ -714,6 +760,27 @@ mod tests {
             });
             assert!(!d.is_dirty(), "rendering changes nothing");
         }
+    }
+
+    /// The rule editor with the stack group field renders for rules with, without and with a
+    /// blank group, and changes nothing by rendering.
+    #[test]
+    fn the_rule_editor_with_a_stack_group_renders() {
+        let mut d = doc("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"Telegram.exe\"\n\
+             [[rules]]\nexe = \"x.exe\"\nstack = \" \"\n[[rules]]\nexe = \"Spotify.exe\"\nstack = \"media\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let egui_ctx = egui::Context::default();
+        for i in 0..4 {
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
+                });
+            });
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        assert_eq!(rules::stack_groups(d.effective()), ["chat", "media"]);
     }
 
     #[test]

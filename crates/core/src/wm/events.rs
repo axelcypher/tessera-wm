@@ -734,13 +734,25 @@ impl WindowManager {
             return;
         }
         let loc = self.detach_for_move(w);
+        // A tiled window of a stack group joins the group's stack on the target workspace.
+        let joined = match (&loc, outcome.stack.as_deref()) {
+            (Some(Location::Floating { .. }), _) | (_, None) => None,
+            (_, Some(g)) => self
+                .monitors
+                .get(tm)
+                .and_then(|m| m.workspaces.get(tw))
+                .and_then(|ws| self.stack_group_container(ws, g, w)),
+        };
         if let Some(ws) = self.monitors.get_mut(tm).and_then(|m| m.workspaces.get_mut(tw)) {
             match loc {
                 Some(Location::Floating { .. }) => ws.floating.push(FloatingWindow { id: w, pending_rect: None }),
-                _ => {
-                    let index = outcome.slot.unwrap_or(ws.containers().len());
-                    ws.insert_container(index, Container::new(w));
-                }
+                _ => match joined.and_then(|ci| ws.container_mut(ci)) {
+                    Some(c) => c.push(w),
+                    None => {
+                        let index = outcome.slot.unwrap_or(ws.containers().len());
+                        ws.insert_container(index, Container::new(w));
+                    }
+                },
             }
         }
         self.changed("rule-enforced");

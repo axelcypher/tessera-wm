@@ -188,6 +188,24 @@ fn check_reports_valid_and_invalid_configurations() {
 }
 
 #[test]
+fn check_warns_about_stack_groups_that_do_nothing() {
+    let sb = Sandbox::new("check-stack");
+    sb.write(
+        "config/tessera.toml",
+        "[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n\
+         [[rules]]\nexe = \"calc.exe\"\nstack = \"chat\"\naction = \"float\"\n\
+         [[rules]]\nexe = \"x.exe\"\nstack = \" \"\n",
+    );
+    let run = sb.run(&["check"]);
+    run.expect(0);
+    let out = run.stdout();
+    assert!(out.contains("warning: rules[1].stack: floating windows are not stacked"), "{out}");
+    assert!(out.contains("warning: rules[2].stack: the stack group name is empty"), "{out}");
+    assert!(!out.contains("rules[0]"), "{out}");
+    assert!(out.contains("configuration is valid (2 warnings)"), "{out}");
+}
+
+#[test]
 fn init_does_not_overwrite_without_force() {
     let sb = Sandbox::new("init");
     sb.run(&["init"]).expect(0);
