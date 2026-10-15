@@ -413,6 +413,10 @@ pub enum RgbBackend {
     /// A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the
     /// upper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.
     HyperxMic,
+    /// The RGB Fusion 2 controller of a Gigabyte mainboard (USB HID, see docs/rgb.md): one
+    /// device per zone, an addressable D_LED header (`zone = "D_LED1"`, `led_count`) or a fixed
+    /// zone of the board (`zone = "LED1"`, one colour); without `zone` the board's fixed zones.
+    GigabyteFusion2,
 }
 
 /// Razer Chroma device categories.
@@ -484,11 +488,14 @@ pub struct RgbDevice {
     /// `"feed:6060"`); without it, the first suitable device is used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
-    /// OpenRGB: restrict to one zone of the controller.
+    /// OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device
+    /// drives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the
+    /// board, one colour); without it the board's fixed zones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     /// WLED: number of LEDs (queried from the controller when omitted). Govee: number of
     /// points sampled and averaged into the light's single colour (default 1, the centre).
+    /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_count: Option<u32>,
     /// Razer: device category.
@@ -624,6 +631,44 @@ impl Default for RgbConfig {
     }
 }
 
+/// A zone of a Gigabyte RGB Fusion 2 controller, as named by `zone` of a `gigabyte-fusion2`
+/// device (indices count from 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Fusion2Zone {
+    /// An addressable header, `D_LED1`–`D_LED4` (0–3).
+    Strip(u8),
+    /// A fixed zone of the board (one colour), `LED1`–`LED8` (0–7).
+    Fixed(u8),
+}
+
+/// Largest LED count of a Fusion 2 D_LED header.
+pub const FUSION2_MAX_LEDS: u32 = 1024;
+
+impl Fusion2Zone {
+    /// Parses a zone name: `D_LED1`–`D_LED4` or `LED1`–`LED8`, ignoring case, spaces, `_` and
+    /// `-` (`"d_led1"`, `"DLED 1"`, `"led5"`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let name: String =
+            text.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).collect::<String>().to_ascii_lowercase();
+        let number = |rest: &str, max: u8| rest.parse::<u8>().ok().filter(|n| (1..=max).contains(n)).map(|n| n - 1);
+        if let Some(rest) = name.strip_prefix("dled") {
+            number(rest, 4).map(Self::Strip)
+        } else {
+            name.strip_prefix("led").and_then(|rest| number(rest, 8)).map(Self::Fixed)
+        }
+    }
+}
+
+impl std::fmt::Display for Fusion2Zone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Strip(i) => write!(f, "D_LED{}", u16::from(*i) + 1),
+            Self::Fixed(i) => write!(f, "LED{}", u16::from(*i) + 1),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,5 +713,22 @@ mod tests {
         assert!(err.contains("invalid time of day '25:00'"), "{err}");
         let schema = serde_json::to_string(&schemars::schema_for!(TimeOfDay)).unwrap();
         assert!(schema.contains("HH:MM"), "{schema}");
+    }
+
+    #[test]
+    fn fusion2_zones() {
+        let z = Fusion2Zone::parse;
+        assert_eq!(z("D_LED1"), Some(Fusion2Zone::Strip(0)));
+        assert_eq!(z(" dled 4 "), Some(Fusion2Zone::Strip(3)));
+        assert_eq!(z("D-LED2"), Some(Fusion2Zone::Strip(1)));
+        assert_eq!(z("LED1"), Some(Fusion2Zone::Fixed(0)));
+        assert_eq!(z("led8"), Some(Fusion2Zone::Fixed(7)));
+        for bad in ["", "D_LED0", "D_LED5", "LED0", "LED9", "LED", "ARGB1", "LED1x", "LED-1-1"] {
+            assert_eq!(z(bad), None, "{bad}");
+        }
+        assert_eq!(Fusion2Zone::Strip(1).to_string(), "D_LED2");
+        assert_eq!(Fusion2Zone::Fixed(4).to_string(), "LED5");
+        let d: RgbDevice = toml::from_str("name = \"m\"\nbackend = \"gigabyte-fusion2\"\nzone = \"D_LED1\"").unwrap();
+        assert_eq!(d.backend, RgbBackend::GigabyteFusion2);
     }
 }

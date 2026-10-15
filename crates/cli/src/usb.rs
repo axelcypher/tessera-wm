@@ -234,4 +234,32 @@ mod tests {
         assert_eq!(value["hid"][3]["usage_page"], 0x0B);
         assert_eq!(value["usb"][0]["driver"], "WinUSB");
     }
+
+    #[test]
+    fn fusion2_controllers_are_recognised() {
+        let hid = vec![HidDevice {
+            vid: 0x048D,
+            pid: 0x8297,
+            usage_page: 0xFF89,
+            usage: 0xCC,
+            product: "ITE Device(8595)".into(),
+            feature_len: 64,
+            ..HidDevice::default()
+        }];
+        let usb = vec![UsbDevice {
+            vid: 0x048D,
+            pid: 0x8297,
+            description: "USB Input Device".into(),
+            ..UsbDevice::default()
+        }];
+        let text = report(&hid, &usb);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "  048d:8297 Gigabyte RGB Fusion 2 controller (ITE 8297): backend = \"gigabyte-fusion2\" (zones D_LED1, \
+             D_LED2 and the board's fixed zones LED1–LED8; Tessera reads which board it is when it connects)",
+            "listed once: {text}"
+        );
+        assert!(text.contains("  048d:8297  ff89:00cc   -       0      0      64  ITE Device(8595)\n"), "{text}");
+    }
 }

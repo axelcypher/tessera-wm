@@ -2153,6 +2153,11 @@
           "description": "A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the\nupper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.",
           "type": "string",
           "const": "hyperx-mic"
+        },
+        {
+          "description": "The RGB Fusion 2 controller of a Gigabyte mainboard (USB HID, see docs/rgb.md): one\ndevice per zone, an addressable D_LED header (`zone = \"D_LED1\"`, `led_count`) or a fixed\nzone of the board (`zone = \"LED1\"`, one colour); without `zone` the board's fixed zones.",
+          "type": "string",
+          "const": "gigabyte-fusion2"
         }
       ]
     },
@@ -2288,7 +2293,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.",
           "type": [
             "integer",
             "null"
@@ -2382,7 +2387,7 @@
           "default": 0.0
         },
         "zone": {
-          "description": "OpenRGB: restrict to one zone of the controller.",
+          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
           "type": [
             "string",
             "null"
