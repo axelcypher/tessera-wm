@@ -48,6 +48,8 @@ serde_json = "1.0"
 toml = { version = "1.1", features = ["preserve_order"] }
 toml_edit = "0.25"
 regex = "1.11"
+# The parser behind `regex`: example strings of rule regexes (community rules overridden).
+regex-syntax = "0.8"
 # The engine behind `regex`, for the memory a compiled expression uses (rule budgets).
 regex-automata = { version = "0.4.8", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa-pikevm", "nfa-backtrack", "hybrid", "dfa-onepass"] }
 thiserror = "2.0"

@@ -158,6 +158,8 @@ pub(crate) enum Sink {
     Qmk,
     /// Every LED of a HID device with a fixed layout (a Roccat mouse, a Corsair cooler).
     Hid,
+    /// A D_LED header or fixed zones of a Gigabyte RGB Fusion 2 controller.
+    Fusion2(crate::fusion2::Part),
 }
 
 /// Something the manager renders: a device with a known LED count.
@@ -212,6 +214,8 @@ pub(crate) enum Discovered {
     Qmk(Arc<crate::qmk::Keyboard>),
     /// The Roccat mouse or Corsair cooler found, with its LED positions.
     Hid(Arc<crate::hid::Found>),
+    /// The Gigabyte RGB Fusion 2 controller found, with the zones of its board.
+    Fusion2(Arc<crate::fusion2::Found>),
 }
 
 /// Targets and statuses derived from specs, link and discovered state.
@@ -234,6 +238,8 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         WorkerKey::Qmk { .. } => crate::qmk::derive(specs, link, discovered),
         WorkerKey::Roccat { .. } => crate::hid::derive(RgbBackend::Roccat, specs, link, discovered),
         WorkerKey::CorsairHydro { .. } => crate::hid::derive(RgbBackend::CorsairHydro, specs, link, discovered),
+        WorkerKey::HyperxMic { .. } => crate::hid::derive(RgbBackend::HyperxMic, specs, link, discovered),
+        WorkerKey::GigabyteFusion2 { .. } => crate::fusion2::derive(specs, link, discovered),
     }
 }
 
@@ -962,6 +968,8 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Qmk { select, .. } => run(crate::qmk::Qmk::new(select), ctx),
         WorkerKey::Roccat { select } => run(crate::roccat::Roccat::new(select), ctx),
         WorkerKey::CorsairHydro { select } => run(crate::corsair::CorsairHydro::new(select), ctx),
+        WorkerKey::HyperxMic { select } => run(crate::hyperx::HyperxMic::new(select), ctx),
+        WorkerKey::GigabyteFusion2 { select, .. } => run(crate::fusion2::Fusion2::new(select), ctx),
     }
 }
 

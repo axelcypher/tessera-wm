@@ -31,6 +31,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Autostart-Schalter) | 5 | 8.9 | **bestanden** | [phase-6-attempt-5.md](phase-6-attempt-5.md) |
+| 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
@@ -41,6 +42,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
+| 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -95,9 +97,15 @@ abgelegt und begründet die vergebene Note.
   Seiten, P6-N20/N21) ebenfalls mit 8.6. Dessen niedrige Befunde (N1 Merge nach Undo über ein
   automatisches Neuladen, N2/N3 Suche, N4 „Ebene hinzufügen“, N5 Bilddekodierung im UI-Thread)
   und die kleinen Bedienungsreste sind in `2b5f5dd`, `494311a`, `de93c58` und `6b3c3c4` behoben.
-  Der Nachtrag zum Autostart-Schalter (Versuch 5) ist mit 8.9 bestanden; offen sind vier
-  niedrige Befunde (N1 `\\?\UNC\` im Pfadvergleich, N2 Schalter neben der erhöhten
-  geplanten Aufgabe, N3 `%…%` im Eintrag, N4 Windows-Test räumt den Run-Schlüssel nicht auf).
+  Der Nachtrag zum Autostart-Schalter (Versuch 5) ist mit 8.9 bestanden. Seine vier niedrigen
+  Befunde sind in `e7f59ab` behoben, nachgeprüft in Versuch 6 (9.0). Aus Versuch 6:
+  - P6v6-N1 (wackliger Registry-Test: der Drop-Guard löschte den gemeinsamen Elternschlüssel
+    `Software\Tessera` im Wettlauf mit anderen Tests) ist behoben: jeder Test hat seinen eigenen
+    Schlüssel `Software\Tessera-Test-<name>-<pid>`; 40 Läufe ohne Fehler.
+  - P6v6-N2 (Niedrig, offen): `tesserac autostart enable` weist nicht auf die erhöhte geplante
+    Aufgabe hin; nicht lesbare Aufgaben stehen nur im Debug-Log; Doku und CHANGELOG stellen die
+    `%…%`-Ersetzung in `REG_SZ` als Tatsache dar; Hinweistexte nicht in `strings.rs`.
+  - Offen: Nachweis bei einer echten Anmeldung, dass der Explorer `%…%` auch in `REG_SZ` ersetzt.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
   N1–N7 sind behoben. Für M2 gibt es einen CoolIT-Treiber für `1b1c:0c04`, vermutlich die H110i
@@ -147,24 +155,30 @@ abgelegt und begründet die vergebene Note.
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
 - **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
-  P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Offen sind vier niedrige Befunde:
-  - P10v2-N1: Eine Statusabfrage kurz nach einem Explorer-Neustart hält die neue Ansicht für „von
-    der Shell gezeigt“ und verwirft das Verstecken.
-  - P10v2-N2: Bei fokussiertem Desktop zählt jede Eingabe ohne Mausbewegung als Aktivität (Mausrad
-    über Fenstern anderer Monitore, Hotkeys, Keep-Awake).
-  - P10v2-N3: Bei 1 s Verzögerung flackern die Icons, während die Maus über den Desktop fährt
-    (Meldeintervall 1–1.25 s).
-  - P10v2-N4: Kleinigkeiten (README-Satz, Statuszeile des Tabs ist eine Momentaufnahme,
-    CHANGELOG-Zeile, drei Darstellungen von `IconChanges`).
+  P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Die vier niedrigen Befunde aus Versuch 2
+  (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Offen aus
+  Versuch 3, alle niedrig:
+  - P10v3-N1: Ein Modifikator, der vor einem Tessera-Hotkey gedrückt wird, zählt als Aktivität
+    (15 von 25 Drücken bei 150 ms Vorlauf); die Doku verspricht mehr.
+  - P10v3-N2: `observe_icons` deutet weiter die aktuelle Ansicht; das 2-s-Polling des Tabs lässt
+    das dauernd laufen. Falsch, wenn die neue Ansicht vor `TaskbarCreated` entsteht oder der
+    Explorer `SW_HIDE` erst nach mehr als 2 s umsetzt.
+  - P10v3-N3 (Regression aus dem N4-Fix): Das 2-s-Polling des Tabs startet die 4-s-Frist des
+    Status-Pings im Worker jedes Mal neu. Wird Tessera bei offenem Tab beendet, zeigt die
+    Kopfzeile weiter „running“ und **Start** bleibt gesperrt.
+  - Testisolation: Einige Tests sprechen die echten Named Pipes an (Ping an den Daemon,
+    Paketliste von `tessera-fx`), wenn Tessera auf dem Rechner läuft. Nur lesend, aber nicht
+    isoliert.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
-- **RGB-Geräte des Auftraggebers (Stand 15.10.2026):** WLED, eine eigene QMK-Tastatur mit
-  SignalRGB-Firmware (Tessera spricht deren Protokoll), Roccat Kone Aimo und Corsair H110i
-  (vermutlich CoolIT `1b1c:0c04`; bestätigen mit `tesserac fx usb-devices`). Alle Treiber sind
-  eingebaut, aber nur gegen simulierte Geräte getestet. Nanoleaf, Govee und Razer sind
-  irrelevant. Das Gigabyte-Mainboard (RGB Fusion 2) ist weiterhin gewünscht (15.10.2026);
-  das Modell ist noch unbekannt.
+- **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
+  eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
+  Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
+  Annahme H110i/CoolIT `0c04` war falsch), Gigabyte X570 AORUS ELITE mit RGB-Fusion-2-Controller
+  ITE `048d:8297` und HyperX QuadCast S (`03f0:028c`/`0294`). Die vorhandenen Treiber sind nur
+  gegen simulierte Geräte getestet; Fusion 2 und QuadCast entstehen gerade. Nanoleaf, Govee und
+  Razer sind irrelevant.
 - **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
   XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
   bleibt bei TranslucentTB.

@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use tessera_core::{CanvasView, DesktopCanvas, Rect};
+use tessera_config::desktop_space::{CanvasView, DesktopCanvas};
+use tessera_core::Rect;
 
 use super::bench::{constants, temp_cache};
 use super::compile::ShaderCache;

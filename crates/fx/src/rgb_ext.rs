@@ -1,12 +1,19 @@
 //! Integration points with `tessera-rgb` beyond its basic contract (`new`, `update_config`,
 //! `render`, `devices`, `all_off`). Every use of the additions goes through this module.
 
+use tessera_config::rgb_layout::CanvasFrame;
 use tessera_rgb::{DeviceLeds, DeviceManager};
 
 /// Tells the device manager the aspect ratio (width / height) of the canvas it samples, so
 /// that ring layouts are round on the real surface.
 pub(crate) fn set_canvas_aspect(manager: &mut DeviceManager, aspect: f32) {
     manager.set_canvas_aspect(aspect);
+}
+
+/// Tells the device manager where the canvas lies on the desktop (devices placed in desktop
+/// coordinates; `None` while every device uses canvas coordinates).
+pub(crate) fn set_canvas_frame(manager: &mut DeviceManager, frame: Option<&CanvasFrame>) {
+    manager.set_canvas_frame(frame);
 }
 
 /// The canvas position of every LED of every device whose LED count is known (for the layout
@@ -29,6 +36,8 @@ mod tests {
     fn wrappers_accept_an_idle_manager() {
         let mut manager = DeviceManager::new(&tessera_config::RgbConfig::default());
         set_canvas_aspect(&mut manager, 2.0);
+        set_canvas_frame(&mut manager, Some(&CanvasFrame::default()));
+        set_canvas_frame(&mut manager, None);
         assert!(led_positions(&mut manager).is_empty());
         shutdown(manager);
     }

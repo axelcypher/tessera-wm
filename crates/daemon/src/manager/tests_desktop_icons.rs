@@ -245,7 +245,7 @@ fn last(m: &Manager<Fake>) -> Option<Look> {
 /// What the recovery file lists as changed on the desktop icons.
 fn listed(m: &Manager<Fake>) -> IconChanges {
     assert!(m.writer.flush(Duration::from_secs(10)));
-    store::load_json::<RecoveryState>(&m.options.recovery_file).unwrap().unwrap_or_default().desktop_icons.into()
+    store::load_json::<RecoveryState>(&m.options.recovery_file).unwrap().unwrap_or_default().desktop_icons
 }
 
 fn recorded(m: &Manager<Fake>) -> bool {

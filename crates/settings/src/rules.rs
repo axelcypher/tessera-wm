@@ -2,6 +2,7 @@
 //! currently open, the simple matcher model of the rule editor, summaries and a live preview
 //! of which open windows a rule matches.
 
+use tessera_config::community::Uncovered;
 use tessera_core::rules::{Rule, RuleSet};
 use tessera_core::snapshot::WindowSnapshot;
 use tessera_core::{StateSnapshot, WindowInfo};
@@ -353,6 +354,16 @@ pub fn matching_windows(rule: &Table, windows: &[OpenWindow]) -> Result<Vec<usiz
         .collect())
 }
 
+/// The community `ignore`s that the daemon reports as still in force for some windows of this
+/// rule ([`tessera_config::community::Uncovered`]: the rule is named there by its name, or by its
+/// conditions).
+#[must_use]
+pub fn uncovered_for<'a>(rule: &Table, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
+    let Ok(rule) = Value::Table(rule.clone()).try_into::<Rule>() else { return Vec::new() };
+    let by = rule.name.clone().unwrap_or_else(|| tessera_config::community::describe(&rule));
+    uncovered.iter().filter(|u| u.by == by).collect()
+}
+
 /// Workspace names known from the configuration and the running daemon.
 #[must_use]
 pub fn workspace_names(effective: &Table, state: Option<&StateSnapshot>) -> Vec<String> {
@@ -497,6 +508,25 @@ mod tests {
         assert_eq!(t["title"]["contains"].as_str(), Some("Library"));
         assert_eq!(matching_windows(&t, &windows).unwrap(), vec![2]);
         assert!(summary(&t).starts_with("firefox.exe & title contains \"Library\" ▶ float"), "{}", summary(&t));
+    }
+
+    /// P8v3-N1: the rule editor finds the community `ignore`s the daemon reports for a rule, by
+    /// the rule's name or its conditions.
+    #[test]
+    fn uncovered_community_ignores_of_a_rule() {
+        let item = |by: &str| Uncovered {
+            entry: "IntelliJ IDEA".into(),
+            conditions: "class = \"SunAwtDialog\"".into(),
+            by: by.into(),
+            missing: vec!["class".into()],
+        };
+        let reported = [item("exe = \"idea64.exe\""), item("IDE"), item("other")];
+        let unnamed: Table = toml::from_str("exe = \"idea64.exe\"\nworkspace = \"code\"").unwrap();
+        assert_eq!(uncovered_for(&unnamed, &reported), [&reported[0]]);
+        let named: Table = toml::from_str("name = \"IDE\"\nexe = \"idea64.exe\"\naction = \"tile\"").unwrap();
+        assert_eq!(uncovered_for(&named, &reported), [&reported[1]]);
+        let bad: Table = toml::from_str("exe = 1").unwrap();
+        assert!(uncovered_for(&bad, &reported).is_empty());
     }
 
     #[test]

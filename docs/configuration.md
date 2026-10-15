@@ -599,6 +599,13 @@ Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-i
 | `"float"` | Manage the window as a floating window. |
 | (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |
 
+Your actions also win over the community rules, with one exception: a community `ignore` that
+concerns only some windows of an application (for instance its dialogs, by their class) gives
+way only to a rule of yours that looks at the class too. `exe = "idea64.exe"` with
+`action = "tile"` tiles the IDE but leaves its dialogs ignored. `tesserac rules community`, the
+*App rules* page and the log name the community rules that keep windows of your rules ignored;
+see [`[community_rules]`](#community_rules).
+
 ### Placement
 
 `workspace` (name or 0-based index) and `monitor` (configured `name` or 0-based index) place a
@@ -639,7 +646,7 @@ automatically, so applications work well without rules of your own.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Download the community rules regularly and apply them. `false`: no download and no community rules. |
-| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`, which leaves out the rules for that executable). Case-insensitive. |
+| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`). No community rule applies to the windows of an excluded executable, or of the executables an excluded entry names, also no rule of another entry that only looks at the class or title. Case-insensitive. |
 | `interval_hours` | integer | `24` | Hours between checks for a new version (1 to 720). |
 | `url` | string | the community file | HTTPS address of the file (`https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json`); point it at a copy on an internal server if you like. Only `https://` addresses are accepted. |
 
@@ -665,26 +672,77 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
   `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
 * A community `ignore` gives way only to a rule of yours that **looks at every property it
   looks at**: for each of `exe`, `class`, `title` and `path` that the community rule has a
-  condition on, your rule has one too (any condition; a `path` condition also counts for `exe`).
-  An `ignore` of a whole application (only `exe`) gives way to every rule of yours for that
-  application. Many community `ignore`s concern only some windows of an application: the
+  condition on, your rule has one too that narrows the property down:
+  * For `exe` and `path`, your condition has to **name the application**. A negated condition
+    (`exe = { equals = "x.exe", negate = true }`) or one that every program satisfies
+    (`regex = ".*"`, `ends_with = ".exe"`, `path = { contains = "\\" }`,
+    `path = { starts_with = "C:\\Program Files" }`) does not. Tessera tries the condition with
+    two made-up programs in the usual installation folders; a condition both satisfy does not
+    name an application. A `path` condition that names the application also counts for `exe`
+    (`path = { ends_with = "\\zoom.exe" }`).
+  * For `class` and `title`, any condition counts, a negated one included
+    (`class = { equals = "SunAwtFrame", negate = true }`: every window of the application
+    except its main window), except one that every window satisfies (`regex = ".*"`).
+
+  An `ignore` of a whole application (only `exe`) gives way to every rule of yours that names
+  the application. Many community `ignore`s concern only some windows of an application: the
   dialogs of the JetBrains IDEs (`class = "SunAwtDialog"`), Photoshop's dialog boxes, plug-in
   or picture-in-picture windows. They stay in force when you place the application with
-  `exe = "idea64.exe"` and `workspace = "code"`, so these windows are not tiled. To manage them
-  as well, write a rule for them, e.g. `exe = "idea64.exe"`, `class = "SunAwtDialog"`,
-  `action = "float"`, or add the entry to `exclude`. A rule of yours that does not name the
-  application (only a `class` or `title`, such as a rule that floats all dialogs) does not
-  lift a community `ignore` of an application. An `ignore` of yours always wins.
+  `exe = "idea64.exe"` and `workspace = "code"`, or tile it with `action = "tile"`, so these
+  windows are not managed. A rule of yours that does not name the application (only a `class`
+  or `title`, such as a rule that floats all dialogs, or a style rule for every program such as
+  `exe = { equals = "x.exe", negate = true }`, `titlebar = false`) does not lift a community
+  `ignore` of an application. An `ignore` of yours always wins.
+* Whether a community `ignore` is lifted does not depend on the order of your rules: if one of
+  your matching rules covers it (and wants the window managed: an action other than `ignore`,
+  or one of the attributes above), the actions of **all** your matching rules apply as usual,
+  also those of rules before it. Without community rules the result is the same.
 * Every other attribute you set overrides the community's. Options (`layered`, `slow-start`,
   ...) and `transparency = false` of matching community rules still apply unless your rule sets
-  them otherwise; to drop a community entry completely, add it to `exclude`.
+  them otherwise.
 
-`tesserac rules community` and the settings application list the community rules that your
-rules override. They are found the way windows are matched: for each community rule and each
-rule of yours, a window that both describe is built from their conditions (e.g. the executable
-of the community rule and the title your rule looks for) and the rules are evaluated for it;
-community rules whose windows only a regular expression describes are not checked. Each entry
-becomes one rule per identifier, converted like
+**To manage windows that a community `ignore` keeps ignored**, either write a rule for them
+that looks at what the community rule looks at, e.g. `exe = "idea64.exe"`,
+`class = "SunAwtDialog"`, `action = "float"`, or take the application out of the community
+rules with `exclude`: `exclude = ["IntelliJ IDEA"]` or `exclude = ["idea64.exe"]`. An excluded
+executable, and every executable an excluded entry names, is left alone by **all** community
+rules, also by rules of other entries that only look at the class or title. That matters because
+entries share such rules: nine JetBrains entries ignore `class = "SunAwtDialog"`, four Office
+entries `_WwB`, Firefox and Zen Browser `MozillaDialogClass`. An entry that names no executable
+(Unity's `UnityWndClass`) can only be excluded as a whole.
+
+`tesserac rules community` and the settings application list:
+
+* **overridden:** the community rules that your rules override: another action of yours, or a
+  lifted `ignore`;
+* **still ignored:** the community `ignore`s that keep some windows of a rule of yours ignored,
+  because your rule does not cover them (e.g. IntelliJ IDEA's `class = "SunAwtDialog"` for a rule
+  with `exe = "idea64.exe"`), with the property your rule would have to look at as well. Listed
+  where the community rule or its entry names the executable your rule names. A class rule of an
+  entry without an executable (`UnityWndClass` for a Unity-based program you tile by its
+  executable) cannot be foreseen: when such a window appears, the log says which community rule
+  keeps it ignored and what your rule does not look at (once per program and window class).
+
+Both are found the way windows are matched: for each community rule and each rule of yours that
+can change what it does, a window that both describe is built from their conditions (e.g. the
+executable of the community rule and the title your rule looks for; a regular expression gets
+an example string from its syntax), and all community rules and all your rules are evaluated for
+it. A community rule and a rule of yours are compared where they are about the same windows: for
+an `ignore`, a rule of yours that covers it, or a rule for the same application; for another
+action, a rule of yours that narrows down a property the community rule looks at. Limits:
+
+* The built window has only the properties the two rules look at. A narrow community `ignore`
+  (one that looks at the class or title) counts as overridden only if your rules also win for
+  windows that the entry's other `ignore`s describe as well: Firefox's picture-in-picture
+  window also has the class of its dialogs, which the community ignores too, so a rule of yours
+  with `exe = "firefox.exe"` and `title = "Picture-in-Picture"` does not override it (the class
+  `ignore` is listed as still in force instead).
+* Community rules with regular expressions that no example string can be built for are not
+  checked.
+* Runtime rules (`manage-rule`, `workspace-rule`, ...) are not included: they are evaluated the
+  same way, but the status only describes the rules of the configuration.
+
+Each entry becomes one rule per identifier, converted like
 `tesserac migrate` converts `applications.json` (see
 [migration.md](migration.md#applicationsjson)); identifiers that cannot be converted are skipped
 and listed by `tesserac rules community`. The entries are read in alphabetical order (the
@@ -1091,7 +1149,7 @@ back when it stops (also after a crash, see [daemon.md](daemon.md#the-desktop-ic
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `auto_hide` | bool | `false` | Fade the icons out after `auto_hide_delay` seconds without activity over the desktop. Activity brings them back and starts the delay again: the mouse moving over the visible desktop, the desktop getting the focus (a click, Win+D, Tessera focusing it on an empty workspace) and keys typed while it has the focus. Nothing holds them: on an empty workspace they fade out too. |
+| `auto_hide` | bool | `false` | Fade the icons out after `auto_hide_delay` seconds without activity over the desktop. Activity brings them back and starts the delay again: the mouse moving over the visible desktop, the desktop getting the focus (a click, Win+D, Tessera focusing it on an empty workspace) and keys, clicks or the wheel while it has the focus and the mouse rests on it (not Tessera's hotkeys). Nothing holds them: on an empty workspace they fade out too. |
 | `auto_hide_delay` | number | `5.0` | Seconds without activity before the icons fade out (1–3600). |
 | `fade` | number | `0.2` | Duration of the fades in seconds (0–2; 0 switches at once). |
 | `hidden` | bool | `false` | Hide the icons while Tessera runs; `toggle-desktop-icons` and `show-desktop-icons` show them. A reload resets what the commands did only if this value changed. |
@@ -1118,8 +1176,8 @@ opacity has not been tried on Windows yet: if the icons look wrong below 100 %, 
 ## [rgb]
 
 RGB device control (OpenRGB, WLED, QMK keyboards, Roccat Kone Aimo mice, Corsair Hydro Platinum
-and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
-[rgb.md](rgb.md).
+and CoolIT-made coolers, HyperX microphones, Gigabyte RGB Fusion 2 mainboards, Razer Chroma,
+Nanoleaf, Govee) by `tessera-fx`; see [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -1148,28 +1206,33 @@ and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"hyperx-mic"` \| `"gigabyte-fusion2"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
+| `columns` | integer |  | `layout = "matrix"`: LEDs per row (1–10000; default: about square). |
 | `enabled` | bool | `true` | Drive this device. |
+| `flip_x` | bool | `false` | Mirror the LED positions left to right inside the rectangle (before `rotation`). |
+| `flip_y` | bool | `false` | Mirror the LED positions top to bottom inside the rectangle (before `rotation`). |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
-| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). |
+| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`. |
 | `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
-| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
-| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
+| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` \| `"matrix"` \| `"point"` | `"auto"` | How the LEDs are laid out within the rectangle. |
+| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
-| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo or the first cooler. |
+| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX microphones: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo, the first cooler or the first microphone. |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
+| `position` | `[x, y]` |  | Places the device on the desktop: the top-left corner of its rectangle in desktop pixels (the coordinates of the monitors, origin at the top-left corner of the primary monitor; −100000–100000). Replaces `x`, `y`, `width` and `height`; needs `size`. See [rgb.md](rgb.md#placing-devices-on-the-desktop). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |
 | `reverse` | bool | `false` | Reverse the LED order. |
-| `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). |
+| `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). With `position` the whole device turns. |
+| `size` | `[width, height]` |  | With `position`: the size of the device rectangle in desktop pixels (1–100000). |
 | `token` | string |  | Nanoleaf: the auth token of the local OpenAPI (see [rgb.md](rgb.md#nanoleaf-panels)). |
 | `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
-| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). |
-| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). |
-| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). |
-| `zone` | string |  | OpenRGB: restrict to one zone of the controller. |
+| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`. |
+| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). Not used with `position`. |
+| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`. |
+| `zone` | string |  | OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [rgb.md](rgb.md#a-gigabyte-mainboard-rgb-fusion-2)). |
 
 ## Value types
 

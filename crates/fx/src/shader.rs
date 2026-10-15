@@ -91,8 +91,8 @@ pub struct FrameConstants {
     pub date: [u32; 4],
     /// Package parameters in declaration order.
     pub params: [[f32; 4]; 16],
-    /// This surface in the canvas: offset (`x`, `y`) and size (`z`, `w`) in canvas pixels
-    /// (see [`tessera_core::canvas`]). Appended after `params`, so the offsets of the older
+    /// This surface in the canvas: offset (`x`, `y`) and size (`z`, `w`) in canvas pixels (see
+    /// [`tessera_config::desktop_space`]). Appended after `params`, so the offsets of the older
     /// members did not change.
     pub canvas_rect: [f32; 4],
     /// Size of the canvas in canvas pixels.
@@ -105,7 +105,7 @@ impl FrameConstants {
     /// Sets the canvas inputs: `view` in the desktop canvas, or (`None`) the surface as its own
     /// canvas of `resolution` pixels, so that `canvas_uv(uv) == uv` and
     /// `canvas_pos(uv) == pos.xy` there.
-    pub fn set_canvas(&mut self, view: Option<&tessera_core::CanvasView>) {
+    pub fn set_canvas(&mut self, view: Option<&tessera_config::desktop_space::CanvasView>) {
         match view {
             Some(v) => {
                 self.canvas_rect = [v.offset[0] as f32, v.offset[1] as f32, v.size[0] as f32, v.size[1] as f32];
@@ -894,7 +894,7 @@ mod tests {
         let mut c = FrameConstants { resolution: [960.0, 540.0], ..FrameConstants::default() };
         c.set_canvas(None);
         assert_eq!((c.canvas_rect, c.canvas_size), ([0.0, 0.0, 960.0, 540.0], [960.0, 540.0]));
-        let canvas = tessera_core::DesktopCanvas::bounding([
+        let canvas = tessera_config::desktop_space::DesktopCanvas::bounding([
             tessera_core::Rect::new(-1920, 0, 1920, 1080),
             tessera_core::Rect::new(0, -200, 2560, 1440),
         ]);

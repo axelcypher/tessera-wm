@@ -45,59 +45,9 @@ pub struct RecoveryState {
     #[serde(default)]
     pub captionless: Vec<SessionWindow>,
     /// What Tessera changed on the desktop icons; listed until a stop gave them their normal look
-    /// back. The first format wrote `true` (read as both changes).
-    #[serde(default, skip_serializing_if = "IconsRecord::is_empty")]
-    pub desktop_icons: IconsRecord,
-}
-
-/// What Tessera changed on the desktop icons, as written to the recovery file.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "IconsRecordFile")]
-pub struct IconsRecord {
-    /// Tessera made the icon view layered.
-    pub layered: bool,
-    /// Tessera hid the icon view.
-    pub hidden: bool,
-}
-
-impl IconsRecord {
-    fn is_empty(&self) -> bool {
-        !self.layered && !self.hidden
-    }
-}
-
-/// The forms the field had: `true` (first format) or the record.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum IconsRecordFile {
-    Changed(bool),
-    Record {
-        #[serde(default)]
-        layered: bool,
-        #[serde(default)]
-        hidden: bool,
-    },
-}
-
-impl From<IconsRecordFile> for IconsRecord {
-    fn from(file: IconsRecordFile) -> Self {
-        match file {
-            IconsRecordFile::Changed(any) => Self { layered: any, hidden: any },
-            IconsRecordFile::Record { layered, hidden } => Self { layered, hidden },
-        }
-    }
-}
-
-impl From<IconChanges> for IconsRecord {
-    fn from(c: IconChanges) -> Self {
-        Self { layered: c.layered, hidden: c.hidden }
-    }
-}
-
-impl From<IconsRecord> for IconChanges {
-    fn from(r: IconsRecord) -> Self {
-        Self { layered: r.layered, hidden: r.hidden }
-    }
+    /// back. The first format wrote `true` (read as both changes, see [`IconChanges`]).
+    #[serde(default, skip_serializing_if = "IconChanges::is_none")]
+    pub desktop_icons: IconChanges,
 }
 
 impl RecoveryState {
@@ -130,7 +80,7 @@ impl Tracked {
             minimized: self.minimized.iter().copied().filter(|w| self.hidden.contains_key(w)).collect(),
             transparent: self.transparent.values().cloned().collect(),
             captionless: self.captionless.values().cloned().collect(),
-            desktop_icons: self.desktop_icons.into(),
+            desktop_icons: self.desktop_icons,
         }
     }
 
@@ -173,7 +123,7 @@ impl Tracked {
         for w in state.captionless {
             self.captionless.entry(w.id).or_insert(w);
         }
-        self.desktop_icons = self.desktop_icons.union(state.desktop_icons.into());
+        self.desktop_icons = self.desktop_icons.union(state.desktop_icons);
     }
 
     /// Drops everything recorded about a window.
@@ -226,9 +176,9 @@ mod tests {
         assert_eq!(fresh.desktop_icons, IconChanges::ALL, "merged");
         // A file written before the field existed still reads, and the first format too.
         let old: RecoveryState = serde_json::from_str(r#"{"version":1,"hidden":[],"transparent":[]}"#).unwrap();
-        assert!(!IconChanges::from(old.desktop_icons).any());
+        assert!(!old.desktop_icons.any());
         let first: RecoveryState = serde_json::from_str(r#"{"version":1,"desktop_icons":true}"#).unwrap();
-        assert_eq!(IconChanges::from(first.desktop_icons), IconChanges::ALL);
+        assert_eq!(first.desktop_icons, IconChanges::ALL);
     }
 
     #[test]

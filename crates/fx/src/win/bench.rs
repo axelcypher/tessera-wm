@@ -86,7 +86,7 @@ pub(crate) fn constants(
     i: u32,
     size: (u32, u32),
     params: &params::PackedParams,
-    view: Option<&tessera_core::CanvasView>,
+    view: Option<&tessera_config::desktop_space::CanvasView>,
 ) -> FrameConstants {
     let mut c = FrameConstants {
         time: i as f32 / 30.0,
@@ -111,7 +111,7 @@ fn bench_wallpapers(gpu: &Gpu, cache: &ShaderCache, size: (u32, u32)) {
     let target: RenderTexture = gpu.render_texture(size.0, size.1).unwrap();
     let (w, h) = (i32::try_from(size.0).unwrap(), i32::try_from(size.1).unwrap());
     let right = tessera_core::Rect::new(0, 0, w, h);
-    let canvas = tessera_core::DesktopCanvas::bounding([tessera_core::Rect::new(-w, 0, w, h), right]);
+    let canvas = tessera_config::desktop_space::DesktopCanvas::bounding([tessera_core::Rect::new(-w, 0, w, h), right]);
     let view = canvas.view(right);
     println!("\n{} ({}x{}, software: {})", gpu.adapter, size.0, size.1, gpu.software);
     println!("{:<10} {:>10} {:>10} {:>14} {:>14}", "wallpaper", "gpu ms", "cpu us", "desktop gpu ms", "desktop cpu us");

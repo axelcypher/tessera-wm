@@ -42,11 +42,14 @@ saved, all within the few seconds Windows allows.
 to `tesserac.exe`, followed by `--config <file>` (made absolute) when given. `disable` removes
 it, `status` prints it. `tesserac enable-autostart` and `disable-autostart` are the same
 commands under their komorebic names. The entry is per user and needs no administrator rights.
+Windows replaces `%NAME%` (environment variables) in the entry when it runs it; a path that
+contains the name of a defined variable between `%` signs is therefore refused.
 
 The switch **Start Tessera when I sign in** on the **Daemon** page of the settings application
 manages the same entry (see [settings.md](settings.md#start-at-sign-in)); it also tells you when
 the entry starts another `tessera.exe` (an old install location) or another configuration file,
-and rewrites it with **Fix**.
+and rewrites it with **Fix**. When a scheduled task starts Tessera elevated
+([Running elevated](installation.md#running-elevated)), it advises leaving the switch off.
 
 To start Tessera elevated, or for every user of the computer, see
 [installation.md](installation.md#start-at-login).
@@ -181,9 +184,14 @@ desktop. Activity brings them back and starts the delay again; nothing holds the
 * the mouse moving over the visible desktop (the desktop is the window under the cursor);
 * the desktop getting the focus: a click on it, *Show desktop* (Win+D, the corner of the
   taskbar), or Tessera focusing it when you switch to an empty workspace;
-* input other than mouse movement (a key, a click, the wheel) while the desktop has the focus,
-  so typing to select an icon brings them back. Tessera cannot tell keys from clicks this way,
-  and programs that inject input (keep-awake tools) count too;
+* input other than mouse movement (a key, a click, the wheel) while the desktop has the focus
+  and the cursor rests over it, so typing to select an icon brings them back. With the cursor
+  on another window the same input does not count: the wheel over a window on another monitor,
+  a click on Tessera's bar, keys typed while the mouse rests on a window. Tessera's own hotkeys
+  do not count either (input up to a second after a hotkey is taken as its keys). Tessera
+  cannot tell keys from clicks this way, and programs that inject keys (keep-awake tools) count
+  while the desktop has the focus and the cursor rests over it, for example on an empty
+  workspace;
 * Tessera resuming from a pause.
 
 On an empty workspace the icons therefore fade out after the delay like anywhere else, also
@@ -193,8 +201,10 @@ focus and the session is not locked. Then Tessera's UI thread looks four times p
 whether there was any input since the last look (`GetLastInputInfo`, one call); only if there
 was, it reads the cursor position, the window under it and, for other input, the foreground
 window. It registers no raw input and no hook for this: a mouse with a high report rate does not
-wake Tessera up more often. The manager hears of activity at most once per second (at once when
-the mouse moves onto the desktop).
+wake Tessera up more often. The manager hears of activity at once when the mouse moves onto the
+desktop, then about twice per second while it goes on (at most every 0.4 s), and of its end at
+most one look later. So the icons do not fade out while the mouse moves over the desktop, also
+with the smallest delay of one second, and the delay counts from the last activity.
 
 While Tessera is paused the icons look exactly as Windows draws them. With a fullscreen
 application on one monitor and the desktop on another, a click on that desktop brings the icons
@@ -214,7 +224,9 @@ start. After display and setting changes the look is applied again too.
 icons, Explorer shows them. The next `tesserac desktop-icons`, desktop icons command or look at
 the settings tab takes them as shown (two seconds after Tessera hid them at the earliest), so the
 status says so and one `toggle-desktop-icons` hides them again. A display or setting change
-before that hides them again.
+before that hides them again. While Explorer starts again (an attempt to find the view is due,
+or the view was not found) a shown view is not taken as your choice: Explorer creates a new view
+shown, and the next attempt (or the next `TaskbarCreated`) gives it the current look.
 
 **Stopping** gives the icons back their normal look (visible, opaque, no layering). If Tessera
 stops without doing so, the crash recovery below does.

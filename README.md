@@ -37,13 +37,14 @@ commands, and able to migrate a komorebi setup in one step.
   silence_timeout = 4.0  # flat in silence, stops after 4 s
   ```
 * **Desktop icons:** translucent (say 40 %), hidden with a hotkey without touching Windows' own
-  "Show desktop icons" setting, or faded out while the mouse is elsewhere and back as soon as it
-  moves onto the desktop (`[desktop_icons]`); given back when Tessera stops, also after a crash.
+  "Show desktop icons" setting, or faded out after a few seconds without activity over the
+  desktop and back as soon as the mouse moves over it (`[desktop_icons]`); given back when
+  Tessera stops, also after a crash.
 * **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
   native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
-  SignalRGB's), **Roccat Kone Aimo** mice and **Corsair Hydro** Platinum / Pro XT / Elite RGB
-  coolers, everything **OpenRGB** supports (e.g. mainboards and RAM), and Razer Chroma, Nanoleaf
-  and Govee.
+  SignalRGB's), **Roccat Kone Aimo** mice, **Corsair Hydro** Platinum / Pro XT / Elite RGB
+  coolers and **Gigabyte RGB Fusion 2** mainboards, everything **OpenRGB** supports (e.g.
+  mainboards and RAM), and Razer Chroma, Nanoleaf and Govee.
 * **Settings application** (`tessera-settings`): every setting with a search over all pages
   (Ctrl+F), editors for rules, hotkeys, scenes and wallpaper widgets (with live previews), import from komorebi and yasb, and a text
   editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine

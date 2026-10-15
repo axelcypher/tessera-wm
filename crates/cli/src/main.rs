@@ -275,7 +275,8 @@ enum AutostartAction {
 enum RulesAction {
     /// Show the status of the community application rules: whether they are enabled, the last
     /// and the next check, the number of applications and rules, entries that could not be
-    /// converted, community rules your own rules override and the last error.
+    /// converted, community rules your own rules override, community `ignore`s that still apply
+    /// to some windows of your rules and the last error.
     Community {
         /// Print JSON.
         #[arg(long)]
@@ -418,18 +419,10 @@ fn cmd_desktop_icons(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// What the recovery list says Tessera changed on the desktop icons: `"desktop_icons": true`
-/// (first format: both) or `{"layered": .., "hidden": ..}`.
+/// What the recovery list says Tessera changed on the desktop icons (field `desktop_icons`, in
+/// the format the daemon writes and reads, see [`tessera_common::desktop::IconChanges`]).
 fn listed_icon_changes(recovery: &serde_json::Value) -> tessera_common::desktop::IconChanges {
-    use tessera_common::desktop::IconChanges;
-    let flag = |o: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        o.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
-    };
-    match recovery.get("desktop_icons") {
-        Some(serde_json::Value::Bool(true)) => IconChanges::ALL,
-        Some(serde_json::Value::Object(o)) => IconChanges { layered: flag(o, "layered"), hidden: flag(o, "hidden") },
-        _ => IconChanges::default(),
-    }
+    recovery.get("desktop_icons").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
 /// `tesserac stop` while Tessera does not run: undoes what an instance which crashed (or was
@@ -444,7 +437,7 @@ fn restore_left_desktop_icons() {
     if changes.any() {
         use tessera_common::desktop::{RestoreOutcome, restore_icon_view};
         match restore_icon_view(1000, changes) {
-            RestoreOutcome::Restored => {
+            RestoreOutcome::Restored { .. } => {
                 errln!("note: gave the desktop icons back their normal look (Tessera had stopped without doing so)")
             }
             RestoreOutcome::NotResponding => {
@@ -964,7 +957,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
 fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
     let config = explicit_config(config)?;
     let target = autostart::Target::this_installation(config.as_deref());
-    autostart::enable(&autostart::RegistryRunKey, &target)?;
+    autostart::enable(&autostart::RegistryRunKey::run(), &target)?;
     outln!("Tessera starts at login ({})", target.exe.display());
     Ok(())
 }
@@ -1094,10 +1087,10 @@ fn run(cli: Cli) -> Result<()> {
             match action {
                 AutostartAction::Enable { config } => cmd_autostart_enable(config)?,
                 AutostartAction::Disable => {
-                    autostart::disable(&autostart::RegistryRunKey)?;
+                    autostart::disable(&autostart::RegistryRunKey::run())?;
                     outln!("autostart disabled");
                 }
-                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey)? {
+                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey::run())? {
                     Some(entry) => outln!("enabled: {}", entry.command_line),
                     None => outln!("disabled"),
                 },
@@ -1112,7 +1105,7 @@ fn run(cli: Cli) -> Result<()> {
             cmd_autostart_enable(config)
         }
         Sub::DisableAutostart => {
-            autostart::disable(&autostart::RegistryRunKey)?;
+            autostart::disable(&autostart::RegistryRunKey::run())?;
             outln!("autostart disabled");
             Ok(())
         }

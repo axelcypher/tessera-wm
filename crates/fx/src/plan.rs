@@ -11,8 +11,10 @@ use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
 use tessera_config::RgbConfig;
+use tessera_config::desktop_space::{CanvasView, DesktopCanvas};
 use tessera_config::fx::{MediaFit, MediaKind, Parallax, WallpaperLayer};
-use tessera_core::{CanvasView, DesktopCanvas, MonitorInfo, Rect};
+use tessera_config::rgb_layout::CanvasFrame;
+use tessera_core::{MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
 use crate::package::params::PackedParams;
@@ -55,9 +57,9 @@ pub enum SurfaceKey {
 }
 
 /// Where a surface lies in the desktop canvas (`span = "desktop"`, see
-/// [`tessera_core::canvas`]): its shaders get canvas coordinates, its scene layers are placed on
-/// the canvas and follow the cursor over the whole canvas, and it shares its time with the other
-/// surfaces of the canvas that show the same program.
+/// [`tessera_config::desktop_space`]): its shaders get canvas coordinates, its scene layers are
+/// placed on the canvas and follow the cursor over the whole canvas, and it shares its time with
+/// the other surfaces of the canvas that show the same program.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanvasPlacement {
     /// The canvas: the bounding box of the monitors that share it (virtual desktop coordinates).
@@ -238,6 +240,9 @@ pub struct RgbPlan {
     pub fps: u32,
     /// The latest workspace flash.
     pub flash: Option<FlashPlan>,
+    /// Where the canvas lies on the desktop, for devices placed in desktop coordinates
+    /// (`None` while every device uses canvas coordinates; see [`crate::rgb_frame`]).
+    pub frame: Option<CanvasFrame>,
 }
 
 /// The complete desired render state.
@@ -401,6 +406,10 @@ pub struct Telemetry {
     /// The canvas position of every LED (from `DeviceManager::led_positions`, refreshed like
     /// `devices`), for `tesserac fx devices --leds`.
     pub leds: Vec<DeviceLeds>,
+    /// The last canvas image the devices were fed (refreshed like `devices`; `None` while the
+    /// LEDs are off), for the live preview of the settings app's device layout.
+    #[serde(skip)]
+    pub canvas_image: Option<crate::canvas::CpuImage>,
 }
 
 /// GPU state.

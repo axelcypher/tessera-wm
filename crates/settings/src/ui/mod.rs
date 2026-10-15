@@ -1,12 +1,15 @@
 //! The user interface (egui/eframe with the OpenGL renderer).
 //!
 //! The application repaints only on input and when the worker thread delivers a result (the
-//! worker calls `request_repaint`); there is no animation loop. All IPC and file IO of the
-//! running application happens on the worker thread.
+//! worker calls `request_repaint`); there is no animation loop. Statuses of the running Tessera
+//! that change on their own are asked for again while they are shown (the community rules while
+//! a check runs, the desktop icons every two seconds). All IPC and file IO of the running
+//! application happens on the worker thread.
 
 mod advanced;
 mod bar;
 mod desktop_icons;
+mod device_layout;
 mod fx;
 mod generic;
 mod hotkeys_page;
@@ -149,6 +152,8 @@ struct App {
     community_follow: Option<Instant>,
     /// "Update now": the number of finished checks before it, and when to stop waiting.
     community_wait: Option<(u64, Instant)>,
+    /// When to ask for the status of the desktop icons (while their tab is shown).
+    icons_refresh: desktop_icons::StatusRefresh,
 }
 
 /// How often the status of the community rules is asked for while a check runs.
@@ -211,6 +216,7 @@ impl App {
             community_poll: None,
             community_follow: None,
             community_wait: None,
+            icons_refresh: desktop_icons::StatusRefresh::default(),
         };
         app.search_index = search::index(app.doc.schema());
         if let Some(e) = app.load_error.clone() {
@@ -275,9 +281,6 @@ impl App {
                     if became_running && self.page == Page::Rules {
                         self.worker.send(Job::CommunityStatus);
                     }
-                    if became_running && self.page == Page::Wallpaper {
-                        self.worker.send(Job::DesktopIconsStatus);
-                    }
                 }
                 Event::State(result) => {
                     self.live.snapshot_pending = false;
@@ -298,6 +301,7 @@ impl App {
                     (CommandReason::Reload, Ok(_)) => {
                         self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.");
                         self.follow_community_status();
+                        self.icons_refresh.soon();
                     }
                     (CommandReason::Reload, Err(e)) => {
                         self.save_notice(
@@ -308,7 +312,7 @@ impl App {
                     (CommandReason::User, Ok(msg)) => {
                         self.notice(NoticeKind::Success, msg.unwrap_or_else(|| format!("{command}: done")));
                         if command.ends_with("desktop-icons") {
-                            self.worker.send(Job::DesktopIconsStatus);
+                            self.icons_refresh.soon();
                         }
                     }
                     (CommandReason::User, Err(e)) => self.notice(NoticeKind::Error, format!("{command}: {e}")),
@@ -343,17 +347,25 @@ impl App {
                         dialog.result = Some(result.map(|b| *b));
                     }
                 }
+                Event::RgbPreview(fetched) => {
+                    self.live.rgb = Some(*fetched);
+                    self.live.rgb_pending = false;
+                    self.live.rgb_seq = self.live.rgb_seq.wrapping_add(1);
+                }
                 Event::CommunityStatus(result) => self.community_status(result),
-                Event::DesktopIcons(result) => match result {
-                    Ok(status) => {
-                        self.live.desktop_icons = Some(status);
-                        self.live.desktop_icons_error = None;
+                Event::DesktopIcons(result) => {
+                    self.icons_refresh.answered();
+                    match result {
+                        Ok(status) => {
+                            self.live.desktop_icons = Some(status);
+                            self.live.desktop_icons_error = None;
+                        }
+                        Err(e) => {
+                            self.live.desktop_icons = None;
+                            self.live.desktop_icons_error = Some(e);
+                        }
                     }
-                    Err(e) => {
-                        self.live.desktop_icons = None;
-                        self.live.desktop_icons_error = Some(e);
-                    }
-                },
+                }
                 Event::CommunityUpdate(result) => match result {
                     Ok(_) => self.community_poll = Some(Instant::now() + COMMUNITY_POLL / 2),
                     Err(e) => {
@@ -373,6 +385,13 @@ impl App {
                             Some(format!("The cached community rules cannot be read: {e}"));
                     }
                 },
+                Event::ElevatedTask(result) => {
+                    let task = result.unwrap_or_else(|e| {
+                        tracing::info!("cannot look for the elevated scheduled task: {e}");
+                        None
+                    });
+                    self.autostart.set_elevated_task(task);
+                }
             }
         }
     }
@@ -431,6 +450,19 @@ impl App {
             let now = Instant::now();
             self.community_follow = Some(now + COMMUNITY_FOLLOW);
             self.community_poll = Some(now + COMMUNITY_POLL / 2);
+        }
+    }
+
+    /// Asks for the status of the desktop icons while their tab is shown (see
+    /// [`desktop_icons::StatusRefresh`]).
+    fn icons_tick(&mut self, ctx: &egui::Context) {
+        let shown = self.page == Page::Wallpaper
+            && self.state.wallpaper_tab == fx::WallpaperTab::DesktopIcons
+            && self.live.running();
+        match self.icons_refresh.poll(shown, Instant::now()) {
+            desktop_icons::Refresh::Ask => self.worker.send(Job::DesktopIconsStatus),
+            desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
+            desktop_icons::Refresh::Idle => {}
         }
     }
 
@@ -927,17 +959,16 @@ impl App {
         if self.page == Page::Daemon {
             // `tesserac autostart` may have changed the entry meanwhile.
             self.autostart.refresh();
+            // The elevated scheduled task, on the worker thread (the Task Scheduler is slow).
+            self.worker.send(Job::ElevatedTask);
         }
         match self.page {
-            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper
+            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper | Page::Rgb
                 if self.live.running() && self.live.snapshot.is_none() =>
             {
                 self.fetch_state();
             }
             _ => {}
-        }
-        if self.page == Page::Wallpaper && self.live.running() {
-            self.worker.send(Job::DesktopIconsStatus);
         }
         if self.page == Page::Rules {
             if self.live.running() {
@@ -1129,6 +1160,9 @@ impl App {
                         if matches!(job, Job::Packages { .. }) {
                             self.live.packages_pending = true;
                         }
+                        if matches!(job, Job::RgbPreview) {
+                            self.live.rgb_pending = true;
+                        }
                         self.worker.send(job);
                     }
                 }
@@ -1220,6 +1254,8 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.process_actions(ctx);
+        // After the page: it may have switched the tab.
+        self.icons_tick(ctx);
         self.doc.refresh();
     }
 }

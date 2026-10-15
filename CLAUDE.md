@@ -38,13 +38,19 @@ brauchen keine Abnahme.
 
 - **Migration nachrangig:** Befunde zur Migration von komorebi, whkd oder yasb zählen höchstens
   als „Niedrig“.
-- **RGB-Geräte:** Benötigt werden WLED, QMK (eigene Tastatur mit SignalRGB-Firmware), Roccat
-  Kone Aimo, Corsair H110i (vermutlich CoolIT, `1b1c:0c04`), das Gigabyte-Mainboard über RGB
-  Fusion 2 (Modell noch offen) und ein HyperX-QuadCast-Mikrofon (Variante noch offen). Dazu eine
+- **RGB-Geräte** (am 15.10.2026 am Rechner des Auftraggebers lesend ermittelt): WLED, QMK
+  (eigene Tastatur mit SignalRGB-Firmware: die GMMK V2 96 ISO, `320f:505a`), Roccat
+  Kone Aimo 16K (`1e7d:2e2c`), Corsair H115i Platinum (`1b1c:0c17`; die frühere Annahme H110i
+  mit CoolIT `0c04` war falsch), Gigabyte X570 AORUS ELITE über RGB Fusion 2 (ITE `048d:8297`)
+  und HyperX QuadCast S (`03f0:028c` und `03f0:0294`). Ebenfalls gewünscht: G.Skill-Trident-Z-Neo-RAM
+  und die Gigabyte RTX 2070 SUPER (`1458:4001`), beide **über das `openrgb`-Backend** (kein eigener
+  SMBus-/I2C-Zugriff in Tessera). Die MonsGeek-Funktastatur (`3151:5038`, TMR) bleibt außen vor
+  (Entscheidung vom 15.10.2026). Dazu eine
   Canvas-Ansicht, in der die Geräte räumlich angeordnet werden, damit die Effekte zum Wallpaper
   passen. Nanoleaf, Govee und Razer sind irrelevant.
-- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10. Mit Kontingent
-  sparsam umgehen: keine optionale Politur ohne Auftrag.
+- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10, mit der
+  Reasoning-Stufe `high` (Entscheidung vom 15.10.2026). Mit Kontingent sparsam umgehen: keine
+  optionale Politur ohne Auftrag.
 - **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten. Ausgenommen ist die vorgeschriebene
   `Co-Authored-By`-Zeile am Ende der Commit-Nachrichten.
 

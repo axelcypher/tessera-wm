@@ -976,7 +976,7 @@
           "default": true
         },
         "exclude": {
-          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`, which skips the rules for that\nexecutable). Case-insensitive.",
+          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`). No community rule applies to the windows\nof an excluded executable or of the executables an excluded entry names, also no rule of\nanother entry that only looks at the class or title. Case-insensitive.",
           "type": "array",
           "default": [],
           "items": {
@@ -1125,7 +1125,7 @@
       "type": "object",
       "properties": {
         "auto_hide": {
-          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key is typed while it has the focus.",
+          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key, a click or the wheel is used while it has\nthe focus and the mouse rests on it.",
           "type": "boolean",
           "default": false
         },
@@ -1647,6 +1647,16 @@
           "description": "At the positions listed in `leds` (relative to the rectangle).",
           "type": "string",
           "const": "custom"
+        },
+        {
+          "description": "Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel).",
+          "type": "string",
+          "const": "matrix"
+        },
+        {
+          "description": "Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).",
+          "type": "string",
+          "const": "point"
         }
       ]
     },
@@ -2226,6 +2236,16 @@
           "description": "A Corsair liquid cooler (USB HID, see docs/rgb.md): a Hydro Platinum, Pro XT or iCUE Elite\nRGB (the LEDs of the pump head, and of the fans of the Platinum models), or a CoolIT-made\nH80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the\nproduct id.",
           "type": "string",
           "const": "corsair-hydro"
+        },
+        {
+          "description": "A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the\nupper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.",
+          "type": "string",
+          "const": "hyperx-mic"
+        },
+        {
+          "description": "The RGB Fusion 2 controller of a Gigabyte mainboard (USB HID, see docs/rgb.md): one\ndevice per zone, an addressable D_LED header (`zone = \"D_LED1\"`, `led_count`) or a fixed\nzone of the board (`zone = \"LED1\"`, one colour); without `zone` the board's fixed zones.",
+          "type": "string",
+          "const": "gigabyte-fusion2"
         }
       ]
     },
@@ -2324,10 +2344,27 @@
           "format": "float",
           "default": 1.0
         },
+        "columns": {
+          "description": "`layout = \"matrix\"`: LEDs per row (default: as many as make the matrix about square).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "enabled": {
           "description": "Drive this device.",
           "type": "boolean",
           "default": true
+        },
+        "flip_x": {
+          "description": "Mirror the LED positions left to right inside the rectangle (before `rotation`), e.g. for\na device seen from behind.",
+          "type": "boolean"
+        },
+        "flip_y": {
+          "description": "Mirror the LED positions top to bottom inside the rectangle (before `rotation`).",
+          "type": "boolean"
         },
         "gamma": {
           "description": "Gamma correction exponent.",
@@ -2336,7 +2373,7 @@
           "default": 1.0
         },
         "height": {
-          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.10000000149011612
@@ -2361,7 +2398,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.",
           "type": [
             "integer",
             "null"
@@ -2403,6 +2440,19 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "position": {
+          "description": "Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in\ndesktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner\nof the primary monitor; negative left of and above it). Replaces `x`, `y`, `width` and\n`height`; needs `size`. The settings app's device layout writes it.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
         "razer_device": {
           "description": "Razer: device category.",
           "anyOf": [
@@ -2420,9 +2470,22 @@
           "default": false
         },
         "rotation": {
-          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).",
+          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With\n`position` the whole device turns.",
           "type": "number",
           "format": "float"
+        },
+        "size": {
+          "description": "With `position`: the size `[width, height]` of the device rectangle in desktop pixels,\nbefore `rotation`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
         },
         "token": {
           "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
@@ -2437,25 +2500,25 @@
           "default": "#ffffff"
         },
         "width": {
-          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 1.0
         },
         "x": {
-          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper).",
+          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.0
         },
         "y": {
-          "description": "Vertical position of the top edge on the canvas (−1.0–2.0).",
+          "description": "Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.0
         },
         "zone": {
-          "description": "OpenRGB: restrict to one zone of the controller.",
+          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
           "type": [
             "string",
             "null"

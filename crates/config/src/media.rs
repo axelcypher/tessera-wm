@@ -2,7 +2,7 @@
 //! by the renderer (`tessera-fx`) and the preview of the settings app.
 //!
 //! A picture of `image` pixels is placed on an *area*: the monitor, or with `span = "desktop"`
-//! the whole desktop canvas (see `tessera_core::canvas`), in physical pixels. [`placement`] says
+//! the whole desktop canvas (see [`crate::desktop_space`]), in physical pixels. [`placement`] says
 //! where the picture lies on the area for a [`MediaFit`]; a surface that shows the part of the
 //! area at `offset` (`shown` pixels large) samples it with [`texture_transform`].
 

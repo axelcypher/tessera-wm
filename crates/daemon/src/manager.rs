@@ -1531,6 +1531,17 @@ impl<P: Platform> Manager<P> {
                 "community rules: a rule of yours overrides a community rule"
             );
         }
+        for u in &prepared.uncovered {
+            tracing::info!(
+                entry = %u.entry,
+                rule = %u.conditions,
+                by = %u.by,
+                missing = %u.missing.join(", "),
+                "community rules: a community ignore stays in force for some windows of a rule of yours, which does \
+                 not look at their {} (add that condition to your rule to manage them)",
+                u.missing.join(" and ")
+            );
+        }
         self.community_rules = prepared;
         changed
     }
@@ -1593,6 +1604,7 @@ impl<P: Platform> Manager<P> {
         s.excluded = applied.excluded;
         s.skipped.clone_from(&applied.skipped);
         s.overridden.clone_from(&applied.overridden);
+        s.uncovered.clone_from(&applied.uncovered);
         s.rules = self.wm.community_rules().len();
         if !config.enabled {
             s.next_check = None;
@@ -1763,11 +1775,18 @@ impl<P: Platform> Manager<P> {
     /// Before a desktop icons command or status: icons Tessera hid that are shown now were shown
     /// by the shell (the user switched Windows' own "Show desktop icons" on again). Tessera takes
     /// them as shown, so the status says so and a toggle hides them with one press.
+    ///
+    /// Not while the style worker has not looked at the view since Explorer restarted or the view
+    /// went missing (an attempt is due, or the view was not found): a view found now may be a new
+    /// one, which Explorer creates shown, whatever Tessera did to the old one. That says nothing
+    /// about the shell's setting; the attempt gives the new view the current look.
     fn observe_icons(&mut self) {
         let now = self.now();
         if !self.tracked.desktop_icons.hidden
             || self.icons.sent().visible
             || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS)
+            || self.icons.view_missing()
+            || self.timers.is_pending(&TimerKey::DesktopIconsRetry)
         {
             return;
         }
@@ -2027,5 +2046,7 @@ mod sim;
 mod tests;
 #[cfg(test)]
 mod tests_desktop_icons;
+#[cfg(test)]
+mod tests_p10a2;
 #[cfg(test)]
 mod tests_rv3_2;

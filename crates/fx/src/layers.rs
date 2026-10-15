@@ -13,8 +13,8 @@
 
 use std::time::Instant;
 
+use tessera_config::desktop_space::CanvasView;
 use tessera_config::parallax::{self, Smoothed};
-use tessera_core::CanvasView;
 
 use crate::plan::LayerPlan;
 use crate::shader::{LayerConstants, MAX_LAYERS};
@@ -336,7 +336,8 @@ mod tests {
     /// parts of it that meet at their common edge, also while the layers are shifted.
     #[test]
     fn canvas_layers_continue_across_monitors() {
-        use tessera_core::{DesktopCanvas, Rect};
+        use tessera_config::desktop_space::DesktopCanvas;
+        use tessera_core::Rect;
         let p = plan(1);
         let (left, right) = (Rect::new(-1920, 0, 1920, 1080), Rect::new(0, 0, 1920, 1080));
         let canvas = DesktopCanvas::bounding([left, right]);

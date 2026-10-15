@@ -16,6 +16,7 @@
 pub mod bar;
 pub mod community;
 pub mod desktop_icons;
+pub mod desktop_space;
 pub mod fx;
 pub mod hotkey;
 mod load;
@@ -24,6 +25,7 @@ pub mod migrate;
 pub mod parallax;
 pub mod paths;
 pub mod policy;
+pub mod rgb_layout;
 pub mod trace;
 pub mod trust;
 mod validate;

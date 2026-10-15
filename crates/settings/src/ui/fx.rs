@@ -421,12 +421,36 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
     }
 }
 
+/// The tabs of the RGB page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RgbTab {
+    /// On/off, source, effect, the device list.
+    #[default]
+    Lighting,
+    /// The devices on the canvas of the monitors.
+    Layout,
+}
+
 pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     widgets::page_title(
         ui,
         s::PAGE_RGB,
-        Some("RGB devices (OpenRGB, WLED, Razer Chroma) and their effect. See docs/rgb.md."),
+        Some("RGB devices (OpenRGB, WLED, QMK, Roccat, Corsair, …), their effect and where they are. See docs/rgb.md."),
     );
+    // A problem picked from the list (or a search hit) opens the tab that lists every key.
+    if ctx.state.highlight.as_ref().is_some_and(|h| h.starts_with(&KeyPath::parse("rgb"))) {
+        ctx.state.rgb_tab = RgbTab::Lighting;
+    }
+    ui.horizontal(|ui| {
+        for (tab, label) in [(RgbTab::Lighting, "Lighting"), (RgbTab::Layout, "Device layout")] {
+            ui.selectable_value(&mut ctx.state.rgb_tab, tab, RichText::new(label).strong());
+        }
+    });
+    ui.separator();
+    if ctx.state.rgb_tab == RgbTab::Layout {
+        super::device_layout::editor(ui, ctx);
+        return;
+    }
     request_packages(ui, ctx);
     let rgb = KeyPath::parse("rgb");
     let effects = ctx.live.packages.effects.clone();

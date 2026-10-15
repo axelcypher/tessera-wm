@@ -27,6 +27,12 @@ such as `-rc.1`.
   have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
 * `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
   `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
+* New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
+* New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
+  canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
+  Existing devices with `x`, `y`, `width` and `height` work as before.
+* `[[rgb.devices]]`: new backend `gigabyte-fusion2`; for it `zone` names a zone of the board
+  (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
 
 ### Added
 
@@ -47,26 +53,65 @@ such as `-rc.1`.
   preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
   show the same wallpaper share its time and render on a common frame grid. All built-in
   wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
-  coordinates in physical pixels (negative left of and above the primary monitor; see
-  docs/wallpapers.md, "The desktop canvas", and `tessera_core::canvas`) and follows hot-plug and
-  arrangement changes. The settings application has a selector on the Wallpaper tab and per
+  coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
+  and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
+  `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
   monitor.
+
+* RGB: devices can be placed on the desktop, in the coordinates of the monitors (`position`,
+  `size`): beside and below the monitors and across several of them. Effects then cover the
+  monitors and all devices, so they continue beyond the screens; with the wallpaper or the
+  screen as the source, a device outside the monitors takes the colour of the nearest monitor
+  edge, and a spanned wallpaper is sampled as a whole. LED positions are computed when the
+  configuration or the monitors change, not per frame. Settings application: the **Device
+  layout** tab of the RGB page shows the monitors and the devices with their LEDs (live colours
+  from the running FX service), with dragging, resizing, rotating, snapping, zoom, exact values
+  and undo; OpenRGB controllers and their zones are placed one by one. New IPC request
+  `rgb-preview` of the FX service.
+
+* RGB: HyperX microphones over USB HID (`backend = "hyperx-mic"`), without NGENUITY or OpenRGB:
+  the QuadCast S (Kingston and HP ids, e.g. `03f0:028c`) and DuoCast with their upper and lower
+  zone, the QuadCast 2 S with its 108 LEDs. Only the lighting collection of the microphone's LED
+  controller is opened; the audio device is never touched, and nothing but lighting reports is
+  sent (no gain, mute or saved settings). The colours are repeated as the microphone needs it
+  (QuadCast S every 40 ms, QuadCast 2 S once a second); when Tessera stops, the microphone
+  returns to its own lighting. `tesserac fx usb-devices` names the LED controller and the audio
+  device, and the original QuadCast and the QuadCast 2 as not controllable. Not yet tried on a
+  real microphone; docs/rgb.md lists what needs verification.
+* RGB: Gigabyte mainboards with an RGB Fusion 2 USB controller (ITE `048d:8297`, `5702`, `5711`,
+  `8950`) are driven directly (`backend = "gigabyte-fusion2"`), one device per zone so each can
+  be placed on the canvas: the addressable D_LED headers LED by LED and the board's fixed zones
+  and 12 V headers with one colour each. The zones of known boards (X570, Z390, B450 and TRX40
+  boards with the 8297) are read from the board's name; other boards get the controller's
+  generic layout. Only lighting commands are sent, at most 30 updates per second and only when
+  colours change; on exit the D_LED headers return to their own effect and the fixed zones go
+  dark. `tesserac fx usb-devices` names the controller and its chip. Tested against simulated
+  controllers only; boards with the older SMBus controller stay with OpenRGB.
 
 * Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows
   the entry, and offers **Fix** when the entry starts another `tessera.exe` (an old install
   location) or another configuration file. `tesserac autostart enable` accepts `--config` like
-  `enable-autostart`.
+  `enable-autostart`. Entries are compared as Windows runs them: environment variables
+  (`%LOCALAPPDATA%`, also in `REG_SZ` values) are replaced and the long UNC form
+  `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
+  of a defined variable between `%` signs is refused, because Windows would start another file.
+  When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
+  advises staying off (the Task Scheduler is only read, in the background).
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
-  mouse over the visible desktop, the desktop getting the focus, keys typed on it), with short
-  fades. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera changes only Explorer's icon view, from its own process; if the
-  opacity is not possible on a system, the icons are only shown and hidden. A stop, the crash
-  recovery (next start, or `tesserac stop` while Tessera does not run) and Explorer restarts
-  are handled. `tesserac desktop-icons` shows the status; the settings application has a
-  *Desktop icons* tab on the Wallpaper page with a status line.
+  mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
+  the focused desktop with the mouse on it; not Tessera's hotkeys), with short fades. The
+  icons stay while the mouse moves over the desktop, also with the smallest delay of one
+  second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
+  changes only Explorer's icon view, from its own process; if the opacity is not possible on a
+  system, the icons are only shown and hidden. A stop, the crash recovery (next start, or
+  `tesserac stop` while Tessera does not run) and Explorer restarts are handled; a status query
+  while Explorer starts again keeps hidden icons hidden. `tesserac desktop-icons` shows the
+  status; the settings application has a *Desktop icons* tab on the Wallpaper page with a
+  status line that follows the running Tessera.
 
 * komorebi's community application rules (`applications.json` of
   LGUG2Z/komorebi-application-specific-configuration) are downloaded regularly in the
@@ -95,6 +140,44 @@ such as `-rc.1`.
   those windows (e.g. with `class = "SunAwtDialog"`) or `exclude` still overrides them, and a
   rule of yours without `exe` or `path` does not override a community `ignore` of an
   application.
+* For `exe` and `path` only a condition that names the application counts: a negated one
+  (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`, `ends_with = ".exe"`,
+  `path contains "\"`) does not, and neither does a catch-all condition on the class or title.
+  A broad style rule such as "no title bars except for one program" no longer lifts the
+  community's `ignore`s of whole applications.
+* Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
+  of them covers it, the actions of all your matching rules apply, also those of rules before
+  it.
+* `[community_rules] exclude` takes an application out of all community rules: no community rule
+  applies to the windows of an excluded executable or of the executables an excluded entry names,
+  also no class rule that other entries share (`exclude = ["IntelliJ IDEA"]` now also leaves the
+  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too).
+* `tesserac rules community` and the *App rules* page also list the community `ignore`s that
+  still keep some windows of a rule of yours ignored, with the condition your rule lacks
+  (`uncovered` in the IPC status); the rule editor shows them for its rule. When a window
+  appears that such an `ignore` keeps ignored although a rule of yours wants it managed (also
+  one the status cannot foresee, such as Unity's `UnityWndClass`), the log says so once.
+* The list of overridden community rules is decided with all community rules (a rule of yours
+  for Firefox's picture-in-picture window is no longer listed while the class `ignore` of
+  Firefox's dialogs keeps the window ignored), takes rules of yours with regular expressions
+  into account, and is computed about twenty times faster (a migrated community file as your
+  rules: from about 300 ms to about 15 ms).
+
+### Fixed
+
+* Audio trace widget: off-beat hi-hats no longer pulse at 100 to 110 BPM or after a tempo
+  change (but for at most one pulse in its first two seconds), and in trap a hi-hat no longer
+  pulses right before the 808. A kick drum on the "and" that counts only for being stronger no
+  longer sets the beat period, and an onset without a bass part counts as on the beat grid only
+  within 75 ms of it. Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
+  pulses per 10 s before, none now; trap 1.7 extra pulses and as many double pulses per 10 s
+  before, none now. Below about 100 BPM an off-beat hi-hat still pulses now and then (1 to 6
+  times in 10 s in pop at 75–95 BPM). docs/wallpapers.md lists this, and it and the settings
+  application suggest `mode = "level"` for trap and trance with an off-beat bass.
+* Audio trace widget: on a very coarsely sampled line (the lowest `speed`, a rotated 32:9
+  monitor, the dot outside it) four or more beats a second could fill the line's point budget
+  with the extra points at the corners of the pulses and cut the line off on the monitor. The
+  corner points are now limited; the spikes keep their full height.
 
 ## [0.1.0] — first release (not yet published)
 

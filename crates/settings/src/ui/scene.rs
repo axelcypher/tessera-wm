@@ -792,7 +792,7 @@ fn preview_area(ctx: &Ctx<'_>) -> [f64; 2] {
         .unwrap_or_default();
     let desktop = ctx.value(&KeyPath::parse("wallpaper.span")).is_some_and(|v| v.as_str() == Some("desktop"));
     let rect = if desktop {
-        tessera_core::DesktopCanvas::bounding(monitors.iter().copied()).rect
+        tessera_config::desktop_space::DesktopCanvas::bounding(monitors.iter().copied()).rect
     } else {
         monitors.first().copied().unwrap_or_default()
     };

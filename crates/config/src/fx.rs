@@ -225,7 +225,7 @@ pub enum WallpaperSpan {
     Monitor,
     /// One canvas over the whole desktop (`"desktop"`): every monitor renders its own part of
     /// it, at its own resolution, so wallpapers, scenes and their time continue seamlessly from
-    /// one monitor to the next (see `tessera_core::canvas`).
+    /// one monitor to the next (see [`crate::desktop_space`]).
     Desktop,
     /// One window over the bounding box of all monitors (`true`; the original span mode,
     /// kept for existing configurations).
@@ -751,6 +751,13 @@ pub enum RgbBackend {
     /// H80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the
     /// product id.
     CorsairHydro,
+    /// A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the
+    /// upper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.
+    HyperxMic,
+    /// The RGB Fusion 2 controller of a Gigabyte mainboard (USB HID, see docs/rgb.md): one
+    /// device per zone, an addressable D_LED header (`zone = "D_LED1"`, `led_count`) or a fixed
+    /// zone of the board (`zone = "LED1"`, one colour); without `zone` the board's fixed zones.
+    GigabyteFusion2,
 }
 
 /// Razer Chroma device categories.
@@ -789,6 +796,10 @@ pub enum LedLayout {
     Circle,
     /// At the positions listed in `leds` (relative to the rectangle).
     Custom,
+    /// Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel).
+    Matrix,
+    /// Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).
+    Point,
 }
 
 /// One RGB device placed on the effect canvas.
@@ -822,44 +833,68 @@ pub struct RgbDevice {
     /// `"feed:6060"`); without it, the first suitable device is used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
-    /// OpenRGB: restrict to one zone of the controller.
+    /// OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device
+    /// drives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the
+    /// board, one colour); without it the board's fixed zones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
     /// WLED: number of LEDs (queried from the controller when omitted). Govee: number of
     /// points sampled and averaged into the light's single colour (default 1, the centre).
+    /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_count: Option<u32>,
     /// Razer: device category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub razer_device: Option<RazerDevice>,
     /// Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,
-    /// which covers the wallpaper).
+    /// which covers the wallpaper). Not used with `position`.
     #[serde(default)]
     pub x: f32,
-    /// Vertical position of the top edge on the canvas (−1.0–2.0).
+    /// Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.
     #[serde(default)]
     pub y: f32,
-    /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas).
+    /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "one")]
     pub width: f32,
-    /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas).
+    /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "tenth")]
     pub height: f32,
+    /// Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in
+    /// desktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner
+    /// of the primary monitor; negative left of and above it). Replaces `x`, `y`, `width` and
+    /// `height`; needs `size`. The settings app's device layout writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 2]>,
+    /// With `position`: the size `[width, height]` of the device rectangle in desktop pixels,
+    /// before `rotation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
     /// How the LEDs are laid out within the rectangle.
     #[serde(default)]
     pub layout: LedLayout,
+    /// `layout = "matrix"`: LEDs per row (default: as many as make the matrix about square).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
     /// `layout = "custom"`: the position of every LED in LED order, `[x, y]` relative to the
     /// rectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the
     /// list sample the centre of the rectangle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leds: Vec<[f32; 2]>,
     /// Rotates the LED positions clockwise around the centre of the rectangle, in degrees
-    /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).
+    /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With
+    /// `position` the whole device turns.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation: f32,
     /// Reverse the LED order.
     #[serde(default)]
     pub reverse: bool,
+    /// Mirror the LED positions left to right inside the rectangle (before `rotation`), e.g. for
+    /// a device seen from behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_x: bool,
+    /// Mirror the LED positions top to bottom inside the rectangle (before `rotation`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_y: bool,
     /// Per-device brightness multiplier.
     #[serde(default = "one")]
     pub brightness: f32,
@@ -961,6 +996,44 @@ impl Default for RgbConfig {
             workspace_colors: Vec::new(),
             openrgb: OpenRgbServer::default(),
             devices: Vec::new(),
+        }
+    }
+}
+
+/// A zone of a Gigabyte RGB Fusion 2 controller, as named by `zone` of a `gigabyte-fusion2`
+/// device (indices count from 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Fusion2Zone {
+    /// An addressable header, `D_LED1`–`D_LED4` (0–3).
+    Strip(u8),
+    /// A fixed zone of the board (one colour), `LED1`–`LED8` (0–7).
+    Fixed(u8),
+}
+
+/// Largest LED count of a Fusion 2 D_LED header.
+pub const FUSION2_MAX_LEDS: u32 = 1024;
+
+impl Fusion2Zone {
+    /// Parses a zone name: `D_LED1`–`D_LED4` or `LED1`–`LED8`, ignoring case, spaces, `_` and
+    /// `-` (`"d_led1"`, `"DLED 1"`, `"led5"`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        let name: String =
+            text.chars().filter(|c| !matches!(c, ' ' | '_' | '-')).collect::<String>().to_ascii_lowercase();
+        let number = |rest: &str, max: u8| rest.parse::<u8>().ok().filter(|n| (1..=max).contains(n)).map(|n| n - 1);
+        if let Some(rest) = name.strip_prefix("dled") {
+            number(rest, 4).map(Self::Strip)
+        } else {
+            name.strip_prefix("led").and_then(|rest| number(rest, 8)).map(Self::Fixed)
+        }
+    }
+}
+
+impl std::fmt::Display for Fusion2Zone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Strip(i) => write!(f, "D_LED{}", u16::from(*i) + 1),
+            Self::Fixed(i) => write!(f, "LED{}", u16::from(*i) + 1),
         }
     }
 }
@@ -1085,5 +1158,22 @@ mod tests {
         assert!(err.contains("invalid time of day '25:00'"), "{err}");
         let schema = serde_json::to_string(&schemars::schema_for!(TimeOfDay)).unwrap();
         assert!(schema.contains("HH:MM"), "{schema}");
+    }
+
+    #[test]
+    fn fusion2_zones() {
+        let z = Fusion2Zone::parse;
+        assert_eq!(z("D_LED1"), Some(Fusion2Zone::Strip(0)));
+        assert_eq!(z(" dled 4 "), Some(Fusion2Zone::Strip(3)));
+        assert_eq!(z("D-LED2"), Some(Fusion2Zone::Strip(1)));
+        assert_eq!(z("LED1"), Some(Fusion2Zone::Fixed(0)));
+        assert_eq!(z("led8"), Some(Fusion2Zone::Fixed(7)));
+        for bad in ["", "D_LED0", "D_LED5", "LED0", "LED9", "LED", "ARGB1", "LED1x", "LED-1-1"] {
+            assert_eq!(z(bad), None, "{bad}");
+        }
+        assert_eq!(Fusion2Zone::Strip(1).to_string(), "D_LED2");
+        assert_eq!(Fusion2Zone::Fixed(4).to_string(), "LED5");
+        let d: RgbDevice = toml::from_str("name = \"m\"\nbackend = \"gigabyte-fusion2\"\nzone = \"D_LED1\"").unwrap();
+        assert_eq!(d.backend, RgbBackend::GigabyteFusion2);
     }
 }

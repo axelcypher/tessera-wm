@@ -113,7 +113,7 @@ your file.
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
-| **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
+| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
@@ -180,7 +180,8 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   check single monitors; names and `"primary"` from the file are kept), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
-  the timeout and what the dot does after it.
+  the timeout and what the dot does after it. The explanation of **Reacts to** suggests the
+  loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
 
 ### Desktop icons
 
@@ -192,8 +193,57 @@ switches to **hide the icons** while Tessera runs and for **auto-hide**, a slide
 `toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out (disabled
 while the machine policy locks the commands). A status line below them shows what the running
 Tessera does with the icons (shown, at which opacity, hidden, faded out by auto-hide, paused),
-whether the opacity is not available on the system and why. Windows' own *Show desktop icons*
-setting is not changed.
+whether the opacity is not available on the system and why. It is asked for again every two
+seconds while the tab is shown, and at once after saving or a button, so it follows auto-hide,
+hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed.
+
+### Device layout
+
+The **Device layout** tab of the RGB page places the RGB devices where they are in front of you,
+so that the lighting continues the effect or the wallpaper beyond the screens
+([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor in its real
+size and place (as arranged in Windows: monitors left of or above the primary one, portrait
+monitors, any number of them) with its number and name, the primary and the sampled monitor
+marked, and the devices on and around them as shapes with their LEDs as dots; the first LED of a
+device is ringed, so its direction shows.
+
+* **List** (left): the devices on the canvas, and below them the devices *not placed yet*: those
+  with canvas coordinates (drawn dashed where they sample now, on the sampled monitor) and the
+  OpenRGB controllers the FX service added by itself. Click a device to select it; drag one onto
+  the canvas, or press **Place** to put it on the desktop where it samples now. A dropped device
+  gets the default shape of its kind (a keyboard, a mouse, a strip, a microphone…) at a size that
+  fits the monitor next to it. A dropped OpenRGB controller becomes a new device of your file.
+* **Canvas**: drag a device to move it, its corner handles to resize it (Shift keeps the
+  proportions), and the round handle above it to turn it. Edges and centres snap to the edges of
+  the monitors and of other devices (a line shows where), otherwise the corner snaps to the grid;
+  rotation snaps to multiples of 15°. Hold Alt to place freely. Ctrl + mouse wheel zooms, dragging
+  the background (or with the middle button) pans, **Fit** shows everything, and the arrow keys
+  move the selected device by a pixel (with Shift by the grid step) while the pointer is over
+  the canvas.
+* **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
+  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
+  its columns, one point, custom), the LED order, and which monitor the device is near. For
+  OpenRGB devices also the controller (`match`), and for devices with zones (OpenRGB, the headers
+  of a Gigabyte board, …) the zone; **Duplicate for another zone** (⋯ menu) copies the device
+  with its own name for the same controller, so the zones of a graphics card or a mainboard and
+  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
+  canvas coordinates.
+* **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
+  gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
+  image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
+  colour of the current canvas at its new place (after saving, an effect's canvas also grows to
+  cover devices beyond the monitors). The image is asked for once a second while the tab is shown
+  and the window has the focus (the window then redraws once a second; every five seconds while
+  the service shows no colours); untick **Live colours** for a static preview. Without the
+  service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
+  LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
+  come from the service.
+
+Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
+arrow-key moves is one step as well); **Save** writes
+`position`, `size`, `rotation` and the other keys of the device into `tessera.toml` and keeps the
+rest of the file as it is. The monitors come from the running window manager, else from the FX
+service, else from Windows directly.
 
 ### Rules
 
@@ -228,7 +278,10 @@ the address and the `exclude` list. The list of community entries is read-only a
 (application name, conditions or action); the **⋯** menu of an entry excludes it or includes it
 again (it edits `community_rules.exclude`; save to apply). Excluded entries and rules are struck
 through; rules that your own rules override are shown in italics, and their tooltip names your
-rule (the status lists them too). After saving, the status follows the change. A cache that was
+rule (the status lists them too). Community `ignore`s that still keep some windows of a rule of
+yours ignored (your rule does not look at their class, say) are shown in the warning colour; the
+tooltip, a line of the status and the editor of your rule say which condition to add. After
+saving, the status follows the change. A cache that was
 downloaded from another address than the configured one is not listed (it is not in use). While
 the machine policy sets these keys, they are shown as locked.
 
@@ -468,12 +521,25 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
   location, a launcher of another tool) or another configuration file than the one being
   edited, it says what differs and **Fix** rewrites the entry for this installation and file.
   Entries written by hand or by other tools are understood (unquoted paths with spaces,
-  `--config=<file>`, `-c <file>`).
+  `--config=<file>`, `-c <file>`, the long path forms `\\?\C:\…` and `\\?\UNC\server\share\…`,
+  and environment variables such as `%LOCALAPPDATA%`, which Windows replaces when it runs the
+  entry; the line shows the entry as stored).
+* A configuration file whose path contains `%NAME%` of a defined environment variable (e.g. a
+  folder named `%USERNAME%`) cannot be registered: Windows would replace it at sign-in and
+  start another file. The notice says so; rename the folder or use another path.
 * The entry is read again whenever you open the Daemon page, so changes made with `tesserac`
   meanwhile show up there.
+* **Elevated scheduled task:** when you open the Daemon page, the settings application also
+  looks (in the background, read only) for a scheduled task that starts Tessera with the
+  highest privileges at sign-in, as described in
+  [Running elevated](installation.md#running-elevated): a task in the root folder of the Task
+  Scheduler named `Tessera` or starting a `tessera.exe`. If there is one, a note below the
+  status says to leave the switch off, and warns when it is on: with both, two instances start
+  at sign-in, and if the one from the Run key is first, Tessera runs without administrator
+  rights and cannot manage elevated windows. Turn the switch off then; the task is not changed.
 * On other systems than Windows the switch is greyed out ("Only on Windows").
-* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) or an
-  elevated scheduled task is not shown here (see [installation.md](installation.md#start-at-login)).
+* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) is not
+  shown here (see [installation.md](installation.md#start-at-login)).
 
 ## Troubleshooting
 
@@ -488,7 +554,8 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
 | A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
 | Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
 | A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
-| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. |
+| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. "Windows would replace %…% in the path": the path of the configuration file (or of the installation) contains the name of an environment variable between `%` signs; use a path without it. |
+| "The scheduled task … starts Tessera elevated" under the switch | Tessera is started elevated by a scheduled task ([Running elevated](installation.md#running-elevated)); leave the switch off. |
 | The wallpaper/effect list shows only names | The FX service is not running; enable wallpapers or RGB, save, and press **Refresh** once it started. |
 
 The settings application logs to the Tessera log folder (`tessera-settings.<date>.log`; File →

@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::bar::MonitorFacts;
+use tessera_config::desktop_space::{DesktopCanvas, DesktopRect};
 use tessera_config::fx::{
     MAX_SCENE_LAYERS, MediaBackground, ParamValue, RgbSource, WallpaperLayer, WallpaperScene, WallpaperSpan,
 };
+use tessera_config::rgb_layout::CanvasFrame;
 use tessera_config::widget::WallpaperWidget;
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
-use tessera_core::{DesktopCanvas, MonitorInfo, Rect, StateSnapshot};
+use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
@@ -39,6 +41,7 @@ use crate::plan::{
     WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
+use crate::rgb_frame::{self, Shows};
 use crate::widgets::WidgetPlan;
 
 /// Shortest wait for the next schedule change (guards against a clock that reports a change
@@ -256,6 +259,7 @@ pub const fn settings_changed_by(request: &FxRequest) -> &'static [&'static str]
         | FxRequest::ListWallpapers
         | FxRequest::ListEffects
         | FxRequest::ListDevices
+        | FxRequest::RgbPreview
         | FxRequest::Status
         | FxRequest::Subscribe
         | FxRequest::Ping => &[],
@@ -291,6 +295,7 @@ fn devices_json(telemetry: &Telemetry) -> Value {
             if let (Some(leds), Some(object)) = (leds, value.as_object_mut()) {
                 let positions: Vec<[f64; 2]> = leds.positions.iter().map(|p| [round(p[0]), round(p[1])]).collect();
                 object.insert("leds".into(), json!(positions));
+                object.insert("geometry".into(), json!(leds.geometry));
             }
             value
         })
@@ -325,6 +330,17 @@ fn canvas_json(c: &CanvasPlacement) -> Value {
         "rect": [r.x, r.y, r.width, r.height],
         "view": [c.view.offset[0], c.view.offset[1], c.view.size[0], c.view.size[1]],
     })
+}
+
+/// Bytes as lower-case hexadecimal text.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    out
 }
 
 impl Service {
@@ -847,10 +863,75 @@ impl Service {
         if self.wallpaper.span == WallpaperSpan::Window {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             assignments.iter().find(|a| a.key == SurfaceKey::Span)?;
-            return Some((SurfaceKey::Span, region_in(&monitor.info.rect, &bbox), note));
+            // Devices placed on the desktop sample the whole spanned wallpaper (see
+            // `rgb_frame`); canvas coordinates alone refer to the sampled monitor's part.
+            let region =
+                if rgb_frame::uses_desktop(&self.rgb) { FULL_REGION } else { region_in(&monitor.info.rect, &bbox) };
+            return Some((SurfaceKey::Span, region, note));
         }
         let a = assignments.iter().find(|a| a.index == monitor.index)?;
         Some((a.key.clone(), FULL_REGION, note))
+    }
+
+    /// The monitor rectangles in desktop coordinates, in window manager order.
+    fn monitor_rects(&self) -> Vec<DesktopRect> {
+        self.monitors.iter().map(|m| DesktopRect::from_rect(&m.info.rect)).collect()
+    }
+
+    /// What the RGB canvas shows, for its frame on the desktop.
+    fn shows(canvas: &CanvasSource) -> Shows {
+        match canvas {
+            CanvasSource::Effect { .. } => Shows::Effect,
+            CanvasSource::Wallpaper { key: SurfaceKey::Span, .. } => Shows::Span,
+            CanvasSource::Proxy(proxy) if proxy.key == SurfaceKey::Span => Shows::Span,
+            CanvasSource::Wallpaper { .. } | CanvasSource::Proxy(_) | CanvasSource::Screen { .. } => Shows::Monitor,
+        }
+    }
+
+    /// Where the RGB canvas lies on the desktop (`None` while every device uses canvas
+    /// coordinates, see [`rgb_frame`]).
+    fn rgb_frame(&self, canvas: Option<&CanvasSource>) -> Option<CanvasFrame> {
+        let sampled = self.sample_monitor().map(|(m, _)| DesktopRect::from_rect(&m.info.rect));
+        rgb_frame::canvas_frame(&self.rgb, &self.monitor_rects(), sampled, Self::shows(canvas?))
+    }
+
+    /// The answer to `rgb-preview`: the monitors, where the canvas lies on the desktop (also
+    /// for canvas coordinates alone), the last canvas image and the devices with their LED
+    /// geometry. The settings app samples the image at the LED positions it edits.
+    fn rgb_preview(&self, info: &RuntimeInfo) -> Value {
+        let rgb = self.emitted.plan.as_ref().and_then(|p| p.rgb.as_ref());
+        let canvas = rgb.and_then(|r| r.canvas.as_ref());
+        let sampled = self.sample_monitor().map(|(m, _)| DesktopRect::from_rect(&m.info.rect));
+        let shows = canvas.map_or(Shows::Effect, Self::shows);
+        let frame = rgb_frame::preview_frame(rgb.and_then(|r| r.frame.as_ref()), sampled, shows);
+        let image = info
+            .telemetry
+            .canvas_image
+            .as_ref()
+            .filter(|_| canvas.is_some())
+            .map(|image| json!({ "width": image.width(), "height": image.height(), "rgb": hex(&image.to_rgb8()) }));
+        let monitors: Vec<Value> = self
+            .monitors
+            .iter()
+            .map(|m| {
+                let r = m.info.rect;
+                json!({
+                    "index": m.index,
+                    "id": m.info.id,
+                    "name": m.info.name,
+                    "primary": m.info.primary,
+                    "rect": [r.x, r.y, r.width, r.height],
+                })
+            })
+            .collect();
+        json!({
+            "enabled": self.rgb.enabled,
+            "sample_monitor": self.sample_monitor().map(|(m, _)| m.index),
+            "monitors": monitors,
+            "frame": frame,
+            "image": image,
+            "devices": devices_json(&info.telemetry),
+        })
     }
 
     /// The RGB canvas (or `None` = LEDs off), the reason it is off and a note for the status.
@@ -952,11 +1033,13 @@ impl Service {
                 canvas: a.canvas,
             })
             .collect();
+        let frame = self.rgb_frame(canvas.as_ref());
         let rgb = self.rgb.enabled.then(|| RgbPlan {
             config: Arc::clone(&self.rgb),
             canvas,
             fps: self.rgb.fps.max(1),
             flash: self.flash,
+            frame,
         });
         let plan = RenderPlan {
             render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
@@ -1142,6 +1225,7 @@ impl Service {
                 }
             }
             FxRequest::ListDevices => Response::Json { value: devices_json(&info.telemetry) },
+            FxRequest::RgbPreview => Response::Json { value: self.rgb_preview(info) },
             FxRequest::Status => Response::Json { value: self.status(info) },
             FxRequest::Ping => Response::pong(),
             FxRequest::Subscribe => Response::error("subscribe is handled by the IPC transport"),
@@ -1319,6 +1403,7 @@ impl Service {
             Some(CanvasSource::Screen { .. }) => ("screen", None),
             None => ("off", None),
         };
+        let frame = self.rgb_frame(canvas.as_ref());
         let next_change = self.wake.map(|d| d.as_secs());
         let mut gpu = serde_json::to_value(&telemetry.gpu).unwrap_or(Value::Null);
         if let (Some(reason), Some(g)) = (&self.gpu_disabled, gpu.as_object_mut()) {
@@ -1351,6 +1436,7 @@ impl Service {
                 "fps": self.rgb.fps,
                 "measured_fps": telemetry.rgb_fps,
                 "canvas": telemetry.canvas,
+                "frame": frame,
                 "capture": telemetry.capture,
                 "brightness": self.rgb.brightness,
                 "devices": telemetry.devices,

@@ -347,7 +347,7 @@ Usage: `tesserac rules <COMMAND>`
 
 ### `tesserac rules community`
 
-Show the status of the community application rules: whether they are enabled, the last and the next check, the number of applications and rules, entries that could not be converted, community rules your own rules override and the last error.
+Show the status of the community application rules: whether they are enabled, the last and the next check, the number of applications and rules, entries that could not be converted, community rules your own rules override, community `ignore`s that still apply to some windows of your rules and the last error.
 
 Usage: `tesserac rules community [OPTIONS]`
 

@@ -605,7 +605,8 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
             c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
         }
-        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro) {
+        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro | RgbBackend::HyperxMic)
+        {
             let name = backend_name(d.backend);
             let unused = [("host", d.host.is_some()), ("port", d.port.is_some()), ("led_count", d.led_count.is_some())];
             for (key, _) in unused.iter().filter(|(_, set)| *set) {
@@ -614,6 +615,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
                     format!("{key} is not used by {name} devices (USB; the LED count comes from the device)"),
                 );
             }
+        }
+        if d.backend == RgbBackend::GigabyteFusion2 {
+            fusion2_device(c, &base, d);
         }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
@@ -626,12 +630,7 @@ fn fx(c: &mut Checker, cfg: &Config) {
             c.range_f(&format!("{base}.leds[{j}][1]"), f64::from(*y), -1.0, 2.0);
         }
         c.range_f(&format!("{base}.rotation"), f64::from(d.rotation), -360.0, 360.0);
-        for (k, v) in [("x", d.x), ("y", d.y)] {
-            c.range_f(&format!("{base}.{k}"), f64::from(v), -1.0, 2.0);
-        }
-        for (k, v) in [("width", d.width), ("height", d.height)] {
-            c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 4.0);
-        }
+        rgb_device_place(c, &base, d);
         c.range_f(&format!("{base}.brightness"), f64::from(d.brightness), 0.0, 1.0);
         c.range_f(&format!("{base}.gamma"), f64::from(d.gamma), 0.1, 5.0);
         if let Some(n) = d.led_count {
@@ -660,6 +659,49 @@ fn wallpaper_monitor_span(
     }
 }
 
+/// Largest desktop coordinate of an RGB device, in pixels (far beyond any monitor arrangement).
+const MAX_DESKTOP_PX: f64 = 100_000.0;
+
+/// Where an RGB device is placed: canvas coordinates (`x`, `y`, `width`, `height`), or desktop
+/// pixels (`position`, `size`), and the matrix columns.
+fn rgb_device_place(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    match (d.position, d.size) {
+        (Some(position), size) => {
+            for (i, v) in position.into_iter().enumerate() {
+                c.range_f(&format!("{base}.position[{i}]"), f64::from(v), -MAX_DESKTOP_PX, MAX_DESKTOP_PX);
+            }
+            match size {
+                Some(size) => {
+                    for (i, v) in size.into_iter().enumerate() {
+                        c.range_f(&format!("{base}.size[{i}]"), f64::from(v), 1.0, MAX_DESKTOP_PX);
+                    }
+                }
+                None => c.error(
+                    format!("{base}.size"),
+                    "position needs the size of the device in desktop pixels: size = [width, height]",
+                ),
+            }
+        }
+        (None, size) => {
+            if size.is_some() {
+                c.warn(format!("{base}.size"), "size is only used together with position (desktop pixels)");
+            }
+            for (k, v) in [("x", d.x), ("y", d.y)] {
+                c.range_f(&format!("{base}.{k}"), f64::from(v), -1.0, 2.0);
+            }
+            for (k, v) in [("width", d.width), ("height", d.height)] {
+                c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 4.0);
+            }
+        }
+    }
+    if let Some(n) = d.columns {
+        c.range_i(&format!("{base}.columns"), i64::from(n), 1, 10_000);
+        if d.layout != crate::fx::LedLayout::Matrix {
+            c.warn(format!("{base}.columns"), "columns is only used with layout = \"matrix\"");
+        }
+    }
+}
+
 const fn backend_name(backend: RgbBackend) -> &'static str {
     match backend {
         RgbBackend::Openrgb => "OpenRGB",
@@ -670,6 +712,41 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
         RgbBackend::Qmk => "QMK",
         RgbBackend::Roccat => "Roccat",
         RgbBackend::CorsairHydro => "Corsair Hydro",
+        RgbBackend::HyperxMic => "HyperX microphone",
+        RgbBackend::GigabyteFusion2 => "Gigabyte Fusion 2",
+    }
+}
+
+/// `zone` and `led_count` of a Gigabyte RGB Fusion 2 device.
+fn fusion2_device(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    use crate::fx::{FUSION2_MAX_LEDS, Fusion2Zone};
+    for (key, set) in [("host", d.host.is_some()), ("port", d.port.is_some())] {
+        if set {
+            c.warn(format!("{base}.{key}"), format!("{key} is not used by Gigabyte Fusion 2 devices (USB)"));
+        }
+    }
+    let zone = d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty());
+    match zone.map(|z| (z, Fusion2Zone::parse(z))) {
+        Some((z, None)) => c.error(
+            format!("{base}.zone"),
+            format!("unknown zone '{z}': D_LED1–D_LED4 (addressable headers) or LED1–LED8 (fixed zones)"),
+        ),
+        Some((_, Some(Fusion2Zone::Strip(_)))) => match d.led_count {
+            Some(n) if n > FUSION2_MAX_LEDS => c.error(
+                format!("{base}.led_count"),
+                format!("a D_LED header drives at most {FUSION2_MAX_LEDS} LEDs (is {n})"),
+            ),
+            Some(_) => {}
+            None => c.warn(
+                format!("{base}.led_count"),
+                "set led_count to the number of LEDs on the strip (only some boards' layouts know it)",
+            ),
+        },
+        _ if d.led_count.is_some() => c.warn(
+            format!("{base}.led_count"),
+            "led_count is only used by D_LED zones; the fixed zones of a board have one colour each",
+        ),
+        _ => {}
     }
 }
 
@@ -1166,7 +1243,7 @@ mod tests {
 
     #[test]
     fn usb_rgb_devices() {
-        for backend in ["roccat", "corsair-hydro", "qmk"] {
+        for backend in ["roccat", "corsair-hydro", "qmk", "hyperx-mic"] {
             let device = format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{backend}\"\n");
             assert!(errors(&device).is_empty() && warnings(&device).is_empty(), "{backend}");
             let matched = format!("{device}match = \"1e7d:2e27\"\n");
@@ -1183,6 +1260,27 @@ mod tests {
     }
 
     #[test]
+    fn fusion2_rgb_devices() {
+        let device = |extra: &str| format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"gigabyte-fusion2\"\n{extra}");
+        for ok in
+            ["", "zone = \"LED4\"\n", "zone = \"D_LED1\"\nled_count = 30\n", "zone = \"d_led4\"\nled_count = 1024\n"]
+        {
+            let text = device(ok);
+            assert!(errors(&text).is_empty() && warnings(&text).is_empty(), "{text}");
+        }
+        let e = errors(&device("zone = \"ARGB_1\"\n"));
+        assert!(e[0].contains(".zone") && e[0].contains("unknown zone 'ARGB_1'"), "{e:?}");
+        let e = errors(&device("zone = \"D_LED2\"\nled_count = 1025\n"));
+        assert!(e[0].contains("at most 1024 LEDs"), "{e:?}");
+        let w = warnings(&device("zone = \"D_LED2\"\n"));
+        assert!(w[0].contains(".led_count") && w[0].contains("number of LEDs on the strip"), "{w:?}");
+        let w = warnings(&device("zone = \"LED1\"\nled_count = 3\nport = 1\n"));
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains(".port") && w[1].contains("only used by D_LED zones"), "{w:?}");
+        assert!(warnings(&device("led_count = 3\n"))[0].contains("only used by D_LED zones"));
+    }
+
+    #[test]
     fn rgb_layouts() {
         let device = "[[rgb.devices]]\nname = \"fan\"\nbackend = \"openrgb\"\n";
         let e = errors(&format!("{device}layout = \"custom\""));
@@ -1194,6 +1292,53 @@ mod tests {
         let w = warnings(&format!("{device}layout = \"circle\"\nleds = [[0.5, 0.5]]"));
         assert!(w[0].contains("only used with layout = \"custom\""), "{w:?}");
         assert!(errors(&format!("{device}layout = \"circle\"\nrotation = -90")).is_empty());
+    }
+
+    /// Desktop placement (`position`, `size`): pixels instead of canvas fractions, the canvas
+    /// ranges no longer apply; matrix columns.
+    #[test]
+    fn rgb_desktop_placement() {
+        let device = "[[rgb.devices]]\nname = \"kb\"\nbackend = \"qmk\"\n";
+        let placed = format!("{device}position = [-1700, 1200]\nsize = [1200, 400]\nrotation = 15\nflip_x = true\n");
+        assert!(errors(&placed).is_empty() && warnings(&placed).is_empty(), "{:?}", errors(&placed));
+        let e = errors(&format!("{device}position = [100, 200]\n"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains(".size") && e[0].contains("size = [width, height]"), "{e:?}");
+        let e = errors(&format!("{device}position = [200000, 0]\nsize = [0, 10]\n"));
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("position[0]") && e[1].contains("size[0]"), "{e:?}");
+        let w = warnings(&format!("{device}size = [100, 20]\n"));
+        assert!(w[0].contains("only used together with position"), "{w:?}");
+        let matrix = format!("{device}layout = \"matrix\"\ncolumns = 16\n");
+        assert!(errors(&matrix).is_empty() && warnings(&matrix).is_empty());
+        assert!(errors(&format!("{device}layout = \"matrix\"\ncolumns = 0\n"))[0].contains("columns"));
+        let w = warnings(&format!("{device}layout = \"point\"\ncolumns = 4\n"));
+        assert!(w[0].contains("only used with layout = \"matrix\""), "{w:?}");
+    }
+
+    /// Configurations written before desktop placement existed load and validate exactly as
+    /// before: canvas coordinates, layouts, rotation and reverse are read unchanged.
+    #[test]
+    fn rgb_canvas_coordinates_still_work() {
+        let text = "[wallpaper]\nenabled = true\n\n[rgb]\nenabled = true\nsource = \"wallpaper\"\n\n[[rgb.devices]]\nname = \"Keyboard\"\n\
+                    backend = \"qmk\"\nlayout_file = 'C:\\qmk\\keyboard.json'\nx = 0.15\ny = 0.55\nwidth = 0.7\n\
+                    height = 0.35\n\n[[rgb.devices]]\nname = \"Fan\"\nbackend = \"openrgb\"\nmatch = \"fan 1\"\n\
+                    x = 0.85\ny = 0.1\nwidth = 0.1\nheight = 0.178\nlayout = \"circle\"\nrotation = 90\nreverse = true\n";
+        assert!(errors(text).is_empty() && warnings(text).is_empty(), "{:?}", warnings(text));
+        let cfg = parse_str(text, "test").unwrap();
+        let fan = &cfg.rgb.devices[1];
+        assert_eq!((fan.x, fan.y, fan.width, fan.height, fan.rotation), (0.85, 0.1, 0.1, 0.178, 90.0));
+        assert_eq!((fan.layout, fan.reverse, fan.position, fan.size), (crate::fx::LedLayout::Circle, true, None, None));
+        assert!(!fan.flip_x && !fan.flip_y && fan.columns.is_none());
+        let p = crate::rgb_layout::Placement::from_device(fan);
+        assert!(!p.desktop);
+        // Written back, such a device gets none of the new keys.
+        let written = toml::to_string(fan).unwrap();
+        for key in ["position", "size", "flip_x", "flip_y", "columns"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
+        // Out-of-range canvas coordinates are still refused.
+        assert!(errors("[[rgb.devices]]\nname = \"s\"\nbackend = \"openrgb\"\nx = 3\n")[0].contains(".x"));
     }
 
     #[test]

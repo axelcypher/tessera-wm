@@ -19,7 +19,10 @@
 //! past the farthest edge. Slow lines on large or tall monitors are therefore sampled more
 //! coarsely instead of being cut off. Every corner of a pulse (dip, spike, overshoot, end) gets
 //! a sample of its own in place of the next regular one, so the spikes keep their height at any
-//! sampling.
+//! sampling. The corner samples run at most a few intervals ahead of the regular ones
+//! ([`CORNER_LEAD`]), so the ring budget holds at any beat rate; only when the corners come
+//! more often than the sampling allows do some dips, overshoots or ends go without a sample of
+//! their own (the spikes come first).
 //!
 //! Everything is a function of the time passed to [`Trace::step`], which makes the behaviour
 //! testable with an injected clock.
@@ -52,9 +55,17 @@ const SAMPLE_INTERVAL: (f32, f32) = (1.0 / 480.0, 1.0 / 100.0);
 /// trail fits ([`TraceSettings::interval`]). A visible sample is only dropped for a moment after
 /// the settings or the monitor size changed.
 pub const MAX_SAMPLES: usize = 8192;
-/// Samples of the ring budget kept in reserve: the oldest sample stays while its neighbour is
-/// visible, and the division rounds.
-const SAMPLE_RESERVE: usize = 8;
+/// Samples of the ring budget kept in reserve: the corner samples run up to `CORNER_LEAD + 2`
+/// intervals ahead of the regular ones (see [`CORNER_LEAD`]), the oldest sample stays while its
+/// neighbour is visible, and the division rounds.
+const SAMPLE_RESERVE: usize = 16;
+/// How far the corner samples of the pulses may run ahead of the regular samples, in sample
+/// intervals: a corner takes the place of the next regular sample only while that one is at
+/// most this many intervals later (the spike, the most important corner, one more). Then the
+/// samples never come more often than the regular interval allows over the lifetime of a
+/// sample, whatever the beat rate. Three suffice for all four corners of a pulse at the
+/// coarsest sampling (about 70 ms) as long as the pulses do not overlap.
+const CORNER_LEAD: f64 = 3.0;
 /// Time constants of the gate that brings the dot to the baseline in silence and back.
 const GATE_OPEN_SECONDS: f32 = 0.03;
 const GATE_CLOSE_SECONDS: f32 = 0.12;
@@ -72,6 +83,8 @@ fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
 /// The corners of [`pulse`] (fraction of the pulse, displacement): start, dip, spike (the R
 /// peak), overshoot, back on the baseline. In between it is linear.
 const PULSE_KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
+/// The spike among the [`PULSE_KEYS`].
+const SPIKE: usize = 2;
 
 /// The heart beat shape over one pulse, `p` = 0..1 (0 outside): a small dip, a tall spike to 1,
 /// an overshoot below the baseline, back to the baseline and a low, round T wave.
@@ -427,10 +440,12 @@ impl Trace {
             }
             // Samples at the regular interval, and one on every corner of a pulse (dip, spike,
             // overshoot, end), so that a coarse sampling does not cut the spikes. A corner takes
-            // the place of the next regular sample: the ring budget holds.
+            // the place of the next regular sample, at most `CORNER_LEAD` ahead: the ring budget
+            // holds.
             let mut after = t0;
             loop {
-                let t = self.next_corner(after, t1).map_or(self.next_sample, |c| c.min(self.next_sample));
+                let corner = self.next_corner(after, t1, interval);
+                let t = corner.map_or(self.next_sample, |c| c.min(self.next_sample));
                 if t > t1 {
                     break;
                 }
@@ -460,12 +475,19 @@ impl Trace {
     }
 
     /// The earliest corner of a pulse ([`PULSE_KEYS`] but the start) after `after` and not after
-    /// `until`.
-    fn next_corner(&self, after: f64, until: f64) -> Option<f64> {
+    /// `until` that may take the place of the next regular sample (at most [`CORNER_LEAD`]
+    /// sample intervals before it, the spike one more).
+    fn next_corner(&self, after: f64, until: f64, interval: f64) -> Option<f64> {
         self.pulses
             .iter()
-            .flat_map(|(start, _)| PULSE_KEYS[1..].iter().map(move |(p, _)| start + f64::from(p * PULSE_SECONDS)))
-            .filter(|t| *t > after && *t <= until)
+            .flat_map(|(start, _)| {
+                PULSE_KEYS.iter().enumerate().skip(1).map(move |(k, (p, _))| (k, start + f64::from(p * PULSE_SECONDS)))
+            })
+            .filter(|&(k, t)| {
+                let lead = if k == SPIKE { CORNER_LEAD + 1.0 } else { CORNER_LEAD };
+                t > after && t <= until && self.next_sample - t <= lead * interval
+            })
+            .map(|(_, t)| t)
             .min_by(f64::total_cmp)
     }
 
@@ -924,6 +946,49 @@ mod tests {
             d.windows(3).filter(|w| w[1] < -0.05 && w[1] <= w[0] && w[1] < w[2]).map(|w| w[1]).collect();
         assert_eq!(lows.len(), 2 * beats as usize, "a dip and an overshoot per beat");
         assert!(lows.iter().all(|l| (l + 0.12).abs() < 0.01 || (l + 0.3).abs() < 0.01), "{lows:?}");
+    }
+
+    /// The corner samples run at most a few intervals ahead of the regular ones, so the ring
+    /// budget holds at any beat rate: on a rotated 32:9 monitor with the dot outside it and the
+    /// lowest speed (a sample every 70 ms), four beats a second used to overflow the ring and cut
+    /// the line on the monitor. Now the line runs out over the edge, also with a beat every
+    /// frame, and at four beats a second every spike keeps its full height.
+    #[test]
+    fn corner_samples_keep_the_ring_budget_at_any_beat_rate() {
+        let size = [1440.0, 5120.0];
+        for every in [0.25f32, 0.05] {
+            let mut trace = Trace::new(settings(|w| {
+                w.direction = TraceDirection::Degrees(107.0);
+                w.position = [1.5, 1.5];
+                w.speed = 0.01;
+                w.jitter = 0.0;
+                w.sensitivity = 0.5;
+            }));
+            let life = trace.max_age(size) as f32;
+            assert!(trace.settings.interval(f64::from(life)) > 0.065, "coarse sampling");
+            let (mut beats, mut next, mut most, mut t) = (0u32, 0.2f32, 0usize, 0.0f32);
+            while t < life + 5.0 {
+                t += 0.05;
+                if t >= next {
+                    beats += 1;
+                    next += every;
+                }
+                trace.step(0.05, &music(beats), size);
+                most = most.max(trace.len());
+            }
+            assert!(most < MAX_SAMPLES, "a beat every {every} s: {most} samples");
+            let mut segments = Vec::new();
+            trace.segments(size, &mut segments);
+            let end = segments.last().map(|s| [s[2], s[3]]).unwrap();
+            let outside = end[0] < 0.0 || end[0] > size[0] || end[1] < 0.0 || end[1] > size[1];
+            assert!(outside, "a beat every {every} s: the line ends at {end:?}");
+            if every > 0.2 {
+                let d: Vec<f32> = trace.samples.iter().map(|s| s.d).collect();
+                let tops: Vec<f32> =
+                    d.windows(3).filter(|w| w[1] > 0.3 && w[1] >= w[0] && w[1] > w[2]).map(|w| w[1]).collect();
+                assert!(tops.len() > 1000 && tops.iter().all(|t| *t > 0.99), "{} spikes", tops.len());
+            }
+        }
     }
 
     /// A stopped line starts again only with audio: neither a longer timeout nor the passing

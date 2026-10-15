@@ -22,6 +22,7 @@
 //! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
 //! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
 //! | [`packages`] | Wallpaper/effect packages and their parameters. |
+//! | [`device_layout`] | The RGB device layout: devices on a canvas of the monitors (desktop pixels), zoom, hit tests, snapping, live colours. |
 //! | [`worker`] | Background thread for IPC and file IO; wakes the UI only when a result arrives. |
 //! | [`backend`] | The **only** modules that call `tessera_config` and `tessera_ipc`. |
 //! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
@@ -44,6 +45,7 @@ pub mod autostart;
 pub mod backend;
 pub mod cli;
 pub mod community;
+pub mod device_layout;
 pub mod document;
 pub mod hotkeys;
 pub mod icon;

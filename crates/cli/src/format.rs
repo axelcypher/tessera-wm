@@ -177,6 +177,19 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
                 writeln!(out, "  - {}: {} -> {}; your rule {} -> {}", o.entry, o.conditions, o.effect, o.by, o.instead);
         }
     }
+    if !s.uncovered.is_empty() {
+        let _ = writeln!(out, "still ignored:   {} (for some windows of your rules)", s.uncovered.len());
+        for u in &s.uncovered {
+            let _ = writeln!(
+                out,
+                "  - {}: {} -> ignore; your rule {} does not look at the {} (add it to manage these windows)",
+                u.entry,
+                u.conditions,
+                u.by,
+                u.missing.join(" and ")
+            );
+        }
+    }
     out
 }
 
@@ -237,6 +250,12 @@ mod tests {
                 by: "exe = \"zoom.exe\"".into(),
                 instead: "manage".into(),
             }],
+            uncovered: vec![tessera_config::community::Uncovered {
+                entry: "IntelliJ IDEA".into(),
+                conditions: "class = \"SunAwtDialog\"".into(),
+                by: "IDE".into(),
+                missing: vec!["class".into()],
+            }],
             preparing: true,
             last_error: Some("timed out".into()),
             last_error_at: Some(now - 60),
@@ -248,6 +267,14 @@ mod tests {
         assert!(text.contains("overridden:      1 (your rules win)"), "{text}");
         assert!(
             text.contains("  - Zoom: exe = \"Zoom.exe\" -> ignore; your rule exe = \"zoom.exe\" -> manage"),
+            "{text}"
+        );
+        assert!(text.contains("still ignored:   1 (for some windows of your rules)"), "{text}");
+        assert!(
+            text.contains(
+                "  - IntelliJ IDEA: class = \"SunAwtDialog\" -> ignore; your rule IDE does not look at the class \
+                 (add it to manage these windows)"
+            ),
             "{text}"
         );
         assert!(text.contains("(3 h ago)") && text.contains("(2 days ago)") && text.contains("(in 21 h) (every 24 h)"));
