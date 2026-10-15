@@ -40,7 +40,10 @@ const ROTATE_DISTANCE: f32 = 26.0;
 const SNAP_POINTS: f32 = 8.0;
 /// How often the live colours are asked for.
 const LIVE_POLL: Duration = Duration::from_secs(1);
-/// How often the FX service is asked while it shows no colours (not running, RGB off).
+/// How often the FX service is asked while no live colours are shown (it does not run, RGB is
+/// off, or the live colours are unticked: the monitors are still followed). Also the shortest
+/// time between two requests for the window manager's monitors while its snapshot does not fit
+/// the FX service's monitors.
 const IDLE_POLL: Duration = Duration::from_secs(5);
 /// The grid sizes to choose from, in desktop pixels.
 const GRIDS: [f32; 5] = [5.0, 10.0, 20.0, 50.0, 100.0];
@@ -73,6 +76,8 @@ pub(crate) struct DeviceLayoutEditor {
     view: Option<View>,
     /// Fit the view to the content on the next frame.
     fit: bool,
+    /// Fit the view as soon as no drag is in progress (the arrangement changed during one).
+    fit_after_drag: bool,
     selected: Option<usize>,
     drag: Option<Drag>,
     guides: Vec<Guide>,
@@ -85,6 +90,8 @@ pub(crate) struct DeviceLayoutEditor {
     /// Ask the window manager for its monitors (names, order) on the next frame: the tab was
     /// opened, Refresh was pressed or the arrangement changed.
     refresh_monitors: bool,
+    /// When the window manager was last asked for its monitors.
+    monitors_asked: Option<Instant>,
     /// The pass of the user interface the tab was last shown in (to notice that it is opened).
     shown_pass: Option<u64>,
     /// The monitors drawn last (to notice that the arrangement changed).
@@ -98,6 +105,7 @@ impl Default for DeviceLayoutEditor {
         Self {
             view: None,
             fit: true,
+            fit_after_drag: false,
             selected: None,
             drag: None,
             guides: Vec::new(),
@@ -107,6 +115,7 @@ impl Default for DeviceLayoutEditor {
             live_colors: true,
             polled: None,
             refresh_monitors: false,
+            monitors_asked: None,
             shown_pass: None,
             arrangement: Vec::new(),
             texture: None,
@@ -165,17 +174,23 @@ impl Scene<'_> {
 
 /// The monitors ([`layout::editor_monitors`]): those of the FX service's last answer, named by
 /// the window manager; without the FX service the window manager's, or those the settings app
-/// finds itself.
-fn monitors(ctx: &Ctx<'_>, fetched: Option<&Fetched>) -> Vec<Monitor> {
+/// finds itself. Also whether the window manager's snapshot is out of date for the FX service's
+/// monitors ([`layout::snapshot_outdated`]).
+fn monitors(ctx: &Ctx<'_>, fetched: Option<&Fetched>) -> (Vec<Monitor>, bool) {
     let snapshot = ctx.live.snapshot.as_ref().map(|s| layout::snapshot_monitors(&s.monitors)).unwrap_or_default();
-    layout::editor_monitors(&snapshot, fetched)
+    let outdated = match fetched {
+        Some(Fetched { live: Ok(live), .. }) => layout::snapshot_outdated(&snapshot, &live.monitors),
+        _ => false,
+    };
+    (layout::editor_monitors(&snapshot, fetched), outdated)
 }
 
 /// Asks the FX service when the tab is opened (or Refresh is pressed), and again while the
 /// window has the focus: once a second while it shows the live colours, every few seconds
 /// otherwise (it does not run, RGB is off, the live colours are unticked), so that the preview
 /// starts when it does and the monitors follow changes of the arrangement. Asks the window
-/// manager for its monitors when the tab is opened, on Refresh and when the arrangement changed.
+/// manager for its monitors when the tab is opened, on Refresh, when the arrangement changed and
+/// while its snapshot does not fit (see [`follow_arrangement`]).
 fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     // Not shown in the previous pass: the tab (or the page) was opened again.
     let pass = ui.ctx().cumulative_pass_nr();
@@ -183,10 +198,11 @@ fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
         ed.refresh();
     }
     ed.shown_pass = Some(pass);
+    let now = Instant::now();
     if std::mem::take(&mut ed.refresh_monitors) && ctx.live.running() {
+        ed.monitors_asked = Some(now);
         ctx.act(Action::Job(Job::FetchState));
     }
-    let now = Instant::now();
     let focused = ui.input(|i| i.focused);
     let showing = matches!(&ctx.live.rgb, Some(Fetched { live: Ok(l), .. }) if l.image.is_some());
     let interval = if showing && ed.live_colors { LIVE_POLL } else { IDLE_POLL };
@@ -205,14 +221,22 @@ fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
 }
 
 /// Notices a new arrangement of the monitors (moved in Windows, another primary monitor, one
-/// plugged in or out): the view is fitted to it and the window manager is asked for its
-/// monitors (their names and order) again.
-fn follow_arrangement(ed: &mut DeviceLayoutEditor, monitors: &[Monitor]) {
+/// plugged in or out): the view is fitted to it (after the drag, if one is in progress) and the
+/// window manager is asked for its monitors (their names and order) again. It is also asked
+/// again, at most every [`IDLE_POLL`], while its snapshot does not fit the FX service's
+/// monitors (`outdated`, see [`layout::snapshot_outdated`]): two monitors of the same size that
+/// changed places, or an answer about a monitor plugged in that came before the window manager
+/// knew it.
+fn follow_arrangement(ed: &mut DeviceLayoutEditor, monitors: &[Monitor], outdated: bool, now: Instant) {
     if !ed.arrangement.is_empty() && !monitors.is_empty() && !layout::same_arrangement(&ed.arrangement, monitors) {
-        if ed.drag.is_none() {
-            ed.fit = true;
-        }
+        ed.fit_after_drag = true;
         ed.refresh_monitors = true;
+    } else if outdated && ed.monitors_asked.is_none_or(|at| now >= at + IDLE_POLL) {
+        ed.refresh_monitors = true;
+    }
+    if ed.fit_after_drag && ed.drag.is_none() {
+        ed.fit_after_drag = false;
+        ed.fit = true;
     }
     if !monitors.is_empty() {
         ed.arrangement = monitors.to_vec();
@@ -231,8 +255,8 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     let fetched = ctx.live.rgb.clone();
     let list = KeyPath::parse("rgb.devices");
     let items = layout::items(&ctx.doc.own_items(&list));
-    let monitors = monitors(ctx, fetched.as_ref());
-    follow_arrangement(ed, &monitors);
+    let (monitors, outdated) = monitors(ctx, fetched.as_ref());
+    follow_arrangement(ed, &monitors, outdated, Instant::now());
     let sample_monitor = ctx
         .value(&KeyPath::parse("rgb.sample_monitor"))
         .and_then(|v| v.as_integer())
@@ -1169,4 +1193,69 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(id: &str, x: f32) -> Monitor {
+        Monitor {
+            index: 0,
+            id: id.into(),
+            name: id.into(),
+            rect: DesktopRect::new(x, 0.0, 1920.0, 1080.0),
+            primary: false,
+        }
+    }
+
+    /// P12v2-N3: an arrangement that changes during a drag fits the view once the drag ends; the
+    /// window manager is asked again right away.
+    #[test]
+    fn a_new_arrangement_during_a_drag_fits_the_view_after_it() {
+        let now = Instant::now();
+        let two = [monitor("A", 0.0), monitor("B", 1920.0)];
+        let mut ed = DeviceLayoutEditor::default();
+        follow_arrangement(&mut ed, &[monitor("A", 0.0)], false, now);
+        ed.fit = false;
+        ed.drag = Some(Drag::Pan);
+        follow_arrangement(&mut ed, &two, false, now);
+        assert!(!ed.fit, "not while the drag lasts");
+        assert!(ed.refresh_monitors);
+        // Later frames of the drag see the new arrangement as the current one.
+        follow_arrangement(&mut ed, &two, false, now);
+        assert!(!ed.fit);
+        ed.drag = None;
+        follow_arrangement(&mut ed, &two, false, now);
+        assert!(ed.fit, "fitted once the drag ended");
+        ed.fit = false;
+        follow_arrangement(&mut ed, &two, false, now);
+        assert!(!ed.fit, "only once");
+        // Without a drag: fitted at once.
+        follow_arrangement(&mut ed, &[monitor("A", 0.0)], false, now);
+        assert!(ed.fit);
+    }
+
+    /// P12v2-N1: while the window manager's snapshot does not fit the FX service's monitors (two
+    /// monitors of the same size changed places: same rectangles), it is asked again, at most
+    /// every `IDLE_POLL`; the view stays.
+    #[test]
+    fn an_outdated_snapshot_is_fetched_again_now_and_then() {
+        let now = Instant::now();
+        let mut ed = DeviceLayoutEditor::default();
+        let swapped = [monitor("B", 0.0), monitor("A", 1920.0)];
+        ed.arrangement = vec![monitor("A", 0.0), monitor("B", 1920.0)];
+        ed.fit = false;
+        follow_arrangement(&mut ed, &swapped, true, now);
+        assert!(ed.refresh_monitors && !ed.fit, "same rectangles: asked again, the view stays");
+        ed.refresh_monitors = false;
+        ed.monitors_asked = Some(now);
+        follow_arrangement(&mut ed, &swapped, true, now + Duration::from_secs(1));
+        assert!(!ed.refresh_monitors, "not again at once");
+        follow_arrangement(&mut ed, &swapped, true, now + IDLE_POLL);
+        assert!(ed.refresh_monitors);
+        ed.refresh_monitors = false;
+        follow_arrangement(&mut ed, &swapped, false, now + IDLE_POLL * 3);
+        assert!(!ed.refresh_monitors, "nothing to do once the snapshot fits");
+    }
 }

@@ -279,6 +279,26 @@ such as `-rc.1`.
   removed and the process exits.
 * `THIRD-PARTY-NOTICES.html`: the anchors are unique (every MIT text had `id="MIT"`), and the
   overview links to the first text of each license.
+* RGB with two identical OpenRGB controllers (two RAM sticks): placing "… #2" in the device
+  layout first made a device that drove the *first* stick, and "… #2" stayed in the list, so the
+  two sticks ended up with each other's colours. `match = "Name #2"` now binds exactly the
+  second controller called "Name" in the server's order (devices with such a `match` are bound
+  first, so the order in the file does not matter), the device layout writes it for "… #2", and
+  the list then offers the other stick. Identical controllers added automatically are numbered
+  by their place among all controllers of that name ("Name #2" stays "Name #2" when the first
+  one is configured; before, it became "Name").
+* RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
+  monitors of the same size changed places, each showed the other's alias. The window manager is
+  also asked again (at most every five seconds) while its monitors do not fit the FX service's.
+  A change of the arrangement during a drag fits the view once the drag ends (it never did).
+* RGB, OpenRGB next to native drivers: a QMK keyboard configured without a `vid:pid` `match` is
+  recognised as well (by its QMK raw HID interface, or with a text `match` by its name), and a
+  text `match` such as `"duocast"` no longer leaves out every HyperX microphone (or every model
+  of the other backends) but only the devices whose manufacturer and product name contain it.
+  For this the OpenRGB worker lists the HID interfaces of the USB ids OpenRGB names (only for a
+  server on this PC with native devices configured; reading their names only). An OpenRGB server
+  given by this PC's name or one of its own addresses (also `0:0:0:0:0:0:0:1`) counts as the
+  same PC; nothing is resolved or sent for that. docs/rgb.md explains the rules.
 
 ## [0.1.0] — first release (not yet published)
 

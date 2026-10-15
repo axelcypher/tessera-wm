@@ -5,7 +5,9 @@
 //!
 //! Changed against the original: the FX service now tells which entries it added automatically
 //! (`controller`, the controller's name), so the live entries of the tests carry it as
-//! `tessera-rgb` reports them; configured devices have none.
+//! `tessera-rgb` reports them; configured devices have none. Since P12v2-N2 (review of phase 12,
+//! attempt 2), "Name #k" binds the k-th controller called "Name": `binds` knows that rule, and
+//! the device made from "… #2" no longer leaves "… #2" offered (the last assertion said so).
 
 #![allow(clippy::unwrap_used)]
 
@@ -38,11 +40,14 @@ fn auto(name: &str, controller: &str) -> LiveDevice {
 
 /// The controller name a device binds to, by the rule of `tessera-rgb` (`openrgb/mod.rs`,
 /// `bind`): the first controller whose lower-case name contains `match` (default: `name`),
-/// trimmed and lower-cased (`spec.rs`).
+/// trimmed and lower-cased (`spec.rs`); if none does, a `match` "Name #k" picks a controller
+/// called "Name" (the k-th, P12v2-N2).
 fn binds(device: &Table, controller: &str) -> bool {
     let name = device["name"].as_str().unwrap();
     let matcher = device.get("match").and_then(Value::as_str).unwrap_or(name).trim().to_lowercase();
-    controller.to_lowercase().contains(&matcher)
+    let lower = controller.to_lowercase();
+    lower.contains(&matcher)
+        || matcher.rsplit_once(" #").is_some_and(|(base, k)| base == lower && k.parse::<usize>().is_ok())
 }
 
 /// The documented way to configure OpenRGB devices (`docs/rgb.md`: `name = "Keyboard"`, `match =
@@ -79,8 +84,13 @@ fn identical_controllers_found_by_openrgb_get_a_match_that_binds() {
         let device = new_device(name, RgbBackend::Openrgb, &rect, &[]);
         assert!(binds(&device, RAM), "dropping {name:?} gives {device:?}, which binds no controller named {RAM:?}");
     }
-    // Once one is dropped (not applied by the FX service yet), only the other one is offered.
+    // Once one is dropped (not applied by the FX service yet), only the other one is offered: the
+    // device made from "… #2" takes the second stick (P12v2-N2; before, it took the first free
+    // one and "… #2" was offered again).
     let placed = items(&[Value::Table(new_device(&found[1], RgbBackend::Openrgb, &rect, &[]))]);
     let left: Vec<&str> = found_controllers(&live_data, &placed).iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(left, [format!("{RAM} #2")], "the placed device takes the first free stick");
+    assert_eq!(left, [RAM], "the placed device takes its own stick");
+    let placed = items(&[Value::Table(new_device(&found[0], RgbBackend::Openrgb, &rect, &[]))]);
+    let left: Vec<&str> = found_controllers(&live_data, &placed).iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(left, [format!("{RAM} #2")]);
 }

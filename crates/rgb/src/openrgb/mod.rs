@@ -31,6 +31,7 @@ use tracing::{debug, trace, warn};
 
 use self::protocol::{ControllerData, HEADER_LEN, Header, ProtocolError, packet};
 use crate::color::{BLACK, Calibration, Rgb};
+use crate::hid::{HidDevice, HidFilter};
 use crate::mapping::{AutoGeometry, Matrix, Placement, Rect, ZoneGeometry};
 use crate::net::{self, Service};
 use crate::spec::{DeviceSpec, NativeDevice, Settings};
@@ -58,6 +59,10 @@ pub(crate) struct Controller {
     pub geometry: Arc<AutoGeometry>,
     /// Whether the controller offers a "Direct" mode (per-LED colours).
     pub direct: bool,
+    /// The HID interfaces of the USB device its location names, with their strings, as listed on
+    /// this PC (`None`: not listed; only done for a server on this PC with natively driven
+    /// devices, see [`Session::look_up_interfaces`]).
+    pub interfaces: Option<Arc<[HidDevice]>>,
 }
 
 /// A zone of a [`Controller`].
@@ -99,17 +104,26 @@ impl Controller {
             zones,
             geometry: Arc::new(geometry),
             direct: data.modes.iter().any(|m| m.eq_ignore_ascii_case("direct")),
+            interfaces: None,
         }
     }
 
+    /// The USB ids its location names (`HID: \\?\hid#vid_03f0&pid_028c…`).
+    fn usb_ids(&self) -> Option<(u16, u16)> {
+        crate::hid::ids_from_path(self.location.trim())
+    }
+
     /// The configured device of a native USB backend that drives the device this controller
-    /// stands for: by the USB ids in its location (`HID: \\?\hid#vid_03f0&pid_028c…`) or, for a
-    /// HID device whose location names none, by its name.
+    /// stands for: by the USB ids in its location and, for a device configured with a text
+    /// `match` (or a QMK keyboard), the HID interfaces of those ids ([`NativeDevice::drives`]);
+    /// for a HID device whose location names no ids, by its name.
     fn native<'a>(&self, native: &'a [NativeDevice]) -> Option<&'a NativeDevice> {
         let location = self.location.trim();
         let hid = location.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("hid:"));
-        match crate::hid::ids_from_path(location) {
-            Some((vid, pid)) => native.iter().find(|n| n.has_ids(vid, pid)),
+        match self.usb_ids() {
+            Some((vid, pid)) => {
+                native.iter().find(|n| n.drives(vid, pid, &self.name_lower, self.interfaces.as_deref()))
+            }
             None if hid => native.iter().find(|n| n.has_name(&self.name_lower)),
             None => None,
         }
@@ -159,16 +173,64 @@ struct Binding {
     geometry: Arc<AutoGeometry>,
 }
 
+/// `"name #k"` (lower case) split into `"name"` and `k` (at least 1).
+fn copy_number(text: &str) -> Option<(&str, usize)> {
+    let (base, n) = text.rsplit_once(" #")?;
+    let base = base.trim_end();
+    if base.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok().filter(|&k| k >= 1).map(|k| (base, k))
+}
+
+/// How the controller at `index` is listed when it is added automatically: its name, and for the
+/// k-th of several controllers with the same name (in server order) "Name #k". A `match` of that
+/// form binds exactly this controller (see [`candidates`]).
+fn listed_name(controllers: &[Controller], index: usize) -> String {
+    let c = &controllers[index];
+    let k = 1 + controllers[..index].iter().filter(|o| o.name_lower == c.name_lower).count();
+    if k == 1 { c.name.clone() } else { format!("{} #{k}", c.name) }
+}
+
+/// The controllers a device may bind, and whether its `match` picks one of several identical
+/// controllers.
+///
+/// Every controller whose name contains `matcher` (lower case). If none does and `matcher` is
+/// "Name #k", the k-th controller called "Name" (ignoring case) in server order: the one listed
+/// as "Name #k" when it is added automatically ([`listed_name`]), so a device made from that
+/// entry drives that controller, whichever devices come before it in the file.
+fn candidates(matcher: &str, controllers: &[Controller]) -> (Vec<usize>, bool) {
+    let all: Vec<usize> = (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(matcher)).collect();
+    if !all.is_empty() {
+        return (all, false);
+    }
+    match copy_number(matcher) {
+        Some((base, k)) => {
+            let pick = (0..controllers.len()).filter(|&i| controllers[i].name_lower.trim() == base).nth(k - 1);
+            (pick.into_iter().collect(), true)
+        }
+        None => (Vec::new(), false),
+    }
+}
+
 /// Binds a configured device to a controller (or one of its zones).
 ///
 /// The device takes the first controller, in server order, whose name contains the device's
 /// `match` (case-insensitive) and whose requested part is not taken by an earlier device. So
 /// two devices with the same `match` bind to two identical controllers, and devices with
-/// different zones can share a controller.
+/// different zones can share a controller. A `match` "Name #k" takes the k-th controller called
+/// "Name" (see [`candidates`]); [`derive`] binds such devices first.
 fn bind(spec: &DeviceSpec, controllers: &[Controller], claims: &mut [Claim], peer: &str) -> Result<Binding, String> {
-    let candidates: Vec<usize> =
-        (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(&spec.matcher)).collect();
+    let (candidates, pinned) = candidates(&spec.matcher, controllers);
     if candidates.is_empty() {
+        if pinned && let Some((base, k)) = copy_number(&spec.matcher) {
+            let n = controllers.iter().filter(|c| c.name_lower.trim() == base).count();
+            return Err(format!(
+                "\"{}\" asks for controller #{k} called \"{base}\", but {peer} has {n} (controllers: {})",
+                spec.matcher,
+                list(controllers.iter().map(|c| c.name.as_str()))
+            ));
+        }
         return Err(format!(
             "no controller on {peer} matches \"{}\" (controllers: {})",
             spec.matcher,
@@ -237,9 +299,11 @@ fn bind(spec: &DeviceSpec, controllers: &[Controller], claims: &mut [Claim], pee
 
 /// Derives render targets and statuses of an OpenRGB server.
 ///
-/// Configured devices are bound in configuration order (see [`bind`]). With `auto_add`, every
-/// controller that no configured device uses becomes a device of its own; these are stacked
-/// in equal, non-overlapping full-width rows covering the canvas, in server order.
+/// Configured devices are bound in configuration order (see [`bind`]), those whose `match` picks
+/// one of several identical controllers ("Name #2") first. With `auto_add`, every controller
+/// that no configured device uses becomes a device of its own, listed as [`listed_name`] says;
+/// these are stacked in equal, non-overlapping full-width rows covering the canvas, in server
+/// order.
 ///
 /// A controller that stands for a device a native USB backend drives (`settings.native`, only
 /// for a server on this PC) is never added automatically: OpenRGB still talks to such a device
@@ -270,33 +334,39 @@ pub(crate) fn derive(
         controller: None,
     };
 
-    for spec in specs {
-        let mut entry = status(&spec.name, None);
-        if enumerated {
-            match bind(spec, controllers, &mut claims, peer) {
-                Ok(b) => {
-                    entry.led_count = u32::try_from(b.len).ok();
-                    out.targets.push(Target {
-                        name: spec.name.clone(),
-                        placement: spec.placement.clone(),
-                        calibration: spec.calibration,
-                        led_count: b.len,
-                        geometry: b.geometry,
-                        // Zone indices come from a u16 count.
-                        sink: Sink::OpenRgb {
-                            controller: b.controller,
-                            offset: b.offset,
-                            zone: b.zone.map(|z| z as u32),
-                        },
-                    });
-                }
-                // While disconnected, the connection error is the more useful message.
-                Err(message) if connected => {
-                    entry.state = ConnectionState::Failed;
-                    entry.error = Some(message);
-                }
-                Err(_) => {}
+    // Devices that pick one of several identical controllers ("Name #2") first, so that a device
+    // before them in the file with a plain `match` cannot take their controller; then the others
+    // in file order.
+    let mut bound: Vec<Option<Result<Binding, String>>> = specs.iter().map(|_| None).collect();
+    if enumerated {
+        let pinned: Vec<bool> = specs.iter().map(|s| candidates(&s.matcher, controllers).1).collect();
+        for pass in [true, false] {
+            for (i, spec) in specs.iter().enumerate().filter(|&(i, _)| pinned[i] == pass) {
+                bound[i] = Some(bind(spec, controllers, &mut claims, peer));
             }
+        }
+    }
+    for (spec, result) in specs.iter().zip(bound) {
+        let mut entry = status(&spec.name, None);
+        match result {
+            Some(Ok(b)) => {
+                entry.led_count = u32::try_from(b.len).ok();
+                out.targets.push(Target {
+                    name: spec.name.clone(),
+                    placement: spec.placement.clone(),
+                    calibration: spec.calibration,
+                    led_count: b.len,
+                    geometry: b.geometry,
+                    // Zone indices come from a u16 count.
+                    sink: Sink::OpenRgb { controller: b.controller, offset: b.offset, zone: b.zone.map(|z| z as u32) },
+                });
+            }
+            // While disconnected, the connection error is the more useful message.
+            Some(Err(message)) if connected => {
+                entry.state = ConnectionState::Failed;
+                entry.error = Some(message);
+            }
+            _ => {}
         }
         out.statuses.push(Entry { key: StatusKey::Configured(spec.index), status: entry });
     }
@@ -313,12 +383,9 @@ pub(crate) fn derive(
             })
             .collect();
         let rows = free.len() as f32;
-        let mut names: Vec<String> = Vec::with_capacity(free.len());
         for (row, &index) in free.iter().enumerate() {
             let c = &controllers[index];
-            let duplicates =
-                names.iter().filter(|n| n.as_str() == c.name || n.starts_with(&format!("{} #", c.name))).count();
-            let name = if duplicates == 0 { c.name.clone() } else { format!("{} #{}", c.name, duplicates + 1) };
+            let name = listed_name(controllers, index);
             out.targets.push(Target {
                 name: name.clone(),
                 placement: Placement::new(Rect::new(0.0, row as f32 / rows, 1.0, 1.0 / rows), LedLayout::Auto, false),
@@ -329,7 +396,6 @@ pub(crate) fn derive(
             });
             let status = DeviceStatus { controller: Some(c.name.clone()), ..status(&name, Some(c.led_count)) };
             out.statuses.push(Entry { key: StatusKey::Auto(row), status });
-            names.push(name);
         }
     }
     for (k, (index, device)) in native.into_iter().enumerate() {
@@ -639,8 +705,51 @@ impl Session {
         );
         self.controllers = controllers.into();
         self.slots = self.controllers.iter().map(|_| Slot::default()).collect();
+        self.look_up_interfaces(ctx);
         ctx.set_discovered(Discovered::OpenRgb(self.controllers.clone()));
         self.sync_ownership(ctx)
+    }
+
+    /// Lists the HID interfaces (with their manufacturer and product strings) of the USB devices
+    /// the controllers' locations name, for telling which controllers stand for natively driven
+    /// devices ([`Controller::native`]). Only while the server is on this PC and native devices
+    /// are configured (`Settings.native`), once per enumeration; reading the strings is a request
+    /// to the device, so only the interfaces of those ids are read, and nothing is opened for
+    /// writing. Returns whether anything was added.
+    fn look_up_interfaces(&mut self, ctx: &Ctx) -> bool {
+        if ctx.native().is_empty() || self.controllers.iter().all(|c| c.usb_ids().is_none() || c.interfaces.is_some()) {
+            return false;
+        }
+        let mut ids: Vec<(u16, u16)> = self.controllers.iter().filter_map(Controller::usb_ids).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut vids: Vec<u16> = ids.iter().map(|&(v, _)| v).collect();
+        vids.dedup();
+        let mut found: Vec<HidDevice> = Vec::new();
+        for vid in vids {
+            let pids = ids.iter().filter(|&&(v, _)| v == vid).map(|&(_, p)| p).collect();
+            match ctx.timing.hid_bus.0.devices(&HidFilter { vid: Some(vid), pids, ..HidFilter::default() }) {
+                Ok(list) => found.extend(list),
+                Err(e) => {
+                    debug!("OpenRGB server {}: cannot list the HID devices {vid:04x}: {e}", self.conn.peer);
+                    return false;
+                }
+            }
+        }
+        let controllers: Vec<Controller> = self
+            .controllers
+            .iter()
+            .map(|c| {
+                let mut c = c.clone();
+                if let Some((vid, pid)) = c.usb_ids() {
+                    let own: Vec<HidDevice> = found.iter().filter(|d| (d.vid, d.pid) == (vid, pid)).cloned().collect();
+                    c.interfaces = Some(own.into());
+                }
+                c
+            })
+            .collect();
+        self.controllers = controllers.into();
+        true
     }
 
     /// Switches newly driven controllers to direct mode (`SETCUSTOMMODE`, once per enumeration)
@@ -815,6 +924,10 @@ impl Backend for OpenRgb {
             debug!("OpenRGB server {}: device list changed, enumerating again", self.peer);
             session.enumerate(ctx)?;
         } else if specs_changed {
+            // Native devices configured since the enumeration: look their interfaces up now.
+            if session.look_up_interfaces(ctx) {
+                ctx.set_discovered(Discovered::OpenRgb(session.controllers.clone()));
+            }
             session.sync_ownership(ctx)?;
         }
         Ok(())
@@ -1004,6 +1117,82 @@ mod tests {
         assert_eq!(d.statuses[2].status.led_count, Some(3));
         // Without auto_add only configured devices appear.
         assert_eq!(derive("h:1", &specs, &auto(false), &connected(), &discovered(&cs)).targets.len(), 1);
+    }
+
+    /// P12v2-N2: identical controllers are listed as "Name", "Name #2", … by their place among
+    /// the controllers of that name (also when another one is configured), and `match = "Name
+    /// #k"` binds exactly the k-th one, whatever comes before it in the file.
+    #[test]
+    fn identical_controllers_are_picked_by_their_copy_number() {
+        let cs = [
+            TestController::new("Trident Z Neo", &[("Stick", 4)]),
+            TestController::new("Strip #2", &[("A", 2)]),
+            TestController::new("Trident Z Neo", &[("Stick", 5)]),
+            TestController::new("Trident Z Neo", &[("Stick", 6)]),
+        ];
+        let sinks = |specs: &[DeviceSpec]| {
+            let d = derive("h:1", specs, &auto(true), &connected(), &discovered(&cs));
+            let names: Vec<(String, usize)> = d
+                .targets
+                .iter()
+                .map(|t| match t.sink {
+                    Sink::OpenRgb { controller, .. } => (t.name.clone(), controller),
+                    _ => (t.name.clone(), usize::MAX),
+                })
+                .collect();
+            let errors: Vec<Option<String>> = d.statuses.iter().map(|e| e.status.error.clone()).collect();
+            (names, errors)
+        };
+        // Nothing configured: the three sticks by their place, the strip under its own name.
+        let (all, _) = sinks(&[]);
+        assert_eq!(
+            all,
+            [
+                ("Trident Z Neo".into(), 0),
+                ("Strip #2".into(), 1),
+                ("Trident Z Neo #2".into(), 2),
+                ("Trident Z Neo #3".into(), 3)
+            ]
+        );
+        // "#3" first in the file, then a plain match, then "#2": each takes its own stick, the
+        // plain one the first free.
+        let specs = [
+            spec(0, "Third", "trident z neo #3", None),
+            spec(1, "Plain", "trident", None),
+            spec(2, "Second", "trident z neo #2", None),
+        ];
+        let (bound, errors) = sinks(&specs);
+        assert_eq!(bound[..3], [("Third".into(), 3), ("Plain".into(), 0), ("Second".into(), 2)]);
+        assert_eq!(errors, [None, None, None, None], "the strip is added automatically");
+        assert_eq!(bound[3], ("Strip #2".into(), 1));
+        // Only the second stick configured: the others keep the names they had.
+        let (bound, _) = sinks(&[spec(0, "Mine", "Trident Z Neo #2".to_lowercase().as_str(), None)]);
+        let names: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
+        assert_eq!(names, ["Mine", "Trident Z Neo", "Strip #2", "Trident Z Neo #3"]);
+        // A controller whose name contains the whole `match` is matched as before ("Strip #2").
+        let (bound, _) = sinks(&[spec(0, "S", "strip #2", None)]);
+        assert_eq!(bound[0], ("S".into(), 1));
+        // There is no fourth stick; "#0" is no copy number.
+        let (_, errors) =
+            sinks(&[spec(0, "Fourth", "trident z neo #4", None), spec(1, "Zero", "trident z neo #0", None)]);
+        assert_eq!(
+            errors[0].as_deref(),
+            Some(
+                "\"trident z neo #4\" asks for controller #4 called \"trident z neo\", but h:1 has 3 (controllers: \
+                 \"Trident Z Neo\", \"Strip #2\", \"Trident Z Neo\", \"Trident Z Neo\")"
+            )
+        );
+        assert!(errors[1].as_deref().is_some_and(|e| e.starts_with("no controller on h:1 matches")), "{errors:?}");
+        // Two devices for the same stick: the second one finds it taken.
+        let (_, errors) = sinks(&[spec(0, "A", "trident z neo #2", None), spec(1, "B", "trident z neo #2", None)]);
+        assert_eq!(
+            errors[1].as_deref(),
+            Some("every controller matching \"trident z neo #2\" is already used by another device")
+        );
+        assert_eq!(copy_number("a #12"), Some(("a", 12)));
+        assert_eq!(copy_number("#2"), None);
+        assert_eq!(copy_number("a #"), None);
+        assert_eq!(copy_number("a #x"), None);
     }
 
     /// P5v5-M1: the controllers OpenRGB lists for devices that native backends drive are not

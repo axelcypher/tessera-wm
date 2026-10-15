@@ -337,7 +337,14 @@ Rules per backend:
 * **OpenRGB.** A device binds to the first controller, in the server's order, whose name
   contains `match` and that no earlier device uses. Two devices with the same `match` therefore
   bind to two identical controllers (two RAM sticks, for example), and devices with different
-  `zone`s can share one controller. A device with a `zone` only ever updates that zone; the
+  `zone`s can share one controller. Identical controllers that are added automatically are
+  listed as "Name", "Name #2", "Name #3" … by their place in the server's order; `match =
+  "Name #2"` binds exactly the second controller called "Name" (unless a controller's name
+  contains the whole text), and such devices are bound before the others, so the order of the
+  devices in the file does not matter. The settings app's device layout writes this `match`
+  when "… #2" is placed. The number follows the server's order (for RAM sticks the order of
+  their SMBus addresses); if a stick is no longer detected, the numbers of the ones after it
+  shift. A device with a `zone` only ever updates that zone; the
   controller's other zones keep what OpenRGB shows there. Each driven controller is switched to
   its *Direct* mode once after connecting. When the controller list changes (a device is
   plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every
@@ -439,6 +446,24 @@ ids, whose name fits) is not added by `auto_add`. It is listed in `tesserac fx d
 'Microphone' drives natively …". As long as that entry is there, OpenRGB still holds the
 device; untick it as above. A configured `openrgb` device can still use such a controller on
 purpose.
+
+How a device is recognised:
+
+* **`match = "vid:pid"`**: exactly that USB device.
+* **No `match`**: any device of the backend's models (every HyperX microphone, every Fusion 2
+  controller, …); for `qmk` any keyboard with a QMK raw HID interface (usage page `ff60`), since
+  the backend takes the first one.
+* **A text `match`** (`"duocast"`, `"gmmk"`): Tessera lists the HID interfaces of the USB ids
+  OpenRGB names (on this PC, read-only: their manufacturer and product name) and leaves out only
+  the devices whose name contains the text, as the backend picks its device; for `qmk` it must
+  also have the raw HID interface. If they cannot be listed, a QMK keyboard counts when
+  OpenRGB's name for it contains the text, and for the other backends every device of their
+  models counts (the safe side). A `vid:pid` `match` is the most precise.
+
+"The same PC" means: `localhost`, a loopback address (`127.x.x.x`, `::1` in any form), this
+PC's name (also with a domain, `mypc.fritz.box`) or one of the addresses of its own network
+interfaces. Tessera asks Windows for these; it resolves no names and sends nothing. A server
+given by another name that only DNS knows counts as remote: then nothing is left out.
 
 **SignalRGB** drives the same devices itself (HyperX microphones, Gigabyte mainboards, Corsair
 coolers, Roccat mice, QMK keyboards with its firmware module). Quit it before Tessera drives

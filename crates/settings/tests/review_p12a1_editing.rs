@@ -53,7 +53,14 @@ fn names(d: &Document) -> Vec<String> {
 }
 
 fn monitor(index: usize, name: &str, [x, y, w, h]: [i32; 4], primary: bool) -> Monitor {
-    Monitor { index, name: name.into(), rect: DesktopRect::from_rect(&tessera_core::Rect::new(x, y, w, h)), primary }
+    // Without an id (the monitors are matched by number and rectangle, as before ids were read).
+    Monitor {
+        index,
+        id: String::new(),
+        name: name.into(),
+        rect: DesktopRect::from_rect(&tessera_core::Rect::new(x, y, w, h)),
+        primary,
+    }
 }
 
 fn rects(list: &[Monitor]) -> Vec<DesktopRect> {
@@ -142,10 +149,13 @@ fn snapshot_monitors_carry_the_alias() {
         snap(0, Some("Main"), tessera_core::Rect::new(0, 0, 1920, 1080)),
         snap(1, None, tessera_core::Rect::new(-1920, 200, 1920, 1080)),
     ]);
-    assert_eq!(
-        list,
-        [monitor(0, "Main", [0, 0, 1920, 1080], true), monitor(1, "Model 1", [-1920, 200, 1920, 1080], false)]
-    );
+    // They carry the id of the monitor as well (P12v2-N1: aliases follow the monitor).
+    let expected = [
+        ("DISPLAY0", monitor(0, "Main", [0, 0, 1920, 1080], true)),
+        ("DISPLAY1", monitor(1, "Model 1", [-1920, 200, 1920, 1080], false)),
+    ]
+    .map(|(id, m)| Monitor { id: id.into(), ..m });
+    assert_eq!(list, expected);
 }
 
 /// P12-N1: `docs/settings.md`: "Every drag … is one undo step (… a series of arrow-key moves is

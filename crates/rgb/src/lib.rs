@@ -59,10 +59,10 @@
 //!   PC sleeps; [`DeviceManager::wait_off`] waits (bounded) until every connected device was
 //!   sent its black. While off, workers sleep until the next frame; only the Razer session
 //!   keeps its heartbeat. [`DeviceManager::resumed`] (the PC woke up) opens the USB devices
-//!   anew, which may have been reset, and sends them the last frame again. Dropping the manager (or [`DeviceManager::shutdown`]) sets OpenRGB
-//!   devices to black, sends WLED a final black frame with a one second timeout and deletes the
-//!   Razer session (both hand the devices back to their own lighting); it waits at most about
-//!   three seconds for the workers.
+//!   anew, which may have been reset, and sends them the last frame again. Dropping the manager
+//!   (or [`DeviceManager::shutdown`]) sets OpenRGB devices to black, sends WLED a final black
+//!   frame with a one second timeout and deletes the Razer session (both hand the devices back
+//!   to their own lighting); it waits at most about three seconds for the workers.
 //! * **Robustness.** Every socket operation has a timeout; network input is parsed with bounds
 //!   checks and size limits; a malformed packet fails the connection (which is retried), never
 //!   the process. With RGB disabled no socket is opened and no thread is started.
@@ -123,6 +123,7 @@ mod qmk;
 mod razer;
 mod roccat;
 mod spec;
+mod this_pc;
 mod wled;
 mod worker;
 

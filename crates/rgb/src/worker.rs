@@ -664,6 +664,11 @@ impl Ctx {
         lock(&self.shared.inner).specs.clone()
     }
 
+    /// OpenRGB on this PC: the configured devices native backends drive (`Settings::native`).
+    pub(crate) fn native(&self) -> Arc<[crate::spec::NativeDevice]> {
+        lock(&self.shared.inner).settings.native.clone()
+    }
+
     /// Minimum time between two frames (from `RgbConfig::fps`).
     pub(crate) fn frame_interval(&self) -> Duration {
         lock(&self.shared.inner).settings.frame_interval()

@@ -8,8 +8,9 @@ use tessera_config::RgbConfig;
 use tessera_config::fx::{Fusion2Zone, RazerDevice, RgbBackend, RgbDevice};
 
 use crate::color::Calibration;
-use crate::hid::Selector;
+use crate::hid::{HidDevice, Selector};
 use crate::mapping::Placement;
+use crate::this_pc::ThisPc;
 use crate::{ConnectionState, DeviceStatus};
 
 /// Default WLED realtime UDP port.
@@ -98,19 +99,42 @@ pub(crate) struct NativeDevice {
 }
 
 impl NativeDevice {
-    /// Whether this device may be the USB device `vid:pid`: the ids of its `match`, or else any
-    /// device of the backend's models (a QMK keyboard is only known by the ids of its `match`).
-    pub(crate) fn has_ids(&self, vid: u16, pid: u16) -> bool {
+    /// Whether this device may be the USB device `vid:pid` that an OpenRGB controller called
+    /// `name` (lower case) stands for. `interfaces` are the HID interfaces of `vid:pid` with their
+    /// strings as listed on this PC (`None`: not listed).
+    ///
+    /// * A `match` of `vid:pid`: exactly those ids.
+    /// * Otherwise the device must be one the backend can drive: one of its models, or for QMK a
+    ///   keyboard with a raw HID interface (usage page `ff60`, usage `61`; only known from the
+    ///   interfaces).
+    /// * A text `match` must then be part of the interfaces' manufacturer and product name, as
+    ///   the backend picks its device by it. Without the interfaces, the controller's name must
+    ///   contain it for QMK, and for the others every model counts (the safe side: OpenRGB's
+    ///   controller is left out rather than driven twice).
+    pub(crate) fn drives(&self, vid: u16, pid: u16, name: &str, interfaces: Option<&[HidDevice]>) -> bool {
         if let Some(ids) = self.matcher.as_deref().and_then(parse_ids) {
             return ids == (vid, pid);
         }
-        match self.backend {
+        let raw_hid = |d: &HidDevice| d.usage_page == crate::qmk::USAGE_PAGE && d.usage == crate::qmk::USAGE;
+        let model = match self.backend {
             RgbBackend::HyperxMic => crate::hyperx::model(vid, pid).is_some(),
             RgbBackend::GigabyteFusion2 => crate::fusion2::Chip::from_ids(vid, pid).is_some(),
             RgbBackend::Roccat | RgbBackend::CorsairHydro => {
                 crate::hid::identify(vid, pid).is_some_and(|k| k.backend == Some(self.backend))
             }
+            RgbBackend::Qmk => match interfaces {
+                Some(list) => list.iter().any(raw_hid),
+                None => self.matcher.is_some(),
+            },
             _ => false,
+        };
+        if !model {
+            return false;
+        }
+        let Some(text) = self.matcher.as_deref() else { return true };
+        match interfaces {
+            Some(list) => list.iter().any(|d| d.matches(text) && (self.backend != RgbBackend::Qmk || raw_hid(d))),
+            None => self.backend != RgbBackend::Qmk || name.contains(text),
         }
     }
 
@@ -143,11 +167,6 @@ impl NativeDevice {
 fn parse_ids(text: &str) -> Option<(u16, u16)> {
     let (v, p) = text.trim().split_once(':')?;
     Some((u16::from_str_radix(v.trim(), 16).ok()?, u16::from_str_radix(p.trim(), 16).ok()?))
-}
-
-/// Whether `host` (normalized) is this PC.
-fn is_local(host: &str) -> bool {
-    host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 impl Settings {
@@ -362,6 +381,11 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         })
         .collect();
     let settings = |auto_add: bool| Settings { fps: config.fps, auto_add, native: Arc::new([]) };
+    // Whether a server is on this PC: `localhost`, a loopback address, or (asked only when
+    // needed, without any network traffic) one of this PC's addresses or its name.
+    let this_pc = std::cell::OnceCell::new();
+    let is_local =
+        |host: &str| ThisPc::is_loopback(host) || (!native.is_empty() && this_pc.get_or_init(ThisPc::query).is(host));
     let openrgb_settings = |host: &str, auto_add: bool| Settings {
         native: if is_local(host) { native.clone() } else { Arc::new([]) },
         ..settings(auto_add)
