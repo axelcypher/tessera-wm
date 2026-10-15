@@ -515,6 +515,7 @@ fn floating_bar(c: &mut Checker, cfg: &Config) {
         // some of them and are looked at by themselves below).
         let mut bar = b.clone();
         let mut path = "bar.reserve_space".to_owned();
+        let mut applied = Vec::new();
         let mut alone = Vec::new();
         for (i, o) in b.overrides.iter().enumerate() {
             let pick = slot.pick(&o.monitors, &aliases);
@@ -522,6 +523,7 @@ fn floating_bar(c: &mut Checker, cfg: &Config) {
             match pick {
                 Pick::Yes if everywhere => {
                     o.apply(&mut bar);
+                    applied.push(i);
                     if moves(o) {
                         path = format!("bar.overrides[{i}]");
                     }
@@ -533,9 +535,17 @@ fn floating_bar(c: &mut Checker, cfg: &Config) {
         let sure = shown == Pick::Yes && (slot.entry.is_some() || entries == 0 || beyond(&b.monitors));
         found.add(path, sure, floating_bar_gap(cfg, &bar, slot));
         for (i, pick) in alone {
-            let Some(o) = b.overrides.get(i).filter(|o| moves(o)) else { continue };
-            let mut with = bar.clone();
-            o.apply(&mut with);
+            if !b.overrides.get(i).is_some_and(moves) {
+                continue;
+            }
+            // In file order, as at run time: a later override that applies wins over this one
+            // (P4v5-N1).
+            let mut with = b.clone();
+            for (j, o) in b.overrides.iter().enumerate() {
+                if j == i || applied.contains(&j) {
+                    o.apply(&mut with);
+                }
+            }
             let gap = floating_bar_gap(cfg, &with, slot).map(|g| format!("on the monitors of this entry: {g}"));
             found.add(format!("bar.overrides[{i}]"), shown == Pick::Yes && pick == Pick::Yes, gap);
         }
