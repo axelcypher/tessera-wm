@@ -1,12 +1,16 @@
 name: Release
 
 # Builds the Windows release artifacts: a portable zip, an MSI installer and SHA-256 checksums.
-# Pushing a tag `vX.Y.Z` publishes a GitHub release. Running the workflow manually only builds
-# the artifacts (a dry run of the packaging), also when it is started on a tag.
+# Pushing a tag `vX.Y.Z` on `main` (the release channel) publishes a GitHub release; a tag on a
+# commit that is not on `main` fails. Running the workflow manually only builds the artifacts
+# (a dry run of the packaging), also when it is started on a tag or another branch. The steps
+# of a release are described in docs/releasing.md.
 #
 # Code signing is optional: with the repository secrets WINDOWS_CERT_PFX (the .pfx file,
 # base64 encoded) and WINDOWS_CERT_PASSWORD the executables and the MSI are signed with
-# Authenticode (packaging/sign.ps1); without them the artifacts are built unsigned.
+# Authenticode (packaging/sign.ps1); without them the artifacts are built unsigned. A .pfx only
+# works for certificates of an internal CA: publicly trusted code signing certificates keep
+# their key in hardware or a signing service (docs/releasing.md, "Code signing").
 #
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
 
@@ -44,10 +48,22 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The whole history: a release tag must be on `main` (checked below).
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       # No build cache: release builds start from a clean state.
+
+      - name: Releases come from main
+        # Only for a pushed tag, the only run that publishes.
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -eq 1) { throw "Tag $env:GITHUB_REF_NAME is not on main, the release channel" }
+          if ($LASTEXITCODE -ne 0) { throw "cannot compare $env:GITHUB_REF_NAME with main" }
 
       - name: Determine the version
         id: version
@@ -71,6 +87,8 @@ jobs:
           "version=$cargo" >> $env:GITHUB_OUTPUT
           "msi=$major.$minor.$patch.$build" >> $env:GITHUB_OUTPUT
           "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          # The same fourth field in the version resource of the executables (crates/build).
+          "TESSERA_BUILD_NUMBER=$build" >> $env:GITHUB_ENV
           "Version $cargo, MSI version $major.$minor.$patch.$build, prerelease: $prerelease"
 
       - name: Test
@@ -78,6 +96,18 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --release --locked
+
+      - name: Check the version resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
+            $info = (Get-Item "target/release/$exe.exe").VersionInfo
+            "{0}: {1} {2}, file version {3}, {4}" -f $exe, $info.ProductName, $info.ProductVersion, $info.FileVersion, $info.FileDescription
+            if ($info.ProductName -ne 'Tessera' -or $info.ProductVersion -ne '${{ steps.version.outputs.version }}' -or $info.FileVersion -ne '${{ steps.version.outputs.msi }}') {
+              throw "$exe.exe has no or a wrong version resource"
+            }
+          }
 
       - name: Sign the executables
         if: env.SIGNING == 'true'

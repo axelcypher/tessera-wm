@@ -25,7 +25,9 @@ built.</p>
 </ul>
 
 {{#each licenses}}
-<h2 id="{{id}}">{{name}}</h2>
+{{!-- Several texts of one license (e.g. MIT with different copyright lines) follow each other;
+      only the first gets the anchor the overview links to, so that every id is unique. --}}
+<h2{{#if first_of_kind}} id="{{id}}"{{/if}}>{{name}}</h2>
 <p>Used by:</p>
 <ul class="crates">
 {{#each used_by}}
