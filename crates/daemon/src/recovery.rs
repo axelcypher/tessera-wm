@@ -23,7 +23,8 @@ use tessera_core::snapshot::SessionWindow;
 pub struct RecoveryState {
     /// Format version, see [`RecoveryState::VERSION`].
     pub version: u32,
-    /// Windows hidden by Tessera.
+    /// Windows hidden by Tessera (also windows it minimized whose application hid them on top,
+    /// until the application shows them again: they are restored then).
     #[serde(default)]
     pub hidden: Vec<SessionWindow>,
     /// The windows of `hidden` that Tessera hid by minimizing them (the others with `SW_HIDE`).
@@ -33,7 +34,7 @@ pub struct RecoveryState {
     /// resetting the opacity of a window that is opaque already does nothing.
     #[serde(default)]
     pub transparent: Vec<SessionWindow>,
-    /// Windows whose title bar Tessera removed.
+    /// Windows whose title bar Tessera removed (until giving it back is confirmed).
     #[serde(default)]
     pub captionless: Vec<SessionWindow>,
 }

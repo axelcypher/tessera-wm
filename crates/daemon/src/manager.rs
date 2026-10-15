@@ -355,9 +355,10 @@ impl<P: Platform> Manager<P> {
                     {
                         // How: Tessera hides with `SW_HIDE` (invisible) or by minimizing (visible
                         // and minimized).
-                        let minimized = self.platform.window_info(*w).is_some_and(|info| {
-                            identity.matches(&info) && info.flags.visible && info.flags.minimized
-                        });
+                        let minimized = self
+                            .platform
+                            .window_info(*w)
+                            .is_some_and(|info| identity.matches(&info) && info.flags.visible && info.flags.minimized);
                         let how = if minimized { HidingBehaviour::Minimize } else { HidingBehaviour::Hide };
                         self.tracked.hide(identity.clone(), how);
                     }

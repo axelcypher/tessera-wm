@@ -37,3 +37,10 @@ jobs:
         env:
           PROPTEST_CASES: "25000"
         run: cargo test --release --locked -p tessera-daemon random_desktop_sessions
+      - name: Keep the failing cases
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proptest-regressions
+          path: crates/*/proptest-regressions/
+          if-no-files-found: ignore

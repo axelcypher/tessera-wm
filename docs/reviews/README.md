@@ -34,9 +34,12 @@ abgelegt und begründet die vergebene Note.
 - **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
   Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
   und die niedrigen Befunde N1–N10.
-- **Phase 3:** Versuch 2 mit 8.4 knapp nicht bestanden; Korrekturen für Versuch 3 laufen
-  (M1 Mover-Fix-up nach Monitorwechsel, M2 Minimize-Modus, M3 Stopp wartet nicht auf den
-  Style-Worker, M4 Property-Test, N1–N7).
+- **Phase 3:** Versuch 2 mit 8.4 knapp nicht bestanden. Die Korrekturen für Versuch 3 sind
+  umgesetzt (M1–M4, N1–N7; alle 14 Tests des Reviewers sind als `manager/tests_rv3_2.rs` Teil
+  der Crate und grün). Die Simulation bildet jetzt Mover-Fix-ups mit Geometrie-Orakel, den
+  asynchronen Style-Worker mit hängenden Fenstern, Titelleisten und `SW_SHOW` ohne Restore ab;
+  die dabei gefundenen Fälle sind behoben und in den Regressionstabellen. Der Review von
+  Versuch 3 steht aus.
 - **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
   zur Migration) sowie die `--stats`-Messung unter Windows.
 - **Phase 6:** Korrekturen für Versuch 3 umgesetzt (alle Befunde aus Versuch 2); Review steht aus.

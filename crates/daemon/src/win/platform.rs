@@ -116,6 +116,12 @@ fn is_iconic(h: HWND) -> bool {
     unsafe { IsIconic(h).as_bool() }
 }
 
+/// Whether a window is maximized.
+fn is_zoomed(h: HWND) -> bool {
+    // SAFETY: IsZoomed accepts any value.
+    unsafe { IsZoomed(h).as_bool() }
+}
+
 /// Shows a window Tessera hid, without activating it, the way it was hidden. A window hidden
 /// with `SW_HIDE` is shown with `SW_SHOWNA`, which keeps a window the user minimized minimized
 /// (only the user restores what the user minimized). A window Tessera minimized to hide it is
@@ -371,12 +377,11 @@ impl WinPlatform {
     }
 
     fn unmaximize_now(&mut self, w: WindowId, h: HWND) {
-        // SAFETY: read-only state query.
         if is_iconic(h) {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
             self.styled.insert(w);
             self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
-        } else if unsafe { IsZoomed(h).as_bool() } {
+        } else if is_zoomed(h) {
             show_async(h, SW_SHOWNOACTIVATE);
             // The window returns to the frame it had before it was maximized, not to the one
             // Tessera asked for meanwhile (a move of a maximized window only changes the
@@ -754,8 +759,7 @@ impl Platform for WinPlatform {
 
     fn window_restored(&mut self, window: WindowId) {
         let h = hwnd(window);
-        // SAFETY: read-only state query.
-        if is_iconic(h) || unsafe { IsZoomed(h).as_bool() } {
+        if is_iconic(h) || is_zoomed(h) {
             // Minimized again meanwhile, or restored to the maximized state (not positioned).
             return;
         }

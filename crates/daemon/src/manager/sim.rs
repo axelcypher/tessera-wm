@@ -5,11 +5,16 @@
 //! hidden forever, windows of other programs that suddenly appear) come from exactly that. The
 //! [`Sim`] desktop models:
 //!
-//! * **The effect executor** of the daemon (`win::platform::WinPlatform` and the style worker in
-//!   `win::worker`): which `ShowWindowAsync` command an effect becomes in each hiding mode, the
-//!   positions of minimized windows applied when they are shown, restores and unmaximizes of
-//!   hidden windows deferred until they are shown, `forget_window`, the layered-window
-//!   bookkeeping of transparency. [`Executor`] mirrors that code; keep the two in sync.
+//! * **The effect executor** of the daemon (`win::platform::WinPlatform`): which
+//!   `ShowWindowAsync` command an effect becomes in each hiding mode, the positions of minimized
+//!   windows applied when they are shown or restored, restores and unmaximizes of hidden windows
+//!   deferred until they are shown, the frames focus follows mouse aims at, `forget_window` and
+//!   `release_window`. [`Executor`] mirrors that code; keep the two in sync. Two parts run the
+//!   daemon's own code: the **mover** (`crate::motion`: how each position request is carried
+//!   out, the delayed fix-ups after monitor changes, which a later request supersedes) and the
+//!   **style worker** (`crate::style_queue`), which runs asynchronously, like the real worker
+//!   thread: transparency and title bar changes happen when the test lets the worker run, wait
+//!   while their window does not respond (a *hung* application), and are lost with the process.
 //! * **Asynchronous execution**: every request is queued for the target window's thread and
 //!   executed later (the property test decides when), in order per window, interleaved with the
 //!   requests for other windows and with what users and applications do in the meantime.
@@ -25,8 +30,9 @@
 //!
 //! Applications open windows (ordinary ones, maximized, fullscreen, ones that rules place on
 //! other workspaces, slow starters, floating ones, invisible helper windows that are never meant
-//! to be shown, tool windows), close them, hide them (closed to the notification area), show
-//! them again, go fullscreen and rename them. The user clicks, minimizes, restores, maximizes and
+//! to be shown, tool windows, ones whose title bar a rule removes), close them, hide them (closed
+//! to the notification area), show them again (restoring them, or with `SW_SHOW`, which keeps a
+//! minimized window minimized), go fullscreen, rename them and stop responding. The user clicks, minimizes, restores, maximizes and
 //! drags windows; the shell cloaks windows (virtual desktops); monitors come and go; time jumps
 //! past the expectation TTL of the core. Window handles are reused by windows of other processes.
 //! On the daemon side the test sends hotkeys and IPC commands, reloads the configuration (also
@@ -45,7 +51,12 @@
 //!   visible), also right after a crash and restart. Conversely, no window the running instance
 //!   believes hidden is on screen (visible, not minimized, not cloaked).
 //! * **No window permanently hidden**: after a clean stop (and after the applications processed
-//!   the requests), no window is hidden, minimized or transparent because of Tessera.
+//!   the requests), no window is hidden, minimized, transparent or without its title bar because
+//!   of Tessera. A window whose application does not respond may keep its transparency or lack
+//!   its title bar, if the recovery file lists it (the next start makes the change).
+//! * **Every window where Tessera believes it**: once everything has settled (fix-ups included),
+//!   every window Tessera arranges is at the frame Tessera last asked for, unless the user or its
+//!   application moved, maximized or fullscreened it since.
 //! * The invariants of the core hold after every step.
 //!
 //! # Accepted limitations
@@ -1482,8 +1493,7 @@ impl Platform for Sim {
             return;
         }
         self.exec.restoring.remove(&window);
-        let wanted =
-            self.exec.deferred.remove(&window).or_else(|| self.exec.targets.get(&window).map(|r| (*r, false)));
+        let wanted = self.exec.deferred.remove(&window).or_else(|| self.exec.targets.get(&window).map(|r| (*r, false)));
         if let Some((rect, cross_monitor)) = wanted {
             if f.visible && !f.maximized {
                 self.exec.measured.insert(window);
@@ -1941,19 +1951,16 @@ impl World {
             let Some(o) = m.platform.windows.get(w) else { continue };
             let f = o.info.flags;
             let arranged = match m.wm().locate(*w) {
-                Some(tessera_core::wm::Location::Tiled { monitor, workspace, .. }) => {
-                    m.wm().monitors().get(monitor).and_then(|mon| mon.workspaces.get(workspace)).is_some_and(|ws| ws.tiling)
-                }
+                Some(tessera_core::wm::Location::Tiled { monitor, workspace, .. }) => m
+                    .wm()
+                    .monitors()
+                    .get(monitor)
+                    .and_then(|mon| mon.workspaces.get(workspace))
+                    .is_some_and(|ws| ws.tiling),
                 Some(_) => true,
                 None => false,
             };
-            if !arranged
-                || !o.displayed()
-                || f.maximized
-                || f.fullscreen
-                || o.user_moved
-                || o.unattributable
-            {
+            if !arranged || !o.displayed() || f.maximized || f.fullscreen || o.user_moved || o.unattributable {
                 continue;
             }
             if o.info.rect != *r {
@@ -2736,7 +2743,12 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: cases(),
-        failure_persistence: None,
+        // Failing cases are kept (`crates/daemon/proptest-regressions/manager/sim.txt`) and
+        // replayed first; the nightly run uploads the file. Add the minimal input to the
+        // regression tables below once the cause is fixed.
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::SourceParallel(
+            "proptest-regressions",
+        ))),
         .. ProptestConfig::default()
     })]
 
@@ -2945,6 +2957,43 @@ fn regressions_hide() {
                 Run(185),
                 Deliver(1),
                 Run(0),
+            ],
+        ),
+        // Phase 3 review, attempt 2, and the sessions the extended simulation found while it was
+        // fixed. A maximized window (Tessera's own request in flight) was moved and unmaximized:
+        // it went back to its old frame.
+        (
+            &[(7, Player)],
+            &[
+                Hotkey(28),
+                Run(0),
+                Command(245),
+                Run(0),
+                Spawn { slot: 0, kind: App, variant: 3, share: None },
+                Run(0),
+                Command(66),
+                Command(54),
+                Hotkey(235),
+                Monitors(184),
+                Run(0),
+            ],
+        ),
+        // An uncloaked window the user minimized meanwhile was restored by the executor's guess
+        // that a previous instance had minimized it.
+        (&[(5, Float)], &[Cloak(5), Deliver(1), Cloak(5), Minimize(5), Run(0), Run(0)]),
+        // A minimize still queued swallowed a position; the user restored the window.
+        (
+            &[],
+            &[
+                Spawn { slot: 5, kind: Follow, variant: 1, share: None },
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                Command(117),
+                Explode,
+                Spawn { slot: 0, kind: App, variant: 1, share: None },
+                Deliver(2),
+                Restore(5),
+                Run(0),
+                Deliver(4),
             ],
         ),
     ];
@@ -3188,9 +3237,177 @@ fn regressions_minimize() {
                 Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
             ],
         ),
+        // Phase 3 review, attempt 2, M4: an uncloaked window its application had hidden
+        // meanwhile was shown.
+        (
+            &[],
+            &[
+                Spawn { slot: 6, kind: Tray, variant: 1, share: Some(4) },
+                Deliver(2),
+                Cloak(6),
+                Deliver(1),
+                Cloak(6),
+                AppHide(6),
+                Deliver(2),
+                Run(0),
+            ],
+        ),
+        // The sessions the extended simulation found while the findings were fixed. A window
+        // minimized by Tessera and hidden by its application, shown again (`SW_SHOW`) after a
+        // restart, stayed minimized.
+        (
+            &[(1, Player)],
+            &[
+                Spawn { slot: 0, kind: Follow, variant: 0, share: None },
+                Settle,
+                AppHide(1),
+                Crash { panic_hook: false, lost_recovery: 1, lost_session: 0 },
+                AppReveal(1),
+                Deliver(1),
+                Run(0),
+                Run(0),
+                Run(0),
+            ],
+        ),
+        // The same, shown again by its application right before a stop.
+        (
+            &[],
+            &[
+                Hotkey(104),
+                Deliver(1),
+                Run(0),
+                Spawn { slot: 5, kind: Slow, variant: 1, share: None },
+                Spawn { slot: 0, kind: Player, variant: 2, share: None },
+                Settle,
+                Command(176),
+                Deliver(1),
+                Run(56),
+                AppHide(5),
+                Hotkey(188),
+                Run(0),
+                Run(0),
+                Run(0),
+                Run(0),
+                Deliver(3),
+                AppReveal(5),
+                Stop,
+            ],
+        ),
+        // The same after a show Tessera skipped because the application had just hidden it.
+        (
+            &[(3, Tray)],
+            &[
+                Spawn { slot: 0, kind: Follow, variant: 3, share: None },
+                Run(0),
+                Settle,
+                Run(0),
+                Command(210),
+                AppHide(3),
+                Settle,
+                AppReveal(3),
+                Settle,
+                Run(0),
+                Run(0),
+            ],
+        ),
+        // A position requested while Tessera's minimize was still queued was lost.
+        (
+            &[(1, App)],
+            &[
+                Spawn { slot: 4, kind: App, variant: 1, share: None },
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                Command(197),
+                Command(155),
+                Run(0),
+            ],
+        ),
+        // A window the previous instance minimized was taken for one the user minimized and
+        // stayed minimized.
+        (
+            &[(1, Float)],
+            &[
+                Command(73),
+                Deliver(1),
+                Stop,
+                AppShow(1),
+                Run(0),
+                Command(45),
+                Deliver(3),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+            ],
+        ),
+        // A tiled window left fullscreen and kept the application's frame.
+        (
+            &[],
+            &[
+                Spawn { slot: 0, kind: App, variant: 3, share: None },
+                Spawn { slot: 1, kind: Player, variant: 2, share: None },
+                Wait(0),
+                Fullscreen(0),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                Fullscreen(0),
+                Run(0),
+            ],
+        ),
+        // A window minimized while the shell moved it to another virtual desktop was dropped
+        // from the recovery list.
+        (
+            &[(6, App)],
+            &[
+                Spawn { slot: 0, kind: Slow, variant: 1, share: None },
+                Spawn { slot: 7, kind: Float, variant: 0, share: None },
+                Run(0),
+                Reload(4),
+                DeliverAll,
+                Command(36),
+                Deliver(1),
+                Reload(0),
+                Cloak(6),
+                Hotkey(25),
+            ],
+        ),
+        // The confirmation of an earlier title bar restore was taken for the latest one; a crash
+        // lost the title bar.
+        (
+            &[],
+            &[
+                Spawn { slot: 4, kind: App, variant: 2, share: None },
+                Run(0),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                Command(0),
+                Spawn { slot: 0, kind: App, variant: 1, share: None },
+                Command(95),
+                Click(4),
+                Monitors(0),
+                Command(207),
+                Explode,
+                Deliver(2),
+                RunAll,
+                Deliver(3),
+                RunAll,
+                Deliver(3),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+            ],
+        ),
+        // An internal error while stopping: transparency was not given back.
+        (
+            &[],
+            &[
+                Spawn { slot: 1, kind: App, variant: 0, share: None },
+                Spawn { slot: 2, kind: App, variant: 3, share: None },
+                Stop,
+                Run(0),
+                Run(0),
+                Run(0),
+                Command(65),
+                Explode,
+                Styles,
+                Deliver(4),
+                Stop,
+            ],
+        ),
     ];
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Minimize, initial, steps);
     }
 }
-
