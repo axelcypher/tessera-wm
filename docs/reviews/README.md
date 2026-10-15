@@ -26,6 +26,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -119,6 +120,24 @@ abgelegt und begründet die vergebene Note.
 
   Offen ist außerdem die Prüfung am CoolIT-Kühler: Geräte-ID, Echo der Antworten, Zurücklesen
   der Farben und die verträgliche Rate.
+
+  Nachtrag Versuch 5 (HyperX-Mikrofone, Gigabyte RGB Fusion 2) mit 8.4 nicht bestanden. Die
+  Protokolle sind byte-genau, Fusion 2 sendet nur Lichtbefehle, das Audiogerät wird nie
+  geöffnet. Zu beheben:
+  - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
+    Controller für Mikrofon und Mainboard auf; beide werden doppelt angesteuert, OpenRGB setzt
+    den Fusion-Controller beim Start zurück und sendet dem Mikrofon eigene Keepalives.
+  - P5v5-M2 (Mittel): Nach einem Reset des ITE-Controllers (Aufwachen aus dem Standby, Start
+    von OpenRGB) sendet Tessera den Moduswechsel `32` nicht erneut; die D_LED-Header bleiben auf
+    dem eigenen Effekt, bis `tessera-fx` neu startet.
+  - P5v5-N1: `wait_off` meldet bei Fusion 2 „schwarz gesendet“ bis zu 33 ms zu früh.
+  - P5v5-N2: Der 5702 nimmt bis 1024 LEDs pro Header an; für IT57xx gelten höchstens 256.
+  - P5v5-N3: Doku- und Merge-Reste (doppelter Absatz in `rgb.md`, README ohne HyperX,
+    `match` ohne Fusion 2, „nur `ff90`“ gegenüber dem Code, fehlende Lizenzangaben).
+  - P5v4-N1 betrifft jetzt die H115i Platinum des Auftraggebers; P5v4-N2 gilt auch für die
+    neuen Backends (zwei Geräte namens „Mic“ öffnen das Mikrofon zweimal).
+  - Hinweis: Auf dem Rechner des Auftraggebers läuft SignalRGB; es steuert dieselben Geräte und
+    muss für den Hardwaretest beendet werden.
 - **Phase 7:** Versuch 2 mit 8.7 bestanden. Offen: das Upgrade mit laufendem Tessera ist unter
   Windows nicht erprobt (V2-M1; die Doku sagt das jetzt, die Einstellungsanwendung reagiert
   noch nicht auf `WM_ENDSESSION`), Signatur nur mit exportierbarem Zertifikat vorbereitet
