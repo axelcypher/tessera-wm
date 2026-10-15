@@ -34,7 +34,9 @@ Security on Windows:
   identify the client but cannot impersonate it) and verify that the server process runs as the
   same user with at least medium integrity (`GetNamedPipeServerProcessId` and the process token:
   a sandboxed process of the same user is refused like another user; for an elevated server
-  whose token cannot be read, the pipe's owner must be the user, `Administrators` or `SYSTEM`).
+  whose token cannot be read, the pipe's owner must be `Administrators` or `SYSTEM`, or the user
+  with a pipe whose integrity label is at least medium — a sandboxed process can hide its token,
+  but not raise the label of its pipe).
 * The server learns the client's process id, elevation and integrity level
   (`GetNamedPipeClientProcessId` and the client's token). While the daemon runs elevated it
   refuses `exec`, `reload-configuration`, `load` and `save` from clients that are not elevated.

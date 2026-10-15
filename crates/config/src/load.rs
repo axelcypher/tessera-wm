@@ -214,6 +214,22 @@ impl LoadedConfig {
             .filter(|key| !running.iter().any(|lock| lock == ALL_SETTINGS || lock_covers(lock, key)))
             .collect()
     }
+
+    /// What a long running program applies when its files changed, given the result of
+    /// [`load_with_fallback`] (this configuration and its `error`) and `running`, the runtime
+    /// locked keys of the configuration in use: this configuration if it loaded completely or if
+    /// the machine policy now locks more than `running` (fail closed, see [`Self::locks_beyond`]),
+    /// otherwise the error (the running configuration stays active until the files are fixed).
+    ///
+    /// # Errors
+    ///
+    /// `error` when the files cannot be applied completely and the policy does not lock more.
+    pub fn into_reload(self, error: Option<String>, running: &[String]) -> Result<Self, String> {
+        match error {
+            Some(e) if self.locks_beyond(running).is_empty() => Err(e),
+            _ => Ok(self),
+        }
+    }
 }
 
 /// Loads the configuration from the standard locations.

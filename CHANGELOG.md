@@ -248,6 +248,16 @@ such as `-rc.1`.
 * Configuration: a policy with `[policy] append = ["monitors"]` no longer lets the workspaces of
   the user's `[[monitors]]` override a locked `layout.default`, `layout.container_padding`,
   `layout.workspace_padding` or `general.default_workspaces`.
+* Status bar: a machine policy that cannot be applied and is deployed while the bar runs is now
+  enforced at once (the bar's hot reload applies what can be applied with the policy's locks,
+  like the daemon and `tessera-fx`); before, the bar kept its configuration until a restart.
+* IPC clients (`tesserac`, bar, settings): when the token of the process serving the pipe cannot
+  be read, a pipe owned by the user is accepted only if its integrity label is at least medium.
+  A sandboxed process of the same user that hid its token from the user could otherwise serve
+  the pipe name.
+* Documentation: the README no longer says that a policy users may not read always fails
+  closed; docs/configuration.md explains that restricting the machine folder (instead of the
+  file) makes Tessera ignore it.
 
 ## [0.1.0] — first release (not yet published)
 

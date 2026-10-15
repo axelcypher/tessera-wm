@@ -106,8 +106,8 @@ what can be applied, and show the error as a notification:
 A policy is never "half applied": either it is valid and applied, or its keys are locked to
 their defaults. The same holds while Tessera runs: a policy deployed or changed later that
 cannot be applied is enforced at the next reload with its locks. A broken user file alone keeps
-the running configuration (and its locks) active until it is fixed. The wallpaper/RGB service
-(`tessera-fx`) follows the same rules.
+the running configuration (and its locks) active until it is fixed. The status bar
+(`tessera-bar`) and the wallpaper/RGB service (`tessera-fx`) follow the same rules.
 
 ## Machine defaults and policy
 
@@ -165,7 +165,11 @@ policy restricted to administrators — is **not** ignored: only an administrato
 there, so Tessera fails closed and locks all settings (see
 [When a file cannot be applied](#when-a-file-cannot-be-applied)). The same holds when users may
 not even look into the protected directory. A directory whose own permissions users cannot read
-cannot be verified and is ignored like an unprotected one.
+cannot be verified and is ignored like an unprotected one (any user could have created it). So
+to keep the policy from users, restrict **the file**, not the folder: removing `Users` from the
+folder (for example with `icacls` and grants for `Administrators` and `SYSTEM` only) also takes
+away their right to read its permissions, and the policy is then ignored for every standard
+user.
 
 The MSI installer creates `C:\ProgramData\Tessera` with these permissions (owner
 `Administrators`; full control for `Administrators` and `SYSTEM`, read for `Users`; no

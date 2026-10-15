@@ -75,3 +75,29 @@ fn replaced_monitors_keep_the_policys_workspace_values() {
     assert_eq!(names, vec![Some("corp".to_owned())]);
     assert!(loaded.config.monitors[0].workspaces[0].layout.is_some(), "the policy's own workspace value stays");
 }
+
+/// V4-N4: the hot reload of the bar (like the daemon and the FX service) keeps the running
+/// configuration when the files cannot be applied completely, unless the machine policy now
+/// locks more than the running configuration: then the fallback applies (fail closed).
+#[test]
+fn reload_applies_the_fallback_only_when_the_policy_locks_more() {
+    let dir = tmp("reload");
+    let sources =
+        write_sources(&dir, "[general\nfocus_follows_mouse = true\n", "[general]\nfocus_follows_mouse = false\n");
+    let options = LoadOptions::unverified();
+    let (loaded, error) = tessera_config::load_from_with_fallback(&sources, &options);
+    assert!(error.is_some(), "the user file is broken");
+    let locks = loaded.runtime_locked_keys();
+    assert!(!locks.is_empty());
+    // The running configuration already has the policy's locks: keep it.
+    assert!(loaded.clone().into_reload(error.clone(), &locks).is_err());
+    // The policy was deployed while the program ran: apply what can be applied.
+    let applied = loaded.into_reload(error, &[]).unwrap();
+    assert!(!applied.config.general.focus_follows_mouse);
+    // A configuration that loads completely is always applied.
+    std::fs::write(&sources.user, "[general]\nfocus_follows_mouse = true\n").unwrap();
+    let (loaded, error) = tessera_config::load_from_with_fallback(&sources, &options);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(error.is_none(), "{error:?}");
+    assert!(loaded.into_reload(None, &locks).is_ok());
+}

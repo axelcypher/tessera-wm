@@ -57,7 +57,9 @@ commands, and able to migrate a komorebi setup in one step.
   their file (also not per workspace); runtime commands and wallpaper/RGB requests that would
   change a locked setting are refused (every command and request is classified). Machine files
   are only read when only administrators can change them, and a policy that cannot be applied —
-  also one users may not read, or one deployed while Tessera runs — fails closed.
+  also a policy file users may not read, or one deployed while Tessera runs — fails closed. (A
+  machine folder whose own permissions users may not read cannot be verified and is ignored; see
+  docs/configuration.md.)
 * **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
 
 ## Quick start
