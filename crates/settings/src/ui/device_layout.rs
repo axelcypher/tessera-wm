@@ -35,6 +35,8 @@ const ROTATE_DISTANCE: f32 = 26.0;
 const SNAP_POINTS: f32 = 8.0;
 /// How often the live colours are asked for.
 const LIVE_POLL: Duration = Duration::from_secs(1);
+/// How often the FX service is asked while it shows no colours (not running, RGB off).
+const IDLE_POLL: Duration = Duration::from_secs(5);
 /// The grid sizes to choose from, in desktop pixels.
 const GRIDS: [f32; 5] = [5.0, 10.0, 20.0, 50.0, 100.0];
 
@@ -159,21 +161,24 @@ fn monitors(ctx: &Ctx<'_>, fetched: Option<&Fetched>) -> Vec<Monitor> {
     }
 }
 
-/// Asks the FX service when the tab is shown, and once a second for the live colours while the
-/// window has the focus.
+/// Asks the FX service when the tab is shown, and for the live colours while the window has the
+/// focus: once a second while it shows colours, every few seconds while it does not run or has
+/// no colours to show (RGB off), so that the preview starts when it does.
 fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     let now = Instant::now();
     let live = ed.live_colors && ui.input(|i| i.focused);
+    let showing = matches!(&ctx.live.rgb, Some(Fetched { live: Ok(l), .. }) if l.image.is_some());
+    let interval = if showing { LIVE_POLL } else { IDLE_POLL };
     let due = match ed.polled {
         None => true,
-        Some(at) => live && now >= at + LIVE_POLL,
+        Some(at) => live && now >= at + interval,
     };
     if due && !ctx.live.rgb_pending {
         ed.polled = Some(now);
         ctx.act(Action::Job(Job::RgbPreview));
     }
     if live {
-        let next = ed.polled.map_or(LIVE_POLL, |at| (at + LIVE_POLL).saturating_duration_since(now));
+        let next = ed.polled.map_or(interval, |at| (at + interval).saturating_duration_since(now));
         ui.ctx().request_repaint_after(next.max(Duration::from_millis(100)));
     }
 }

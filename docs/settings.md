@@ -219,15 +219,18 @@ device is ringed, so its direction shows.
   card or two identical RAM sticks are placed one by one. **Remove from the canvas** returns a
   device to canvas coordinates.
 * **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
-  gives it, from its current canvas image, sampled exactly like the devices are (also for
-  positions you have not saved yet), and the canvas image is shown faintly where it lies on the
-  desktop. It is asked for once a second while the tab is shown and the window has the focus
-  (the window then redraws once a second); untick **Live colours** for a static preview. Without
-  the service, the LEDs are grey and the device's configured shape is shown (its LED count, or
-  eight LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a
-  cooler) come from the service.
+  gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
+  image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
+  colour of the current canvas at its new place (after saving, an effect's canvas also grows to
+  cover devices beyond the monitors). The image is asked for once a second while the tab is shown
+  and the window has the focus (the window then redraws once a second; every five seconds while
+  the service shows no colours); untick **Live colours** for a static preview. Without the
+  service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
+  LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
+  come from the service.
 
-Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y); **Save** writes
+Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
+arrow-key moves is one step as well); **Save** writes
 `position`, `size`, `rotation` and the other keys of the device into `tessera.toml` and keeps the
 rest of the file as it is. The monitors come from the running window manager, else from the FX
 service, else from Windows directly.
