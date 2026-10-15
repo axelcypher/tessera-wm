@@ -53,35 +53,38 @@ such as `-rc.1`.
   WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
   still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
   every monitor that shows them, on the GPU where possible (frames stay on the GPU; a frame the
-  decoder delivers in system memory is uploaded instead), at most at their own frame rate, and
-  pause with the wallpaper. Fill modes cover/fill, contain/fit, stretch, center and tile, per
-  monitor or across the desktop canvas; layers, parallax and widgets work over them. A missing
-  file, codec or a damaged file shows a fallback package (or a colour) and is reported in the
-  status, the configuration check and a `media-error` notification; while a picture loads the
-  monitor keeps what it shows, standing still (no fallback flashes up). A video that breaks
-  while it plays holds its last frame without costing anything, is reported, and is opened again
-  after 2 s, then at growing intervals up to 5 minutes, also when it breaks again soon after
-  opening (reported once per series). Opening and closing videos never stalls the other
-  monitors, also not for a file on a network drive that is away: files the configuration names
-  (images, videos, package directories, the configuration itself) are only read on helper
-  threads, never by the renderer or by the thread that answers `tesserac fx …` and pauses the
-  wallpapers (only the cache of the built-in shaders under `%LOCALAPPDATA%` is read there, when
-  a GPU device is created). The scene editor chooses the file (with a file dialog), the fit,
-  the colour and the fallback and previews images in the size of the area they fill (the
-  desktop canvas as the renderer builds it, also from per-monitor `span` entries).
+  decoder delivers in system memory is uploaded instead), at most at their own frame rate, and pause
+  with the wallpaper. Fill modes cover/fill, contain/fit, stretch, center and tile, per monitor or
+  across the desktop canvas; layers, parallax and widgets work over them. A missing file, codec or a
+  damaged file shows a fallback package (or a colour) and is reported in the status, the
+  configuration check and a `media-error` notification; while a picture loads the monitor keeps what
+  it shows, standing still (no fallback flashes up). A video that breaks while it plays holds its
+  last frame without costing anything, is reported, and is opened again after 2 s, then at growing
+  intervals up to 5 minutes, also when it breaks again soon after opening (reported once per
+  series). Opening and closing videos never stalls the other monitors, also not for a file on a
+  network drive that is away: files the configuration names (images, videos, package directories,
+  the configuration itself when it is reloaded) are only read on helper threads, never by the
+  renderer or by the thread that answers `tesserac fx …` and pauses the wallpapers (only the cache
+  of the built-in shaders under `%LOCALAPPDATA%` is read there, when a GPU device is created). At
+  the start only the configuration file is read before the service runs; the wallpapers appear once
+  the packages are scanned, and `tesserac fx wallpapers`, `fx wallpaper <name>` and `fx effect
+  <name>` wait up to 2 s for a scan, so a package installed just before is found. The scene editor
+  chooses the file (with a file dialog), the fit, the colour and the fallback and previews images in
+  the size of the area they fill (the desktop canvas as the renderer builds it, also from
+  per-monitor `span` entries).
 
-* Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
-  its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
-  the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
-  preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
-  show the same wallpaper share its time and render on a common frame grid. All built-in
-  wallpapers use it; without `"desktop"` they look as before. The stars of `aurora` and
-  `nebula` lie on a grid of desktop pixels, so they also continue between monitors with
-  different internal resolutions (`max_render_height`), and keep their density at very low
-  render scales. The canvas uses virtual desktop coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
-  and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
-  `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
-  monitor.
+* Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only its
+  own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in the
+  canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader preamble),
+  so wallpapers, scene layers and parallax continue across the edges; monitors that show the same
+  wallpaper share its time and render on a common frame grid. All built-in wallpapers use it;
+  without `"desktop"` they look as before. The stars of `aurora` and `nebula` lie on a grid of
+  desktop pixels, so they also continue between monitors with different internal resolutions
+  (`max_render_height`), and keep their density at very low render scales. The canvas uses virtual
+  desktop coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left
+  of and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
+  `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings
+  application has a selector on the Wallpaper tab and per monitor.
 
 * RGB: devices can be placed on the desktop, in the coordinates of the monitors (`position`,
   `size`): beside and below the monitors and across several of them. Effects then cover the
