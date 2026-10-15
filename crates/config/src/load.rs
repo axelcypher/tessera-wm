@@ -1355,8 +1355,11 @@ fn fallback_message(error: &ConfigError, sources: &Sources, chosen: &Inputs<'_>,
 mod tests {
     use super::*;
 
+    /// An empty directory for the test `name`. Windows reuses process ids, so a directory a
+    /// crashed or older run left behind under the same id is cleared first.
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tessera-config-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         dir
     }
@@ -1613,6 +1616,7 @@ mod tests {
         fs::remove_dir(&policy).unwrap();
         fs::write(&policy, vec![b'#'; 5 * 1024 * 1024]).unwrap();
         assert!(matches!(unverified(&sources).unwrap_err(), ConfigError::TooLarge { .. }));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

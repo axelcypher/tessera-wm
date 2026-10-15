@@ -1656,6 +1656,7 @@ mod tests {
     #[test]
     fn scenes_are_validated() {
         let dir = std::env::temp_dir().join(format!("tessera-scene-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fg.png"), b"not really a png").unwrap();
         let ok = "[wallpaper]\ndefault = \"lake\"\n[wallpaper.scenes.lake]\nbackground = \"aurora\"\n\
@@ -1757,6 +1758,7 @@ mod tests {
     fn media_backgrounds_are_validated() {
         use crate::fx::{MediaFit, SceneBackground};
         let dir = std::env::temp_dir().join(format!("tessera-media-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lake.jpg"), b"x").unwrap();
         std::fs::write(dir.join("sea.mp4"), b"x").unwrap();

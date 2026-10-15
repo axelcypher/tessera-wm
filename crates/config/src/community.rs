@@ -1457,6 +1457,7 @@ mod tests {
     #[test]
     fn cache_roundtrip_and_errors() {
         let dir = std::env::temp_dir().join(format!("tessera-community-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("community-rules.json");
         assert_eq!(load_cache(&path).unwrap(), None);
