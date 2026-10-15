@@ -66,8 +66,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     // Night sky, slightly lighter towards the horizon.
     float3 col = lerp(float3(0.005, 0.010, 0.035), float3(0.020, 0.060, 0.100), c.y);
 
-    // Sparse twinkling stars, in cells of 3 render pixels.
-    float2 cell = floor(canvas_pos(uv) / (3.0 * texel));
+    // Sparse twinkling stars in cells of 3 canvas pixels: one grid for every monitor of the
+    // desktop canvas, whatever its internal resolution (without the canvas, 3 render pixels).
+    float2 cell = floor(canvas_pos(uv) / 3.0);
     float star = step(0.9965, hash12(cell));
     star *= 0.6 + 0.4 * sin(time * (1.0 + 3.0 * hash12(cell + 7.0)) + hash12(cell + 3.0) * 6.2831853);
     col += star * (1.0 - c.y) * 0.8;

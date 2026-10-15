@@ -26,6 +26,8 @@ mod gpu;
 #[cfg(test)]
 mod media_tests;
 mod render;
+#[cfg(test)]
+mod review_p11;
 mod ui;
 mod util;
 mod video;

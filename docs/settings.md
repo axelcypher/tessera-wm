@@ -142,8 +142,10 @@ installed wallpaper package, an image or a video) and up to four images on top o
   cover, contain, stretch, center, tile), the **Colour** around it and a **Fallback** package
   for when the file cannot be shown. Switching between the kinds keeps what fits: a package
   becomes the fallback of an image or video, and comes back from it. The preview shows an image
-  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the first
-  monitor, or of all monitors with `span = "desktop"`; a video is shown as a stand-in.
+  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the
+  desktop canvas when monitors take part in it (`span = "desktop"`, also only through
+  `[[wallpaper.monitors]]` entries, without the monitors that keep their own picture), otherwise
+  of the first monitor; a video is shown as a stand-in.
 * **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
   horizontal/vertical) and **Layers** (image path, depth, opacity, size, position; reorder or
   remove a layer with its ⋯ menu).
