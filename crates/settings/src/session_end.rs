@@ -19,7 +19,9 @@
 //! The answer is given on the thread of the hidden window with the state the UI thread reported
 //! after its last frame. Before the window closes, the UI thread checks again with its current
 //! state (the same check as when the user closes the window): something changed in between keeps
-//! the window open as well.
+//! the window open as well. Such a late refusal also calls off the exit after [`CLOSE_GRACE`]
+//! ([`SessionEnd::cancel_close`]), so the window stays open until the user closes it, even when
+//! the changes are saved within those seconds.
 //!
 //! The end of the session (sign-out, shutdown) is left to Windows as before. A forced shutdown
 //! (`RmForceShutdown`, Windows Installer with `MSIRMSHUTDOWN=1`) ends the process after a while
@@ -36,8 +38,8 @@ use std::time::Duration;
 use tessera_common::end_session::EndSession;
 
 /// How long the window may take to close after an installer asked for it before the process
-/// exits anyway (only when nothing is unsaved and no save is running, see
-/// [`SessionEnd::may_exit_now`]). The UI thread normally closes within a frame.
+/// exits anyway (only when nothing is unsaved, no save is running and the UI thread did not
+/// refuse, see [`SessionEnd::may_exit_now`]). The UI thread normally closes within a frame.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 /// Wakes the UI thread (requests a repaint).
@@ -55,6 +57,9 @@ pub struct SessionEnd {
     close: AtomicBool,
     /// An installer asked to close and was refused: tell the user.
     refused: AtomicBool,
+    /// The UI thread refused the close the installer was told yes to (something unsaved by
+    /// then): the exit after [`CLOSE_GRACE`] is called off.
+    cancelled: AtomicBool,
     wake: Mutex<Option<Wake>>,
 }
 
@@ -65,6 +70,7 @@ impl std::fmt::Debug for SessionEnd {
             .field("saving", &self.saving.load(Ordering::Relaxed))
             .field("close", &self.close.load(Ordering::Relaxed))
             .field("refused", &self.refused.load(Ordering::Relaxed))
+            .field("cancelled", &self.cancelled.load(Ordering::Relaxed))
             .finish_non_exhaustive()
     }
 }
@@ -111,6 +117,9 @@ impl SessionEnd {
             return false;
         }
         tracing::info!("{}", end.reason());
+        // A new close the installer was told yes to; an earlier refusal of the UI thread no
+        // longer counts.
+        self.cancelled.store(false, Ordering::SeqCst);
         self.close.store(true, Ordering::SeqCst);
         self.wake();
         true
@@ -127,9 +136,18 @@ impl SessionEnd {
         if self.unsaved.load(Ordering::SeqCst) {
             tracing::warn!("an installer closes the settings, but there are unsaved changes by now; staying open");
             self.refused.store(true, Ordering::SeqCst);
+            self.cancelled.store(true, Ordering::SeqCst);
             return false;
         }
         true
+    }
+
+    /// The UI thread kept the window open although the installer was told yes (it found
+    /// something unsaved right before closing): the process does not exit after
+    /// [`CLOSE_GRACE`] either, also when the changes are saved within that time. The window
+    /// stays open until the user closes it, as the notice says.
+    pub fn cancel_close(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
     }
 
     /// The UI thread: whether to tell the user that an installer waits for the window (once).
@@ -138,10 +156,13 @@ impl SessionEnd {
     }
 
     /// Whether the process may exit without the UI thread after [`CLOSE_GRACE`]: only when
-    /// nothing is unsaved and no save is being written.
+    /// nothing is unsaved, no save is being written and the UI thread did not refuse the close
+    /// ([`SessionEnd::cancel_close`]).
     #[must_use]
     pub fn may_exit_now(&self) -> bool {
-        !self.unsaved.load(Ordering::SeqCst) && !self.saving.load(Ordering::SeqCst)
+        !self.unsaved.load(Ordering::SeqCst)
+            && !self.saving.load(Ordering::SeqCst)
+            && !self.cancelled.load(Ordering::SeqCst)
     }
 
     fn wake(&self) {
@@ -264,7 +285,7 @@ mod win {
 
     /// The installer waits for the process to exit. Should the window not close (the UI thread
     /// does not get to its next frame), exit after a grace period, but never while something is
-    /// unsaved or being saved.
+    /// unsaved or being saved, and not when the UI thread refused the close.
     fn exit_if_stuck(state: Arc<SessionEnd>) {
         let _ = std::thread::Builder::new().name("session-end-exit".into()).spawn(move || {
             std::thread::sleep(CLOSE_GRACE);
@@ -355,6 +376,38 @@ mod tests {
         assert!(!state.may_exit_now());
         state.set_state(false, true);
         assert!(!state.may_exit_now(), "a save is being written");
+    }
+
+    /// P7v4-N1: the UI thread refused the close the installer was told yes to; saving within
+    /// the grace period does not end the process, the window stays open until the user closes
+    /// it. A later attempt of the installer that is told yes arms the exit again.
+    #[test]
+    fn a_refusal_of_the_ui_thread_calls_off_the_exit() {
+        let (state, _) = state();
+        state.set_state(false, false);
+        assert!(state.query(EndSession::CloseApp));
+        assert!(state.end(EndSession::CloseApp));
+        assert!(state.take_close());
+        state.cancel_close();
+        state.set_state(false, false);
+        assert!(!state.may_exit_now(), "saved within the grace period: still no exit");
+        assert!(state.query(EndSession::CloseApp));
+        assert!(state.end(EndSession::CloseApp));
+        assert!(state.may_exit_now(), "the installer retried and was told yes");
+    }
+
+    /// The same when `take_close` finds unsaved changes reported since the installer was told
+    /// yes.
+    #[test]
+    fn a_late_refusal_in_take_close_calls_off_the_exit() {
+        let (state, _) = state();
+        state.set_state(false, false);
+        assert!(state.end(EndSession::CloseApp));
+        state.set_state(true, false);
+        assert!(!state.take_close());
+        assert!(state.take_refused());
+        state.set_state(false, false);
+        assert!(!state.may_exit_now());
     }
 
     #[test]

@@ -108,9 +108,11 @@ such as `-rc.1`.
   `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
   of a defined variable between `%` signs is refused, because Windows would start another file.
   When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
-  advises staying off, and `tesserac autostart enable` and `status` point it out (the Task
-  Scheduler is only read). Tasks that cannot be read are named as well instead of only being
-  logged.
+  advises staying off, and `tesserac autostart enable` and `status` (while the entry exists)
+  point it out (the Task Scheduler is only read). Tasks that cannot be read are named as well
+  instead of only being logged, as far as the Task Scheduler lists them. `tesserac autostart
+  status` also says when the entry starts another `tessera.exe` (an old install location), like
+  the switch.
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
@@ -144,14 +146,16 @@ such as `-rc.1`.
 * Upgrading with the MSI while Tessera runs: the settings application now closes when Windows
   Installer asks it to (through the Restart Manager) and is opened again after the
   installation, unless it has unsaved changes: then it stays open, says so, and the installer
-  lists it as a program in use. Like the window manager, it registers with the Restart Manager
-  for this.
+  lists it as a program in use. It stays open until you close it, also when you save within a
+  few seconds of the installer's request. Like the window manager, it registers with the
+  Restart Manager for this.
 * docs/releasing.md: branches, making a release, and what signing the release with a signing
   service (the keys of public code signing certificates cannot be exported any more) would
   take.
 * Releases of the public repository carry a build provenance attestation for the zip and the
-  MSI (`gh attestation verify <file> --repo axelcypher/windowmanager`, see docs/installation.md,
-  "Verifying a download"). While the repository is private there is none; the release does not
+  MSI (`gh attestation verify <file> --repo axelcypher/windowmanager` with `--signer-workflow`
+  for the release workflow and `--source-ref` for the tag, see docs/installation.md, "Verifying
+  a download"). While the repository is private there is none; the release does not
   depend on it.
 * docs/installation.md describes a forced shutdown by an installer (`MSIRMSHUTDOWN=1` ends the
   settings application after about 30 s even with unsaved changes) and another program's

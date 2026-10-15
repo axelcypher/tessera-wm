@@ -963,6 +963,52 @@ fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// `autostart status`: the entry as stored; on stderr, whether it starts another `tessera.exe`
+/// than the one of this installation (an old install location, compared like the switch of the
+/// settings application) and the elevated scheduled task.
+fn cmd_autostart_status() -> Result<()> {
+    let target = autostart::Target::this_installation(None);
+    match autostart::status(&autostart::RegistryRunKey::run(), &target)? {
+        autostart::Status::Disabled => outln!("disabled"),
+        autostart::Status::Enabled(entry) => {
+            outln!("enabled: {}", entry.command_line);
+            note_elevated_task();
+        }
+        autostart::Status::Different(entry, mismatches) => {
+            outln!("enabled: {}", entry.command_line);
+            if let Some(line) = other_program_note(&entry, &mismatches, &target) {
+                errln!("{line}");
+            }
+            note_elevated_task();
+        }
+    }
+    Ok(())
+}
+
+/// The note about an entry that starts another program than `tessera.exe` of this installation.
+/// Another configuration file is not pointed out: `autostart enable --config` registers one on
+/// purpose.
+fn other_program_note(
+    entry: &autostart::Entry,
+    mismatches: &[autostart::Mismatch],
+    target: &autostart::Target,
+) -> Option<String> {
+    let program = mismatches.iter().find_map(|m| match m {
+        autostart::Mismatch::Program(program) => Some(program),
+        autostart::Mismatch::Config(_) => None,
+    })?;
+    let enable = match entry.config() {
+        Some(config) => {
+            format!("tesserac autostart enable --config {}", tessera_common::process::quote_argument(config))
+        }
+        None => "tesserac autostart enable".to_owned(),
+    };
+    Some(format!(
+        "note: the entry starts {program} (an old install location?), not this installation ({}); `{enable}` updates it",
+        target.exe.display()
+    ))
+}
+
 /// Points out the scheduled task of "Running elevated" (docs/installation.md) next to the login
 /// entry; the Task Scheduler is only read. With both, a second Tessera starts at sign-in, and
 /// whichever starts first stays, possibly without administrator rights.
@@ -1125,13 +1171,7 @@ fn run(cli: Cli) -> Result<()> {
                     autostart::disable(&autostart::RegistryRunKey::run())?;
                     outln!("autostart disabled");
                 }
-                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey::run())? {
-                    Some(entry) => {
-                        outln!("enabled: {}", entry.command_line);
-                        note_elevated_task();
-                    }
-                    None => outln!("disabled"),
-                },
+                AutostartAction::Status => cmd_autostart_status()?,
             }
             Ok(())
         }
@@ -1284,6 +1324,34 @@ mod tests {
         let text = parse_command("retil").unwrap_err().to_string();
         assert!(text.contains("did you mean 'retile'"), "{text}");
         assert_eq!(edit_distance("chek", "check"), 1);
+    }
+
+    /// P6v7-N1: `autostart status` compares the entry with this installation, like the switch of
+    /// the settings application: another program is pointed out (with the command that updates
+    /// it, keeping the configuration file), another configuration file is not.
+    #[test]
+    fn an_entry_of_another_installation_is_pointed_out() {
+        use autostart::{MemoryRunKey, Status, Target, VALUE_NAME};
+        let target = Target {
+            exe: r"C:\Program Files\Tessera\tessera.exe".into(),
+            config: None,
+            default_config: r"C:\Users\me\.config\tessera\tessera.toml".into(),
+        };
+        let status = |line: &str| autostart::status(&MemoryRunKey::with(VALUE_NAME, line), &target).unwrap();
+        let note = |line: &str| match status(line) {
+            Status::Different(entry, mismatches) => other_program_note(&entry, &mismatches, &target),
+            _ => None,
+        };
+        assert!(matches!(status(r#""C:\Program Files\Tessera\tessera.exe""#), Status::Enabled(_)));
+        assert_eq!(note(r#""C:\Program Files\Tessera\tessera.exe" --config D:\t.toml"#), None, "a chosen file");
+        assert_eq!(
+            note(r#""C:\Old\tessera.exe""#).as_deref(),
+            Some(
+                r"note: the entry starts C:\Old\tessera.exe (an old install location?), not this installation (C:\Program Files\Tessera\tessera.exe); `tesserac autostart enable` updates it"
+            )
+        );
+        let line = note(r#""C:\Old\tessera.exe" --config "D:\My Files\t.toml""#).unwrap_or_default();
+        assert!(line.ends_with(r#"`tesserac autostart enable --config "D:\My Files\t.toml"` updates it"#), "{line}");
     }
 
     /// P6v6-N2: `autostart enable` and `status` point out the elevated scheduled task, and tasks

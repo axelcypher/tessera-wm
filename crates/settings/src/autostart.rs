@@ -111,12 +111,6 @@ impl Autostart {
         &self.state
     }
 
-    /// Remembers what the search for the elevated scheduled task found: its path (`\Tessera`),
-    /// or `None`.
-    pub fn set_elevated_task(&mut self, task: Option<String>) {
-        self.elevated_task = task;
-    }
-
     /// The path of the scheduled task that starts Tessera elevated at sign-in, if one was found.
     #[must_use]
     pub fn elevated_task(&self) -> Option<&str> {
@@ -244,6 +238,11 @@ mod tests {
 
     use super::*;
 
+    fn elevated(path: &str) -> shared::TaskSearch {
+        let task = shared::ScheduledTask { path: path.into(), ..shared::ScheduledTask::default() };
+        shared::TaskSearch { elevated: Some(task), unreadable: Vec::new() }
+    }
+
     fn target(config: Option<&str>) -> Target {
         Target {
             exe: PathBuf::from(r"C:\Program Files\Tessera\tessera.exe"),
@@ -307,7 +306,7 @@ mod tests {
         let key = MemoryRunKey::default();
         let mut a = Autostart::new(Box::new(key.clone()), target(None));
         assert_eq!(a.task_text(), None);
-        a.set_elevated_task(Some(r"\Tessera".into()));
+        a.set_task_search(&elevated(r"\Tessera"));
         assert_eq!(a.elevated_task(), Some(r"\Tessera"));
         assert_eq!(
             a.task_text().as_deref(),
@@ -318,7 +317,7 @@ mod tests {
         // The task is kept when the entry is read again; the search sets it.
         a.refresh();
         assert!(a.task_text().is_some());
-        a.set_elevated_task(None);
+        a.set_task_search(&shared::TaskSearch::default());
         assert_eq!(a.task_text(), None);
     }
 
