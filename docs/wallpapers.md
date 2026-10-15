@@ -419,10 +419,10 @@ any machine): `gradient` and `plasma` 0.05 ms, `spectrum` 0.07 ms, `waves` 0.16 
 0.18 ms, `aurora` 0.29 ms and `nebula` 0.40 ms, the same with the desktop canvas
 (`span = "desktop"`). An image background costs 0.02 ms per drawn frame (a 4K picture covering
 1080p) and nothing while it stands still. A 1080p H.264 video at 30 fps decoded on the GPU takes
-0.8–1.4 ms of the render device's time per frame and 2–6 % of one CPU core. Copying the frame
-and drawing it are only 0.1–0.3 ms of that; the rest is work Media Foundation does on the same
-device, most likely converting the decoded frames to RGB (the decoding itself runs on the
-GPU's video engine). Software decoding (no Direct3D video support) costs far more CPU, so
+0.1–1.4 ms of the render device's time per frame (it varies between runs) and 1–6 % of one CPU
+core. Copying the frame and drawing it are 0.1–0.3 ms of that; the rest is work Media
+Foundation does on the same device, most likely converting the decoded frames to RGB (the
+decoding itself runs on the GPU's video engine). Software decoding (no Direct3D video support) costs far more CPU, so
 prefer H.264 or a codec your GPU decodes.
 
 For other GPUs the following are estimates from the compiled shaders, not measurements.
