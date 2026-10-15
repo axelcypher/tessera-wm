@@ -237,7 +237,9 @@ ausgelassen, weil sie unter `HKCU\Software\Tessera\Test-…` schreiben.
   - Die Bless-Tests für Schema, `commands.md` und `cli.md` sind grün.
 - **Wackelige Tests:** Derselbe Lauf wiederholt, insgesamt sechs Läufe nacheinander: kein einziger
   Fehlschlag. Den einmal beobachteten, nicht reproduzierbaren Fehlschlag konnte ich nicht
-  nachstellen; ein wackeliger Test ist damit nicht belegt.
+  nachstellen; ein wackeliger Test ist damit nicht belegt. Nachtrag der koordinierenden Session:
+  Er war ein Wettlauf um die Registry in den Autostart-Tests (P6v6-N1, inzwischen behoben). Diese
+  Tests hatte ich ausgelassen; Phase 10 ist nicht betroffen.
   - Zeitabhängig und damit Kandidaten unter Last sind die Tests mit echtem Warten: die
     Einstellungs-Regressionstests (≈ 30 s), der Worker mit `PING_INTERVAL` und die Manager-Tests
     mit `writer.flush(10 s)`.
@@ -264,6 +266,13 @@ ausgelassen, weil sie unter `HKCU\Software\Tessera\Test-…` schreiben.
     (`run`, `handle`) und IPC-Adapter;
   - die Doku in `daemon.md`, `configuration.md`, `settings.md`, README, CHANGELOG und Schema;
   - die übernommenen Reviewer-Tests im Vergleich mit `review-tests/phase-10-attempt-2.rs`.
+- **Hinweis zu den Pipes:** Auf dem Rechner läuft die installierte Tessera-Version produktiv. Die
+  oben genannten lesenden Verbindungen (`Ping` an `\\.\pipe\tessera-*`, Paketliste von
+  `tessera-fx`) kamen aus den Test-Suites, bevor die Vorgabe bekannt war, sich nicht mit diesen
+  Pipes zu verbinden. Befehle, die etwas ändern, gingen nicht dorthin. Die Settings-Testdatei
+  dieses Reviews pingt den Daemon der Sitzung, wenn die Statusprüfung stattfindet. Sie darf auf
+  einem Rechner mit laufendem Tessera nicht ausgeführt werden; dasselbe gilt für
+  `cargo test -p tessera-settings`.
 - **Aufräumen:** Die temporären Testmodule und die Einhänge-Zeilen sind entfernt. `manager.rs` und
   `worker.rs` sind zurückgesetzt, der Produktcode ist unverändert. `git status` zeigt nur
   `review-tests/` und diesen Bericht.

@@ -16,7 +16,8 @@
 //!
 //! The jobs sent here do no IPC (`CommunityList` of a file that does not exist). A status check
 //! that does take place pings the daemon of the session (`Request::Ping`, read only), as the
-//! existing test `backend::ipc::tests::not_running_is_detected_quickly` does.
+//! existing test `backend::ipc::tests::not_running_is_detected_quickly` does. Do not run it on a
+//! machine where Tessera runs (it would connect to the pipe of that daemon).
 //!
 //! `ok_*` tests check behaviour the review relies on and pass. `bug_*` tests describe the
 //! behaviour the review expects and fail while the finding they name is open.
