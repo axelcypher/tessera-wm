@@ -1,0 +1,8 @@
+# Open case of random_desktop_sessions_hide (crates/daemon), found on 2026-10-16 while checking
+# P8v6-N1/P3v5-N1/D-4. Also red on 06ea595 and b1fcc53, so it comes from c8e6f7d (R3-1 case 5,
+# moved_elsewhere): after toggle-float a stale LocationChanged (Tessera's own move has not run yet)
+# discards the new target, and on restore the window stays at the old place instead of the
+# floating frame. To reproduce: copy the cc line below into
+# crates/daemon/proptest-regressions/<test file>.txt and run the hide simulation. Not adopted into
+# the regular suite while the finding is open (it would fail every run).
+cc 5c97fa7f47acdc8ced89cd646e885cb1e3f559d7efc5144b8b5e7637ef476dbe # shrinks to initial = [(0, App)], steps = [Command(242), Deliver(1), Command(54), Run(0), Run(0), Deliver(3), Hotkey(136), Run(0), Wait(0), Spawn { slot: 0, kind: Helper, variant: 1, share: None }, Explode, Command(243), Run(0), Run(0), Run(0), Settle, AppShow(0), Deliver(2), Run(0)]

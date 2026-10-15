@@ -97,8 +97,15 @@ abgelegt und begründet die vergebene Note.
     maximiert wird nicht mehr erzeugt.
 - **Nachprüfung Kern und Daemon (Versuche 1/7, 3/5, 8/6, 10/5):** `ee8907f` ist bestanden
   (8.9, 8.8, 8.8, 9.1); RV6-1, T-4, P3v4-N1, P8v5-N1/N2, P10v4-N1 und die beiden Vermutungen
-  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Neu, alle niedrig
-  (in Arbeit): D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
+  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Die neuen Befunde
+  unten sind in `73102ad` behoben, nicht nachgeprüft (P8v6-N1: 11 statt 66 von 143 `ignore`s,
+  wie vor `ee8907f`; Ableton wird weiter aufgehoben). Beim Prüfen dieser Korrekturen fanden die
+  Property-Tests zwei offene Fälle für die Nachprüfung am 17.10.2026: die Daemon-Simulation im
+  Modus `hide` (nach `toggle-float` verwirft ein veraltetes `LocationChanged` über
+  `moved_elsewhere` das neue Ziel; schon seit `c8e6f7d`, Seed in
+  `review-tests/open-random-desktop-sessions-hide.txt`) und ein einmaliger Fehlschlag von
+  `rv4_random_sessions_ext_hide` (Orakel „maximiert füllt den Monitor“, mit 4,8 Mio. weiteren
+  Fällen nicht wieder erzeugt). Die Befunde der Nachprüfung, alle niedrig: D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
   verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
   P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
   `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
