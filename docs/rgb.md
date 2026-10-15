@@ -349,7 +349,9 @@ Rules per backend:
   such a device may drive the wrong one, and the stick it was meant for is listed as "G.Skill
   Trident Z Neo #2" a second time. `tesserac check`, the settings app and the log of the FX
   service warn about such a device; set its `match` to its name to bind the second stick:
-  `match = "G.Skill Trident Z Neo #2"`. A device with a `zone` only ever updates that zone; the
+  `match = "G.Skill Trident Z Neo #2"`. Devices with a `zone` are not warned about: "Desk Strip
+  #1" and "Desk Strip #2" with `match = "Desk Strip"` and a zone each split one controller and
+  stay as they are. A device with a `zone` only ever updates that zone; the
   controller's other zones keep what OpenRGB shows there. Each driven controller is switched to
   its *Direct* mode once after connecting. When the controller list changes (a device is
   plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every

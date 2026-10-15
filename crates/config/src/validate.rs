@@ -1563,6 +1563,14 @@ mod tests {
         }
         let wled = "[[rgb.devices]]\nname = \"Strip #2\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\nmatch = \"Strip\"\n";
         assert!(warnings(wled).iter().all(|w| !w.contains("listed as")), "only OpenRGB");
+        // P12v4-N1: one controller split into zones by hand ("#1", "#2") is no device of the
+        // earlier layout; `match = "Desk Strip #2"` would break it.
+        let split = format!(
+            "{}zone = \"Left\"\n{}zone = \"Right\"\n",
+            device("Desk Strip #1", "Desk Strip"),
+            device("Desk Strip #2", "Desk Strip")
+        );
+        assert!(warnings(&split).is_empty(), "{:?}", warnings(&split));
     }
 
     #[test]
