@@ -13,19 +13,23 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
+| 1 – tessera-core (Nachprüfung: RV6-1, T-4) | 7 | 8.9 | **bestanden** | [phase-1-attempt-7.md](phase-1-attempt-7.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
 | 2 – Konfiguration, IPC, Common, CLI (Nachtrag: V4-N1 bis N4, IPC-Namespace der Tests) | 5 | 8.9 | **bestanden** | [phase-2-attempt-5.md](phase-2-attempt-5.md) |
+| 2 – Konfiguration, IPC, Common, CLI (Nachprüfung: P2v5-N1) | 6 | 9.0 | **bestanden** | [phase-2-attempt-6.md](phase-2-attempt-6.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v4-N1, `unmaximize_now`) | 5 | 8.8 | **bestanden** | [phase-3-attempt-5.md](phase-3-attempt-5.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
 | 4 – Statusleiste tessera-bar (Nachtrag: V3-N1 bis N5) | 4 | 8.8 | **bestanden** | [phase-4-attempt-4.md](phase-4-attempt-4.md) |
+| 4 – Statusleiste tessera-bar (Nachprüfung: P4v4-N1 bis N4) | 5 | 8.9 | **bestanden** | [phase-4-attempt-5.md](phase-4-attempt-5.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -40,15 +44,18 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Autostart-Schalter) | 5 | 8.9 | **bestanden** | [phase-6-attempt-5.md](phase-6-attempt-5.md) |
 | 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
 | 6 – Einstellungsanwendung (Nachtrag: P6v6-N1/N2) | 7 | 9.1 | **bestanden** | [phase-6-attempt-7.md](phase-6-attempt-7.md) |
+| 6 – Einstellungsanwendung (Nachprüfung: P6v7-N1) | 8 | 9.2 | **bestanden** | [phase-6-attempt-8.md](phase-6-attempt-8.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachprüfung: P7v4-N1/N2) | 5 | 9.2 | **bestanden** | [phase-7-attempt-5.md](phase-7-attempt-5.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
 | 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
+| 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -58,6 +65,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 10 – Desktop-Icons (Nachtrag: P10v3-N1 bis N3, Testisolation) | 4 | 9.0 | **bestanden** | [phase-10-attempt-4.md](phase-10-attempt-4.md) |
+| 10 – Desktop-Icons (Nachprüfung: P10v4-N1, P10v3-N2-Rest) | 5 | 9.1 | **bestanden** | [phase-10-attempt-5.md](phase-10-attempt-5.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
@@ -76,12 +84,19 @@ abgelegt und begründet die vergebene Note.
   maximiert verschoben). Die erweiterten Property-Tests laufen jetzt ohne `#[ignore]` mit allen
   Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt. Nachgeprüft in Versuch 6
   (8.7; 1 000 000 Fälle je Modus grün, das Testgerüst schwächt kein Orakel ab). Offen aus
-  Versuch 6, niedrig (in Arbeit):
+  Versuch 6, niedrig (in `ee8907f` behoben, nicht nachgeprüft):
   - RV6-1: Ein verstecktes, maximiertes Fenster, das seinen Marker verlor (Monitor abgesteckt,
     Stapel gezogen, Neustart) und ohne Tesseras `Show` sichtbar wird, landet maximiert in seiner
     Kachel (`core/src/wm/mod.rs:834-847`, `daemon/src/win/platform.rs:369-376`).
   - T-4: Das Gerüst wendet `Unmaximize` sofort an und verdeckt RV6-1; der Übergang Vollbild →
     maximiert wird nicht mehr erzeugt.
+- **Nachprüfung Kern und Daemon (Versuche 1/7, 3/5, 8/6, 10/5):** `ee8907f` ist bestanden
+  (8.9, 8.8, 8.8, 9.1); RV6-1, T-4, P3v4-N1, P8v5-N1/N2, P10v4-N1 und die beiden Vermutungen
+  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Neu, alle niedrig
+  (in Arbeit): D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
+  verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
+  P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
+  `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
@@ -90,9 +105,10 @@ abgelegt und begründet die vergebene Note.
   Shell-Token und Pipe-Fallback. Neu: Alle Tests nutzen einen eigenen IPC-Namespace
   (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr. Nachgeprüft in
   Versuch 5 (8.9; V4-N3 Ende-zu-Ende mit echten Low-IL-Prozessen geprüft, der Namespace öffnet
-  keinen Weg über eine Rechtegrenze). Offen aus Versuch 5, niedrig (in Arbeit): P2v5-N1
-  (`TESSERA_IPC_NAMESPACE` wirkt auch in Release-Builds; „not running“ nennt ihn nicht, die Doku
-  erwähnt es nicht).
+  keinen Weg über eine Rechtegrenze). P2v5-N1 (`TESSERA_IPC_NAMESPACE` wirkt auch in
+  Release-Builds; „not running“ nannte ihn nicht) ist in `11e3945`/`5f0c879` behoben, nachgeprüft
+  in Versuch 6 (9.0). P2v6-N1 (Leerzeichen mitten in der Meldung eines gescheiterten
+  `tesserac start` im Namespace) ist in `6120011` behoben.
 - **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Nach dem
   Review behoben, nicht nachgeprüft:
   - R3-1 (Wiederherstellen schob nicht verwaltete Fenster auf ihre alte Kachel): `1c51084`, mit
@@ -111,7 +127,7 @@ abgelegt und begründet die vergebene Note.
 
   Offen bleibt R3-7: kein Integrationstest des echten Executors auf Windows (bräuchte den
   UI-Thread mit Tray, globalen Hooks und echten Fenstern). Nachgeprüft in Versuch 4 (8.7;
-  Simulation mit 25 000 Fällen je Modus grün). Offen aus Versuch 4, niedrig (in Arbeit):
+  Simulation mit 25 000 Fällen je Modus grün). Aus Versuch 4, niedrig (in `ee8907f` behoben, nicht nachgeprüft):
   P3v4-N1 (Fenster eines Arbeitsbereichs ohne Kachelung zählen als `Location::Tiled` und
   springen nach Win+Pfeil beim Wiederherstellen zurück, `manager.rs:1097`); vermutet: beim
   Zeigen minimiert versteckter, nativ maximierter Fenster prüft `unmaximize_now` zu früh, ob
@@ -120,11 +136,11 @@ abgelegt und begründet die vergebene Note.
   nicht nachgeprüft (Poller der Helligkeit, Wetter-Abruf nach einer Vorhersage, Prüfung der
   schwebenden Leiste mit Overrides und physischen Pixeln, Doku, Migration der unteren Leiste).
   V3-N6 (Migration, Absicht des Nutzers unklar) bleibt bewusst offen, ebenso die
-  `--stats`-Messung unter Windows. Nachgeprüft in Versuch 4 (8.8). Offen aus Versuch 4, alle
-  niedrig (in Arbeit): P4v4-N1 (Helligkeitswert während des Rücklesens vom älteren Messwert
-  überholt), P4v4-N2 (ein `[[monitors]]`-Eintrag unterdrückt die Warnung zur schwebenden Leiste
-  für alle Monitore), P4v4-N3 (Wetter: Doku zum nächsten Abruf stimmt im Backoff nicht), P4v4-N4
-  (Migration: untere Leiste auf genau einer gängigen Monitorhöhe wird zur oberen).
+  `--stats`-Messung unter Windows. Nachgeprüft in Versuch 4 (8.8). Dessen Befunde P4v4-N1
+  (Helligkeitswert während des Rücklesens), P4v4-N2 (Warnung zur schwebenden Leiste pro Monitor),
+  P4v4-N3 (Doku Wetter-Backoff) und P4v4-N4 (Migration, als Grenze dokumentiert) sind in
+  `fd0774f` erledigt, nachgeprüft in Versuch 5 (8.9). P4v5-N1 (eine unsichere Override-Auswahl
+  wurde nach späteren Overrides angewandt) ist in `6120011` behoben.
 - **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
   dem Review bearbeitet, nicht nachgeprüft:
   - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
@@ -159,7 +175,8 @@ abgelegt und begründet die vergebene Note.
   aus Versuch 7, niedrig: P6v7-N1 (Kleinigkeiten: `set_elevated_task` setzt
   `unreadable_tasks` nicht zurück; unbelegt, dass `GetTasks` Aufgaben ohne Leserecht aufzählt,
   die Doku verspricht es; `autostart status` liest mit `read`; `daemon.md:52` verschweigt, dass
-  der Hinweis nur bei gesetztem Eintrag kommt).
+  der Hinweis nur bei gesetztem Eintrag kommt). In `9ebf1d0` behoben, nachgeprüft in Versuch 8
+  (9.2), ohne neue Befunde.
   - Offen: Nachweis bei einer echten Anmeldung, dass der Explorer `%…%` auch in `REG_SZ` ersetzt.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
@@ -250,6 +267,10 @@ abgelegt und begründet die vergebene Note.
   - P7v4-N2: Die Doku verspricht mit `gh attestation verify --repo` einen Nachweis über
     Workflow und Tag; dafür fehlen `--signer-workflow` und `--source-ref`.
   - Testlücke: der App-Pfad `installer_requests` → `close_requests` → `CancelClose`.
+
+  Alle drei in `9ebf1d0` behoben, nachgeprüft in Versuch 5 (9.2; die Einstellungen können beim
+  Abmelden oder Herunterfahren nicht hängen bleiben, der Ablauf Ablehnung → Speichern → neuer
+  Versuch ist über echte Frames belegt), ohne neue Befunde.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
@@ -258,7 +279,7 @@ abgelegt und begründet die vergebene Note.
   Bedingungen zählen nur noch neben `exe`/Pfad als Abdeckung, die Probe kennt alle üblichen
   Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus). Nachgeprüft in Versuch 5
   (9.0; an der echten `applications.json` belegt, Kompilierzeit unverändert). Offen aus
-  Versuch 5, niedrig (in Arbeit): P8v5-N1 (eigene Regel mit genau den Bedingungen eines
+  Versuch 5, niedrig (in `ee8907f` behoben, nicht nachgeprüft): P8v5-N1 (eigene Regel mit genau den Bedingungen eines
   Community-`ignore`s aus Klasse plus negiertem Titel hebt es nicht auf; nur Ableton Live) und
   P8v5-N2 (die Probe kennt nur `C:\Users\Public`; ein Pfad im echten Benutzerprofil hebt z. B.
   Zooms `ignore` auf). Die Befunde aus Versuch 4:
@@ -282,7 +303,7 @@ abgelegt und begründet die vergebene Note.
   einer Nachmessung mit menschlichem Timing überall Schläge kostet (z. B. Four on the floor
   80 BPM bei −6 dB 54 % → 47 %) und nirgends Fehlbeats spart; der Triolen-Roll ist als Grenze
   dokumentiert, die Doku-Zahlen sind Bereiche. Nachgeprüft in Versuch 5 (8.9; Messung
-  nachvollzogen, die Begründung trägt nur teilweise). Offen aus Versuch 5, niedrig (in Arbeit):
+  nachvollzogen, die Begründung trägt nur teilweise). Aus Versuch 5, niedrig (in `580798a` bearbeitet, nicht nachgeprüft):
   P9v5-N1 (Messung ohne Pop und Trap mit menschlichem Timing; bei Trap halbiert 60 ms die
   Fehlbeats) und P9v5-N2 (einige Doku-Spannen zu eng). Die Befunde aus Versuch 4:
   - P9v4-N1: Im Trap mit Triolen-Hi-Hat-Roll pulst bei 130 BPM ein Hi-Hat kurz vor der 808
@@ -300,7 +321,7 @@ abgelegt und begründet die vergebene Note.
   Versuch 3 sind nach dem Review behoben, nicht nachgeprüft: N1 und N2 in `ae5ef05`, N3 und die
   Testisolation in `f1c6798` (eigener IPC-Namespace `TESSERA_IPC_NAMESPACE` für alle Tests; eine
   ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Nachgeprüft in
-  Versuch 4 (9.0). Offen aus Versuch 4, niedrig (in Arbeit): P10v4-N1 (zurückgehaltene Eingabe
+  Versuch 4 (9.0). Aus Versuch 4, niedrig (in `ee8907f` behoben, nicht nachgeprüft): P10v4-N1 (zurückgehaltene Eingabe
   wird nicht verworfen, wenn die folgende nicht zählt, und später ohne erneute Prüfung von
   Fokus und Cursor gemeldet); vermutet: ein sehr kleines Zeitfenster zwischen neuer
   Icon-Ansicht und `Found` im Manager. Die Befunde aus Versuch 3:
@@ -321,8 +342,9 @@ abgelegt und begründet die vergebene Note.
 - **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
   mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
   unverändert, keine Lecks über 300 Video-Schleifen. Versuch 2 (8.9) bestätigt N1–N7 als behoben
-  (Hilfsthread endet nach höchstens 2 s ohne Lecks, Built-ins gleich teuer). Offen aus Versuch 2
-  (in Arbeit):
+  (Hilfsthread endet nach höchstens 2 s ohne Lecks, Built-ins gleich teuer). Aus Versuch 2, in
+  `580798a` und `09c5977` behoben (auch der Controller-Thread wartet nicht mehr auf Nutzerpfade),
+  nicht nachgeprüft:
   - P11v2-M1 (Mittel, gemessen): Ein Video auf einem nicht erreichbaren Netzlaufwerk lässt den
     Render-Thread hängen (`path.is_file()` in `video.rs:182` auf dem Render-Thread, durch den
     Neuversuch aus N3 bei jedem Versuch, bis 21 s pro Prüfung); alle Monitore, Widgets und RGB

@@ -640,14 +640,19 @@ fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFla
         }
     }
     if tessera_ipc::current_namespace().is_some() {
-        // Only one Tessera runs per user: one started without the variable keeps the new one from
-        // starting.
-        bail!(
-            "Tessera did not respond after starting{}; one started without the variable may be running already (only              one runs per user), see the log (`tesserac log -n 50`)",
-            tessera_ipc::namespace_note()
-        )
+        bail!("{}", start_failed_in_namespace(&tessera_ipc::namespace_note()))
     }
     bail!("Tessera did not respond after starting; see the log (`tesserac log -n 50`)")
+}
+
+/// The message of a `tesserac start` in an IPC namespace (`note` names it) that got no answer.
+/// Only one Tessera runs per user: one started without the variable keeps the new one from
+/// starting.
+fn start_failed_in_namespace(note: &str) -> String {
+    format!(
+        "Tessera did not respond after starting{note}; one started without the variable may be running \
+         already (only one runs per user), see the log (`tesserac log -n 50`)"
+    )
 }
 
 fn cmd_check(config: Option<PathBuf>) -> Result<()> {
@@ -1271,6 +1276,15 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    /// P2v6-N1 (adopted from `review-tests/phase-2-attempt-6-cli.rs`, which checked the source
+    /// text): the message of a failed start in a namespace has no run of spaces.
+    #[test]
+    fn the_start_message_in_a_namespace_has_no_run_of_spaces() {
+        let message = start_failed_in_namespace(" (IPC namespace \"dev\")");
+        assert!(!message.contains("  "), "{message}");
+        assert!(message.contains("(only one runs per user)"), "{message}");
     }
 
     #[test]
