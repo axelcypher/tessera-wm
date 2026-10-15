@@ -28,6 +28,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -51,6 +52,7 @@ abgelegt und begründet die vergebene Note.
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
+| 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -141,7 +143,8 @@ abgelegt und begründet die vergebene Note.
   Befunde sind in `833aea5` behoben, Versuch 6 ist mit 8.9 bestanden (P5v5-M1, M2, N1–N3,
   P5v4-N1/N2 und P12-M1 behoben; offen nur P5v4-N3, betrifft den Auftraggeber nicht). Aus
   Versuch 6:
-  Nach dem Review behoben, nicht nachgeprüft:
+  Nach dem Review behoben, nachgeprüft in Versuch 7 (9.0; die Test-Umbauten haben keine
+  Prüfkraft verloren):
   - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s): `1f68c21`; der
     Zweig `Ended::Reopen` setzt den Backoff nach einer stabilen Sitzung zurück; der Test des
     Reviewers liegt in `crates/rgb/src/tests/review_p5a6.rs`.
@@ -152,9 +155,13 @@ abgelegt und begründet die vergebene Note.
     „geschlossene“ Ports, zu knappe Timeouts, laufzeitabhängige Fusion-2-Zufallssitzungen):
     `8ce24ec`, `984f77d`, `bbcb396`.
 
-  Offen (vermutet, Niedrig): Die Fusion-2-Simulation meldete einmal „zone 0 applied without a
-  colour“ (Szenario 12, 5711 #1, TRX40), in sechs Wiederholungen nicht reproduzierbar; möglich ist
-  ein Apply ohne vorher gesendete Farbe nach einem fehlgeschlagenen Report.
+  Offen aus Versuch 7, beide niedrig (in Arbeit):
+  - P5v7-N1: Die vermutete Fusion-2-Meldung „zone N applied without a colour“ ist bestätigt.
+    `restore` schickt das Apply auch für Zonen, deren schwarzer Report fehlschlug
+    (`fusion2.rs:903, 934-943`); fällt beim Beenden ein Report aus, bleibt LED1 farbig. Nur
+    Lichtbefehle, kein Risiko für die Hardware.
+  - P5v7-N2: Hygiene der übernommenen Tests (Zeichensalat, in `6b8a6f2` behoben; zwei
+    Wartezeiten ohne `WAIT`; eine knappe 100-ms-Schranke).
 
   Befunde aus Versuch 5 (behoben):
   - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
@@ -272,7 +279,14 @@ abgelegt und begründet die vergebene Note.
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
   bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Die drei niedrigen Befunde aus
-  Versuch 2 sind nach dem Review in `90ab258` behoben, nicht nachgeprüft:
+  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Offen aus Versuch 3,
+  beide niedrig (in Arbeit):
+  - P12v3-N1: Geräte, die ein früherer Editor für „… #2“ mit Klar-`match` schrieb, bleiben
+    vertauscht; der freie Riegel heißt dann ebenfalls „… #2“, ohne Warnung.
+  - P12v3-N2: `copy_number` doppelt mit abweichenden Regeln (`rgb/src/openrgb/mod.rs:177-185`,
+    `settings/src/device_layout.rs:453-460`; Trim, „gepinnt“).
+
+  Befunde aus Versuch 2:
   - P12v2-N1: Monitor-Aliasnamen werden nach Platz statt nach Monitor-ID zugeordnet; tauschen
     zwei gleich große Monitore die Plätze, trägt jeder den Namen des anderen.
   - P12v2-N2: Bei zwei gleichen RAM-Riegeln bindet „… #2“ den ersten Riegel, wenn es zuerst
