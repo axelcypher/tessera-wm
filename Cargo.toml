@@ -30,6 +30,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
+# Not meant for crates.io: an accidental `cargo publish` must not claim the crate names.
+publish = false
 repository = "https://github.com/axelcypher/windowmanager"
 homepage = "https://github.com/axelcypher/windowmanager"
 authors = ["Tessera contributors"]
