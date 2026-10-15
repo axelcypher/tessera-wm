@@ -36,6 +36,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -109,9 +110,9 @@ abgelegt und begründet die vergebene Note.
   - P6v6-N1 (wackliger Registry-Test: der Drop-Guard löschte den gemeinsamen Elternschlüssel
     `Software\Tessera` im Wettlauf mit anderen Tests) ist behoben: jeder Test hat seinen eigenen
     Schlüssel `Software\Tessera-Test-<name>-<pid>`; 40 Läufe ohne Fehler.
-  - P6v6-N2 (Niedrig, offen): `tesserac autostart enable` weist nicht auf die erhöhte geplante
-    Aufgabe hin; nicht lesbare Aufgaben stehen nur im Debug-Log; Doku und CHANGELOG stellen die
-    `%…%`-Ersetzung in `REG_SZ` als Tatsache dar; Hinweistexte nicht in `strings.rs`.
+  - P6v6-N2 (`tesserac autostart enable` ohne Hinweis auf die erhöhte geplante Aufgabe, nicht
+    lesbare Aufgaben nur im Debug-Log, `%…%`-Ersetzung als Tatsache dargestellt, Hinweistexte
+    nicht in `strings.rs`) ist nach dem Review in `79b109a` behoben, nicht nachgeprüft.
   - Offen: Nachweis bei einer echten Anmeldung, dass der Explorer `%…%` auch in `REG_SZ` ersetzt.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
@@ -131,14 +132,20 @@ abgelegt und begründet die vergebene Note.
   Befunde sind in `833aea5` behoben, Versuch 6 ist mit 8.9 bestanden (P5v5-M1, M2, N1–N3,
   P5v4-N1/N2 und P12-M1 behoben; offen nur P5v4-N3, betrifft den Auftraggeber nicht). Aus
   Versuch 6:
-  - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s) ist behoben: der
+  Nach dem Review behoben, nicht nachgeprüft:
+  - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s): `1f68c21`; der
     Zweig `Ended::Reopen` setzt den Backoff nach einer stabilen Sitzung zurück; der Test des
     Reviewers liegt in `crates/rgb/src/tests/review_p5a6.rs`.
-  - P5v6-N2 (Niedrig, offen): Native Erkennung neben OpenRGB nur mit `vid:pid`-`match` bei QMK,
-    ein Text-`match` bei HyperX lässt jedes von OpenRGB gelistete HyperX-Mikrofon aus, „same PC“
-    nur `localhost`/`127.x`/`::1`; beides nicht in der Doku.
-  - P5v6-N3 (Niedrig, offen): Umbruchreste in Kommentaren (`rgb/src/lib.rs:62`,
-    `rgb/src/manager.rs:149-151`).
+  - P5v6-N2 (native Erkennung neben OpenRGB nur mit `vid:pid`-`match` bei QMK, Text-`match` bei
+    HyperX ließ jedes HyperX-Mikrofon aus, „same PC“ nur über Loopback-Adressen): `1e89ec2`.
+  - P5v6-N3 (Umbruchreste in Kommentaren): `90ab258`.
+  - Wacklige Netzwerk- und HID-Tests unter Last (spinnende Mock-Threads, wiederverwendete
+    „geschlossene“ Ports, zu knappe Timeouts, laufzeitabhängige Fusion-2-Zufallssitzungen):
+    `8ce24ec`, `984f77d`, `bbcb396`.
+
+  Offen (vermutet, Niedrig): Die Fusion-2-Simulation meldete einmal „zone 0 applied without a
+  colour“ (Szenario 12, 5711 #1, TRX40), in sechs Wiederholungen nicht reproduzierbar; möglich ist
+  ein Apply ohne vorher gesendete Farbe nach einem fehlgeschlagenen Report.
 
   Befunde aus Versuch 5 (behoben):
   - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
@@ -155,17 +162,31 @@ abgelegt und begründet die vergebene Note.
     neuen Backends (zwei Geräte namens „Mic“ öffnen das Mikrofon zweimal).
   - Hinweis: Auf dem Rechner des Auftraggebers läuft SignalRGB; es steuert dieselben Geräte und
     muss für den Hardwaretest beendet werden.
-- **Phase 7:** Versuch 2 mit 8.7 bestanden. Offen: das Upgrade mit laufendem Tessera ist unter
-  Windows nicht erprobt (V2-M1; die Doku sagt das jetzt, die Einstellungsanwendung reagiert
-  noch nicht auf `WM_ENDSESSION`), Signatur nur mit exportierbarem Zertifikat vorbereitet
-  (V2-M2; heutige Zertifikate brauchen einen Signaturdienst, Build-Provenance fehlt), V2-N3
-  (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
-  (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
+- **Phase 7:** Versuch 2 mit 8.7 bestanden, der Nachtrag vor dem ersten Release (Versuch 3:
+  `f3e91fd`, `8c3e74b`, `3462770`) mit 8.9. V2-M1 ist weitgehend behoben (mit dem echten
+  Restart Manager gegen einen Testprozess geprüft: Ablehnen bei ungespeicherten Änderungen,
+  sauberes Schließen sonst), V2-N3, V2-N4 und N10 sind behoben, V2-M2 teilweise. Offen aus
+  Versuch 3, alle niedrig:
+  - P7v3-N1: Beim Schließen durch einen Installer prüfen die Einstellungen weniger als beim
+    normalen Schließen (gerade getippte Tastenkombination, fertige, nicht hinzugefügte
+    Bindungszeile; Entscheidung wird im nächsten Frame nicht neu geprüft).
+  - P7v3-N2: Doku ohne erzwungenes Herunterfahren (`MSIRMSHUTDOWN=1`) und ohne den Fall, dass
+    ein fremder Installer nur fx oder nur die Bar schließt.
+  - P7v3-N3: `tessera-build` bricht auf Netzwerkpfaden ab (`\\?\UNC\…` wird `UNC\…`).
+  - P7v3-N4: keine Build-Provenance-Attestierung, Signatur nur über eine PFX-Datei.
+  - P7v3-N5: Kleinigkeiten (`register_restart` vor dem Logging, keine Längenprüfung der
+    Neustart-Befehlszeile, kein x64-Rückfall für `rc.exe` auf ARM64, verdoppelte Backslashes).
+
+  Nur mit echtem MSI- oder CI-Lauf prüfbar: das Upgrade selbst (volle Oberfläche, `/qn`,
+  zwei Sitzungen), die Rechte der von Windows neu gestarteten Programme, ein lokal gebautes MSI
+  über einem CI-Build derselben Version, die Tag-auf-`main`-Prüfung und die PR-Checks.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
-  migrierte Datei 387–426 ms → 13–18 ms, Auswertung pro Fenster unverändert). Offen aus
-  Versuch 4, alle niedrig:
+  migrierte Datei 387–426 ms → 13–18 ms, Auswertung pro Fenster unverändert). Die niedrigen
+  Befunde aus Versuch 4 sind nach dem Review in `9b46f1c` behoben, nicht nachgeprüft (negierte
+  Bedingungen zählen nur noch neben `exe`/Pfad als Abdeckung, die Probe kennt alle üblichen
+  Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus):
   - P8v4-N1: Negierte Klassen- oder Titelbedingungen zählen immer als Abdeckung, auch wenn jedes
     Fenster sie erfüllt (`class != ""` hebt 54 von 168 `ignore`s auf); die Doku sagt das
     Gegenteil.
@@ -181,7 +202,11 @@ abgelegt und begründet die vergebene Note.
   mit 9.0, Versuch 3 (Korrekturen `bf53964`) mit 8.7. P9v2-N1 bis N4 sind behoben. P9v3-N1 bis
   N3 sind in `f1296bb`/`08bd6e9` behoben, nachgeprüft in Versuch 4 (8.9; ab 100 BPM keine
   Hi-Hat-Pulse, Trap ohne Fehlbeats, Ring höchstens 8181 von 8192 Punkten; Preis: Pop 100–112
-  BPM findet im Mittel ~7 Punkte weniger Schläge). Offen aus Versuch 4, beide niedrig:
+  BPM findet im Mittel ~7 Punkte weniger Schläge). Aus Versuch 4 (beide niedrig) nach dem
+  Review in `44915bc` bearbeitet, nicht nachgeprüft: `GRID_SNAP` bleibt bei 75 ms, weil 60 ms in
+  einer Nachmessung mit menschlichem Timing überall Schläge kostet (z. B. Four on the floor
+  80 BPM bei −6 dB 54 % → 47 %) und nirgends Fehlbeats spart; der Triolen-Roll ist als Grenze
+  dokumentiert, die Doku-Zahlen sind Bereiche. Die Befunde:
   - P9v4-N1: Im Trap mit Triolen-Hi-Hat-Roll pulst bei 130 BPM ein Hi-Hat kurz vor der 808
     (innerhalb von `GRID_SNAP` = 75 ms; 60 ms würden es beheben). Der CHANGELOG verallgemeinert.
   - P9v4-N2: Mehrere neue Doku-Zahlen gelten nur für das Referenzstück (Fehlbeats unter 100
@@ -193,8 +218,10 @@ abgelegt und begründet die vergebene Note.
   Loopback-Audio, GPU-Last.
 - **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
   P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Die vier niedrigen Befunde aus Versuch 2
-  (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Offen aus
-  Versuch 3, alle niedrig:
+  (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Die Befunde aus
+  Versuch 3 sind nach dem Review behoben, nicht nachgeprüft: N1 und N2 in `ae5ef05`, N3 und die
+  Testisolation in `f1c6798` (eigener IPC-Namespace `TESSERA_IPC_NAMESPACE` für alle Tests; eine
+  ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Die Befunde:
   - P10v3-N1: Ein Modifikator, der vor einem Tessera-Hotkey gedrückt wird, zählt als Aktivität
     (15 von 25 Drücken bei 150 ms Vorlauf); die Doku verspricht mehr.
   - P10v3-N2: `observe_icons` deutet weiter die aktuelle Ansicht; das 2-s-Polling des Tabs lässt
@@ -211,7 +238,8 @@ abgelegt und begründet die vergebene Note.
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
 - **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
   mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
-  unverändert, keine Lecks über 300 Video-Schleifen. Offen, alle niedrig:
+  unverändert, keine Lecks über 300 Video-Schleifen. Alle sieben niedrigen Befunde sind nach dem
+  Review in `fc6b4c4` (Doku-Zahlen `8ae1c69`) behoben, nicht nachgeprüft:
   - N1: Sterne in `aurora`/`nebula` liegen in Zellen aus Render-Pixeln und setzen sich neben
     einem Monitor mit anderer interner Auflösung nicht fort; die Doku verspricht Nahtlosigkeit.
   - N2: Verwerfen eines Video-Players während des Öffnens blockiert den Render-Thread (216 ms
@@ -228,8 +256,8 @@ abgelegt und begründet die vergebene Note.
 - **Phase 12:** Versuch 1 (RGB-Canvas: Geräte in Desktop-Pixeln, Editor „Device layout“,
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
-  bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Offen aus Versuch 2, alle
-  niedrig:
+  bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Die drei niedrigen Befunde aus
+  Versuch 2 sind nach dem Review in `90ab258` behoben, nicht nachgeprüft:
   - P12v2-N1: Monitor-Aliasnamen werden nach Platz statt nach Monitor-ID zugeordnet; tauschen
     zwei gleich große Monitore die Plätze, trägt jeder den Namen des anderen.
   - P12v2-N2: Bei zwei gleichen RAM-Riegeln bindet „… #2“ den ersten Riegel, wenn es zuerst
@@ -252,9 +280,10 @@ abgelegt und begründet die vergebene Note.
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
   Annahme H110i/CoolIT `0c04` war falsch), Gigabyte X570 AORUS ELITE mit RGB-Fusion-2-Controller
-  ITE `048d:8297` und HyperX QuadCast S (`03f0:028c`/`0294`). Die vorhandenen Treiber sind nur
-  gegen simulierte Geräte getestet; Fusion 2 und QuadCast entstehen gerade. Nanoleaf, Govee und
-  Razer sind irrelevant.
+  ITE `048d:8297` und HyperX QuadCast S (`03f0:028c`/`0294`). RAM (G.Skill Trident Z Neo) und
+  Grafikkarte (RTX 2070 SUPER) laufen über das `openrgb`-Backend. Alle Treiber (auch Fusion 2
+  und QuadCast, Phase 5 Versuch 5/6) sind nur gegen simulierte Geräte getestet. Nanoleaf, Govee
+  und Razer sind irrelevant.
 - **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
   XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
   bleibt bei TranslucentTB.
