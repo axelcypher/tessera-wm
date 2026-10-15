@@ -6,6 +6,7 @@
 
 mod advanced;
 mod bar;
+mod desktop_icons;
 mod fx;
 mod generic;
 mod hotkeys_page;

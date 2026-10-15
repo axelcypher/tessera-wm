@@ -1240,6 +1240,9 @@ impl<P: Platform> Manager<P> {
                     self.monitors.clone_from(&monitors);
                     self.wm.handle_event(Event::MonitorsChanged(monitors), now);
                 }
+                // Explorer may show or repaint its icon view after display and setting changes.
+                self.icons.resend();
+                self.drive_icons();
             }
             TimerKey::SaveSession => self.save_session(),
             TimerKey::Maintenance => {

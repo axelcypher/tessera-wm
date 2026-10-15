@@ -214,6 +214,7 @@ fn untouched_icons_are_left_alone() {
     let dir = Dir::new("untouched");
     let mut m = dir.manager("", &[]);
     m.handle(Msg::ShellRestarted);
+    m.handle(Msg::DisplayChanged);
     advance(&mut m, 10_000);
     focus(&mut m, DESKTOP);
     m.shutdown();
@@ -364,6 +365,10 @@ fn explorer_restarts_get_the_look_again() {
     assert!(status(&mut m).problem.is_none());
     advance(&mut m, 60_000);
     assert_eq!(m.platform.looks.len(), 4, "no more attempts once found");
+    // Explorer may show its icon view again after display or setting changes.
+    m.handle(Msg::DisplayChanged);
+    advance(&mut m, 1000);
+    assert_eq!(m.platform.looks.len(), 5);
 }
 
 #[test]

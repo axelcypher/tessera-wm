@@ -112,7 +112,7 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers, on four tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
+| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
 | **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -169,6 +169,17 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
   the timeout and what the dot does after it.
+
+### Desktop icons
+
+The **Desktop icons** tab of the Wallpaper page edits `[desktop_icons]`
+([configuration.md](configuration.md#desktop_icons)): a slider for the **opacity** (10–100 %),
+switches to **hide the icons** while Tessera runs and for **auto-hide**, a slider for the
+**auto-hide delay** (1 second to an hour, only while auto-hide is on) and one for the **fade**
+(0–2 seconds), each with a short help line. **Hide / show now** and **Show now** run
+`toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out. Windows' own
+*Show desktop icons* setting is not changed; `tesserac desktop-icons` tells whether the opacity
+is available on the system.
 
 ### Rules
 

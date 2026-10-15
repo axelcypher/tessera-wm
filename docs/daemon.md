@@ -4,8 +4,8 @@
 the hotkeys, shows the tray icon and starts the bar (`tessera-bar.exe`) and the wallpaper/RGB
 service (`tessera-fx.exe`). `tesserac.exe` is the command line client that talks to it.
 
-This page covers starting and stopping, what Tessera does to your windows, crash recovery,
-elevation, multiple monitors, files and logs, and the known limits.
+This page covers starting and stopping, what Tessera does to your windows and to the desktop
+icons, crash recovery, elevation, multiple monitors, files and logs, and the known limits.
 
 ## Starting and stopping
 
@@ -119,10 +119,56 @@ specific bindings that name the file description of a program (whkd's applicatio
 it from the program file in the background when the program's window gets the focus; a hotkey
 waits at most 100 ms for it.
 
+## The desktop icons
+
+`[desktop_icons]` (see [configuration.md](configuration.md#desktop_icons)) makes the icons on the
+desktop translucent, hides them on request (`hide-desktop-icons`, `toggle-desktop-icons`, e.g. on
+a hotkey) or fades them out while the desktop is not used (`auto_hide`). `tesserac desktop-icons`
+shows what Tessera does with them right now.
+
+**What Tessera changes.** Only one window: Explorer's icon view (`SysListView32` inside
+`SHELLDLL_DefView`, a child of `Progman` or of a `WorkerW`, depending on the Windows build). Nothing
+is loaded into Explorer — no injected code, no hooks. The opacity is the same technique as
+`[transparency]`: the view becomes a layered window (`WS_EX_LAYERED`, possible for child windows
+since Windows 8) with an alpha value. Hiding uses `ShowWindowAsync` on the view; Windows' own
+*Show desktop icons* setting is never changed (Tessera shows the view again only if that setting
+is on). On the raised desktop of Windows 11 24H2 and later the live wallpaper is a child of
+`Progman` directly below `SHELLDLL_DefView`; Tessera changes neither of them, only the icon view
+above the wallpaper. Changes that make Windows send messages to Explorer (the layered style) run
+on the style worker after Explorer answered, like every other style change: a busy Explorer
+delays the icons, never window management. Fades are ten alpha steps over `fade` seconds.
+
+**When the opacity is not possible.** If Windows refuses the layered style or the alpha value
+cannot be read back as set, Tessera makes the view opaque again at once, logs a warning, and
+from then on only shows and hides the icons (without fades). `tesserac desktop-icons` says
+*not available on this system* with the reason. An error never leaves the icons invisible.
+
+**Auto-hide.** The icons fade out after `auto_hide_delay` seconds without activity over the
+desktop and fade in again when:
+
+* the mouse moves onto the visible desktop — Tessera looks at the window under the cursor at most
+  four times per second, only while the mouse moves and auto-hide is on, and not at all while a
+  fullscreen application (a game, a video) has the focus or the session is locked;
+* the desktop gets the focus: a click on it, *Show desktop* (Win+D, the corner of the taskbar);
+  while it keeps the keyboard focus (typing to select an icon) the icons stay;
+* Tessera resumes from a pause.
+
+While Tessera is paused the icons look exactly as Windows draws them. With a fullscreen
+application on one monitor and the desktop on another, a click on that desktop brings the icons
+back (the mouse alone does not, see above).
+
+**Explorer restarts** (`TaskbarCreated`) create a new icon view; Tessera applies the current look
+again at once and once more three seconds later. If the view is missing (Explorer not running)
+it tries again every two seconds, ten times, and with the next Explorer start. After display and
+setting changes the look is applied again too (Explorer may show its icon view again then).
+
+**Stopping** gives the icons back their normal look (visible, opaque, no layering). If Tessera
+stops without doing so, the crash recovery below does.
+
 ## Crash recovery
 
 Tessera is built so that a window can never stay hidden, translucent or without its title bar
-because Tessera stopped unexpectedly:
+because Tessera stopped unexpectedly (and neither can the desktop icons):
 
 1. **Internal errors** inside the window manager are caught. Tessera undoes everything it did
    to windows (shows hidden windows, removes transparency, borders, stack bars and gives removed
@@ -138,7 +184,12 @@ because Tessera stopped unexpectedly:
    second. The next start shows those windows again, resets their transparency and gives back
    their title bars — but only if the identity still matches. Window handles are reused by
    Windows; after a reboot or once an application restarted, a handle from the list can belong
-   to an unrelated, intentionally hidden window, which is left alone.
+   to an unrelated, intentionally hidden window, which is left alone. The list also notes that
+   Tessera changed the desktop icons (written before the first change); the next start, and
+   `tesserac stop` while Tessera does not run, give them their normal look back: opaque, without
+   the layering, and visible unless Windows' own *Show desktop icons* setting hides them. That
+   needs no identity — it is the look Explorer creates the view with. If Explorer does not respond
+   at a stop, the entry stays for the next start.
 3. **The session** (`session.json`, the arrangement of windows on monitors and workspaces) is
    saved at most every five seconds and on exit. After a restart Tessera puts the windows back
    on their workspaces — again only windows whose identity matches. `--clean` or
@@ -198,7 +249,7 @@ operating system; it does not poll.
 | `%USERPROFILE%\.config\tessera\tessera.toml` | Your configuration (`TESSERA_CONFIG_HOME` overrides the directory). Reloaded automatically when saved (`[daemon] watch_config`). |
 | `%ProgramData%\Tessera\defaults.toml`, `policy.toml` | Machine defaults and locked settings for managed environments (see the configuration documentation). |
 | `%LOCALAPPDATA%\Tessera\session.json` | Window arrangement of the last run. |
-| `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera (crash recovery). |
+| `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera, and whether it changed the desktop icons (crash recovery). |
 | `%LOCALAPPDATA%\Tessera\quicksave.json` | `quick-save` / `quick-load`. |
 | `%LOCALAPPDATA%\Tessera\community-rules.json` | The last good download of komorebi's community application rules, with the time of the download and of the last check, the server's `ETag` and the source address (see `[community_rules]` in the configuration documentation). Deleting it makes Tessera download the file again. |
 | `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
@@ -234,7 +285,9 @@ Tessera does nothing while nothing happens on the desktop: it sleeps until a des
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
 windows that vanished without a notification (and the community rules thread, which looks at
 the clock every 15 minutes and downloads at most once per `interval_hours`, see
-[Network](#network)). Location change notifications are only
+[Network](#network)). Auto-hiding desktop icons adds a look at the window under the cursor at most
+four times per second while the mouse moves, see [The desktop icons](#the-desktop-icons).
+Location change notifications are only
 subscribed for processes that own managed windows. Hide, minimize and move notifications of
 windows Tessera does not manage (other than the foreground window) are dropped without asking
 Windows anything. A window that is shown, restored from the minimized state, gets the focus or
@@ -255,6 +308,8 @@ window including publishing the new state to the bar (measured without the calls
 | A window keeps fighting its position | Add a rule with `action = "float"` for it, or report the application. |
 | The configuration has an error | Tessera keeps the last valid configuration and shows a notification; `tesserac check` lists every problem. At startup it applies what it can and keeps the machine policy enforceable (see [configuration.md](configuration.md#when-a-file-cannot-be-applied)). |
 | Windows are still hidden after a crash | Start Tessera again: it shows them. If Tessera cannot start, `tesserac stop` is not needed — the recovery list is applied by the next start. |
+| The desktop icons are still translucent or hidden after a crash | `tesserac stop` (or the next start) gives them back. Icons hidden with Windows' own *Show desktop icons* setting stay hidden: right-click the desktop, *View*. |
+| The desktop icons do not become translucent | `tesserac desktop-icons` shows whether the opacity is available on this system and why not; hiding works in any case. |
 
 ## Known limits
 

@@ -171,11 +171,16 @@ pub(crate) enum WallpaperTab {
     Widgets,
     /// Frame rate, resolution, pausing, schedules, package folders.
     Options,
+    /// The icons on the desktop (`[desktop_icons]`).
+    DesktopIcons,
 }
 
 /// The tab that shows `path` (a field of the wallpaper section), with the scene it belongs to.
 fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
     let keys = path.without_indices();
+    if keys.first().copied() == Some(super::desktop_icons::SECTION) {
+        return (WallpaperTab::DesktopIcons, None);
+    }
     match keys.get(1).copied() {
         Some("scenes") => (WallpaperTab::Scenes, keys.get(2).map(|s| (*s).to_owned())),
         Some("widgets") => (WallpaperTab::Widgets, None),
@@ -191,8 +196,9 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."),
     );
     let wp = KeyPath::parse("wallpaper");
+    let icons = KeyPath::parse(super::desktop_icons::SECTION);
     // A problem picked from the list opens the tab that shows it.
-    if let Some(target) = ctx.state.highlight.clone().filter(|h| h.starts_with(&wp)) {
+    if let Some(target) = ctx.state.highlight.clone().filter(|h| h.starts_with(&wp) || h.starts_with(&icons)) {
         let (tab, scene) = tab_for(&target);
         ctx.state.wallpaper_tab = tab;
         if scene.is_some() {
@@ -205,6 +211,7 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             (WallpaperTab::Scenes, "Scenes (parallax)"),
             (WallpaperTab::Widgets, "Widgets"),
             (WallpaperTab::Options, "Options"),
+            (WallpaperTab::DesktopIcons, "Desktop icons"),
         ] {
             ui.selectable_value(&mut ctx.state.wallpaper_tab, tab, RichText::new(label).strong());
         }
@@ -216,6 +223,7 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         WallpaperTab::Wallpaper => wallpaper_tab(ui, ctx, &wp, &packages),
         WallpaperTab::Scenes => super::scene::editor(ui, ctx, &packages),
         WallpaperTab::Widgets => super::widget_editor::editor(ui, ctx),
+        WallpaperTab::DesktopIcons => super::desktop_icons::editor(ui, ctx),
         WallpaperTab::Options => {
             generic::section(
                 ui,

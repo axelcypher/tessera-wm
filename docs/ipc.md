@@ -87,6 +87,7 @@ Requests are objects with a `type`:
 | `{"type":"ping"}` | `pong` |
 | `{"type":"community-rules"}` | `json`: the status of the community rules (below) |
 | `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled |
+| `{"type":"desktop-icons"}` | `json`: what Tessera does with the desktop icons (below) |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
@@ -113,6 +114,19 @@ Times are Unix times in seconds, `null` when unknown:
 `checks` counts the checks finished since Tessera started: after `update-community-rules`, a
 client waits until it grows and `checking` is `false`, then reads `last_error` (`null` when the
 check succeeded).
+
+`desktop-icons` describes the desktop icons (`[desktop_icons]` in
+[configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the
+configured `opacity` (percent), `hidden` (by a command or the configuration), `auto_hide`, its
+delay, whether auto-hide faded them out (`auto_hidden`), the pause, what Tessera applies now
+(`visible`, `alpha` 0–255), whether the opacity can be changed on this system
+(`opacity_supported`), the last `problem` (omitted when there is none) and whether the policy
+locks the commands (`locked`):
+
+```json
+{"status":"json","value":{"opacity":40,"hidden":false,"auto_hide":true,"auto_hide_delay_ms":5000,
+ "auto_hidden":false,"paused":false,"visible":true,"alpha":102,"opacity_supported":true,"locked":false}}
+```
 
 Examples:
 

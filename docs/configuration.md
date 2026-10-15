@@ -47,7 +47,7 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   [`[border]`](#border) · [`[transparency]`](#transparency) · [`[animation]`](#animation) ·
   [`[stackbar]`](#stackbar) · [`[scratchpad]`](#scratchpad) · [`[[monitors]]`](#monitors) ·
   [`[[rules]]`](#rules) · [`[community_rules]`](#community_rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
-  [`[rgb]`](#rgb)
+  [`[desktop_icons]`](#desktop_icons) · [`[rgb]`](#rgb)
 - [Value types](#value-types)
 - [Examples](#examples)
 
@@ -1018,6 +1018,36 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 | `shuffle` | bool | `false` | Shuffle the playlist (a different order in every round, the same on every monitor; two wallpapers alternate). |
 | `to` | `"HH:MM"` |  | End of the daily time range (exclusive); may be earlier than `from` for a range across midnight. Needs `from`. |
 | `wallpaper` | string |  | The wallpaper to show (or use `playlist`). |
+
+## [desktop_icons]
+
+The icons on the desktop: translucent, hidden on request, or faded out while the desktop is not
+used. Windows' own *Show desktop icons* setting is never changed, and Tessera gives the icons
+back when it stops (also after a crash, see [daemon.md](daemon.md#the-desktop-icons)).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `auto_hide` | bool | `false` | Fade the icons out after `auto_hide_delay` seconds without activity over the desktop. They fade in again when the mouse moves onto the visible desktop, the desktop is clicked or shown (Win+D), or has the keyboard focus. |
+| `auto_hide_delay` | number | `5.0` | Seconds without activity before the icons fade out (1–3600). |
+| `fade` | number | `0.2` | Duration of the fades in seconds (0–2; 0 switches at once). |
+| `hidden` | bool | `false` | Hide the icons while Tessera runs; `toggle-desktop-icons` and `show-desktop-icons` show them. A reload resets what the commands did only if this value changed. |
+| `opacity` | integer | `100` | Opacity in percent (10–100; 100 leaves the icons as Windows draws them). Values below 10 are rejected: icons you cannot see but can still click would be a trap; hide them instead. |
+
+```toml
+[desktop_icons]
+opacity = 40
+auto_hide = true
+auto_hide_delay = 5.0
+fade = 0.2
+
+[hotkeys.bindings]
+"alt+shift+d" = "toggle-desktop-icons"
+```
+
+The commands `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change what
+`hidden` sets: a policy that locks `desktop_icons.hidden` (or the whole table) refuses them.
+While Tessera is paused the icons look as Windows draws them. If the opacity cannot be changed on
+a system, the icons are only shown and hidden; `tesserac desktop-icons` shows the reason.
 
 ## [rgb]
 

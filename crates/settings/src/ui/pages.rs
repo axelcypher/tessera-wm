@@ -103,7 +103,9 @@ impl Page {
             Self::Hotkeys => "keyboard shortcuts bindings keys commands modes",
             Self::Appearance => "borders colours colors transparency animation stackbar tabs",
             Self::Bar => "status bar widgets clock tray",
-            Self::Wallpaper => "animated wallpapers shaders scenes parallax layers images",
+            Self::Wallpaper => {
+                "animated wallpapers shaders scenes parallax layers images desktop icons transparent hide"
+            }
             Self::Rgb => "keyboard mouse lighting effects openrgb",
             Self::Daemon => "logs logging session tray icon startup notifications",
             Self::Other => "newer settings",
@@ -122,7 +124,7 @@ impl Page {
             Self::Hotkeys => &["hotkeys"],
             Self::Appearance => &["border", "transparency", "animation", "stackbar"],
             Self::Bar => &["bar"],
-            Self::Wallpaper => &["wallpaper"],
+            Self::Wallpaper => &["wallpaper", "desktop_icons"],
             Self::Rgb => &["rgb"],
             Self::Daemon => &["daemon"],
             Self::Other | Self::All => &[],
@@ -328,6 +330,7 @@ mod tests {
         assert_eq!(Page::for_path(&KeyPath::parse("border.colors.single")), Page::Appearance);
         assert_eq!(Page::for_path(&KeyPath::parse("general.default_workspaces[1]")), Page::Monitors);
         assert_eq!(Page::for_path(&KeyPath::parse("general.resize_delta")), Page::General);
+        assert_eq!(Page::for_path(&KeyPath::parse("desktop_icons.opacity")), Page::Wallpaper);
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
     }
