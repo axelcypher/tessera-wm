@@ -122,6 +122,11 @@ such as `-rc.1`.
   regular expressions and their compiled size, see `[community_rules]` in
   docs/configuration.md); a file that exceeds them is rejected and the last good version stays.
 
+* IPC: the environment variable `TESSERA_IPC_NAMESPACE` moves the pipes of a process (and of the
+  processes it starts) into a namespace of their own (docs/ipc.md). Without it the pipe names are
+  unchanged. The test suites use a random namespace, so `cargo test` no longer talks to a Tessera
+  that runs on the same machine.
+
 ### Changed
 
 * **Behaviour of existing configurations:** a configured rule that only places an application
@@ -204,6 +209,10 @@ such as `-rc.1`.
   identical controllers ("… #2") became a device without a controller. It now lists only the
   controllers the FX service added automatically (`list-devices` and `rgb-preview` report their
   `controller`), never natively driven ones, and "… #2" matches the controller.
+* Settings application: while the *Desktop icons* tab was open it did not notice that Tessera
+  stopped or crashed (the header kept "running" and **Start** stayed disabled): the tab's status
+  request every two seconds postponed the four-second check each time. The check now keeps its
+  pace, and a request that finds Tessera gone reports that at once.
 
 ## [0.1.0] — first release (not yet published)
 

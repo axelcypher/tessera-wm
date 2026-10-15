@@ -23,5 +23,9 @@ clap.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 
+[dev-dependencies]
+# Serves a test daemon in the IPC namespace of a test (tests/cli.rs).
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [lints]
 workspace = true

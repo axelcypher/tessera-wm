@@ -3139,6 +3139,7 @@ dependencies = [
  "tessera-core",
  "tessera-ipc",
  "tessera-rgb",
+ "tokio",
 ]
 
 [[package]]
@@ -3271,6 +3272,7 @@ dependencies = [
  "tessera-core",
  "tessera-ipc",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
  "toml_edit",
  "tracing",

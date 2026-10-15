@@ -500,7 +500,8 @@ that changes nothing writes no backup.
 
 ## Starting and stopping Tessera
 
-The toolbar shows whether Tessera is running (checked every few seconds). **Start** runs
+The toolbar shows whether Tessera is running: checked every four seconds, also while a tab asks
+Tessera for its status, and at once when a request finds Tessera gone. **Start** runs
 `tessera.exe` from the folder of the settings application in the background, with the same
 `--config` as the settings; **Stop** asks Tessera to stop (all windows are restored), like
 `tesserac start` and `tesserac stop`.
