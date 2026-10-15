@@ -15,7 +15,10 @@
 //!   another window do not. Tessera's own hotkeys do not count either ([`ActivityWatch::hotkey`]):
 //!   neither their keys nor the modifier pressed before them. Input while a modifier key is held
 //!   ([`DesktopProbe::modifiers_down`]) is held back until the modifiers are released, at most
-//!   [`HOTKEY_KEYS_MS`]; a hotkey in between drops it.
+//!   [`HOTKEY_KEYS_MS`]; a hotkey in between drops it, and so does input that is no activity
+//!   (the user went elsewhere: another window has the focus, the mouse moved over a window).
+//!   Input that is still held back when the modifiers stay down that long counts only if the
+//!   desktop still has the focus and the cursor still rests over it.
 //!   Programs that inject keys (keep-awake tools) count while the desktop has the focus and the
 //!   cursor rests over it: their keys cannot be told from typing.
 //!
@@ -125,10 +128,14 @@ impl ActivityWatch {
         let Some(input) = probe.last_input() else { return self.flush(now) };
         if std::mem::replace(&mut self.input, input) == input {
             // No input since the last look. Input held back since a modifier went down counts
-            // once no hotkey came for long enough.
+            // once no hotkey came for long enough, if the desktop still has the focus and the
+            // cursor still rests over it (the user may have gone elsewhere meanwhile without
+            // input, e.g. the Start menu took the focus).
             if self.held.is_some_and(|at| now >= at.saturating_add(u64::from(HOTKEY_KEYS_MS))) {
                 self.held = None;
-                return self.activity(now, false);
+                if self.still_over_focused_desktop(probe) {
+                    return self.activity(now, false);
+                }
             }
             return self.flush(now);
         }
@@ -139,15 +146,32 @@ impl ActivityWatch {
         let was_over = std::mem::replace(&mut self.over, over);
         let active = if moved {
             over
+        } else if under == Under::Window || self.hotkey_keys(input) || !probe.desktop_focused() {
+            false
+        } else if self.hold(probe, now) {
+            // Held back (a modifier is down): neither activity nor a reason to drop what was
+            // held back before.
+            return self.flush(now);
         } else {
-            under != Under::Window && !self.hotkey_keys(input) && probe.desktop_focused() && !self.hold(probe, now)
+            true
         };
         if !active {
+            // Input that is no activity over the desktop follows what was held back: the user
+            // went elsewhere (another window has the focus, the mouse moved over a window), so
+            // the held input was no activity over the desktop either.
+            self.held = None;
             return self.flush(now);
         }
         // Reported now, also what was held back.
         self.held = None;
         self.activity(now, moved && over && !was_over)
+    }
+
+    /// Whether the desktop has the focus and the cursor rests over it (or over no window), read
+    /// anew: for input held back earlier that is reported only now.
+    fn still_over_focused_desktop(&mut self, probe: &mut impl DesktopProbe) -> bool {
+        let Some(cursor) = probe.cursor() else { return false };
+        probe.under(cursor) != Under::Window && probe.desktop_focused()
     }
 
     /// Whether input without movement over the focused desktop is held back: a modifier key is
@@ -526,3 +550,7 @@ mod tests {
         assert!(!w.look(&mut desk, 1750));
     }
 }
+
+#[cfg(test)]
+#[path = "tests_p10a4.rs"]
+mod tests_p10a4;

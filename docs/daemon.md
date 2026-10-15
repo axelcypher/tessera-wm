@@ -93,7 +93,8 @@ window then stays at the corrected earlier place until Tessera positions it agai
 requested while a window is minimized is applied when it is shown or restored again. Only
 windows Tessera manages are moved when they are restored, and only to a place Tessera asked for
 since you last dragged them: a window you unmanaged and moved stays where you put it. A floating
-window that you moved with `Win+Arrow` or that its application moved stays there, too.
+window, or a window of a workspace without tiling, that you moved with `Win+Arrow` or that its
+application moved stays there, too.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 
@@ -198,9 +199,12 @@ desktop. Activity brings them back and starts the delay again; nothing holds the
   a click on Tessera's bar, keys typed while the mouse rests on a window. Tessera's own hotkeys
   do not count either: input up to a second after a hotkey is taken as its keys, and input
   while a modifier key (Shift, Ctrl, Alt or Win) is held counts only once the modifiers are
-  released without a hotkey in between (or after a second at most), so the modifier you press
-  before the hotkey's key does not count. A key combination with a modifier on the desktop
-  (Ctrl+A to select all icons) therefore counts when you let go of the modifier. Tessera
+  released without a hotkey in between (or after a second at most, if the desktop still has
+  the focus and the cursor still rests over it), so the modifier you press before the hotkey's
+  key does not count. A key combination with a modifier on the desktop (Ctrl+A to select all
+  icons) therefore counts when you let go of the modifier. Input elsewhere after the modifier
+  (the Win key opens the Start menu and you type there, the mouse moves over a window) drops
+  it: it never counts later. Tessera
   cannot tell keys from clicks this way, and programs that inject keys (keep-awake tools) count
   while the desktop has the focus and the cursor rests over it, for example on an empty
   workspace;

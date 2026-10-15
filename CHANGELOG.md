@@ -117,7 +117,8 @@ such as `-rc.1`.
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
   mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
   the focused desktop with the mouse on it; not Tessera's hotkeys, also not the modifier key
-  held before a hotkey's key), with short fades. The
+  held before a hotkey's key, nor a modifier key pressed on the desktop before you went
+  elsewhere, such as the Win key that opens the Start menu), with short fades. The
   icons stay while the mouse moves over the desktop, also with the smallest delay of one
   second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
   changes only Explorer's icon view, from its own process; if the opacity is not possible on a
@@ -196,11 +197,13 @@ such as `-rc.1`.
   A broad style rule such as "no title bars except for one program" no longer lifts the
   community's `ignore`s of whole applications. A `path` condition that only names a place
   (`Program Files (x86)`, `AppData\Roaming`, `AppData\Local\Programs`, `WindowsApps`,
-  `C:\Windows`, the root of a drive such as `D:\`, a network share) does not name an
-  application either. A negated condition on the class or title (`class != "Shell_TrayWnd"`,
+  `C:\Windows`, the root of a drive such as `D:\`, a network share, a folder of a user profile
+  such as `C:\Users\me\AppData\Roaming\` whatever the user name) does not name an application
+  either. A negated condition on the class or title (`class != "Shell_TrayWnd"`,
   `title != ""`) counts only in a rule that also names the application (`exe = "idea64.exe"`,
-  `class != "SunAwtFrame"`); as a style rule for all windows it lifted 54 (class) or 18 (title)
-  of the 168 community `ignore`s, now none.
+  `class != "SunAwtFrame"`) or narrows the class or title down (an exact copy of Ableton Live's
+  `ignore`: its window class and a title without "Ableton"); as a style rule for all windows it
+  lifted 54 (class) or 18 (title) of the 168 community `ignore`s, now none.
 * Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
   of them covers it, the actions of all your matching rules apply, also those of rules before
   it.
@@ -367,7 +370,16 @@ such as `-rc.1`.
   closed; docs/configuration.md explains that restricting the machine folder (instead of the
   file) makes Tessera ignore it.
 * Window manager: a floating window that was moved with `Win+Arrow` or by its application jumped
-  back to the place Tessera had last put it when it was restored from the taskbar.
+  back to the place Tessera had last put it when it was restored from the taskbar. The same
+  happened to a window of a workspace without tiling (`toggle-tiling`): it jumped back to its
+  old tile, or to where Tessera had centred it after the workspace moved to another monitor.
+* Window manager, maximized windows: a hidden maximized window that had to leave the maximized
+  state while it was hidden (its monitor was disconnected, its stack was moved, Tessera was
+  restarted) stayed maximized at the size of its tile when it came back without Tessera:
+  restored from the taskbar with `window_hiding = "minimize"`, or shown by its application. It
+  now leaves the maximized state then too. With `window_hiding = "minimize"` such a window also
+  leaves it reliably when Tessera shows it (the restore of the window could come before the
+  change that ends the maximization and leave the window maximized).
 * Window manager: a window Tessera had hidden with `SW_HIDE` and that the user minimized (after
   its application showed it) was taken for one Tessera minimized once `window_hiding` was
   switched to `"minimize"` at runtime, and stayed on its workspace.
