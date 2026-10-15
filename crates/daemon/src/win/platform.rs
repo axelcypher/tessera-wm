@@ -741,7 +741,7 @@ impl Platform for WinPlatform {
     }
 
     fn desktop_icons_look(&mut self) -> Option<crate::desktop_icons::Look> {
-        super::icons::current_look()
+        self.style.icons_look()
     }
 
     fn set_desktop_tracking(&mut self, enabled: bool) {

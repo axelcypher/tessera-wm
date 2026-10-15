@@ -103,13 +103,15 @@ such as `-rc.1`.
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
   mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
-  the focused desktop with the mouse on it; not Tessera's hotkeys), with short fades. The
+  the focused desktop with the mouse on it; not Tessera's hotkeys, also not the modifier key
+  held before a hotkey's key), with short fades. The
   icons stay while the mouse moves over the desktop, also with the smallest delay of one
   second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
   changes only Explorer's icon view, from its own process; if the opacity is not possible on a
   system, the icons are only shown and hidden. A stop, the crash recovery (next start, or
   `tesserac stop` while Tessera does not run) and Explorer restarts are handled; a status query
-  while Explorer starts again keeps hidden icons hidden. `tesserac desktop-icons` shows the
+  while Explorer starts again (also before Tessera hears of it) or while a busy Explorer has not
+  hidden the icons yet keeps hidden icons hidden. `tesserac desktop-icons` shows the
   status; the settings application has a *Desktop icons* tab on the Wallpaper page with a
   status line that follows the running Tessera.
 

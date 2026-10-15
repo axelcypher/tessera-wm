@@ -12,7 +12,10 @@
 //!   cursor rests over it (or over no window), so typing to select an icon and a click or the
 //!   wheel on the desktop count. The wheel over a window on another monitor (Windows scrolls the
 //!   window under the cursor), a click on Tessera's bar and keys typed while the cursor rests on
-//!   another window do not. Tessera's own hotkeys do not count either ([`ActivityWatch::hotkey`]).
+//!   another window do not. Tessera's own hotkeys do not count either ([`ActivityWatch::hotkey`]):
+//!   neither their keys nor the modifier pressed before them. Input while a modifier key is held
+//!   ([`DesktopProbe::modifiers_down`]) is held back until the modifiers are released, at most
+//!   [`HOTKEY_KEYS_MS`]; a hotkey in between drops it.
 //!   Programs that inject keys (keep-awake tools) count while the desktop has the focus and the
 //!   cursor rests over it: their keys cannot be told from typing.
 //!
@@ -31,7 +34,8 @@ pub const LOOK_MS: u64 = 250;
 /// (about twice per second).
 pub const REPORT_MS: u64 = 400;
 /// Input up to this long after a hotkey of Tessera was pressed is taken as releasing its keys
-/// (no activity).
+/// (no activity); input while a modifier key is held is held back at most this long (it may be
+/// the modifier of a hotkey whose key comes next).
 pub const HOTKEY_KEYS_MS: u32 = 1_000;
 
 /// What is under the cursor.
@@ -57,6 +61,8 @@ pub trait DesktopProbe {
     fn under(&mut self, cursor: (i32, i32)) -> Under;
     /// Whether the desktop has the focus.
     fn desktop_focused(&mut self) -> bool;
+    /// Whether a modifier key (Shift, Ctrl, Alt, Win) is held down now.
+    fn modifiers_down(&mut self) -> bool;
 }
 
 /// Decides from the platform's looks whether there was activity over the desktop and when the
@@ -75,13 +81,16 @@ pub struct ActivityWatch {
     pending: bool,
     /// The time of the input of Tessera's last hotkey.
     hotkey: Option<u32>,
+    /// Since this look, input without mouse movement over the focused desktop was held back
+    /// because a modifier key was down: it may be the modifier of a hotkey.
+    held: Option<u64>,
 }
 
 impl ActivityWatch {
     /// A watch that has not started.
     #[must_use]
     pub const fn new() -> Self {
-        Self { input: 0, cursor: (0, 0), over: false, reported: None, pending: false, hotkey: None }
+        Self { input: 0, cursor: (0, 0), over: false, reported: None, pending: false, hotkey: None, held: None }
     }
 
     /// Starts watching: input before now is no activity.
@@ -91,27 +100,36 @@ impl ActivityWatch {
         self.over = false;
         self.pending = false;
         self.hotkey = None;
+        self.held = None;
     }
 
     /// Stops watching; activity the manager has not heard of yet is dropped.
     pub const fn stop(&mut self) {
         self.over = false;
         self.pending = false;
+        self.held = None;
     }
 
     /// A hotkey of Tessera was pressed; `input` is the time of the last input now (its key).
-    /// That input, and releasing the keys within [`HOTKEY_KEYS_MS`], is no activity.
+    /// That input, and releasing the keys within [`HOTKEY_KEYS_MS`], is no activity, nor is
+    /// input held back before it (its modifier).
     pub const fn hotkey(&mut self, input: Option<u32>) {
         if input.is_some() {
             self.hotkey = input;
         }
+        self.held = None;
     }
 
     /// One look at `now` (milliseconds): whether the manager hears of activity now.
     pub fn look(&mut self, probe: &mut impl DesktopProbe, now: u64) -> bool {
         let Some(input) = probe.last_input() else { return self.flush(now) };
         if std::mem::replace(&mut self.input, input) == input {
-            // No input since the last look.
+            // No input since the last look. Input held back since a modifier went down counts
+            // once no hotkey came for long enough.
+            if self.held.is_some_and(|at| now >= at.saturating_add(u64::from(HOTKEY_KEYS_MS))) {
+                self.held = None;
+                return self.activity(now, false);
+            }
             return self.flush(now);
         }
         let Some(cursor) = probe.cursor() else { return self.flush(now) };
@@ -119,12 +137,32 @@ impl ActivityWatch {
         let under = probe.under(cursor);
         let over = under == Under::Desktop;
         let was_over = std::mem::replace(&mut self.over, over);
-        let active =
-            if moved { over } else { under != Under::Window && !self.hotkey_keys(input) && probe.desktop_focused() };
+        let active = if moved {
+            over
+        } else {
+            under != Under::Window && !self.hotkey_keys(input) && probe.desktop_focused() && !self.hold(probe, now)
+        };
         if !active {
             return self.flush(now);
         }
-        let entered = moved && over && !was_over;
+        // Reported now, also what was held back.
+        self.held = None;
+        self.activity(now, moved && over && !was_over)
+    }
+
+    /// Whether input without movement over the focused desktop is held back: a modifier key is
+    /// down (the key of a hotkey may follow), for at most [`HOTKEY_KEYS_MS`].
+    fn hold(&mut self, probe: &mut impl DesktopProbe, now: u64) -> bool {
+        if !probe.modifiers_down() {
+            return false;
+        }
+        let since = *self.held.get_or_insert(now);
+        now < since.saturating_add(u64::from(HOTKEY_KEYS_MS))
+    }
+
+    /// Activity found at `now` (`entered`: the mouse moved onto the desktop): whether the
+    /// manager hears of it now or with a later look.
+    fn activity(&mut self, now: u64, entered: bool) -> bool {
         if entered || self.reported.is_none_or(|at| now >= at.saturating_add(REPORT_MS)) {
             self.report(now)
         } else {
@@ -173,6 +211,8 @@ mod tests {
         cursor: (i32, i32),
         under: Option<Under>,
         focused: bool,
+        /// A modifier key is held down.
+        modifier: bool,
         reads: u32,
     }
 
@@ -191,6 +231,10 @@ mod tests {
         fn desktop_focused(&mut self) -> bool {
             self.reads += 1;
             self.focused
+        }
+        fn modifiers_down(&mut self) -> bool {
+            self.reads += 1;
+            self.modifier
         }
     }
 
@@ -291,6 +335,92 @@ mod tests {
         w.hotkey(desk.last_input());
         desk.key(20);
         assert!(!w.look(&mut desk, 9000), "released after the wrap");
+    }
+
+    /// Review P10v3-N1: the modifier of a hotkey, pressed before its key, is no activity: input
+    /// while a modifier is down is held back, and the hotkey drops it. Without a hotkey it counts
+    /// once the modifiers are released, or after `HOTKEY_KEYS_MS` while they stay down.
+    #[test]
+    fn the_modifier_pressed_before_a_hotkey_is_no_activity() {
+        let mut desk = Desk { focused: true, under: Some(Under::Desktop), ..Desk::default() };
+        let mut w = started(&mut desk);
+        // Alt down, a look, the hotkey's key, a look, the keys released.
+        desk.modifier = true;
+        desk.key(1000);
+        assert!(!w.look(&mut desk, 1100), "the modifier");
+        desk.key(1200);
+        w.hotkey(desk.last_input());
+        assert!(!w.look(&mut desk, 1350), "the hotkey's key");
+        desk.modifier = false;
+        desk.key(1400);
+        assert!(!w.look(&mut desk, 1600), "releasing the keys");
+        for i in 1..=8 {
+            assert!(!w.look(&mut desk, 1600 + i * LOOK_MS), "nothing held back is reported later");
+        }
+        // Ctrl+A on the desktop (no hotkey of Tessera): counts once Ctrl is released.
+        desk.modifier = true;
+        desk.key(5000);
+        assert!(!w.look(&mut desk, 5100));
+        desk.key(5150);
+        assert!(!w.look(&mut desk, 5350));
+        desk.modifier = false;
+        desk.key(5400);
+        assert!(w.look(&mut desk, 5600), "the modifier released without a hotkey");
+        // A modifier held down for long counts after a second.
+        desk.modifier = true;
+        desk.key(8000);
+        assert!(!w.look(&mut desk, 8100));
+        assert!(!w.look(&mut desk, 8850));
+        assert!(w.look(&mut desk, 9100), "held for a second");
+        // A modifier held while the mouse moves over the desktop: the movement counts at once.
+        desk.mouse(9500, 77);
+        assert!(w.look(&mut desk, 9600));
+        // Without input, a look reads only the input time.
+        desk.modifier = false;
+        desk.key(12_000);
+        assert!(w.look(&mut desk, 12_100));
+        desk.reads = 0;
+        assert!(!w.look(&mut desk, 12_350));
+        assert_eq!(desk.reads, 0);
+        // A stop drops what was held back.
+        desk.modifier = true;
+        desk.key(13_000);
+        assert!(!w.look(&mut desk, 13_100));
+        w.stop();
+        w.start(&mut desk);
+        assert!(!w.look(&mut desk, 14_500));
+    }
+
+    /// Review P10v3-N1 with the modifier pressed 10 to 900 ms before the hotkey's key, at every
+    /// phase of the looks: no press of a hotkey counts.
+    #[test]
+    fn no_lead_of_the_modifier_lets_a_hotkey_count() {
+        for lead in [10u32, 50, 150, 249, 251, 400, 600, 900] {
+            for phase in (0..LOOK_MS).step_by(10) {
+                let mut desk = Desk { focused: true, under: Some(Under::Desktop), input: 1, ..Desk::default() };
+                let mut w = started(&mut desk);
+                let (down, key) = (10_000u32, 10_000 + lead);
+                let mut reported = false;
+                for t in 5_000u32..14_000 {
+                    if t == down {
+                        desk.modifier = true;
+                        desk.key(t);
+                    }
+                    if t == key {
+                        desk.key(t);
+                        w.hotkey(desk.last_input());
+                    }
+                    if t == key + 80 || t == key + 120 {
+                        desk.modifier = t < key + 120;
+                        desk.key(t);
+                    }
+                    if u64::from(t) % LOOK_MS == phase {
+                        reported |= w.look(&mut desk, u64::from(t));
+                    }
+                }
+                assert!(!reported, "lead {lead} ms, phase {phase}");
+            }
+        }
     }
 
     /// Review P10v2-N3: while the mouse keeps moving over the desktop the manager hears of it

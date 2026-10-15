@@ -188,7 +188,11 @@ desktop. Activity brings them back and starts the delay again; nothing holds the
   and the cursor rests over it, so typing to select an icon brings them back. With the cursor
   on another window the same input does not count: the wheel over a window on another monitor,
   a click on Tessera's bar, keys typed while the mouse rests on a window. Tessera's own hotkeys
-  do not count either (input up to a second after a hotkey is taken as its keys). Tessera
+  do not count either: input up to a second after a hotkey is taken as its keys, and input
+  while a modifier key (Shift, Ctrl, Alt or Win) is held counts only once the modifiers are
+  released without a hotkey in between (or after a second at most), so the modifier you press
+  before the hotkey's key does not count. A key combination with a modifier on the desktop
+  (Ctrl+A to select all icons) therefore counts when you let go of the modifier. Tessera
   cannot tell keys from clicks this way, and programs that inject keys (keep-awake tools) count
   while the desktop has the focus and the cursor rests over it, for example on an empty
   workspace;
@@ -224,9 +228,14 @@ start. After display and setting changes the look is applied again too.
 icons, Explorer shows them. The next `tesserac desktop-icons`, desktop icons command or look at
 the settings tab takes them as shown (two seconds after Tessera hid them at the earliest), so the
 status says so and one `toggle-desktop-icons` hides them again. A display or setting change
-before that hides them again. While Explorer starts again (an attempt to find the view is due,
-or the view was not found) a shown view is not taken as your choice: Explorer creates a new view
-shown, and the next attempt (or the next `TaskbarCreated`) gives it the current look.
+before that hides them again. A shown view is taken as your choice only if it is the view
+Tessera hid (the same window of the same Explorer process) and Tessera has seen the hiding take
+effect: two seconds after hiding Tessera reads the view once (again every two seconds, up to
+five times, while Explorer has not handled the hide yet), and every status question reads it
+too. So a busy Explorer that hides the icons late is not taken for the setting, and neither is a
+new view: while Explorer starts again (also before Tessera hears of `TaskbarCreated`, an attempt
+to find the view is due, or the view was not found) Explorer creates a new view shown, and the
+next attempt (or the next `TaskbarCreated`) gives it the current look.
 
 **Stopping** gives the icons back their normal look (visible, opaque, no layering). If Tessera
 stops without doing so, the crash recovery below does.

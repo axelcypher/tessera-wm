@@ -21,7 +21,7 @@
 //! `docs/daemon.md`).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, Ordering};
 
 use crossbeam_channel::Sender;
 use tessera_common::desktop::{self, IconChanges, RestoreOutcome};
@@ -42,9 +42,19 @@ pub(super) const ICONS_KEY: isize = isize::MIN;
 const CHANGED_LAYERED: u8 = 1;
 const CHANGED_HIDDEN: u8 = 2;
 
+/// What the worker publishes about the icon view, for other threads.
+#[derive(Debug, Default)]
+pub(super) struct Published {
+    /// Tessera's changes in place (`CHANGED_*` bits).
+    changed: AtomicU8,
+    /// The view the worker knows (raw handle, 0: none) and its process.
+    view: AtomicIsize,
+    pid: AtomicU32,
+}
+
 /// What Tessera's changes to the icon view still in place are, as published by the worker.
-pub(super) fn changes(published: &AtomicU8) -> IconChanges {
-    let bits = published.load(Ordering::SeqCst);
+pub(super) fn changes(published: &Published) -> IconChanges {
+    let bits = published.changed.load(Ordering::SeqCst);
     IconChanges { layered: bits & CHANGED_LAYERED != 0, hidden: bits & CHANGED_HIDDEN != 0 }
 }
 
@@ -64,8 +74,8 @@ pub(super) struct IconView {
     show_posted: bool,
     /// The opacity can be changed (until an attempt failed).
     opacity_ok: bool,
-    /// Shared with the platform: Tessera's changes in place (`CHANGED_*` bits).
-    changed: Arc<AtomicU8>,
+    /// Shared with the platform: Tessera's changes in place and the view.
+    published: Arc<Published>,
 }
 
 /// The result of looking for the icon view.
@@ -116,17 +126,30 @@ fn shown_with_size(h: HWND) -> bool {
     visible_now(h) && sized
 }
 
-/// What the icon view looks like now (`None` if it was not found). Only reads the window, so it
-/// may run on any thread.
-pub(super) fn current_look() -> Option<Look> {
+/// What the icon view looks like now: only the view the worker knows (`published`), the one
+/// whose state it holds; `None` for another view (a new one Explorer created, which the worker
+/// has not seen yet) or none. Only reads the window, so it may run on any thread.
+pub(super) fn current_look(published: &Published) -> Option<Look> {
     let h = desktop::find_icon_view()?;
+    let known = published.view.load(Ordering::SeqCst);
+    if known == 0 || h.0 as isize != known || process_id(h) != published.pid.load(Ordering::SeqCst) {
+        return None;
+    }
     let alpha = if ex_style(h) & WS_EX_LAYERED.0 != 0 { layered_alpha(h).unwrap_or(255) } else { 255 };
     Some(Look { visible: visible_now(h), alpha })
 }
 
 impl IconView {
-    pub(super) fn new(changed: Arc<AtomicU8>) -> Self {
-        Self { view: None, stale: false, layered: false, hidden: false, show_posted: false, opacity_ok: true, changed }
+    pub(super) fn new(published: Arc<Published>) -> Self {
+        Self {
+            view: None,
+            stale: false,
+            layered: false,
+            hidden: false,
+            show_posted: false,
+            opacity_ok: true,
+            published,
+        }
     }
 
     /// Gives the view a look. Returns `false` if Explorer does not respond (the command waits
@@ -179,12 +202,15 @@ impl IconView {
     /// Commands for the view still wait (Explorer does not respond): until one runs, any change
     /// may be in place (what the platform reports at a stop, so that the recovery list keeps it).
     pub(super) fn pending(&self) {
-        self.changed.store(CHANGED_LAYERED | CHANGED_HIDDEN, Ordering::SeqCst);
+        self.published.changed.store(CHANGED_LAYERED | CHANGED_HIDDEN, Ordering::SeqCst);
     }
 
     fn publish(&self) {
         let bits = if self.layered { CHANGED_LAYERED } else { 0 } | if self.hidden { CHANGED_HIDDEN } else { 0 };
-        self.changed.store(bits, Ordering::SeqCst);
+        self.published.changed.store(bits, Ordering::SeqCst);
+        let (view, pid) = self.view.unwrap_or((0, 0));
+        self.published.pid.store(pid, Ordering::SeqCst);
+        self.published.view.store(view, Ordering::SeqCst);
     }
 
     /// The icon view the state belongs to; a new one (Explorer restarted, or found after it was
