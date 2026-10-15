@@ -138,6 +138,15 @@ pub(crate) fn commit_typed_keys(ctx: &mut Ctx<'_>) -> bool {
     invalid
 }
 
+/// Whether [`commit_typed_keys`] has something to store: a key combination typed into a field
+/// that still has the focus (also an invalid one, which closing asks about), or a complete and
+/// valid new binding that was not added yet. Changes nothing (it is checked after every frame,
+/// see [`super::unsaved_input`]).
+pub(crate) fn has_uncommitted_keys(doc: &Document, state: &widgets::UiState) -> bool {
+    state.typed_keys.iter().any(|(key, (_, current))| state.buffers.get(key).is_some_and(|text| text != current))
+        || state.new_bindings.iter().any(|(table, draft)| check_draft(doc, table, draft).is_ok())
+}
+
 /// The binding a "New binding" row would add (key combination as Tessera writes it, command), or
 /// why it cannot be added yet.
 pub(crate) fn check_draft(doc: &Document, table: &KeyPath, draft: &BindingDraft) -> Result<(String, String), String> {

@@ -207,19 +207,32 @@ fn kits_root() -> Option<PathBuf> {
     from_registry.or_else(|| env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Windows Kits").join("10")))
 }
 
+/// The SDK tool directories to look in on a host architecture, best first. An ARM64 host also
+/// runs the x64 tools (emulated), which are there when the ARM64 ones were not installed.
+#[must_use]
+pub fn rc_archs(host: &str) -> &'static [&'static str] {
+    match host {
+        "arm64" => &["arm64", "x64"],
+        "x86" => &["x86"],
+        _ => &["x64"],
+    }
+}
+
 /// Finds `rc.exe`: [`RC_VAR`], the SDK of a developer prompt (`WindowsSdkVerBinPath`), the
-/// newest installed SDK.
-fn find_rc(arch: &str) -> Option<PathBuf> {
+/// newest installed SDK; for each architecture of [`rc_archs`] in turn.
+fn find_rc(host: &str) -> Option<PathBuf> {
     if let Some(rc) = env::var_os(RC_VAR) {
         return Some(PathBuf::from(rc));
     }
+    let archs = rc_archs(host);
     if let Some(bin) = env::var_os("WindowsSdkVerBinPath") {
-        let rc = PathBuf::from(bin).join(arch).join("rc.exe");
-        if rc.is_file() {
+        let bin = PathBuf::from(bin);
+        if let Some(rc) = archs.iter().map(|arch| bin.join(arch).join("rc.exe")).find(|rc| rc.is_file()) {
             return Some(rc);
         }
     }
-    newest_rc(&kits_root()?, arch)
+    let kits = kits_root()?;
+    archs.iter().find_map(|arch| newest_rc(&kits, arch))
 }
 
 /// The SDK directory of the host architecture.
@@ -231,17 +244,47 @@ fn host_arch() -> &'static str {
     }
 }
 
+/// A command line for messages: paths as they are written (the `Debug` format of [`Command`]
+/// doubles every backslash), arguments with spaces in quotes.
+fn describe(command: &Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|a| {
+            let a = a.to_string_lossy();
+            if a.contains(' ') { format!("\"{a}\"") } else { a.into_owned() }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn run(command: &mut Command) -> Result<(), String> {
-    let output = command.output().map_err(|e| format!("cannot run {command:?}: {e}"))?;
+    let output = command.output().map_err(|e| format!("cannot run {}: {e}", describe(command)))?;
     if output.status.success() {
         Ok(())
     } else {
         Err(format!(
-            "{command:?} failed ({}): {}{}",
+            "{} failed ({}): {}{}",
+            describe(command),
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ))
+    }
+}
+
+/// A canonical Windows path without the `\\?\` prefix, which `rc.exe` does not understand:
+/// `\\?\C:\…` becomes `C:\…` and `\\?\UNC\server\share\…` (a network share, also a mapped
+/// network drive, which `canonicalize` resolves to it) becomes `\\server\share\…`. Other paths
+/// are returned as they are.
+#[must_use]
+pub fn without_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
     }
 }
 
@@ -291,8 +334,7 @@ pub fn windows_resource(binary: &str, description: &str) -> Result<(), String> {
     let icon = manifest.join("../../packaging/tessera.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     let icon = icon.canonicalize().map_err(|e| format!("{}: {e}", icon.display()))?;
-    // rc.exe does not understand the `\\?\` prefix of canonical paths.
-    let icon = PathBuf::from(icon.to_string_lossy().trim_start_matches(r"\\?\"));
+    let icon = without_verbatim_prefix(&icon);
 
     let version = var("CARGO_PKG_VERSION")?;
     let fields = file_version(&version, env::var(BUILD_NUMBER_VAR).ok().as_deref())?;
@@ -395,6 +437,41 @@ mod tests {
         let script = resource_script(&resource("0.2.0-rc.1"));
         assert!(script.lines().any(|l| l == "FILEFLAGS 0x2"), "{script}");
         assert!(script.contains(r#"VALUE "ProductVersion", "0.2.0-rc.1""#));
+    }
+
+    /// P7v3-N3: a crate on a network share (or a mapped network drive) has a canonical path
+    /// with `\\?\UNC\`; it must stay a UNC path, not become the relative path `UNC\…`.
+    #[test]
+    fn the_verbatim_prefix_is_removed() {
+        let plain = |p: &str| without_verbatim_prefix(Path::new(p)).to_string_lossy().into_owned();
+        assert_eq!(plain(r"\\?\C:\src\packaging\tessera.ico"), r"C:\src\packaging\tessera.ico");
+        assert_eq!(plain(r"\\?\UNC\server\share\src\tessera.ico"), r"\\server\share\src\tessera.ico");
+        assert_eq!(
+            plain(r"\\?\UNC\wsl.localhost\Ubuntu\home\me\tessera.ico"),
+            r"\\wsl.localhost\Ubuntu\home\me\tessera.ico"
+        );
+        assert_eq!(plain(r"C:\src\tessera.ico"), r"C:\src\tessera.ico");
+        assert_eq!(plain(r"\\server\share\tessera.ico"), r"\\server\share\tessera.ico");
+        assert_eq!(plain("/home/me/tessera.ico"), "/home/me/tessera.ico");
+    }
+
+    /// P7v3-N5: an ARM64 host falls back to the x64 tools of the SDK.
+    #[test]
+    fn arm64_hosts_fall_back_to_the_x64_tools() {
+        assert_eq!(rc_archs("arm64"), ["arm64", "x64"]);
+        assert_eq!(rc_archs("x64"), ["x64"]);
+        assert_eq!(rc_archs("x86"), ["x86"]);
+    }
+
+    /// P7v3-N5: failed commands are shown with the paths as they are written.
+    #[test]
+    fn commands_are_described_without_doubled_backslashes() {
+        let mut command = Command::new(r"C:\Program Files (x86)\Windows Kits\10\bin\x64\rc.exe");
+        command.arg("/nologo").arg("/fo").arg(r"C:\out\tessera.res");
+        assert_eq!(
+            describe(&command),
+            r#""C:\Program Files (x86)\Windows Kits\10\bin\x64\rc.exe" /nologo /fo C:\out\tessera.res"#
+        );
     }
 
     #[test]

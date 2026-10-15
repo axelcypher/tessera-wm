@@ -36,7 +36,9 @@ every pull request, also on one from a branch of this repository: the pull reque
    matches the version in `Cargo.toml`, runs the tests, builds the programs, checks their
    version resources, generates `THIRD-PARTY-NOTICES.html`, packs the zip and the MSI, writes
    `SHA256SUMS.txt` and publishes a GitHub release (a prerelease when the version has a suffix
-   such as `-rc.1`) with notes generated from the merged pull requests.
+   such as `-rc.1`) with notes generated from the merged pull requests. For a public
+   repository it also attests the build provenance of the zip and the MSI
+   ([below](#build-provenance)).
 
 ### Version numbers
 
@@ -74,8 +76,27 @@ that requires an approval. `packaging/sign.ps1` would get a second mode for the 
 `.pfx` mode stays for internal certificates); the documentation then has to name the publisher
 in [installation.md](installation.md#verifying-a-download).
 
-Independent of a certificate, a release could also carry a build provenance attestation
-(`actions/attest-build-provenance` in the publish job, verified with
-`gh attestation verify <file> --repo axelcypher/windowmanager`). It proves which workflow run
-built a file, but Windows does not evaluate it: SmartScreen, AppLocker and WDAC still see an
-unsigned file.
+## Build provenance
+
+Independent of a certificate, the release workflow attests the build provenance of the zip and
+the MSI (job `attest`, `actions/attest-build-provenance`): a statement, signed through
+Sigstore with the OpenID Connect token of the workflow run, that names the repository, the
+workflow, the tag and the commit the file was built from. Anyone can check a downloaded file
+with the GitHub CLI:
+
+```powershell
+gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager
+```
+
+Unlike the checksums, which come from the same release page as the files, this detects a file
+that was not built by this repository's release workflow. Windows does not evaluate it:
+SmartScreen, AppLocker and WDAC still see an unsigned file.
+
+* **Only for public repositories:** GitHub offers attestations for private repositories only
+  with GitHub Enterprise Cloud. While the repository is private, the job is skipped
+  (`github.event.repository.private == false`), and releases have no attestation; once it is
+  public, every pushed release tag gets one, with nothing to configure.
+* **The release does not depend on it:** the job runs next to `publish` (both after `package`),
+  with its own permissions (`id-token: write`, `attestations: write`; no other job has them). If
+  it fails, the release is published anyway and the run shows the failed job; rerun that job.
+  A manual run (the dry run) attests nothing.

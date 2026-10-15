@@ -16,6 +16,8 @@ mod hotkeys_page;
 mod import;
 mod monitors;
 mod pages;
+#[cfg(test)]
+mod review_p7a3;
 mod rules_page;
 mod scene;
 mod search;
@@ -111,6 +113,15 @@ impl Notice {
     }
 }
 
+/// Whether closing now would lose something the user entered: unsaved changes, text typed into
+/// the TOML editor that was not applied, a key combination typed into a field that still has the
+/// focus, or a complete new binding that was not added yet. The one check behind the question
+/// when the window is closed and the answer to an installer that wants to close it (reported to
+/// [`SessionEnd`] after every frame, checked again on the UI thread before it closes).
+pub(crate) fn unsaved_input(doc: &Document, raw: &RawText, state: &UiState) -> bool {
+    doc.is_dirty() || raw.has_unapplied() || hotkeys_page::has_uncommitted_keys(doc, state)
+}
+
 /// The text of the "Reload from disk?" question: what reloading drops, and whether Undo brings
 /// it back (unsaved changes: yes; text typed into the TOML editor: no).
 fn reload_question(dirty: bool, typed: bool) -> Vec<&'static str> {
@@ -157,6 +168,9 @@ struct App {
     icons_refresh: desktop_icons::StatusRefresh,
     /// Requests of installers to close the window ([`crate::session_end`]).
     session_end: Arc<SessionEnd>,
+    /// The close requested now comes from an installer (it was told yes with the state of an
+    /// earlier frame; [`App::close_requests`] checks again).
+    installer_close: bool,
 }
 
 /// How often the status of the community rules is asked for while a check runs.
@@ -224,6 +238,7 @@ impl App {
             community_wait: None,
             icons_refresh: desktop_icons::StatusRefresh::default(),
             session_end,
+            installer_close: false,
         };
         app.search_index = search::index(app.doc.schema());
         if let Some(e) = app.load_error.clone() {
@@ -672,27 +687,43 @@ impl App {
     }
 
     /// An installer that needs the files closes the window when nothing is unsaved; otherwise
-    /// the user is asked to save or discard the changes ([`crate::session_end`]).
+    /// the user is asked to save or discard the changes ([`crate::session_end`]). The window
+    /// closes the regular way, so [`App::close_requests`] checks again with the current state.
     fn installer_requests(&mut self, ctx: &egui::Context) {
+        if self.session_end.take_close() {
+            self.installer_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.session_end.take_refused() {
             self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
         }
-        if self.session_end.take_close() {
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// Asks before closing with unsaved changes (also a key combination still being typed); an
+    /// installer's close is refused the same way and the user is told.
+    fn close_requests(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let installer = std::mem::take(&mut self.installer_close);
+        if self.allow_close || !self.ask_before_closing() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if installer {
+            tracing::warn!("an installer closes the settings, but there are unsaved changes; staying open");
+            self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
+        } else {
+            self.dialog = Some(Dialog::ConfirmClose);
         }
     }
 
-    /// Asks before closing with unsaved changes (also a key combination still being typed).
-    fn close_requests(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
-            return;
-        }
-        let invalid_key = self.commit_typed_keys();
-        if invalid_key || self.doc.is_dirty() || self.raw.has_unapplied() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Some(Dialog::ConfirmClose);
-        }
+    /// Whether closing has to wait for the user: stores the key combinations typed into fields
+    /// (and complete new bindings) first, so that they count as unsaved changes, then checks
+    /// [`unsaved_input`] (an invalid typed combination stays in its field and counts as well).
+    fn ask_before_closing(&mut self) -> bool {
+        self.commit_typed_keys();
+        unsaved_input(&self.doc, &self.raw, &self.state)
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -1278,7 +1309,7 @@ impl eframe::App for App {
         self.icons_tick(ctx);
         self.doc.refresh();
         // What an installer that wants to close the window would drop.
-        self.session_end.set_state(self.doc.is_dirty() || self.raw.has_unapplied(), self.saving);
+        self.session_end.set_state(unsaved_input(&self.doc, &self.raw, &self.state), self.saving);
     }
 }
 

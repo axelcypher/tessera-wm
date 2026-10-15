@@ -174,17 +174,23 @@ abgelegt und begründet die vergebene Note.
 - **Phase 7:** Versuch 2 mit 8.7 bestanden, der Nachtrag vor dem ersten Release (Versuch 3:
   `f3e91fd`, `8c3e74b`, `3462770`) mit 8.9. V2-M1 ist weitgehend behoben (mit dem echten
   Restart Manager gegen einen Testprozess geprüft: Ablehnen bei ungespeicherten Änderungen,
-  sauberes Schließen sonst), V2-N3, V2-N4 und N10 sind behoben, V2-M2 teilweise. Offen aus
-  Versuch 3, alle niedrig:
-  - P7v3-N1: Beim Schließen durch einen Installer prüfen die Einstellungen weniger als beim
-    normalen Schließen (gerade getippte Tastenkombination, fertige, nicht hinzugefügte
-    Bindungszeile; Entscheidung wird im nächsten Frame nicht neu geprüft).
-  - P7v3-N2: Doku ohne erzwungenes Herunterfahren (`MSIRMSHUTDOWN=1`) und ohne den Fall, dass
-    ein fremder Installer nur fx oder nur die Bar schließt.
-  - P7v3-N3: `tessera-build` bricht auf Netzwerkpfaden ab (`\\?\UNC\…` wird `UNC\…`).
-  - P7v3-N4: keine Build-Provenance-Attestierung, Signatur nur über eine PFX-Datei.
-  - P7v3-N5: Kleinigkeiten (`register_restart` vor dem Logging, keine Längenprüfung der
-    Neustart-Befehlszeile, kein x64-Rückfall für `rc.exe` auf ARM64, verdoppelte Backslashes).
+  sauberes Schließen sonst), V2-N3, V2-N4 und N10 sind behoben, V2-M2 teilweise. Die niedrigen
+  Befunde aus Versuch 3 sind nach dem Review in `b68402c`, `2a76c80` und `39b9248` bearbeitet,
+  nicht nachgeprüft:
+  - P7v3-N1 (Installer-Pfad der Einstellungen prüft weniger als das normale Schließen): eine
+    gemeinsame Prüfung `ui::unsaved_input` (auch getippte Tastenkombinationen und fertige neue
+    Bindungen), nach jedem Frame gemeldet und vor dem Schließen auf dem UI-Thread mit dem
+    aktuellen Stand erneut geprüft. Die Review-Tests sind reguläre Tests
+    (`settings/src/ui/review_p7a3.rs`).
+  - P7v3-N2: erzwungenes Herunterfahren und Teil-Schließen durch fremde Installer sind in
+    `installation.md` beschrieben. Das Verhalten bleibt: Der Supervisor startet fx oder Bar nach
+    einem Ende mit 0 nicht neu.
+  - P7v3-N3 (`\\?\UNC\…` wurde `UNC\…`): behoben, Test `crates/build/tests/review_p7a3.rs`.
+  - P7v3-N4: Job `attest` im Release-Workflow (`actions/attest-build-provenance` v4.2.2, nur bei
+    öffentlichem Repository; der Release hängt nicht davon ab). Offen: Die Signatur geht weiter
+    nur über eine PFX-Datei, und die Attestierung greift erst, wenn das Repository öffentlich ist.
+  - P7v3-N5: behoben (`register_restart` nach dem Logging und mit Längenprüfung, x64-`rc.exe`
+    auf ARM64, Fehlertext ohne verdoppelte Backslashes).
 
   Nur mit echtem MSI- oder CI-Lauf prüfbar: das Upgrade selbst (volle Oberfläche, `/qn`,
   zwei Sitzungen), die Rechte der von Windows neu gestarteten Programme, ein lokal gebautes MSI
