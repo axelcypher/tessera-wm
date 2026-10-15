@@ -3087,6 +3087,25 @@ fn regressions_hide() {
                 Run(0),
             ],
         ),
+        // Found while R3-2 was fixed: a window Tessera hid with `SW_HIDE` was shown by its
+        // application and minimized by the user, and Tessera crashed before it processed either.
+        // The next start restored it from the session as hidden by Tessera (by minimizing, as the
+        // window looked), and its stop showed it after its application had hidden it again.
+        (
+            &[(6, Ruled)],
+            &[
+                Wait(923),
+                Wait(1042),
+                Run(137),
+                Overtake(63),
+                TimeJump,
+                AppShow(6),
+                Minimize(6),
+                Run(0),
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                AppHide(6),
+            ],
+        ),
     ];
     for (initial, steps) in sessions {
         run_session(HidingBehaviour::Hide, initial, steps);

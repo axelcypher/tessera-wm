@@ -348,8 +348,16 @@ impl<P: Platform> Manager<P> {
                 // session file only every few seconds (and at a stop before the windows are
                 // shown): the recovery file knows what the previous instance hid. A window the
                 // session lists may have been shown since (and minimized by the user, or hidden
-                // by its application).
-                session.hidden.retain(|w| self.tracked.hidden.contains_key(w));
+                // by its application). So may a window it lists: one it hid with `SW_HIDE` that is
+                // visible now (e.g. shown by its application and minimized by the user, the
+                // notifications lost with the previous instance) is no longer hidden by Tessera.
+                // Taken for hidden, the core would guess that it was hidden by minimizing.
+                let (tracked, platform) = (&self.tracked, &mut self.platform);
+                session.hidden.retain(|w| {
+                    tracked.hidden.contains_key(w)
+                        && !(tracked.hiding(*w) == HidingBehaviour::Hide
+                            && platform.window_info(*w).is_some_and(|i| i.flags.visible))
+                });
             } else {
                 // No recovery file (deleted, unreadable): windows the session hid count as
                 // hidden by Tessera if they are still the same windows.
