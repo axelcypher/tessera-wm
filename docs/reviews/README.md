@@ -44,6 +44,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
+| 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -191,6 +192,18 @@ abgelegt und begründet die vergebene Note.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
+- **Phase 12:** Versuch 1 (RGB-Canvas: Geräte in Desktop-Pixeln, Editor „Device layout“,
+  Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
+  (20 000 Property-Fälle, keine Neuberechnung pro Frame). Vor dem Release-PR zu beheben:
+  - P12-M1 (Mittel): „Found by OpenRGB“ zeigt konfigurierte Geräte erneut, wenn ihr Name ihr
+    `match` nicht enthält; bei gleichnamigen Controllern (RAM-Riegel) entsteht „… #2“ ohne
+    `match`. Beides erzeugt Geräte ohne Controller.
+  - P12-M2 (Mittel): Der Editor zeichnet die Monitore aus einem einmaligen Schnappschuss des
+    Daemons; nach Umordnen oder Hotplug bleibt die alte Anordnung, „Refresh“ fragt nur fx.
+  - Niedrig: N1 Pfeiltasten und folgender Zug sind ein Undo-Schritt; N2 Zug über ein
+    automatisches Neuladen schreibt an einen veralteten Index (vermutet); N3 gedrehte alte
+    Geräte nicht bitgleich (≤ 1,8·10⁻⁷); N4 Effekte werden auf das Desktop-Rechteck gestreckt
+    (`aspect` bleibt 2); N5 Doku-Reste.
 - **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
   eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
   Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
