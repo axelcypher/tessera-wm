@@ -829,6 +829,12 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
                 // is not handed back first, and the last frame follows right away.
                 debug!("{}: opening the device anew", ctx.shared.label);
                 drop(session);
+                // As after a failure: a session that ran long enough starts over with the
+                // shortest wait, not the one left from the start-up.
+                if since.elapsed() >= ctx.timing.stable_after {
+                    backoff.reset();
+                    ctx.connection_stable();
+                }
             }
             Ok(Ended::Stopped) | Err(WorkerError::Stopped) => {
                 backend.close(session, &mut ctx);

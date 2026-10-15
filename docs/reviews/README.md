@@ -27,6 +27,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -125,9 +126,20 @@ abgelegt und begründet die vergebene Note.
   Offen ist außerdem die Prüfung am CoolIT-Kühler: Geräte-ID, Echo der Antworten, Zurücklesen
   der Farben und die verträgliche Rate.
 
-  Nachtrag Versuch 5 (HyperX-Mikrofone, Gigabyte RGB Fusion 2) mit 8.4 nicht bestanden. Die
-  Protokolle sind byte-genau, Fusion 2 sendet nur Lichtbefehle, das Audiogerät wird nie
-  geöffnet. Zu beheben:
+  Nachtrag Versuch 5 (HyperX-Mikrofone, Gigabyte RGB Fusion 2) mit 8.4 nicht bestanden; die
+  Befunde sind in `833aea5` behoben, Versuch 6 ist mit 8.9 bestanden (P5v5-M1, M2, N1–N3,
+  P5v4-N1/N2 und P12-M1 behoben; offen nur P5v4-N3, betrifft den Auftraggeber nicht). Aus
+  Versuch 6:
+  - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s) ist behoben: der
+    Zweig `Ended::Reopen` setzt den Backoff nach einer stabilen Sitzung zurück; der Test des
+    Reviewers liegt in `crates/rgb/src/tests/review_p5a6.rs`.
+  - P5v6-N2 (Niedrig, offen): Native Erkennung neben OpenRGB nur mit `vid:pid`-`match` bei QMK,
+    ein Text-`match` bei HyperX lässt jedes von OpenRGB gelistete HyperX-Mikrofon aus, „same PC“
+    nur `localhost`/`127.x`/`::1`; beides nicht in der Doku.
+  - P5v6-N3 (Niedrig, offen): Umbruchreste in Kommentaren (`rgb/src/lib.rs:62`,
+    `rgb/src/manager.rs:149-151`).
+
+  Befunde aus Versuch 5 (behoben):
   - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
     Controller für Mikrofon und Mainboard auf; beide werden doppelt angesteuert, OpenRGB setzt
     den Fusion-Controller beim Start zurück und sendet dem Mikrofon eigene Keepalives.
