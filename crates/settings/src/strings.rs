@@ -170,6 +170,15 @@ pub const NEW_BINDING_KEYS: &str = "keys, e.g. alt+shift+h";
 pub const NEW_BINDING_HINT: &str = "Type or record a key combination, type or choose a command, then Add binding.";
 pub const NEW_BINDING_NEEDS_KEYS: &str = "Type or record a key combination.";
 pub const NEW_BINDING_NEEDS_COMMAND: &str = "Type a command or choose one with ⏷.";
+
+// Scene editor.
+pub const NEW_LAYER: &str = "New layer:";
+pub const ADD_LAYER: &str = "Add layer";
+pub const NEW_LAYER_PLACEHOLDER: &str = "image file, e.g. C:\\Users\\me\\Pictures\\hills.png";
+pub const NEW_LAYER_HINT: &str =
+    "Type the path of a PNG or JPEG file, then Add layer, or drop image files onto this window.";
+pub const NEW_LAYER_DROP: &str =
+    "Adds a layer with this image (Enter). You can also drop image files onto this window.";
 pub const ADD_COMMAND: &str = "Run another command after this one";
 pub const PER_APP: &str = "Different commands per application";
 pub const PER_APP_HINT: &str = "Run other commands in some applications, or let them receive the key";
