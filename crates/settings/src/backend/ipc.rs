@@ -41,7 +41,7 @@ impl DaemonStatus {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IpcError {
     /// The service is not running (in the IPC namespace of this process, if it has one).
-    #[error("{0} is not running{}", namespace_note())]
+    #[error("{0} is not running{note}", note = namespace_note())]
     NotRunning(&'static str),
     /// The service did not answer in time.
     #[error("{0} did not answer in time")]
