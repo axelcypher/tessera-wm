@@ -839,7 +839,7 @@ fn widgets_are_planned_on_their_monitors() {
     assert_eq!(on(1), [0, 1], "monitor B (matched by name) also shows the second; the disabled one nowhere");
     let w = &plan.surfaces[1].widgets[1];
     assert_eq!((w.monitor, w.area, w.scale), (1, [0.0, 0.0, 1920.0, 1080.0], 1.0));
-    assert_eq!(plan.surfaces[0].widget_fps, 30);
+    assert_eq!((plan.surfaces[0].widget_fps, plan.surfaces[0].widget_audio), (30, true));
     assert_eq!(f.service.emitted.audio, Some(true), "plasma is not audio reactive, the trace is");
 
     // The status lists them per monitor (the render thread reports their state).
@@ -916,4 +916,11 @@ fn widgets_follow_configuration_changes() {
         "[wallpaper]\nenabled = true\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n",
     )))));
     assert_eq!(out.audio, Some(false), "audio = false turns capture off for widgets as well");
+    let plan = out.plan.expect("a new plan");
+    assert!(plan.surfaces.iter().all(|s| !s.widget_audio), "the widgets do not wait for audio either");
+    let status = f.status();
+    assert_eq!(
+        status["wallpaper"]["monitors"][0]["widgets"][0]["audio_problem"],
+        "audio capture is off ([wallpaper] audio = false)"
+    );
 }

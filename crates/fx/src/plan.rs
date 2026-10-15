@@ -106,6 +106,9 @@ pub struct SurfacePlan {
     pub widgets: Vec<WidgetPlan>,
     /// Frame rate while a widget animates (`[wallpaper] fps`).
     pub widget_fps: u32,
+    /// Audio capture is on (`[wallpaper] audio`): audio widgets wait for audio. Without it they
+    /// do not look for it at all.
+    pub widget_audio: bool,
 }
 
 /// A wallpaper program rendered straight into the RGB canvas (at a few thousand pixels),

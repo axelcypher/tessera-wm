@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{HMODULE, HWND, S_FALSE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
@@ -25,8 +26,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
     D3D11_BLEND_OP, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CULL_NONE,
-    D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState, ID3D11InputLayout, ID3D11RasterizerState,
+    D3D11_FEATURE_D3D11_OPTIONS, D3D11_FEATURE_DATA_D3D11_OPTIONS, D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState,
+    ID3D11DeviceContext1, ID3D11InputLayout, ID3D11RasterizerState,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -319,7 +321,8 @@ pub(crate) struct Gpu {
 pub(crate) type CompositeTextures = [Option<ID3D11ShaderResourceView>; 1 + MAX_LAYERS];
 
 /// The objects that draw widgets ([`crate::widgets`]): capsules into a coverage target with
-/// `max` blending, then the coloured coverage over the frame.
+/// `max` blending, then the coloured coverage over the frame, both scissored to what the widget
+/// covers.
 #[derive(Debug)]
 struct TracePipeline {
     vs: ID3D11VertexShader,
@@ -328,8 +331,29 @@ struct TracePipeline {
     composite_ps: ID3D11PixelShader,
     max_blend: ID3D11BlendState,
     over_blend: ID3D11BlendState,
+    /// No culling, scissor test on.
     raster: ID3D11RasterizerState,
     constants: ID3D11Buffer,
+    /// The Direct3D 11.1 context, for clearing a part of the coverage target (`ClearView`);
+    /// without it the whole target is cleared.
+    context1: Option<ID3D11DeviceContext1>,
+}
+
+/// Restores the blend and rasterizer states and unbinds the shader input of the widget passes
+/// when dropped, also when drawing the widgets fails half way.
+struct RestoreStates<'a>(&'a ID3D11DeviceContext);
+
+impl Drop for RestoreStates<'_> {
+    fn drop(&mut self) {
+        let unbind: [Option<ID3D11ShaderResourceView>; 1] = [None];
+        // SAFETY: restores the default states the other draws of this context expect; the
+        // array outlives the call.
+        unsafe {
+            self.0.OMSetBlendState(None, None, u32::MAX);
+            self.0.RSSetState(None);
+            self.0.PSSetShaderResources(0, Some(&unbind));
+        }
+    }
 }
 
 fn create_input_layout(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11InputLayout, GpuError> {
@@ -389,7 +413,7 @@ fn rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState, GpuE
         DepthBiasClamp: 0.0,
         SlopeScaledDepthBias: 0.0,
         DepthClipEnable: true.into(),
-        ScissorEnable: false.into(),
+        ScissorEnable: true.into(),
         MultisampleEnable: false.into(),
         AntialiasedLineEnable: false.into(),
     };
@@ -401,7 +425,7 @@ fn rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState, GpuE
 }
 
 impl TracePipeline {
-    fn new(cache: &ShaderCache, device: &ID3D11Device) -> Result<Self, GpuError> {
+    fn new(cache: &ShaderCache, device: &ID3D11Device, context: &ID3D11DeviceContext) -> Result<Self, GpuError> {
         let (vs, layout) = internal_shader(cache, TRACE_VS, VERTEX_TARGET, |b| {
             Ok((create_vertex_shader(device, b)?, create_input_layout(device, b)?))
         })?;
@@ -414,8 +438,25 @@ impl TracePipeline {
             over_blend: blend_state(device, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
             raster: rasterizer_state(device)?,
             constants: constant_buffer(device, std::mem::size_of::<TraceConstants>())?,
+            context1: clear_view_context(device, context),
         })
     }
+}
+
+/// The Direct3D 11.1 context if the driver supports `ClearView`.
+fn clear_view_context(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<ID3D11DeviceContext1> {
+    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS::default();
+    // SAFETY: `options` is the structure of this feature and outlives the call; its size is
+    // passed along.
+    let supported = unsafe {
+        device.CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS,
+            (&raw mut options).cast(),
+            std::mem::size_of::<D3D11_FEATURE_DATA_D3D11_OPTIONS>() as u32,
+        )
+    }
+    .is_ok_and(|()| options.ClearView.as_bool());
+    supported.then(|| context.cast::<ID3D11DeviceContext1>().ok()).flatten()
 }
 
 fn create_device(
@@ -574,7 +615,7 @@ impl Gpu {
             }
             Err(lost) => return Err(lost),
         };
-        let trace = match TracePipeline::new(cache, &device) {
+        let trace = match TracePipeline::new(cache, &device, &context) {
             Ok(pipeline) => Some(pipeline),
             Err(GpuError::Failed(e)) => {
                 tracing::error!("wallpaper widgets are unavailable: {e}");
@@ -1095,6 +1136,8 @@ impl Gpu {
         let offset = [0u32];
         let buffers = [Some(instances.clone())];
         let constants = [Some(t.constants.clone())];
+        // The states are restored however the loop ends.
+        let _restore = RestoreStates(&self.context);
         for d in draws {
             let (Ok(first), Ok(count)) = (u32::try_from(d.capsules.start), u32::try_from(d.capsules.len())) else {
                 continue;
@@ -1114,16 +1157,31 @@ impl Gpu {
                 },
             )?;
             let b = [d.bounds[0].floor(), d.bounds[1].floor(), d.bounds[2].ceil(), d.bounds[3].ceil()];
+            // What the widget covers, on the surface and in the coverage target (which starts at
+            // the area's origin).
+            let rect = |x: f32, y: f32| RECT {
+                left: (b[0] - x).max(0.0) as i32,
+                top: (b[1] - y).max(0.0) as i32,
+                right: (b[2] - x).max(0.0) as i32,
+                bottom: (b[3] - y).max(0.0) as i32,
+            };
+            let on_surface = [rect(0.0, 0.0)];
+            let in_coverage = [rect(d.area[0], d.area[1])];
             // SAFETY: all objects belong to this device and are used on the render thread; the
             // coverage target is unbound as a shader input before it becomes a render target
-            // again, and the buffer arrays outlive the calls.
+            // again, and the buffer and rectangle arrays outlive the calls.
             unsafe {
                 let ctx = &self.context;
-                ctx.ClearRenderTargetView(&coverage.rtv, &[0.0; 4]);
+                // Only the part the widget covers is cleared, drawn and read.
+                match t.context1.as_ref() {
+                    Some(ctx1) => ctx1.ClearView(&coverage.rtv, &[0.0; 4], Some(&in_coverage)),
+                    None => ctx.ClearRenderTargetView(&coverage.rtv, &[0.0; 4]),
+                }
                 ctx.OMSetRenderTargets(Some(&[Some(coverage.rtv.clone())]), None::<&ID3D11DepthStencilView>);
                 ctx.OMSetBlendState(&t.max_blend, None, u32::MAX);
                 ctx.RSSetState(&t.raster);
                 ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, d.area[2], d.area[3])]));
+                ctx.RSSetScissorRects(Some(&in_coverage));
                 ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 ctx.IASetInputLayout(&t.layout);
                 ctx.IASetVertexBuffers(0, 1, Some(buffers.as_ptr()), Some(stride.as_ptr()), Some(offset.as_ptr()));
@@ -1136,6 +1194,7 @@ impl Gpu {
                 ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None::<&ID3D11DepthStencilView>);
                 ctx.OMSetBlendState(&t.over_blend, None, u32::MAX);
                 ctx.RSSetViewports(Some(&[viewport(b[0], b[1], b[2] - b[0], b[3] - b[1])]));
+                ctx.RSSetScissorRects(Some(&on_surface));
                 ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx.IASetInputLayout(None);
                 ctx.VSSetShader(&self.vs, None);
@@ -1144,11 +1203,6 @@ impl Gpu {
                 ctx.Draw(3, 0);
                 ctx.PSSetShaderResources(0, Some(&unbind));
             }
-        }
-        // SAFETY: restores the default states the other draws of this context expect.
-        unsafe {
-            self.context.OMSetBlendState(None, None, u32::MAX);
-            self.context.RSSetState(None);
         }
         Ok(())
     }

@@ -6,22 +6,32 @@
 //! audio analysis and turns it into a draw list of [`Capsule`]s (line segments with round ends,
 //! and the dot) per widget, which the GPU draws over the composed wallpaper.
 //!
-//! A surface with widgets composites like a scene ([`overlay_layers`] when it has no image
-//! layers), so the widgets animate at `[wallpaper] fps` while the background program keeps its
-//! own rate. While no widget animates (an idle trace), the surface falls back to the rate of its
-//! background; nothing is drawn for a widget that shows nothing.
+//! While a widget animates, a surface without image layers composites like a scene
+//! ([`overlay_layers`]), so the widgets animate at `[wallpaper] fps` while the background
+//! program keeps its own rate ([`Widgets::wants_overlay`]). Idle widgets (nothing to draw, or a
+//! dot that stands still) are drawn over the background's own frames without the extra
+//! composite; nothing is drawn for a widget that shows nothing.
+//!
+//! The line is drawn as capsules; runs of segments that stay within [`MERGE_TOLERANCE`] of one
+//! straight capsule are merged into it (flat stretches become a few long capsules), which keeps
+//! the overdraw of the coverage pass low.
 
+use std::f32::consts::PI;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
 use serde::Serialize;
 use tessera_config::fx::Parallax;
-use tessera_config::trace::{AudioInput, Trace, TraceSettings, TraceState};
+use tessera_config::trace::{AudioInput, Trace, TraceSettings, TraceState, glow_radius};
 use tessera_config::widget::{DOT_SIZE_RANGE, THICKNESS_RANGE, WallpaperWidget, WidgetKind};
 
 use crate::audio::AudioFrame;
+use crate::layers::IDLE_POLL_FPS;
 use crate::plan::LayerPlan;
+
+/// How far a merged capsule may stray from the points of the line it replaces, in pixels.
+pub const MERGE_TOLERANCE: f32 = 0.25;
 
 /// One widget on one monitor of a surface.
 #[derive(Debug, Clone, PartialEq)]
@@ -104,15 +114,96 @@ struct Running {
     trace: Trace,
 }
 
+/// Appends the capsules of a line given as segments (`[x0, y0, x1, y1]`, consecutive segments
+/// joined end to start), moved by `offset`. A run of joined segments becomes one capsule while
+/// every point of the run stays within [`MERGE_TOLERANCE`] of it (the cone intersection of
+/// Zhao and Saalfeld: one pass, one `atan2` and `asin` per point).
+fn push_merged(segments: &[[f32; 4]], offset: [f32; 2], radius: f32, out: &mut Vec<Capsule>) {
+    let wrap = |a: f32| {
+        if a > PI {
+            a - 2.0 * PI
+        } else if a < -PI {
+            a + 2.0 * PI
+        } else {
+            a
+        }
+    };
+    let mut i = 0;
+    while i < segments.len() {
+        let a = [segments[i][0], segments[i][1]];
+        let mut end = [segments[i][2], segments[i][3]];
+        // Directions from `a` (relative to `base`) a capsule may take to pass every point so far.
+        let mut base: Option<f32> = None;
+        let (mut lo, mut hi) = (-PI, PI);
+        let mut farthest = 0.0f32;
+        let mut j = i;
+        loop {
+            let p = [segments[j][2], segments[j][3]];
+            let d = [p[0] - a[0], p[1] - a[1]];
+            let r = d[0].hypot(d[1]);
+            if j > i {
+                // The capsule must end beyond the earlier points and point past all of them.
+                if r < farthest {
+                    break;
+                }
+                if r > MERGE_TOLERANCE
+                    && let Some(b) = base
+                {
+                    let angle = wrap(d[1].atan2(d[0]) - b);
+                    if angle < lo || angle > hi {
+                        break;
+                    }
+                }
+            }
+            if r > MERGE_TOLERANCE {
+                let b = *base.get_or_insert_with(|| d[1].atan2(d[0]));
+                let angle = wrap(d[1].atan2(d[0]) - b);
+                let w = (MERGE_TOLERANCE / r).asin();
+                lo = lo.max(angle - w);
+                hi = hi.min(angle + w);
+            }
+            farthest = farthest.max(r);
+            end = p;
+            j += 1;
+            if j >= segments.len() || [segments[j][0], segments[j][1]] != end {
+                break;
+            }
+        }
+        out.push(Capsule {
+            a: [offset[0] + a[0], offset[1] + a[1]],
+            b: [offset[0] + end[0], offset[1] + end[1]],
+            radius,
+            alpha: 1.0,
+        });
+        i = j;
+    }
+}
+
 /// The widgets of one surface.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Widgets {
     running: Vec<Running>,
     last: Option<Instant>,
     was_animating: bool,
+    /// Audio capture is on (`[wallpaper] audio`): audio widgets wait for it.
+    audio: bool,
+    /// The segments of a line (kept for its allocation).
+    segments: Vec<[f32; 4]>,
+}
+
+impl Default for Widgets {
+    fn default() -> Self {
+        Self { running: Vec::new(), last: None, was_animating: false, audio: true, segments: Vec::new() }
+    }
 }
 
 impl Widgets {
+    /// Whether audio capture is on (`[wallpaper] audio`, on by default). Without it audio widgets
+    /// do not wait for audio ([`Self::listening`]).
+    pub const fn set_audio(&mut self, on: bool) {
+        self.audio = on;
+    }
+
     /// Follows the plan: widgets that stay keep their state (with new settings), new ones start
     /// idle, the others go.
     pub fn sync(&mut self, plans: &[WidgetPlan]) {
@@ -169,10 +260,22 @@ impl Widgets {
     }
 
     /// Whether a widget waits for audio (the surface keeps looking at the audio analysis now
-    /// and then, even while nothing moves).
+    /// and then, even while nothing moves). Never while audio capture is off.
     #[must_use]
     pub fn listening(&self) -> bool {
-        self.running.iter().any(|r| r.plan.widget.enabled && r.plan.widget.uses_audio())
+        self.audio && self.running.iter().any(|r| r.plan.widget.enabled && r.plan.widget.uses_audio())
+    }
+
+    /// Whether a surface without image layers needs the composite of a scene for its widgets
+    /// ([`overlay_layers`]): while a widget animates (at `[wallpaper] fps`, whatever the rate of
+    /// the background), and while a widget waits for audio over a background that is drawn less
+    /// often than [`IDLE_POLL_FPS`] (`background_fps`, `None` for a still one), which would
+    /// notice the audio late or never. Otherwise the widgets are drawn over the background's
+    /// own frames.
+    #[must_use]
+    pub fn wants_overlay(&self, background_fps: Option<u32>) -> bool {
+        !self.running.is_empty()
+            && (self.animating() || (self.listening() && background_fps.is_none_or(|fps| fps < IDLE_POLL_FPS)))
     }
 
     /// Whether the widgets just stopped animating (once): one more frame removes what they
@@ -186,8 +289,8 @@ impl Widgets {
 
     /// The draw list of this frame: the capsules of every widget that shows anything are
     /// appended to `capsules`, one [`WidgetDraw`] per such widget to `draws`.
-    pub fn draw(&self, capsules: &mut Vec<Capsule>, draws: &mut Vec<WidgetDraw>) {
-        let mut segments = Vec::new();
+    pub fn draw(&mut self, capsules: &mut Vec<Capsule>, draws: &mut Vec<WidgetDraw>) {
+        let segments = &mut self.segments;
         for r in self.running.iter().filter(|r| r.plan.widget.enabled) {
             let w = &r.plan.widget;
             let [x, y, width, height] = r.plan.area;
@@ -198,21 +301,17 @@ impl Widgets {
             }
             let scale = if r.plan.scale.is_finite() { r.plan.scale.clamp(0.5, 4.0) } else { 1.0 };
             let clamp = |v: f32, (lo, hi): (f32, f32), d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
-            let half = clamp(w.thickness, THICKNESS_RANGE, 2.5) * scale / 2.0;
+            let thickness = clamp(w.thickness, THICKNESS_RANGE, 2.5);
+            let half = thickness * scale / 2.0;
             let glow = clamp(w.glow, (0.0, 1.0), 0.0);
-            let glow_radius = if glow > 0.0 { (8.0 + 2.0 * half) * scale } else { 0.0 };
+            let glow_radius = glow_radius(thickness, glow, scale);
             let start = capsules.len();
             let size = [width, height];
             match w.kind {
                 WidgetKind::AudioTrace => {
                     segments.clear();
-                    r.trace.segments(size, &mut segments);
-                    capsules.extend(segments.iter().map(|s| Capsule {
-                        a: [x + s[0], y + s[1]],
-                        b: [x + s[2], y + s[3]],
-                        radius: half,
-                        alpha: 1.0,
-                    }));
+                    r.trace.segments(size, segments);
+                    push_merged(segments, [x, y], half, capsules);
                     let dot = clamp(w.dot_size, DOT_SIZE_RANGE, 0.0) * scale / 2.0;
                     if dot > 0.0
                         && let Some((p, a)) = r.trace.dot(size)
@@ -294,7 +393,7 @@ mod tests {
         }
     }
 
-    fn drawn(widgets: &Widgets) -> (Vec<Capsule>, Vec<WidgetDraw>) {
+    fn drawn(widgets: &mut Widgets) -> (Vec<Capsule>, Vec<WidgetDraw>) {
         let (mut capsules, mut draws) = (Vec::new(), Vec::new());
         widgets.draw(&mut capsules, &mut draws);
         (capsules, draws)
@@ -307,15 +406,15 @@ mod tests {
         let mut now = Instant::now();
         run(&mut widgets, &mut now, 0.5, &AudioFrame::default());
         assert!(!widgets.animating() && widgets.listening());
-        assert_eq!(drawn(&widgets), (Vec::new(), Vec::new()), "no audio yet: nothing at all");
+        assert_eq!(drawn(&mut widgets), (Vec::new(), Vec::new()), "no audio yet: nothing at all");
         assert!(!widgets.settled());
 
         run(&mut widgets, &mut now, 1.0, &music(0));
         assert!(widgets.animating());
-        let (capsules, draws) = drawn(&widgets);
+        let (capsules, draws) = drawn(&mut widgets);
         assert_eq!(draws.len(), 1);
         assert_eq!(draws[0].capsules, 0..capsules.len());
-        assert!(capsules.len() > 100);
+        assert!(capsules.len() > 10, "{}", capsules.len());
         assert!(!widgets.settled(), "still animating");
         assert_eq!(widgets.telemetry()[0].state, TraceState::Drawing);
 
@@ -324,7 +423,7 @@ mod tests {
         assert!(!widgets.animating());
         assert!(widgets.settled(), "one more frame clears the last picture");
         assert!(!widgets.settled());
-        assert_eq!(drawn(&widgets), (Vec::new(), Vec::new()));
+        assert_eq!(drawn(&mut widgets), (Vec::new(), Vec::new()));
     }
 
     #[test]
@@ -338,7 +437,7 @@ mod tests {
         let mut now = Instant::now();
         run(&mut widgets, &mut now, 0.2, &music(0));
         run(&mut widgets, &mut now, 0.5, &music(1));
-        let (capsules, draws) = drawn(&widgets);
+        let (capsules, draws) = drawn(&mut widgets);
         let draw = &draws[0];
         assert_eq!((draw.area, draw.glow_radius), (right, 0.0));
         let dot = capsules.last().unwrap();
@@ -359,18 +458,110 @@ mod tests {
         run(&mut widgets, &mut now, 0.5, &music(0));
         let samples = widgets.telemetry()[0].samples;
         assert!(samples > 0);
-        assert_eq!(drawn(&widgets).1.len(), 1, "disabled widgets are not drawn");
+        assert_eq!(drawn(&mut widgets).1.len(), 1, "disabled widgets are not drawn");
         // New settings keep the line; a removed widget goes.
         widgets.sync(&[plan(0, 0, area, |w| w.color = tessera_core::Color::rgb(255, 0, 0))]);
         let t = widgets.telemetry();
         assert_eq!((t.len(), t[0].samples), (1, samples));
-        assert_eq!(drawn(&widgets).1[0].color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(drawn(&mut widgets).1[0].color, [1.0, 0.0, 0.0, 1.0]);
         // Paused for a minute: the line continues where it was.
         widgets.pause();
         now += Duration::from_secs(60);
         widgets.update(now, &music(0));
         assert_eq!(widgets.telemetry()[0].samples, samples, "no time passed for the widget");
         assert_eq!(widgets.telemetry()[0].state, TraceState::Drawing);
+    }
+
+    /// Distance of `p` from the capsule axis `a`–`b`.
+    fn distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+        let ab = [b[0] - a[0], b[1] - a[1]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+        let t = if len2 > 0.0 { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (p[0] - a[0] - ab[0] * t).hypot(p[1] - a[1] - ab[1] * t)
+    }
+
+    /// Merged capsules follow the line within the tolerance, keep its gaps and ends, and turn the
+    /// flat stretches into a few long capsules.
+    #[test]
+    fn segments_are_merged_within_the_tolerance() {
+        for (speed, jitter, direction) in
+            [(0.2, 0.1, 0.0), (0.2, 1.0, 30.0), (0.02, 0.1, 270.0), (1.0, 0.0, 180.0), (0.01, 1.0, 135.0)]
+        {
+            let w = WallpaperWidget {
+                speed,
+                jitter,
+                silence_timeout: 1.0,
+                direction: tessera_config::widget::TraceDirection::Degrees(direction),
+                ..WallpaperWidget::default()
+            };
+            let mut trace = Trace::new(TraceSettings::from_widget(&w));
+            let size = [1920.0, 1080.0];
+            let mut beats = 0;
+            for frame in 0..480 {
+                if frame % 30 == 3 {
+                    beats += 1;
+                }
+                // Music, a pause that stops the line, and music again (a gap).
+                let audio = if (250..400).contains(&frame) {
+                    AudioInput { beats, ..AudioInput::default() }
+                } else {
+                    AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+                };
+                trace.step(1.0 / 60.0, &audio, size);
+            }
+            let mut segments = Vec::new();
+            trace.segments(size, &mut segments);
+            let mut capsules = Vec::new();
+            push_merged(&segments, [0.0, 0.0], 1.5, &mut capsules);
+            assert!(
+                jitter > 0.1 || capsules.len() * 3 < segments.len(),
+                "{speed}: {} of {}",
+                capsules.len(),
+                segments.len()
+            );
+            for s in &segments {
+                for p in [[s[0], s[1]], [s[2], s[3]]] {
+                    let near = capsules.iter().map(|c| distance(p, c.a, c.b)).fold(f32::MAX, f32::min);
+                    assert!(near <= MERGE_TOLERANCE + 1e-3, "{speed} {direction}: {p:?} is {near} px off");
+                }
+            }
+            // The capsules join like the segments: the line starts at the dot, ends where it
+            // ended, and the gap stays open.
+            assert_eq!(capsules[0].a, [segments[0][0], segments[0][1]]);
+            let last = segments[segments.len() - 1];
+            assert_eq!(capsules[capsules.len() - 1].b, [last[2], last[3]]);
+            let segment_gaps = segments.windows(2).filter(|w| w[0][2..] != w[1][..2]).count();
+            let capsule_gaps = capsules.windows(2).filter(|w| w[0].b != w[1].a).count();
+            assert_eq!(capsule_gaps, segment_gaps, "{speed} {direction}");
+            assert!(speed > 0.02 || segment_gaps == 1, "{speed} {direction}: the old rest is still visible");
+            assert!(capsules.iter().all(|c| c.radius == 1.5 && c.alpha == 1.0));
+        }
+        // The offset moves every capsule.
+        let mut moved = Vec::new();
+        push_merged(&[[0.0, 0.0, 4.0, 0.0], [4.0, 0.0, 8.0, 0.1]], [10.0, 20.0], 1.0, &mut moved);
+        assert_eq!(moved, [Capsule { a: [10.0, 20.0], b: [18.0, 20.1], radius: 1.0, alpha: 1.0 }]);
+    }
+
+    /// Without audio capture, audio widgets do not wait for audio; idle widgets need the scene
+    /// composite only over a background drawn too rarely to notice the audio.
+    #[test]
+    fn idle_widgets_need_no_overlay() {
+        let mut widgets = Widgets::default();
+        assert!(!widgets.wants_overlay(None), "no widgets");
+        widgets.sync(&[plan(0, 0, [0.0, 0.0, 1920.0, 1080.0], |_| {})]);
+        let mut now = Instant::now();
+        run(&mut widgets, &mut now, 0.5, &AudioFrame::default());
+        assert!(widgets.listening() && !widgets.animating());
+        assert!(widgets.wants_overlay(None), "a still background: the overlay polls for audio");
+        assert!(widgets.wants_overlay(Some(10)), "a slow background");
+        assert!(!widgets.wants_overlay(Some(IDLE_POLL_FPS)), "the background's frames look often enough");
+        widgets.set_audio(false);
+        assert!(!widgets.listening() && !widgets.wants_overlay(None), "no audio, nothing to wait for");
+        widgets.set_audio(true);
+        run(&mut widgets, &mut now, 0.5, &music(0));
+        assert!(widgets.wants_overlay(Some(60)), "an animating widget always");
+        run(&mut widgets, &mut now, 8.0, &AudioFrame::default());
+        assert!(!widgets.animating() && !widgets.wants_overlay(Some(30)));
     }
 
     #[test]
@@ -384,6 +575,6 @@ mod tests {
         ]);
         let mut now = Instant::now();
         run(&mut widgets, &mut now, 0.5, &music(0));
-        assert_eq!(drawn(&widgets), (Vec::new(), Vec::new()));
+        assert_eq!(drawn(&mut widgets), (Vec::new(), Vec::new()));
     }
 }
