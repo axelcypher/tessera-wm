@@ -191,7 +191,9 @@ abgelegt und begründet die vergebene Note.
     „geschlossene“ Ports, zu knappe Timeouts, laufzeitabhängige Fusion-2-Zufallssitzungen):
     `8ce24ec`, `984f77d`, `bbcb396`.
 
-  Offen aus Versuch 7, beide niedrig (in Arbeit):
+  Aus Versuch 7, beide niedrig, nach dem Review in `7fade73` behoben, nicht nachgeprüft
+  (Fusion 2: Schwarz wird einmal wiederholt, Apply nur für Zonen, die es annahmen; 24
+  Belastungsläufe ohne „applied without a colour“):
   - P5v7-N1: Die vermutete Fusion-2-Meldung „zone N applied without a colour“ ist bestätigt.
     `restore` schickt das Apply auch für Zonen, deren schwarzer Report fehlschlug
     (`fusion2.rs:903, 934-943`); fällt beim Beenden ein Report aus, bleibt LED1 farbig. Nur
@@ -348,8 +350,10 @@ abgelegt und begründet die vergebene Note.
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
   bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Die drei niedrigen Befunde aus
-  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Offen aus Versuch 3,
-  beide niedrig (in Arbeit):
+  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Aus Versuch 3, beide
+  niedrig, nach dem Review in `7fade73` behoben, nicht nachgeprüft (Warnung für alte „… #2“-
+  Geräte mit Klar-`match`, eine gemeinsame Regel in `tessera-config`; ein leeres `match`
+  bedeutet jetzt auch im FX-Dienst den Namen):
   - P12v3-N1: Geräte, die ein früherer Editor für „… #2“ mit Klar-`match` schrieb, bleiben
     vertauscht; der freie Riegel heißt dann ebenfalls „… #2“, ohne Warnung.
   - P12v3-N2: `copy_number` doppelt mit abweichenden Regeln (`rgb/src/openrgb/mod.rs:177-185`,
