@@ -647,9 +647,10 @@ workspace = "music"
 
 * When Tessera places a tiled window of a group on a workspace (when it starts managing the
   window, or when a rule with `enforce = "always"` brings it to another workspace) and a tiled
-  window of the same group is already there, the new window joins that window's stack: on top,
-  with the focus of the workspace, as with `general.new_window = "append"`. With several stacks
-  of the group on the workspace, it joins the one that had the focus last.
+  window of the same group is already there, the window joins that window's stack, on top. A
+  window Tessera starts managing also takes the focus of the workspace, as with
+  `general.new_window = "append"`. With several stacks of the group on the workspace, it joins
+  the one that had the focus last.
 * Otherwise the window gets a tile of its own as usual (by `slot` and
   `general.new_window_position`; also with `new_window = "append"`, so that it does not end up in
   the stack of an unrelated window).
