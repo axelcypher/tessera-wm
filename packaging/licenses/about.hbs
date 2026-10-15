@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tessera: third-party notices</title>
+<style>
+  body { font-family: "Segoe UI", system-ui, sans-serif; max-width: 960px; margin: 2em auto; padding: 0 1em; line-height: 1.45; }
+  h2 { margin-top: 2.5em; border-bottom: 1px solid #ccc; padding-bottom: .2em; }
+  ul.crates { columns: 2; }
+  pre { white-space: pre-wrap; background: #f6f6f6; padding: 1em; border: 1px solid #ddd; font-size: .85em; }
+</style>
+</head>
+<body>
+<h1>Third-party notices</h1>
+<p>Tessera is licensed under the MIT license (see LICENSE.txt). Its executables contain the
+following third-party Rust crates, distributed under the licenses below. This file is generated
+with <a href="https://github.com/EmbarkStudios/cargo-about">cargo-about</a> when a release is
+built.</p>
+
+<h2>Overview</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul class="crates">
+{{#each used_by}}
+  <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

@@ -2,16 +2,31 @@
 <!--
   Windows Installer package for Tessera (WiX Toolset v5).
 
-  Build (from the repository root, after building the release binaries with cargo; note that an
-  XML comment must not contain two hyphens in a row):
-    wix build packaging/wix/Tessera.wxs -arch x64 -d Version=0.1.0 -d BinDir=target\release -d RootDir=. -o Tessera.msi
+  Build (from the repository root, after building the release binaries with cargo and generating
+  the third-party notices with cargo-about, see about.toml; note that an XML comment must not
+  contain two hyphens in a row):
+    wix build packaging/wix/Tessera.wxs -arch x64 -d Version=0.1.0.0 -d FullVersion=0.1.0 -d BinDir=target\release -d RootDir=. -d NoticesFile=target\THIRD-PARTY-NOTICES.html -o Tessera.msi
+
+  Version is numeric (major.minor.patch.build, at most 255.255.65535.65535); FullVersion is the
+  version of Cargo.toml, prerelease label included. The release workflow passes the run number
+  as the build field.
 
   Installs per machine into "Program Files\Tessera", adds the folder to the system PATH (for
   tesserac), creates Start menu entries and the protected machine configuration folder
-  "ProgramData\Tessera". Upgrades replace older versions in place. A running
-  Tessera is closed through the Restart Manager (it restores all windows on WM_ENDSESSION).
+  "ProgramData\Tessera". Every build replaces any installed build of the same or an older
+  major.minor.patch (so a prerelease and the release of one version replace each other, and a
+  rebuild replaces the build it was made from); installing an older major.minor.patch over a
+  newer one is refused. A running Tessera is closed through the Restart Manager (it restores all
+  windows, as at the end of a session) and started again afterwards (it registers with
+  RegisterApplicationRestart). See docs/installation.md (Upgrade) for the details.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?ifndef FullVersion?>
+  <?define FullVersion = $(var.Version)?>
+  <?endif?>
+  <?ifndef NoticesFile?>
+  <?define NoticesFile = $(var.RootDir)\target\THIRD-PARTY-NOTICES.html?>
+  <?endif?>
   <Package Name="Tessera"
            Manufacturer="Tessera contributors"
            Version="$(var.Version)"
@@ -20,16 +35,27 @@
            Compressed="yes"
            InstallerVersion="500">
     <SummaryInformation Description="Tessera tiling window manager" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Tessera is already installed." />
+    <!--
+      The fourth version field is ignored by Windows Installer, and a prerelease has the same
+      major.minor.patch as its release: AllowSameVersionUpgrades lets every such build replace
+      the installed one instead of being installed next to it (ICE61 warns about it by design).
+    -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Tessera is already installed. Uninstall it first to install this one." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="TesseraIcon" SourceFile="$(var.RootDir)\packaging\tessera.ico" />
     <Property Id="ARPPRODUCTICON" Value="TesseraIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/axelcypher/windowmanager" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/axelcypher/windowmanager/tree/main/docs" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/axelcypher/windowmanager/tree/v$(var.FullVersion)/docs" />
+    <Property Id="ARPCOMMENTS" Value="Tessera $(var.FullVersion)" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Tessera" />
+      <Directory Id="INSTALLFOLDER" Name="Tessera">
+        <Directory Id="FirmwareFolder" Name="firmware">
+          <Directory Id="QmkFolder" Name="qmk" />
+        </Directory>
+      </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="MenuFolder" Name="Tessera" />
@@ -46,6 +72,13 @@
       <Component><File Id="tessera_settings.exe" Source="$(var.BinDir)\tessera-settings.exe" KeyPath="yes" /></Component>
       <Component><File Id="LICENSE" Source="$(var.RootDir)\LICENSE" Name="LICENSE.txt" KeyPath="yes" /></Component>
       <Component><File Id="schema" Source="$(var.RootDir)\schema\tessera.schema.json" KeyPath="yes" /></Component>
+      <Component><File Id="notices" Source="$(var.NoticesFile)" Name="THIRD-PARTY-NOTICES.html" KeyPath="yes" /></Component>
+    </ComponentGroup>
+
+    <!-- The QMK firmware module (docs/rgb.md, "A QMK keyboard"). -->
+    <ComponentGroup Id="Firmware" Directory="QmkFolder">
+      <Component><File Id="tessera_rgb.c" Source="$(var.RootDir)\firmware\qmk\tessera_rgb.c" KeyPath="yes" /></Component>
+      <Component><File Id="tessera_rgb.h" Source="$(var.RootDir)\firmware\qmk\tessera_rgb.h" KeyPath="yes" /></Component>
     </ComponentGroup>
 
     <!-- tesserac on the PATH. -->
@@ -81,6 +114,7 @@
 
     <Feature Id="Main" Title="Tessera" Level="1">
       <ComponentGroupRef Id="Binaries" />
+      <ComponentGroupRef Id="Firmware" />
       <ComponentRef Id="SystemPath" />
       <ComponentRef Id="MenuShortcuts" />
       <ComponentRef Id="MachineConfigFolder" />
