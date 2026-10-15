@@ -149,8 +149,10 @@ cargo fmt --all -- --check
   Mikrofon ein HyperX QuadCast S (`03f0:028c`/`03f0:0294`).
 - Entschieden am 15.10.2026: Die GMMK V2 96 ISO (`320f:505a`) ist die QMK-Tastatur. RAM
   (G.Skill Trident Z Neo) und Grafikkarte (Gigabyte RTX 2070 SUPER, `1458:4001`) laufen über
-  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`) kommt dazu; Protokoll bzw. Firmware werden
-  gerade recherchiert.
+  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`, ein TMR-Modell der RongYuan-Plattform RY5088)
+  bleibt außen vor. Falls sie doch kommt: Die Werks-Firmware kann nur eine Farbe für die ganze
+  Tastatur live setzen (Modus „Screen Sync“, Befehl `0x0E`). Farben pro Taste brauchen eine
+  gepatchte Firmware; der öffentliche Patch zielt auf die M1 V5 TMR mit Firmware v407/v408.
 
 ## Hinweise für die nächste Session
 

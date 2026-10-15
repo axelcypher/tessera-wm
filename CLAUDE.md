@@ -44,8 +44,8 @@ brauchen keine Abnahme.
   mit CoolIT `0c04` war falsch), Gigabyte X570 AORUS ELITE über RGB Fusion 2 (ITE `048d:8297`)
   und HyperX QuadCast S (`03f0:028c` und `03f0:0294`). Ebenfalls gewünscht: G.Skill-Trident-Z-Neo-RAM
   und die Gigabyte RTX 2070 SUPER (`1458:4001`), beide **über das `openrgb`-Backend** (kein eigener
-  SMBus-/I2C-Zugriff in Tessera), sowie die MonsGeek-Funktastatur (`3151:5038`), für die erst das
-  Protokoll erschlossen oder eine eigene Firmware gebaut werden muss. Dazu eine
+  SMBus-/I2C-Zugriff in Tessera). Die MonsGeek-Funktastatur (`3151:5038`, TMR) bleibt außen vor
+  (Entscheidung vom 15.10.2026). Dazu eine
   Canvas-Ansicht, in der die Geräte räumlich angeordnet werden, damit die Effekte zum Wallpaper
   passen. Nanoleaf, Govee und Razer sind irrelevant.
 - **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10. Mit Kontingent
