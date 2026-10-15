@@ -1125,7 +1125,7 @@
       "type": "object",
       "properties": {
         "auto_hide": {
-          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key is typed while it has the focus.",
+          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key, a click or the wheel is used while it has\nthe focus and the mouse rests on it.",
           "type": "boolean",
           "default": false
         },
@@ -2158,6 +2158,11 @@
           "description": "A Corsair liquid cooler (USB HID, see docs/rgb.md): a Hydro Platinum, Pro XT or iCUE Elite\nRGB (the LEDs of the pump head, and of the fans of the Platinum models), or a CoolIT-made\nH80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the\nproduct id.",
           "type": "string",
           "const": "corsair-hydro"
+        },
+        {
+          "description": "A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the\nupper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.",
+          "type": "string",
+          "const": "hyperx-mic"
         }
       ]
     },

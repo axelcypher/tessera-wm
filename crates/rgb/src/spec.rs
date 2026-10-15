@@ -109,6 +109,8 @@ pub(crate) enum WorkerKey {
     /// One Corsair cooler: Hydro Platinum / Pro XT / Elite RGB, or a CoolIT-made one (`match`
     /// text, or the first one).
     CorsairHydro { select: Selector },
+    /// One HyperX microphone's LED controller (`match` text, or the first one found).
+    HyperxMic { select: Selector },
 }
 
 impl WorkerKey {
@@ -122,6 +124,7 @@ impl WorkerKey {
             Self::Qmk { .. } => RgbBackend::Qmk,
             Self::Roccat { .. } => RgbBackend::Roccat,
             Self::CorsairHydro { .. } => RgbBackend::CorsairHydro,
+            Self::HyperxMic { .. } => RgbBackend::HyperxMic,
         }
     }
 
@@ -133,7 +136,8 @@ impl WorkerKey {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
             (Self::Qmk { select: s1, .. }, Self::Qmk { select: s2, .. })
             | (Self::Roccat { select: s1 }, Self::Roccat { select: s2 })
-            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 }) => s1.matcher == s2.matcher,
+            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 })
+            | (Self::HyperxMic { select: s1 }, Self::HyperxMic { select: s2 }) => s1.matcher == s2.matcher,
             (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
                 h1 == h2 && p1 == p2
             }
@@ -152,6 +156,7 @@ impl WorkerKey {
             Self::Qmk { .. } => "rgb-qmk".into(),
             Self::Roccat { .. } => "rgb-roccat".into(),
             Self::CorsairHydro { .. } => "rgb-corsair".into(),
+            Self::HyperxMic { .. } => "rgb-hyperx-mic".into(),
         }
     }
 
@@ -166,6 +171,7 @@ impl WorkerKey {
             Self::Qmk { select, .. } => labelled("QMK keyboard", select),
             Self::Roccat { select } => labelled("Roccat mouse", select),
             Self::CorsairHydro { select } => labelled("Corsair cooler", select),
+            Self::HyperxMic { select } => labelled("HyperX microphone", select),
         }
     }
 }
@@ -335,11 +341,12 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 }
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
-            RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro => {
+            RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro | RgbBackend::HyperxMic => {
                 let select = Selector { matcher: spec.hid_match.clone(), exclude: Vec::new() };
                 let key = match d.backend {
                     RgbBackend::Qmk => WorkerKey::Qmk { select, layout_file: spec.layout_file.clone() },
                     RgbBackend::Roccat => WorkerKey::Roccat { select },
+                    RgbBackend::HyperxMic => WorkerKey::HyperxMic { select },
                     _ => WorkerKey::CorsairHydro { select },
                 };
                 if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
@@ -366,9 +373,10 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
 /// The `select` of a USB worker, mutably.
 fn selector(key: &mut WorkerKey) -> Option<&mut Selector> {
     match key {
-        WorkerKey::Qmk { select, .. } | WorkerKey::Roccat { select } | WorkerKey::CorsairHydro { select } => {
-            Some(select)
-        }
+        WorkerKey::Qmk { select, .. }
+        | WorkerKey::Roccat { select }
+        | WorkerKey::CorsairHydro { select }
+        | WorkerKey::HyperxMic { select } => Some(select),
         _ => None,
     }
 }

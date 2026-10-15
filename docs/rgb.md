@@ -2,7 +2,7 @@
 
 Tessera can drive the RGB lighting of your PC and room in sync with what is on screen, in the
 spirit of SignalRGB: keyboards, mice, RAM, fans, LED strips and monitor backlights all show one
-shared, animated picture. Eight backends are supported:
+shared, animated picture. Nine backends are supported:
 
 | backend    | covers                                                         | transport                   |
 |------------|----------------------------------------------------------------|-----------------------------|
@@ -11,6 +11,7 @@ shared, animated picture. Eight backends are supported:
 | `qmk`      | QMK keyboards with Tessera's firmware module (or SignalRGB's); every key individually, at its real position | raw HID (USB) |
 | `roccat`   | Roccat Kone Aimo and Kone Aimo Remastered mice; every LED individually, at its place on the mouse | USB HID feature reports |
 | `corsair-hydro` | Corsair Hydro Platinum, Pro XT and iCUE Elite RGB liquid coolers (pump head, and the fans of the Platinum models); the pump LED of the CoolIT-made H80i, H100i, H100i GT, H110i and H110i GT | USB HID |
+| `hyperx-mic` | HyperX QuadCast S and DuoCast microphones (the upper and the lower zone), HyperX QuadCast 2 S (108 LEDs) | USB HID |
 | `razer`    | Razer devices through Synapse's Chroma SDK                     | Chroma SDK REST API (HTTP)  |
 | `nanoleaf` | Nanoleaf Light Panels, Canvas, Shapes, Elements and Lines; every panel is one LED | Nanoleaf OpenAPI (HTTP) + UDP streaming |
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
@@ -69,7 +70,7 @@ and may stick out of the canvas (LEDs outside sample the nearest edge).
 
 | `layout`     | LED order                                                                          |
 |--------------|------------------------------------------------------------------------------------|
-| `auto`       | The device's own geometry: OpenRGB matrix zones (keyboards, matrix fans) and Razer grids at their real cell positions, QMK keys at the positions of the keyboard's `g_led_config`, the LEDs of a Roccat mouse or a Corsair cooler where they sit on the device, Nanoleaf panels at their positions in your arrangement; anything else as `horizontal`. |
+| `auto`       | The device's own geometry: OpenRGB matrix zones (keyboards, matrix fans) and Razer grids at their real cell positions, QMK keys at the positions of the keyboard's `g_led_config`, the LEDs of a Roccat mouse or a Corsair cooler where they sit on the device, the zones of a HyperX microphone (the upper one above the lower one; the QuadCast 2 S's LEDs as a 12 × 9 grid), Nanoleaf panels at their positions in your arrangement; anything else as `horizontal`. |
 | `horizontal` | One row through the middle of the rectangle, left to right.                       |
 | `vertical`   | One column through the middle of the rectangle, top to bottom.                    |
 | `ring`       | Around the edge of the rectangle, **clockwise starting at the top-left corner**: along the top edge to the right, down the right edge, back along the bottom, up the left edge. LEDs are spaced evenly along the *physical* perimeter, taking the canvas aspect ratio into account, so a 16:9 rectangle gets more LEDs on its long edges. |
@@ -139,17 +140,19 @@ this order:
 ### Connections and status
 
 Each connection – one per OpenRGB server, WLED controller, Nanoleaf controller, Govee light and
-USB device (QMK keyboard, Roccat mouse, Corsair cooler), one for the Razer Chroma SDK – runs in
-the background and reconnects automatically (after 1 s, doubling up to 30 s). A slow or
-unreachable device never slows down rendering: only the newest frame is ever waiting to be sent,
-and frames are sent at most `[rgb] fps` times per second (Govee lights and CoolIT-made Corsair
-coolers: at most ten colours per second). Colours that did not change are not sent again; only
-WLED, QMK keyboards with Tessera's module and Roccat mice get the last frame repeated a second
-after the last report as a keepalive while they show colours (also while the same frame keeps
-coming), and the Razer session a heartbeat every five seconds. While the LEDs are off and the
-black was sent, the connections send nothing and do not wake up (except for the Razer heartbeat
-and the once-a-second black frame for QMK keyboards with Tessera's module and Roccat mice, which
-would otherwise return to their own effect).
+USB device (QMK keyboard, Roccat mouse, Corsair cooler, HyperX microphone), one for the Razer
+Chroma SDK – runs in the background and reconnects automatically (after 1 s, doubling up to
+30 s). A slow or unreachable device never slows down rendering: only the newest frame is ever
+waiting to be sent, and frames are sent at most `[rgb] fps` times per second (Govee lights and
+CoolIT-made Corsair coolers: at most ten colours per second; HyperX microphones: at most one
+frame every 30 ms). Colours that did not change are not sent again; only WLED, QMK keyboards
+with Tessera's module, Roccat mice and the HyperX QuadCast 2 S get the last frame repeated a
+second after the last report as a keepalive while they show colours (also while the same frame
+keeps coming), the HyperX QuadCast S and DuoCast every 40 ms (without reports they soon return
+to their own lighting), and the Razer session a heartbeat every five seconds. While the LEDs are
+off and the black was sent, the connections send nothing and do not wake up (except for the
+Razer heartbeat and the black frame repeated for QMK keyboards with Tessera's module, Roccat
+mice and HyperX microphones, which would otherwise return to their own effect).
 
 `tesserac fx devices` lists every configured device (and every automatically added OpenRGB
 controller) with its state – `disabled`, `connecting`, `connected` or `failed` – its LED count
@@ -164,16 +167,18 @@ When the session locks, the displays sleep or the PC suspends (with `off_when_id
 LEDs are set to black and stay black with little or no further traffic: WLED gets black with the
 realtime timeout 255 ("stay in realtime mode until the next packet", sent three times because
 UDP may lose a packet), Nanoleaf panels, OpenRGB devices, Corsair coolers and QMK keyboards with
-SignalRGB's module keep the black frame, QMK keyboards with Tessera's module and Roccat mice get
-it repeated once a second, Govee lights are switched
+SignalRGB's module keep the black frame, QMK keyboards with Tessera's module, Roccat mice and
+the HyperX QuadCast 2 S get it repeated once a second, the HyperX QuadCast S and DuoCast every
+40 ms, Govee lights are switched
 off (the command is sent three times as well, 0.1 s apart), and the Razer session keeps showing
 black. Before the PC suspends, the service waits up to 0.4 s until the black was sent.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
 black, WLED strips get a final black frame and return to their own effect after one second, the
-Razer session is ended (Synapse takes over again), QMK keyboards and Roccat mice return to
-their own effect, Hydro Platinum coolers are set to black, CoolIT-made coolers get back the LED
-mode and colours they had before Tessera took over, Nanoleaf panels get the effect they showed
+Razer session is ended (Synapse takes over again), QMK keyboards, Roccat mice and HyperX
+microphones return to their own effect, Hydro Platinum coolers are set to black, CoolIT-made
+coolers get back the LED mode and colours they had before Tessera took over, Nanoleaf panels
+get the effect they showed
 before Tessera took over (or black, if that was a solid colour or a temporary effect from the
 app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
 (a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
@@ -220,12 +225,12 @@ One table per device. Keys that only apply to some backends are marked.
 | key            | type            | default      | description |
 |----------------|-----------------|--------------|-------------|
 | `name`         | string          | required     | Display name. For OpenRGB it is also the default `match`. |
-| `backend`      | string          | required     | `openrgb`, `wled`, `qmk`, `roccat`, `corsair-hydro`, `razer`, `nanoleaf` or `govee`. |
+| `backend`      | string          | required     | `openrgb`, `wled`, `qmk`, `roccat`, `corsair-hydro`, `hyperx-mic`, `razer`, `nanoleaf` or `govee`. |
 | `enabled`      | bool            | `true`       | Disabled devices open no connection and show as `disabled`. |
 | `host`         | string          | –            | **wled**, **nanoleaf**, **govee** (required): IP address or host name of the controller or light. **openrgb**: another OpenRGB server than `[rgb.openrgb]`. |
 | `port`         | integer         | –            | **wled**: realtime UDP port (default `21324`). **nanoleaf**: OpenAPI port (default `16021`). **govee**: LAN API port (default `4003`). **openrgb**: server port (default: `[rgb.openrgb] port`). |
 | `token`        | string          | –            | **nanoleaf** (required): the auth token of the local API (see [Nanoleaf panels](#nanoleaf-panels)). Never shown in the status or the log. |
-| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. **roccat**, **corsair-hydro**: the same, to pick one of several mice or coolers (without it the first one found is used). |
+| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. **roccat**, **corsair-hydro**, **hyperx-mic**: the same, to pick one of several mice, coolers or microphones (without it the first one found is used). |
 | `layout_file`  | string          | –            | **qmk**: path of the keyboard's `keyboard.json` (or `info.json`) in your QMK sources. Gives the key positions of keyboards with SignalRGB's firmware module (see [A QMK keyboard](#a-qmk-keyboard)). |
 | `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). |
 | `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). |
@@ -260,9 +265,9 @@ Rules per backend:
   read when connecting. Picking an effect in the Nanoleaf app while Tessera drives the panels
   ends Tessera's external control until it reconnects (for example after a restart of
   `tessera-fx`).
-* **QMK, Roccat, Corsair Hydro.** USB devices, found by their vendor and product id (and, for
-  QMK, the raw HID interface); each can be used by one device. `host`, `port` and `led_count`
-  do not apply: the LED count and positions come from the device. These backends work on
+* **QMK, Roccat, Corsair Hydro, HyperX microphones.** USB devices, found by their vendor and
+  product id (and, for QMK and the microphones, the HID interface); each can be used by one
+  device. `host`, `port` and `led_count` do not apply: the LED count and positions come from the device. These backends work on
   Windows only. A physical device is driven by one configured device at a time: a device without
   `match` leaves the devices alone that another device of its backend selects with `match` and
   takes the next one found, and a device that is already driven is reported (`… is already
@@ -566,6 +571,83 @@ simulated coolers only. Not verified yet:
   H110i, so both `0x3e` and `0x42` count as H110i) and whether the H80 and H100 (without "i")
   have an RGB LED at all.
 
+### A HyperX microphone
+
+Tessera drives the lights of HyperX's RGB microphones directly over USB – no NGENUITY, no
+OpenRGB. Kingston-made microphones (`0951:…`) and the newer HP-made ones (`03f0:…`) speak the
+same protocol:
+
+| microphone | ids (`vid:pid`) | lights | Tessera |
+|---|---|---|---|
+| QuadCast S | LED controller `0951:171f` (Kingston); `03f0:028c`, `03f0:0f8b`, `03f0:048c`, `03f0:068c`, `03f0:0d8b` (HP); audio device `03f0:0294` | upper and lower zone | `backend = "hyperx-mic"`, 2 LEDs |
+| DuoCast | LED controller `03f0:098c` | as the QuadCast S | `backend = "hyperx-mic"`, 2 LEDs |
+| QuadCast 2 S | LED controller `03f0:02b5`; audio device `03f0:0d84` | 108 LEDs, 12 columns of 9 around the capsule | `backend = "hyperx-mic"`, 108 LEDs |
+| QuadCast | `0951:16df` | red, shows only whether it is muted | recognised, not controllable |
+| QuadCast 2 | `03f0:09af` | only its brightness can be set | recognised, not controllable |
+
+A microphone shows up as two USB devices: the audio device (with the mute button) and an LED
+controller. `tesserac fx usb-devices` names both (`HyperX QuadCast S, LED controller`,
+`HyperX QuadCast S, audio device`). Tessera opens only the lighting HID collection of the LED
+controller (usage page `ff90` on interface 0; QuadCast 2 S: `ff13:ff00` on interface 1), shared
+with other programs, and sends nothing but lighting reports. The audio device is never opened, so
+recording is not affected, and gain, mute, the polar pattern and the lighting stored in the
+microphone are never touched (nothing is saved to it, no firmware commands).
+
+```toml
+[[rgb.devices]]
+name = "Microphone"
+backend = "hyperx-mic"
+# match = "03f0:028c"   # one of several microphones; without it the first one found is used
+x = 0.02
+y = 0.3
+width = 0.05
+height = 0.4
+```
+
+LED 0 is the upper zone, LED 1 the lower one. With `layout = "auto"` the upper zone takes the
+colour at the top edge of the rectangle and the lower zone the colour at its bottom edge (as the
+outer LEDs of a Roccat mouse); `layout = "vertical"` takes the middles of the upper and the lower
+half instead. The QuadCast 2 S's LEDs form a grid of 12 columns and 9 rows, fitted into the
+rectangle without distortion: columns 1–6 are the front half of the capsule, 7–12 the back (as
+OpenRGB arranges them).
+
+The QuadCast S and DuoCast show Tessera's colours only while they keep coming: Tessera sends
+them when they change (at most one frame every 30 ms) and repeats them every 40 ms while nothing
+changes, also while the LEDs are off (black). A frame is two 64-byte feature reports, so that is
+about 50 small USB transfers per second, sent by the device's own background thread. The
+QuadCast 2 S gets its frame (seven reports, each answered by the microphone) repeated once a
+second; a frame with a missing answer is sent again after 30 ms, and three missing answers in a
+row end the connection, which is then reopened. When Tessera stops, nothing more is sent and the
+microphone returns to its own lighting (the one set in NGENUITY), also after a crash of
+`tessera-fx`. Close NGENUITY, OpenRGB, SignalRGB and quadcastrgb first: only one program can
+stream colours to the microphone.
+
+**Needs hardware verification.** The backend follows the public protocol knowledge (OpenRGB's
+HyperX microphone controllers and quadcastrgb) and was tested against simulated microphones
+only. Not verified yet:
+
+* the order of the two reports of a frame: Tessera sends the display header (`04 F2`) first and
+  the colours after it, as quadcastrgb does; OpenRGB sends the colours first and the header after
+  them (in a running stream both give the same sequence) – if the colours lag one frame behind,
+  report it;
+* how long the QuadCast S keeps the colours without reports: Tessera repeats them every 40 ms
+  (OpenRGB after 50 ms, quadcastrgb every 55 ms) – if the microphone flickers to its own lighting
+  now and then, report it;
+* that it returns to its own lighting when Tessera stops (both sources simply stop sending), and
+  how many frames per second it takes (Tessera at most one every 30 ms);
+* the HP ids other than `03f0:028c`, which come from OpenRGB and quadcastrgb, and `03f0:0294`:
+  OpenRGB lists it as an LED controller, but on the QuadCast S checked for Tessera it is the audio
+  device next to the LED controller `03f0:028c` (if `tesserac fx usb-devices` lists a collection
+  with usage page `ff90` on interface 0 of `0294`, report it);
+* whether the DuoCast's two zones are where the QuadCast S has them;
+* the QuadCast 2 S altogether: the reports, the answers (report id `ff`, the first two bytes of
+  the report repeated at offset 14), the LED order and the keepalive of one second;
+* that recording is not disturbed while Tessera streams colours (the LED controller is a USB
+  device of its own, so it should not be).
+
+If the microphone is not found or does not react, send the output of `tesserac fx usb-devices`
+and the log (`TESSERA_LOG=tessera_rgb=debug,info`).
+
 ### Which USB device is it?
 
 `tesserac fx usb-devices` lists the HID interfaces and USB devices of the PC – vendor:product
@@ -729,6 +811,8 @@ Run `tesserac fx devices` first: the error of a device says what went wrong. Com
 | `the Roccat Kone Aimo … did not accept host control of its LEDs …` | Close Swarm, SignalRGB and OpenRGB, then unplug the mouse once. |
 | `… is recognised, but not supported: …` | The cooler is not in the Hydro Platinum family (see [A Corsair liquid cooler](#a-corsair-liquid-cooler)). |
 | `… no reply to the status request …` / `… stopped replying` | Close iCUE, liquidctl and other programs that talk to the cooler. |
+| `no HyperX QuadCast S, DuoCast or QuadCast 2 S found …` | `tesserac fx usb-devices` must list the microphone's LED controller (see [A HyperX microphone](#a-hyperx-microphone)); the message names the HyperX devices that were found instead, for example only the audio device. |
+| `HyperX QuadCast 2 S (03f0:02b5) stopped replying …` | Close HyperX NGENUITY, OpenRGB and SignalRGB. |
 
 More tips:
 
@@ -811,10 +895,31 @@ More tips:
   (`0B`); registers written: the selected LED (`04`), the LED mode (`06`, `00` = static colour)
   and the cycle colours (`0B`, 12 bytes). The device id request is tried three times; three
   missing replies in a row end the connection, which is then reopened.
+* **HyperX QuadCast S and DuoCast** (USB HID, the LED controller's collection with usage page
+  `0xFF90` on interface 0, 64-byte feature reports with report id 0): a frame is the display
+  header `04 F2 00 00 00 00 00 00 01` (one colour report follows) and the colour report
+  `81 R G B 81 R G B` (upper zone, lower zone), the rest of each report zeros. Frames are sent
+  at most every 30 ms and repeated every 40 ms while nothing changes. Nothing else is sent (in
+  particular not the save sequence that starts with `04 53`).
+* **HyperX QuadCast 2 S** (USB HID, the LED controller's collection `0xFF13:0xFF00` on interface
+  1, 64-byte output reports with report id `0x44`): a frame is the direct header `44 01 06` and
+  six colour reports `44 02 n 00` with 20 LEDs each (`R G B`; report 5 holds the last 8). Every
+  report is answered by an input report that repeats its first two bytes at offset 14; the next
+  report is sent after the answer (at most 0.3 s later). Frames are repeated once a second while
+  nothing changes; a frame with a missing answer is repeated after 30 ms, and three missing
+  answers in a row end the connection, which is then reopened. Nothing else is sent (in
+  particular not the save sequence `44 03 …`, `42 …`, `40 …`).
+* **Sources of the HyperX protocols and ids:** OpenRGB's `HyperXMicrophoneController` and
+  `HyperXMicrophoneV2Controller` (GPL-2.0-or-later), quadcastrgb by Ors1mer (`devio.c`,
+  `rgbmodes.c`, GPL-2.0-only) and the USB id list `usb.ids` (`0951:16df`), all read on
+  15.10.2026. Tessera's implementation is independent; no code was taken over. The two sources
+  agree on the reports; they differ in the order of the two reports of a QuadCast S frame (see
+  [A HyperX microphone](#a-hyperx-microphone)) and in `03f0:0294`, which only OpenRGB lists.
 
-The Nanoleaf, Govee, Roccat and Corsair backends were developed against published API
+The Nanoleaf, Govee, Roccat, Corsair and HyperX backends were developed against published API
 documentation or public protocol knowledge and tested against simulated devices; real hardware
 has not been tested yet (the points that need verification are listed in [A Roccat Kone Aimo
-mouse](#a-roccat-kone-aimo-mouse) and [A Corsair liquid cooler](#a-corsair-liquid-cooler)).
+mouse](#a-roccat-kone-aimo-mouse), [A Corsair liquid cooler](#a-corsair-liquid-cooler) and [A
+HyperX microphone](#a-hyperx-microphone)).
 Please report problems with the output of `tesserac fx devices`, `tesserac fx usb-devices`
 and the log (`TESSERA_LOG=tessera_rgb=debug,info`).

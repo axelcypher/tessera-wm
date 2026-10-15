@@ -72,7 +72,8 @@ pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 pub const STARTUP: &str = "Startup";
 pub const AUTOSTART: &str = "Start Tessera when I sign in";
 pub const AUTOSTART_HELP: &str = "Only for your user account; no administrator rights needed. Takes effect right \
-                                  away: it is a Windows setting, not part of tessera.toml.";
+                                  away: it is a Windows setting, not part of tessera.toml. If Tessera starts \
+                                  elevated through a scheduled task, leave this off.";
 pub const AUTOSTART_FIX: &str = "Fix";
 pub const AUTOSTART_FIX_HINT: &str =
     "Rewrite the entry so that it starts this installation with the configuration file these settings edit.";

@@ -21,24 +21,44 @@ such as `-rc.1`.
   `enabled = false` (also in `policy.toml`) to switch it off.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
+* New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 
 ### Added
+
+* RGB: HyperX microphones over USB HID (`backend = "hyperx-mic"`), without NGENUITY or OpenRGB:
+  the QuadCast S (Kingston and HP ids, e.g. `03f0:028c`) and DuoCast with their upper and lower
+  zone, the QuadCast 2 S with its 108 LEDs. Only the lighting collection of the microphone's LED
+  controller is opened; the audio device is never touched, and nothing but lighting reports is
+  sent (no gain, mute or saved settings). The colours are repeated as the microphone needs it
+  (QuadCast S every 40 ms, QuadCast 2 S once a second); when Tessera stops, the microphone
+  returns to its own lighting. `tesserac fx usb-devices` names the LED controller and the audio
+  device, and the original QuadCast and the QuadCast 2 as not controllable. Not yet tried on a
+  real microphone; docs/rgb.md lists what needs verification.
 
 * Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows
   the entry, and offers **Fix** when the entry starts another `tessera.exe` (an old install
   location) or another configuration file. `tesserac autostart enable` accepts `--config` like
-  `enable-autostart`.
+  `enable-autostart`. Entries are compared as Windows runs them: environment variables
+  (`%LOCALAPPDATA%`, also in `REG_SZ` values) are replaced and the long UNC form
+  `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
+  of a defined variable between `%` signs is refused, because Windows would start another file.
+  When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
+  advises staying off (the Task Scheduler is only read, in the background).
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the
-  mouse over the visible desktop, the desktop getting the focus, keys typed on it), with short
-  fades. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera changes only Explorer's icon view, from its own process; if the
-  opacity is not possible on a system, the icons are only shown and hidden. A stop, the crash
-  recovery (next start, or `tesserac stop` while Tessera does not run) and Explorer restarts
-  are handled. `tesserac desktop-icons` shows the status; the settings application has a
-  *Desktop icons* tab on the Wallpaper page with a status line.
+  mouse over the visible desktop, the desktop getting the focus, keys, clicks or the wheel on
+  the focused desktop with the mouse on it; not Tessera's hotkeys), with short fades. The
+  icons stay while the mouse moves over the desktop, also with the smallest delay of one
+  second. The opacity has not been tried on Windows yet; `opacity = 100` avoids it. Tessera
+  changes only Explorer's icon view, from its own process; if the opacity is not possible on a
+  system, the icons are only shown and hidden. A stop, the crash recovery (next start, or
+  `tesserac stop` while Tessera does not run) and Explorer restarts are handled; a status query
+  while Explorer starts again keeps hidden icons hidden. `tesserac desktop-icons` shows the
+  status; the settings application has a *Desktop icons* tab on the Wallpaper page with a
+  status line that follows the running Tessera.
 
 * komorebi's community application rules (`applications.json` of
   LGUG2Z/komorebi-application-specific-configuration) are downloaded regularly in the

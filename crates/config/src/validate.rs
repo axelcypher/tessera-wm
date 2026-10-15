@@ -594,7 +594,8 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
             c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
         }
-        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro) {
+        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro | RgbBackend::HyperxMic)
+        {
             let name = backend_name(d.backend);
             let unused = [("host", d.host.is_some()), ("port", d.port.is_some()), ("led_count", d.led_count.is_some())];
             for (key, _) in unused.iter().filter(|(_, set)| *set) {
@@ -677,6 +678,7 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
         RgbBackend::Qmk => "QMK",
         RgbBackend::Roccat => "Roccat",
         RgbBackend::CorsairHydro => "Corsair Hydro",
+        RgbBackend::HyperxMic => "HyperX microphone",
     }
 }
 
@@ -1123,7 +1125,7 @@ mod tests {
 
     #[test]
     fn usb_rgb_devices() {
-        for backend in ["roccat", "corsair-hydro", "qmk"] {
+        for backend in ["roccat", "corsair-hydro", "qmk", "hyperx-mic"] {
             let device = format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{backend}\"\n");
             assert!(errors(&device).is_empty() && warnings(&device).is_empty(), "{backend}");
             let matched = format!("{device}match = \"1e7d:2e27\"\n");

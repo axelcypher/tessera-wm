@@ -159,12 +159,13 @@ abgelegt und begründet die vergebene Note.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
-- **RGB-Geräte des Auftraggebers (Stand 15.10.2026):** WLED, eine eigene QMK-Tastatur mit
-  SignalRGB-Firmware (Tessera spricht deren Protokoll), Roccat Kone Aimo und Corsair H110i
-  (vermutlich CoolIT `1b1c:0c04`; bestätigen mit `tesserac fx usb-devices`). Alle Treiber sind
-  eingebaut, aber nur gegen simulierte Geräte getestet. Nanoleaf, Govee und Razer sind
-  irrelevant. Das Gigabyte-Mainboard (RGB Fusion 2) ist weiterhin gewünscht (15.10.2026);
-  das Modell ist noch unbekannt.
+- **RGB-Geräte des Auftraggebers (Stand 15.10.2026, lesend am Rechner ermittelt):** WLED, eine
+  eigene QMK-Tastatur mit SignalRGB-Firmware (vermutlich GMMK V2 96 ISO, `320f:505a`), Roccat
+  Kone Aimo 16K (`1e7d:2e2c`), Corsair **H115i Platinum** (`1b1c:0c17`, Platinum-Familie; die
+  Annahme H110i/CoolIT `0c04` war falsch), Gigabyte X570 AORUS ELITE mit RGB-Fusion-2-Controller
+  ITE `048d:8297` und HyperX QuadCast S (`03f0:028c`/`0294`). Die vorhandenen Treiber sind nur
+  gegen simulierte Geräte getestet; Fusion 2 und QuadCast entstehen gerade. Nanoleaf, Govee und
+  Razer sind irrelevant.
 - **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
   XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
   bleibt bei TranslucentTB.

@@ -29,7 +29,8 @@ pub struct DesktopIconsConfig {
     pub hidden: bool,
     /// Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they
     /// fade in again when the mouse moves onto the visible desktop, the desktop gets the focus
-    /// (a click, Win+D, an empty workspace), or a key is typed while it has the focus.
+    /// (a click, Win+D, an empty workspace), or a key, a click or the wheel is used while it has
+    /// the focus and the mouse rests on it.
     pub auto_hide: bool,
     /// Seconds without activity over the desktop before the icons fade out (1–3600).
     #[schemars(range(min = 1, max = 3600))]

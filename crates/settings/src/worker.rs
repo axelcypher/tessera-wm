@@ -115,6 +115,9 @@ pub enum Job {
     },
     /// Ask the FX service for the RGB canvas (the device layout and its live colours).
     RgbPreview,
+    /// Look for a scheduled task that starts Tessera elevated at sign-in (only reads the Task
+    /// Scheduler).
+    ElevatedTask,
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -177,6 +180,8 @@ pub enum Event {
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
     /// Result of [`Job::RgbPreview`].
     RgbPreview(Box<crate::device_layout::Fetched>),
+    /// Result of [`Job::ElevatedTask`]: the path of the task (`None`: there is none).
+    ElevatedTask(Result<Option<String>, String>),
 }
 
 /// Wakes the user interface.
@@ -346,6 +351,9 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
         Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
+        Job::ElevatedTask => vec![Event::ElevatedTask(
+            tessera_common::autostart::find_elevated_task().map(|t| t.map(|t| t.path)).map_err(|e| e.to_string()),
+        )],
         Job::Command { command, reason } => {
             let result = ipc::command(&command).map_err(|e| e.to_string());
             vec![Event::Command { command, reason, result }]
@@ -481,7 +489,12 @@ mod tests {
         let Event::Packages(p) = next_event(&worker) else { panic!() };
         assert!(p.wallpaper("aurora").is_some());
 
-        assert!(wakes.load(Ordering::SeqCst) >= 4);
+        // Reads the Task Scheduler on Windows (on this thread, off the UI thread).
+        worker.send(Job::ElevatedTask);
+        let Event::ElevatedTask(found) = next_event(&worker) else { panic!() };
+        assert!(found.is_ok(), "{found:?}");
+
+        assert!(wakes.load(Ordering::SeqCst) >= 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

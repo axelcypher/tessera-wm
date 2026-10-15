@@ -90,13 +90,18 @@ Jede wesentliche Änderung braucht wieder einen Review-Agenten (siehe `CLAUDE.md
 Nichts davon lief bisher auf echter Hardware oder echtem Windows. Die CI baut und testet
 unter Windows, die Release-Builds laufen.
 
-- [ ] `tesserac fx usb-devices`: Wird die H110i erkannt (`1b1c:0c04`, „corsair-hydro (pump
-  LED)“)? Bitte die **Text**-Ausgabe weitergeben; die JSON-Ausgabe enthält Seriennummern.
+- [ ] `tesserac fx usb-devices`: Werden H115i Platinum (`1b1c:0c17`), Fusion-Controller
+  (`048d:8297`) und QuadCast S erkannt? Bitte die **Text**-Ausgabe weitergeben; die JSON-Ausgabe
+  enthält Seriennummern.
 - [ ] **RGB:**
   - [ ] Roccat Kone Aimo (`backend = "roccat"`): LED-Reihenfolge, Rückgabe an den eigenen
     Effekt beim Beenden.
-  - [ ] H110i (`backend = "corsair-hydro"`): Farbe, Rate, Zurücksetzen beim Beenden.
-  - [ ] QMK mit SignalRGB-Firmware, ggf. mit `layout_file`.
+  - [ ] H115i Platinum (`backend = "corsair-hydro"`, Platinum-Familie): Pumpe und beide
+    Lüfter, Farbe, Rate, Zurücksetzen beim Beenden.
+  - [ ] QMK mit SignalRGB-Firmware (GMMK V2 96 ISO), ggf. mit `layout_file`.
+  - [ ] HyperX QuadCast S (`backend = "hyperx-mic"`): Flackern, Verzögerung, Rückkehr zur
+    eigenen Beleuchtung beim Beenden, Aufnahme ungestört.
+  - [ ] RAM und Grafikkarte über das `openrgb`-Backend (OpenRGB als SDK-Server).
   - [ ] WLED.
 
   Details stehen in `docs/rgb.md` unter „needs hardware verification“.
@@ -138,9 +143,14 @@ cargo fmt --all -- --check
 
 ## Offene Fragen an den Auftraggeber
 
-- Ausgabe von `tesserac fx usb-devices` (H110i-Variante, Gigabyte-Controller).
-- Gigabyte-Mainboard: RGB Fusion ist weiterhin gewünscht (15.10.2026). Welches Modell?
-- HyperX QuadCast (neu am 15.10.2026): welche Variante (QuadCast S, QuadCast 2 S …)?
+- Geklärt am 15.10.2026 durch lesendes Auflisten der USB-Geräte: Die AIO ist eine **H115i
+  Platinum** (`1b1c:0c17`, nicht H110i/CoolIT), die Maus eine Kone Aimo 16K (`1e7d:2e2c`), das
+  Mainboard ein X570 AORUS ELITE mit ITE `048d:8297` (RGB Fusion ist weiterhin gewünscht), das
+  Mikrofon ein HyperX QuadCast S (`03f0:028c`/`03f0:0294`).
+- Entschieden am 15.10.2026: Die GMMK V2 96 ISO (`320f:505a`) ist die QMK-Tastatur. RAM
+  (G.Skill Trident Z Neo) und Grafikkarte (Gigabyte RTX 2070 SUPER, `1458:4001`) laufen über
+  OpenRGB. Die MonsGeek-Funktastatur (`3151:5038`) kommt dazu; Protokoll bzw. Firmware werden
+  gerade recherchiert.
 
 ## Hinweise für die nächste Session
 
