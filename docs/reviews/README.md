@@ -422,7 +422,10 @@ abgelegt und begründet die vergebene Note.
     (`aspect` bleibt 2); N5 Doku-Reste.
 - **Phase 13:** Versuch 1 (Stapel-Gruppen in Fensterregeln, `stack = "<gruppe>"`, Wunsch des
   Auftraggebers vom 15.10.2026) mit 8.7 bestanden. Alle Vorgaben umgesetzt und mit Tests belegt;
-  je 200 000 Fälle der Property-Tests grün. Offen (in Arbeit):
+  je 200 000 Fälle der Property-Tests grün. Die Befunde unten sind in `3a6c1ce` behoben, nicht
+  nachgeprüft (Nachprüfung am 17.10.2026). Zu prüfen ist dabei auch `8144c6c`: Der Property-Test
+  der Stapel-Gruppen lässt einen Neustart nach verzögerten Echos aus, wie die übrigen
+  Property-Tests (bekannte Grenze im Modus `minimize`, unabhängig von den Gruppen). Die Befunde:
   - P13-M1 (Mittel): Auf einem Workspace ohne Kachelung wird trotzdem gestapelt; das ältere
     Fenster verschwindet ohne Stackbar (im Modus `hide` auch ohne Taskleisten-Knopf).
   - P13-N1: Eine `enforce = "always"`-Regel legt ein Fenster oben auf den fokussierten Stapel,
