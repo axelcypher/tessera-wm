@@ -1582,6 +1582,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3259,6 +3261,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "eframe",
+ "image",
  "serde",
  "serde_json",
  "tessera-common",
