@@ -621,7 +621,8 @@ mod tests {
         assert_eq!(kind_name(&n.kind()), "optional");
         let wm = s.node_at(&KeyPath::parse("wallpaper.monitors[0]"), None).unwrap();
         let v = wm.default_value().unwrap();
-        assert!(v.get("monitor").is_some() && v.get("wallpaper").is_some(), "required fields are filled: {v:?}");
+        // `monitor` is required; `wallpaper` is optional (an entry may set only `span`).
+        assert!(v.get("monitor").is_some() && v.get("wallpaper").is_none(), "required fields are filled: {v:?}");
     }
 
     #[test]

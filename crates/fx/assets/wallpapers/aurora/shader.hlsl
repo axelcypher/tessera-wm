@@ -56,28 +56,33 @@ float3 curtain(float2 uv, float x, float t, float layer)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed;
-    float x = uv.x * aspect;
+    // Canvas coordinates: the whole desktop with span = "desktop" (seamless across monitors),
+    // otherwise this monitor (then c == uv).
+    float2 c = canvas_uv(uv);
+    float x = c.x * canvas_size.x / max(canvas_size.y, 1.0);
+    // One render pixel in canvas pixels (more than one with render_scale or max_render_height).
+    float texel = canvas_rect.w / max(resolution.y, 1.0);
 
     // Night sky, slightly lighter towards the horizon.
-    float3 col = lerp(float3(0.005, 0.010, 0.035), float3(0.020, 0.060, 0.100), uv.y);
+    float3 col = lerp(float3(0.005, 0.010, 0.035), float3(0.020, 0.060, 0.100), c.y);
 
-    // Sparse twinkling stars.
-    float2 cell = floor(pos.xy / 3.0);
+    // Sparse twinkling stars, in cells of 3 render pixels.
+    float2 cell = floor(canvas_pos(uv) / (3.0 * texel));
     float star = step(0.9965, hash12(cell));
     star *= 0.6 + 0.4 * sin(time * (1.0 + 3.0 * hash12(cell + 7.0)) + hash12(cell + 3.0) * 6.2831853);
-    col += star * (1.0 - uv.y) * 0.8;
+    col += star * (1.0 - c.y) * 0.8;
 
     float3 aurora = float3(0.0, 0.0, 0.0);
     [unroll] for (int i = 0; i < 3; i++)
     {
-        aurora += curtain(uv, x, t, (float)i);
+        aurora += curtain(c, x, t, (float)i);
     }
     col += aurora * intensity;
 
-    // Mountain ridge with a faint reflection of the aurora.
-    float px = 1.5 / max(resolution.y, 1.0);
+    // Mountain ridge with a faint reflection of the aurora (edge smoothed over 1.5 pixels).
+    float px = 1.5 * texel / max(canvas_size.y, 1.0);
     float ridge = 0.86 + 0.07 * (fbm1(x * 2.2 + 3.0) - 0.5) + 0.02 * vnoise1(x * 12.0);
-    float m = smoothstep(ridge - px, ridge + px, uv.y);
+    float m = smoothstep(ridge - px, ridge + px, c.y);
     col = lerp(col, float3(0.004, 0.008, 0.016) + aurora * 0.03, m);
 
     // Soft tone mapping and dithering against banding in the dark gradients.

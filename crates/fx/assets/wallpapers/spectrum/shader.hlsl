@@ -19,14 +19,18 @@ float band_at(float x)
 
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
-    float px = 1.5 / max(resolution.y, 1.0);
+    // Canvas coordinates: with span = "desktop" the bars run along the bottom of the whole
+    // desktop (the ring sits in its centre), otherwise of this monitor.
+    float2 c = canvas_uv(uv);
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float px = 1.5 * canvas_rect.w / (max(resolution.y, 1.0) * max(canvas_size.y, 1.0));
     float n = (float)max(bars, 1);
     float3 col = float3(0.015, 0.010, 0.030) * (1.0 + 2.0 * audio_bass);
-    col += float3(0.02, 0.01, 0.04) * (1.0 - uv.y);
+    col += float3(0.02, 0.01, 0.04) * (1.0 - c.y);
 
     if (ring)
     {
-        float2 p = (uv - 0.5) * float2(aspect, 1.0);
+        float2 p = (c - 0.5) * float2(ratio, 1.0);
         float r = length(p);
         float a = atan2(p.x, -p.y) / 6.2831853 + 0.5; // 0..1 clockwise from the bottom
         float m = abs(a * 2.0 - 1.0);                  // mirrored: bass at the bottom
@@ -43,12 +47,12 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     }
     else
     {
-        float idx = floor(uv.x * n);
+        float idx = floor(c.x * n);
         float center = (idx + 0.5) / n;
         float v = band_at(center);
         float hgt = 0.004 + v * 0.7 * height;
-        float y = 1.0 - uv.y; // 0 at the bottom
-        float fx = frac(uv.x * n);
+        float y = 1.0 - c.y; // 0 at the bottom
+        float fx = frac(c.x * n);
         float gap = smoothstep(0.0, 0.12, fx) * smoothstep(1.0, 0.88, fx);
         float bar = (1.0 - smoothstep(hgt - px, hgt + px, y)) * gap;
         float3 c = lerp(color_a.rgb, color_b.rgb, center);

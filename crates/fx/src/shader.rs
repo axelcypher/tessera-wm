@@ -32,7 +32,7 @@ pub const PIXEL_TARGET: &str = "ps_5_0";
 pub const ENTRY_POINT: &str = "main";
 
 /// Bumped whenever the preamble or the cache format changes, invalidating cached bytecode.
-pub const CACHE_FORMAT_VERSION: u32 = 2;
+pub const CACHE_FORMAT_VERSION: u32 = 3;
 
 /// `workspace_changed` before the first observed workspace switch (and its upper bound): one
 /// day, i.e. "long ago" for any transition an author would animate.
@@ -91,6 +91,33 @@ pub struct FrameConstants {
     pub date: [u32; 4],
     /// Package parameters in declaration order.
     pub params: [[f32; 4]; 16],
+    /// This surface in the canvas: offset (`x`, `y`) and size (`z`, `w`) in canvas pixels (see
+    /// [`tessera_config::desktop_space`]). Appended after `params`, so the offsets of the older
+    /// members did not change.
+    pub canvas_rect: [f32; 4],
+    /// Size of the canvas in canvas pixels.
+    pub canvas_size: [f32; 2],
+    /// Padding to a full register.
+    pub _pad2: [f32; 2],
+}
+
+impl FrameConstants {
+    /// Sets the canvas inputs: `view` in the desktop canvas, or (`None`) the surface as its own
+    /// canvas of `resolution` pixels, so that `canvas_uv(uv) == uv` and
+    /// `canvas_pos(uv) == pos.xy` there.
+    pub fn set_canvas(&mut self, view: Option<&tessera_config::desktop_space::CanvasView>) {
+        match view {
+            Some(v) => {
+                self.canvas_rect = [v.offset[0] as f32, v.offset[1] as f32, v.size[0] as f32, v.size[1] as f32];
+                self.canvas_size = [v.canvas[0] as f32, v.canvas[1] as f32];
+            }
+            None => {
+                let [w, h] = self.resolution;
+                self.canvas_rect = [0.0, 0.0, w, h];
+                self.canvas_size = [w, h];
+            }
+        }
+    }
 }
 
 /// `time` wraps after this many seconds to keep `f32` precision (at 4 hours the resolution is
@@ -236,6 +263,31 @@ const FIELDS: &[Field] = &[
         offset: std::mem::offset_of!(FrameConstants, params),
         doc: "package parameters (use the #defines below)",
     },
+    Field {
+        ty: "float4",
+        name: "canvas_rect",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, canvas_rect),
+        doc: "this surface in the canvas: offset xy, size zw",
+    },
+    Field {
+        ty: "float2",
+        name: "canvas_size",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, canvas_size),
+        doc: "canvas size in pixels (span = \"desktop\": all monitors)",
+    },
+];
+
+/// Helper functions of the preamble (after the textures); their names are reserved like the
+/// constant buffer members.
+const HELPERS: &[(&str, &str)] = &[
+    ("audio_band", "float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }"),
+    ("canvas_pos", "float2 canvas_pos(float2 uv) { return canvas_rect.xy + uv * canvas_rect.zw; }  // canvas pixels"),
+    (
+        "canvas_uv",
+        "float2 canvas_uv(float2 uv) { return canvas_pos(uv) / max(canvas_size, 1.0); }  // 0..1 over the canvas",
+    ),
 ];
 
 /// Compile time check that the declaration order of [`FIELDS`] matches the Rust layout.
@@ -262,7 +314,10 @@ fn write_static_preamble(out: &mut String) {
         let _ = writeln!(out, "Texture2D t{slot} : register(t{slot});");
     }
     out.push_str("SamplerState samp : register(s0);  // linear filtering, wrap addressing\n");
-    out.push_str("float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }\n");
+    for (_, helper) in HELPERS {
+        out.push_str(helper);
+        out.push('\n');
+    }
 }
 
 /// The generated preamble for a package with the given parameters, ending with a `#line`
@@ -601,6 +656,38 @@ impl DownsampleConstants {
     }
 }
 
+/// Draws an image or video background (`t0`, premultiplied RGBA) over its fill colour: the
+/// texture coordinates of the surface are `uv * transform.xy + transform.zw`
+/// (`tessera_config::media::texture_transform`). Outside 0..1 the fill colour shows, unless the
+/// picture is tiled (`flags.x`; the sampler then wraps). `flags.y` ignores the alpha channel (a
+/// video frame's is undefined).
+pub const MEDIA_PS: &str = r"
+cbuffer Media : register(b0) { float4 transform; float4 fill; float4 flags; };
+Texture2D picture : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 t = uv * transform.xy + transform.zw;
+    float inside = flags.x > 0.5 ? 1.0 : step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+    float4 c = picture.Sample(samp, t);
+    c.a = flags.y > 0.5 ? 1.0 : c.a;
+    c *= inside;
+    return float4(fill.rgb * (1.0 - c.a) + c.rgb, 1.0);
+}
+";
+
+/// Constants of [`MEDIA_PS`] (`cbuffer Media`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MediaConstants {
+    /// Surface `uv` to texture coordinates: `uv * [x, y] + [z, w]`.
+    pub transform: [f32; 4],
+    /// The colour around the picture (straight RGB; alpha unused).
+    pub fill: [f32; 4],
+    /// `x`: the picture repeats (tiles); `y`: ignore the picture's alpha.
+    pub flags: [f32; 4],
+}
+
 /// The most image layers [`COMPOSITE_PS`] draws.
 pub const MAX_LAYERS: usize = 4;
 
@@ -769,7 +856,7 @@ mod tests {
 
     #[test]
     fn cbuffer_layout_matches_hlsl_packing() {
-        assert_eq!(size_of::<FrameConstants>(), 416);
+        assert_eq!(size_of::<FrameConstants>(), 448);
         assert_eq!(size_of::<FrameConstants>() % 16, 0);
         let decls: Vec<(&str, usize)> = FIELDS.iter().map(|f| (f.ty, f.array)).collect();
         let (offsets, total) = hlsl_offsets(&decls);
@@ -791,15 +878,39 @@ mod tests {
         assert_eq!(offset_of!(FrameConstants, local_time), 132);
         assert_eq!(offset_of!(FrameConstants, date), 144, "a uint4 may not straddle a register");
         assert_eq!(offset_of!(FrameConstants, params), 160, "arrays start at a register boundary");
+        // The canvas inputs follow the parameters: the documented offsets above did not move.
+        assert_eq!(offset_of!(FrameConstants, canvas_rect), 416);
+        assert_eq!(offset_of!(FrameConstants, canvas_size), 432);
         // No implicit padding: every byte belongs to a member, so the struct can be copied
         // byte-wise to the GPU.
-        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 4, 4, 4, 4, 8, 16, 256].iter().sum();
+        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 4, 4, 4, 4, 8, 16, 256, 16, 8, 8].iter().sum();
         assert_eq!(sum, size_of::<FrameConstants>());
+    }
+
+    /// Without a desktop canvas the surface is its own canvas (`canvas_uv(uv) == uv`); in the
+    /// desktop canvas the view is passed in canvas pixels.
+    #[test]
+    fn canvas_inputs() {
+        let mut c = FrameConstants { resolution: [960.0, 540.0], ..FrameConstants::default() };
+        c.set_canvas(None);
+        assert_eq!((c.canvas_rect, c.canvas_size), ([0.0, 0.0, 960.0, 540.0], [960.0, 540.0]));
+        let canvas = tessera_config::desktop_space::DesktopCanvas::bounding([
+            tessera_core::Rect::new(-1920, 0, 1920, 1080),
+            tessera_core::Rect::new(0, -200, 2560, 1440),
+        ]);
+        let view = canvas.view(tessera_core::Rect::new(0, -200, 2560, 1440));
+        c.set_canvas(Some(&view));
+        assert_eq!((c.canvas_rect, c.canvas_size), ([1920.0, 0.0, 2560.0, 1440.0], [4480.0, 1440.0]));
+        let text = preamble(&[], "shader.hlsl");
+        for (_, helper) in HELPERS {
+            assert!(text.contains(helper), "{helper}");
+        }
     }
 
     #[test]
     fn every_preamble_name_is_a_reserved_parameter_id() {
-        let names = FIELDS.iter().map(|f| f.name).chain(["audio_band", "samp", "main", "t0", "t1", "t2", "t3"]);
+        let helpers = HELPERS.iter().map(|(name, _)| *name);
+        let names = FIELDS.iter().map(|f| f.name).chain(helpers).chain(["samp", "main", "t0", "t1", "t2", "t3"]);
         for name in names {
             assert!(crate::package::manifest::validate_param_id(name).is_err(), "'{name}' is not reserved");
         }
@@ -925,6 +1036,18 @@ mod tests {
         assert_eq!(f.get(a), None, "the oldest entry is forgotten first");
         assert_eq!(f.get(0), Some("0"));
         assert_eq!(f.entries.len(), FAILURE_CACHE_SIZE);
+    }
+
+    #[test]
+    fn media_constants() {
+        assert_eq!(size_of::<MediaConstants>(), 48);
+        let (offsets, size) = hlsl_offsets(&[("float4", 0), ("float4", 0), ("float4", 0)]);
+        let rust = [
+            offset_of!(MediaConstants, transform),
+            offset_of!(MediaConstants, fill),
+            offset_of!(MediaConstants, flags),
+        ];
+        assert_eq!((offsets, size), (rust.to_vec(), 48));
     }
 
     #[test]

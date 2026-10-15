@@ -1046,7 +1046,7 @@ packages and their parameters.
 | `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
 | `scenes` | table of WallpaperScene | `{}` | Composed wallpapers: a background with image layers that follow the mouse (see below). |
 | `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
-| `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
+| `span` | bool or string | `false` | How wallpapers are laid out over several monitors: `false` (or `"monitor"`) a complete wallpaper per monitor; `"desktop"` one seamless canvas over all monitors, every monitor rendering its own part; `true` one window over the bounding box of all monitors (the original span mode). See [wallpapers.md](wallpapers.md#multiple-monitors-and-span-mode). |
 | `widgets` | list of WallpaperWidget | `[]` | Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace like a heart monitor (see below). |
 
 ### [[wallpaper.monitors]]
@@ -1054,8 +1054,9 @@ packages and their parameters.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `monitor` | integer |  | Monitor index (same order as the window manager). |
-| `params` | table of ParamValue |  | Parameter overrides. |
-| `wallpaper` | string |  | Name of the wallpaper package. |
+| `params` | table of ParamValue |  | Parameter overrides (of the wallpaper of this entry). |
+| `span` | string |  | `"desktop"`: this monitor is part of the desktop canvas; `"monitor"`: it keeps a picture of its own. Overrides `[wallpaper] span` for this monitor (not with `span = true`). |
+| `wallpaper` | string | `""` | Name of the wallpaper package or scene; empty or omitted: `default` and the schedule decide (an entry may set `span` alone). |
 
 ### [wallpaper.scenes.\<name>]
 
@@ -1065,8 +1066,13 @@ A scene's name is used like a wallpaper name (`default`, `[[wallpaper.monitors]]
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `background` | string |  | The wallpaper package drawn behind the layers (not another scene). |
-| `params` | table of ParamValue | `{}` | Parameter overrides of the background, applied over `[wallpaper.params.<background>]`. |
+| `background` | string or table |  | The wallpaper package drawn behind the layers (not another scene), or an image or a video: `{ image = "…" }` or `{ video = "…" }` with the keys below. See [wallpapers.md](wallpapers.md#image-and-video-backgrounds). |
+| `background.image` | path |  | An image (PNG, JPEG, BMP, GIF, TIFF, ICO; WebP, HEIF, AVIF, JPEG XL with their codecs), absolute or relative to the folder of `tessera.toml`. |
+| `background.video` | path |  | A video Windows can play (MP4 with H.264; HEVC, VP9, AV1 with their codec extensions), looped without sound. |
+| `background.fit` | string | `"cover"` | `"cover"` (alias `"fill"`), `"contain"` (alias `"fit"`), `"stretch"`, `"center"` or `"tile"`. |
+| `background.color` | colour | `"#000000"` | Around the picture, behind transparent images, and while it cannot be shown without `fallback`. |
+| `background.fallback` | string |  | A wallpaper package shown while the image or video cannot be shown. |
+| `params` | table of ParamValue | `{}` | Parameter overrides of the background package (with an image or video: of its `fallback`), applied over `[wallpaper.params.<package>]`. |
 | `parallax.strength` | number | `0.03` | Largest shift of a layer at depth 1, as a fraction of the screen size per axis (0–0.25). |
 | `parallax.smoothing` | number | `0.3` | Time constant in seconds with which the layers follow the mouse (0 = immediately; 0–5). |
 | `parallax.invert` | bool | `false` | Move the layers towards the cursor instead of away from it. |

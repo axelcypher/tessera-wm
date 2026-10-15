@@ -21,6 +21,12 @@ such as `-rc.1`.
   `enabled = false` (also in `policy.toml`) to switch it off.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
+* `[wallpaper] span` also takes `"desktop"` (one seamless canvas over all monitors) and
+  `"monitor"` (the same as `false`). `false` stays the default and `true` keeps its meaning (one
+  window over all monitors), so existing files look as before. `[[wallpaper.monitors]]` entries
+  have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
+* `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
+  `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
 * New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 * New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
   canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
@@ -29,6 +35,28 @@ such as `-rc.1`.
   (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
 
 ### Added
+
+* Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
+  WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
+  still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
+  every monitor that shows them, on the GPU where possible (frames stay on the GPU), at most at
+  their own frame rate, and pause with the wallpaper. Fill modes cover/fill, contain/fit,
+  stretch, center and tile, per monitor or across the desktop canvas; layers, parallax and
+  widgets work over them. A missing file, codec or a damaged file shows a fallback package (or
+  a colour) and is reported in the status, the configuration check and a `media-error`
+  notification. The scene editor chooses the file (with a file dialog), the fit, the colour and
+  the fallback and previews images.
+
+* Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
+  its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
+  the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
+  preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
+  show the same wallpaper share its time and render on a common frame grid. All built-in
+  wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
+  coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
+  and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
+  `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
+  monitor.
 
 * RGB: devices can be placed on the desktop, in the coordinates of the monitors (`position`,
   `size`): beside and below the monitors and across several of them. Effects then cover the

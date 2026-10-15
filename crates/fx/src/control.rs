@@ -392,7 +392,8 @@ mod tests {
 
     impl Platform for Recorder {
         fn plan(&mut self, plan: RenderPlan) {
-            let names: Vec<String> = plan.surfaces.iter().map(|s| s.program.name.clone()).collect();
+            let names: Vec<String> =
+                plan.surfaces.iter().filter_map(|s| s.program.as_ref()).map(|p| p.name.clone()).collect();
             self.0.lock().unwrap().push(format!("plan {}", names.join(",")));
         }
         fn windows(&mut self, config: WindowConfig) {

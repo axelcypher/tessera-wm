@@ -17,7 +17,9 @@ float3 palette(float t)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed;
-    float2 p = (uv - 0.5) * float2(aspect, 1.0) * scale;
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float2 p = (canvas_uv(uv) - 0.5) * float2(ratio, 1.0) * scale;
 
     float v = sin(p.x + t);
     v += sin((p.y + t) * 0.5);

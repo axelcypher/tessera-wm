@@ -12,8 +12,10 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float a = time * speed * 0.1; // radians
     float2 dir = float2(cos(a), sin(a));
-    float2 p = (uv - 0.5) * float2(aspect, 1.0);
-    float halfDiagonal = 0.5 * length(float2(aspect, 1.0));
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float2 p = (canvas_uv(uv) - 0.5) * float2(ratio, 1.0);
+    float halfDiagonal = 0.5 * length(float2(ratio, 1.0));
     float s = saturate(dot(p, dir) / halfDiagonal * 0.5 + 0.5);
 
     float k = s * 3.0;
@@ -21,7 +23,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     c = lerp(c, color_c.rgb, smoothstep(1.0, 2.0, k));
     c = lerp(c, color_d.rgb, smoothstep(2.0, 3.0, k));
 
-    float2 g = float2(cos(a * 1.7), sin(a * 1.3)) * 0.35 * float2(aspect, 1.0);
+    float2 g = float2(cos(a * 1.7), sin(a * 1.3)) * 0.35 * float2(ratio, 1.0);
     float2 dg = p - g;
     c += 0.05 * exp(-dot(dg, dg) * 3.0);
 

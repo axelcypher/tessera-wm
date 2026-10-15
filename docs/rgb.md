@@ -100,7 +100,8 @@ The canvas then covers the desktop (`tesserac fx status` shows it under `rgb.fra
   sampled, so every device follows the monitor it is next to and an effect that runs across the
   monitors runs across the devices. With one wallpaper per monitor (and with `source =
   "screen"`), only `sample_monitor` is sampled: devices next to other monitors take the colour
-  of its nearest edge.
+  of its nearest edge. The same holds for the desktop canvas (`span = "desktop"`): every
+  monitor renders its own part of it, and the canvas samples the part of `sample_monitor`.
 
 As soon as one device has a `position`, devices with canvas coordinates (`x`, `y`, `width`,
 `height`) are placed on `sample_monitor` (with an effect as well: then they are no longer on the

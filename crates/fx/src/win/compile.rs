@@ -130,6 +130,12 @@ fn blob_text(blob: &ID3DBlob) -> String {
 }
 
 impl ShaderCache {
+    /// A cache in `dir` (tests keep the user's cache untouched).
+    #[cfg(test)]
+    pub(crate) const fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
     /// Compiles `source` for `target` (`ps_5_0`, `vs_5_0`) with entry point `main`, using the
     /// cache. `assembled` maps error positions back to the author's file; `isolated` compiles
     /// in a child process with a time and memory limit.
@@ -414,7 +420,7 @@ pub(crate) struct DecodedImage {
 
 /// Decodes a PNG or JPEG of at most `max_bytes` and `max_edge` pixels per side into RGBA8
 /// (straight alpha; values are used as stored, i.e. sRGB encoded, like the swap chain).
-fn decode_image(
+pub(crate) fn decode_image(
     factory: &IWICImagingFactory,
     path: &Path,
     max_bytes: u64,
@@ -611,8 +617,8 @@ mod tests {
     use crate::package::Package;
     use crate::package::builtin::{EFFECTS, WALLPAPERS};
     use crate::shader::{
-        BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS,
-        VERTEX_TARGET,
+        BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, MEDIA_PS, TRACE_COMPOSITE_PS, TRACE_PS,
+        TRACE_VS, VERTEX_TARGET,
     };
 
     /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
@@ -632,6 +638,7 @@ mod tests {
             ("downsample", DOWNSAMPLE_PS, PIXEL_TARGET),
             ("capture", CAPTURE_PS, PIXEL_TARGET),
             ("composite", COMPOSITE_PS, PIXEL_TARGET),
+            ("media", MEDIA_PS, PIXEL_TARGET),
             ("trace-vs", TRACE_VS, VERTEX_TARGET),
             ("trace", TRACE_PS, PIXEL_TARGET),
             ("trace-composite", TRACE_COMPOSITE_PS, PIXEL_TARGET),

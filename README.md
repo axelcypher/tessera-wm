@@ -24,9 +24,9 @@ commands, and able to migrate a komorebi setup in one step.
   disk, network, Wi-Fi, Bluetooth, battery, power menu, volume, microphone, brightness, media,
   weather, keyboard layout, uptime, notification area, custom commands, text and separators;
   mouse actions, popups and different bars per monitor.
-* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, span
-  mode across monitors, *scenes*: up to four image layers over a wallpaper that move with
-  the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
+* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, one
+  seamless canvas across all monitors, *scenes*: an image or a video (or a shader) as background
+  with up to four image layers over it that move with the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
   the music like a heart monitor:
 
   ```toml

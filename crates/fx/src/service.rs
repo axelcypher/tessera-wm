@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::bar::MonitorFacts;
-use tessera_config::desktop_space::DesktopRect;
-use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene};
+use tessera_config::desktop_space::{DesktopCanvas, DesktopRect};
+use tessera_config::fx::{
+    MAX_SCENE_LAYERS, MediaBackground, ParamValue, RgbSource, WallpaperLayer, WallpaperScene, WallpaperSpan,
+};
 use tessera_config::rgb_layout::CanvasFrame;
 use tessera_config::widget::WallpaperWidget;
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
@@ -34,8 +36,9 @@ use crate::package::params::{self, PackedParams};
 use crate::package::{PackageKind, Program, Registry, SearchDir};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, ProxyPlan, RenderPlan, RgbPlan,
-    ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
+    CanvasPlacement, CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, MediaNotice, MediaPlan,
+    ProxyPlan, RenderPlan, RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig,
+    WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
 use crate::rgb_frame::{self, Shows};
@@ -89,6 +92,8 @@ pub enum Input {
     Daemon(DaemonUpdate),
     /// The render thread prepared a program.
     Shader(ShaderStatus),
+    /// An image or video background cannot be shown (from the render thread).
+    Media(MediaNotice),
     /// The audio capture state changed.
     Audio(AudioStatus),
     /// Files of an active package changed (hot reload).
@@ -153,7 +158,10 @@ struct Assignment {
     index: usize,
     key: SurfaceKey,
     monitor: Option<OrderedMonitor>,
-    program: Arc<Program>,
+    /// The program (see [`SurfacePlan::program`]).
+    program: Option<Arc<Program>>,
+    /// The image or video background of a scene.
+    media: Option<Arc<MediaPlan>>,
     /// The image layers of a scene.
     layers: Option<Arc<LayerPlan>>,
     params: PackedParams,
@@ -167,6 +175,26 @@ struct Assignment {
     size: [u32; 2],
     /// The widgets drawn over the wallpaper.
     widgets: Vec<WidgetPlan>,
+    /// The surface's part of the desktop canvas.
+    canvas: Option<CanvasPlacement>,
+    /// The chosen wallpaper or scene name.
+    name: String,
+}
+
+impl Assignment {
+    /// The name in notifications: the rendered package, or the scene of an image or video.
+    fn shown_name(&self) -> String {
+        match (&self.program, &self.media) {
+            (Some(p), None) => p.name.clone(),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+/// Whether a surface shows a program that reads the audio inputs (an image or video background
+/// does not; its fallback package only runs when it fails).
+fn shows_audio_program(s: &SurfacePlan) -> bool {
+    s.media.is_none() && s.program.as_ref().is_some_and(|p| p.audio)
 }
 
 /// Where a monitor's wallpaper comes from (highest precedence first).
@@ -273,6 +301,35 @@ fn devices_json(telemetry: &Telemetry) -> Value {
         })
         .collect();
     Value::Array(list)
+}
+
+/// An image or video background for the status: the file, how it fills the surface and what
+/// the render thread reports about it.
+fn media_json(m: &MediaPlan, t: Option<&crate::plan::MediaTelemetry>) -> Value {
+    let kind = match m.kind {
+        tessera_config::fx::MediaKind::Image => "image",
+        tessera_config::fx::MediaKind::Video => "video",
+    };
+    json!({
+        "kind": kind,
+        "path": m.key.0.display().to_string(),
+        "fit": m.fit.as_str(),
+        "state": t.map(|t| t.state),
+        "size": t.and_then(|t| t.size),
+        "fps": t.and_then(|t| t.fps),
+        "decoder": t.and_then(|t| t.decoder),
+        "error": t.and_then(|t| t.error.clone()),
+    })
+}
+
+/// A surface's place in the desktop canvas for the status: the canvas in virtual desktop
+/// coordinates (`[x, y, width, height]`) and the surface in canvas pixels (`view`).
+fn canvas_json(c: &CanvasPlacement) -> Value {
+    let r = c.canvas.rect;
+    json!({
+        "rect": [r.x, r.y, r.width, r.height],
+        "view": [c.view.offset[0], c.view.offset[1], c.view.size[0], c.view.size[1]],
+    })
 }
 
 /// Bytes as lower-case hexadecimal text.
@@ -397,6 +454,10 @@ impl Service {
                 if let Some(n) = self.shader_status(status) {
                     notes.push(n);
                 }
+            }
+            Input::Media(notice) => {
+                let path = notice.path.display().to_string();
+                notes.push(notification("media-error", json!({ "path": path, "message": notice.error })));
             }
             Input::Audio(status) => self.audio_status = status,
             Input::PackagesChanged => self.rescan(),
@@ -544,24 +605,30 @@ impl Service {
         if let Some((entry, name)) = playlist::pick(&self.wallpaper.schedule, index, self.local.wall) {
             return Choice { name: name.trim().to_owned(), schedule: Some(entry) };
         }
+        // An entry without a wallpaper (one that only sets `span`) leaves the choice to `default`.
         let name = self
             .wallpaper
             .monitors
             .iter()
-            .find(|m| m.monitor == index)
+            .find(|m| m.monitor == index && !m.wallpaper.trim().is_empty())
             .map_or_else(|| self.wallpaper.default.clone(), |e| e.wallpaper.clone());
         Choice { name, schedule: None }
     }
 
     /// The wallpaper choice of monitor `index`, its scene (if the name is one), the package
-    /// that is rendered (the scene's background) and the parameter layers of that package.
-    fn wallpaper_for(&self, index: usize) -> (Choice, Option<&WallpaperScene>, String, Layers<'_>) {
+    /// that is rendered (the scene's background package or the fallback of its image or video;
+    /// `None` for an image or video without one) and the parameter layers of that package.
+    fn wallpaper_for(&self, index: usize) -> (Choice, Option<&WallpaperScene>, Option<String>, Layers<'_>) {
         let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
         let choice = self.choice_for(index);
         let name = choice.name.clone();
         let scene = self.wallpaper.scenes.get(&name);
-        let package = scene.map_or_else(|| name.clone(), |s| s.background.trim().to_owned());
+        let package = match scene {
+            Some(s) => s.background.package().map(str::to_owned),
+            None => Some(name.clone()),
+        };
         let mut layers = Vec::new();
+        let Some(package) = package else { return (choice, scene, None, layers) };
         if let Some(global) = self.wallpaper.params.get(&package) {
             layers.push((format!("wallpaper.params.{package}"), global));
         }
@@ -573,7 +640,16 @@ impl Service {
         if let Some(e) = entry.filter(|e| e.wallpaper == name) {
             layers.push((format!("wallpaper.monitors[monitor = {index}].params"), &e.params));
         }
-        (choice, scene, package, layers)
+        (choice, scene, Some(package), layers)
+    }
+
+    /// The image or video of a scene's background, with its absolute path (`None` if it names
+    /// neither).
+    fn media_plan(&self, media: &MediaBackground) -> Option<Arc<MediaPlan>> {
+        let (kind, path) = media.resolve(&self.config_dir())?;
+        // A replaced file gets a new plan (and is loaded again) at the next decision.
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Some(Arc::new(MediaPlan { kind, key: (path, modified), fit: media.fit, color: media.color.to_f32() }))
     }
 
     /// The directory relative image paths of scenes are resolved against: the directory of
@@ -645,6 +721,7 @@ impl Service {
         let size = |r: &tessera_core::Rect| {
             [u32::try_from(r.width).unwrap_or(1).max(1), u32::try_from(r.height).unwrap_or(1).max(1)]
         };
+        let window_span = self.wallpaper.span == WallpaperSpan::Window;
         #[allow(clippy::type_complexity)]
         let targets: Vec<(
             usize,
@@ -653,7 +730,7 @@ impl Service {
             Option<PauseReason>,
             WorkspaceInputs,
             [u32; 2],
-        )> = if self.wallpaper.span {
+        )> = if window_span {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             vec![(0, SurfaceKey::Span, None, decision.span(), self.focused_workspace_inputs(), size(&bbox))]
         } else {
@@ -667,16 +744,36 @@ impl Service {
                 })
                 .collect()
         };
-        let span_box = self.wallpaper.span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let span_box = window_span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let canvas = self.desktop_canvas();
         targets
             .into_iter()
             .map(|(index, key, monitor, pause, workspace, size)| {
+                let canvas = monitor
+                    .as_ref()
+                    .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
+                    .map(|m| CanvasPlacement::new(canvas, m.info.rect));
                 let widgets = self.widget_plans(monitor.as_ref(), span_box);
                 let (choice, scene, package, layers) = self.wallpaper_for(index);
                 let image_layers = scene.and_then(|s| self.layer_plan(&choice.name, s));
-                let resolved = self.resolve_params(PackageKind::Wallpaper, &package, &layers);
-                let program = self.program(PackageKind::Wallpaper, &package);
-                let fps = program.fps.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
+                let media = scene.and_then(|s| s.background.media()).and_then(|m| self.media_plan(m));
+                let resolved = package
+                    .as_deref()
+                    .map(|p| self.resolve_params(PackageKind::Wallpaper, p, &layers))
+                    .unwrap_or_default();
+                let program = match package {
+                    Some(p) => Some(self.program(PackageKind::Wallpaper, &p)),
+                    None if media.is_none() => Some(Arc::new(Program::unavailable(
+                        PackageKind::Wallpaper,
+                        &choice.name,
+                        format!("the background of scene '{}' names no image, video or package", choice.name),
+                    ))),
+                    None => None,
+                };
+                // An image or video draws at most at `[wallpaper] fps` (a video at its own rate,
+                // see the renderer); a package at its own cap.
+                let cap = program.as_ref().filter(|_| media.is_none()).and_then(|p| p.fps);
+                let fps = cap.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
                 Assignment {
                     index,
                     key,
@@ -684,6 +781,7 @@ impl Service {
                     params: resolved.packed(),
                     warnings: resolved.warnings,
                     program,
+                    media,
                     layers: image_layers,
                     fps,
                     pause,
@@ -691,9 +789,23 @@ impl Service {
                     workspace,
                     size,
                     widgets,
+                    canvas,
+                    name: choice.name,
                 }
             })
             .collect()
+    }
+
+    /// The desktop canvas: the bounding box of the monitors that take part in it
+    /// (`span = "desktop"`, or their `[[wallpaper.monitors]]` entry says so). It follows the
+    /// monitors: hot-plug, resolution and arrangement changes arrive as [`Input::Monitors`].
+    fn desktop_canvas(&self) -> DesktopCanvas {
+        DesktopCanvas::bounding(
+            self.monitors
+                .iter()
+                .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
+                .map(|m| m.info.rect),
+        )
     }
 
     /// The widgets of a surface: those of `monitor`, or of every monitor in its area of the
@@ -748,7 +860,7 @@ impl Service {
             return None;
         }
         let (monitor, note) = self.sample_monitor()?;
-        if self.wallpaper.span {
+        if self.wallpaper.span == WallpaperSpan::Window {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             assignments.iter().find(|a| a.key == SurfaceKey::Span)?;
             // Devices placed on the desktop sample the whole spanned wallpaper (see
@@ -853,17 +965,22 @@ impl Service {
             && let Some((key, region, note)) = self.wallpaper_sample(assignments)
         {
             // A paused surface shows a still frame; the LEDs keep following the wallpaper by
-            // rendering it into the canvas itself (a few thousand pixels).
-            if let Some(a) = assignments.iter().find(|a| a.key == key && a.pause.is_some()) {
+            // rendering it into the canvas itself (a few thousand pixels). An image or video
+            // background is not rendered twice: the LEDs keep its last frame.
+            let paused = assignments.iter().find(|a| a.key == key && a.pause.is_some());
+            if let Some((a, program)) =
+                paused.and_then(|a| a.program.as_ref().filter(|_| a.media.is_none()).map(|p| (a, p)))
+            {
                 let proxy = ProxyPlan {
                     key,
-                    program: Arc::clone(&a.program),
+                    program: Arc::clone(program),
                     params: a.params,
                     fps: self.rgb.fps.min(a.fps).max(1),
                     monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
                     surface: a.size,
                     region,
                     workspace: a.workspace,
+                    canvas: a.canvas,
                 };
                 return (Some(CanvasSource::Proxy(Box::new(proxy))), Value::Null, note);
             }
@@ -902,7 +1019,8 @@ impl Service {
             .map(|a| SurfacePlan {
                 key: a.key.clone(),
                 monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
-                program: Arc::clone(&a.program),
+                program: a.program.clone(),
+                media: a.media.clone(),
                 layers: a.layers.clone(),
                 params: a.params,
                 fps: a.fps,
@@ -912,6 +1030,7 @@ impl Service {
                 widgets: a.widgets.clone(),
                 widget_fps: self.wallpaper.fps.max(1),
                 widget_audio: self.wallpaper.audio,
+                canvas: a.canvas,
             })
             .collect();
         let frame = self.rgb_frame(canvas.as_ref());
@@ -931,8 +1050,12 @@ impl Service {
         };
 
         // Only programs in use stay cached.
-        let mut used: Vec<(PackageKind, String)> =
-            plan.surfaces.iter().map(|s| (PackageKind::Wallpaper, s.program.name.clone())).collect();
+        let mut used: Vec<(PackageKind, String)> = plan
+            .surfaces
+            .iter()
+            .filter_map(|s| s.program.as_ref())
+            .map(|p| (PackageKind::Wallpaper, p.name.clone()))
+            .collect();
         if let Some(CanvasSource::Effect { program, .. }) = plan.canvas() {
             used.push((PackageKind::Effect, program.name.clone()));
         }
@@ -951,7 +1074,7 @@ impl Service {
             && (plan
                 .surfaces
                 .iter()
-                .any(|s| !s.paused && (s.program.audio || s.widgets.iter().any(|w| w.widget.uses_audio())))
+                .any(|s| !s.paused && (shows_audio_program(s) || s.widgets.iter().any(|w| w.widget.uses_audio())))
                 || canvas_audio);
 
         let watch = self.watch_dirs.clone();
@@ -971,14 +1094,15 @@ impl Service {
         let enabled = self.wallpaper.enabled && self.gpu_disabled.is_none();
         let windows = WindowConfig {
             enabled,
-            span: self.wallpaper.span,
+            span: self.wallpaper.span == WallpaperSpan::Window,
             poll_coverage: enabled && self.wallpaper.pause_when_covered && self.daemon.is_none(),
             track_fullscreen: enabled && self.wallpaper.pause_on_fullscreen,
         };
 
-        let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.program.name.clone())).collect();
+        let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.shown_name())).collect();
         if self.emitted.wallpapers.as_ref().is_some_and(|w| *w != wallpapers) {
             let list: Vec<Value> = wallpapers.iter().map(|(i, n)| json!({ "monitor": i, "name": n })).collect();
+            // `span` is written like in the file: false, true or "desktop".
             notifications
                 .push(notification("wallpaper-changed", json!({ "span": self.wallpaper.span, "monitors": list })));
         }
@@ -1129,7 +1253,7 @@ impl Service {
             }
         }
         let target = match monitor {
-            Some(_) if self.wallpaper.span => {
+            Some(_) if self.wallpaper.span == WallpaperSpan::Window => {
                 return Response::error("span mode shows a single wallpaper on all monitors; omit --monitor");
             }
             Some(i) if !self.monitors.is_empty() && i >= self.monitors.len() => {
@@ -1217,6 +1341,20 @@ impl Service {
             .or_else(|| self.shader_errors.get(&(program.kind, program.name.clone())).map(|(_, m)| m.clone()))
     }
 
+    /// Why a surface does not show what it should: its image or video cannot be shown (and why
+    /// its fallback package cannot run either), or its program cannot run.
+    fn surface_error(&self, a: &Assignment, t: Option<&crate::plan::SurfaceTelemetry>) -> Option<String> {
+        let program = a.program.as_ref().and_then(|p| self.program_error(p));
+        if a.media.is_none() {
+            return program;
+        }
+        let media = t.and_then(|t| t.media.as_ref()).and_then(|m| m.error.clone())?;
+        Some(match program {
+            Some(p) => format!("{media}; the fallback cannot run either: {p}"),
+            None => media,
+        })
+    }
+
     /// The `Status` response.
     #[must_use]
     pub fn status(&mut self, info: &RuntimeInfo) -> Value {
@@ -1233,9 +1371,11 @@ impl Service {
                     "id": a.monitor.as_ref().map(|m| m.info.id.clone()),
                     "name": a.monitor.as_ref().map(|m| m.info.name.clone()),
                     "span": a.key == SurfaceKey::Span,
-                    "wallpaper": a.program.name,
-                    "scene": a.layers.as_ref().map(|l| l.scene.clone()),
-                    "origin": a.program.origin,
+                    "canvas": a.canvas.map(|c| canvas_json(&c)),
+                    "wallpaper": a.program.as_ref().map(|p| p.name.clone()),
+                    "scene": a.layers.as_ref().map(|l| l.scene.clone()).or_else(|| a.media.as_ref().map(|_| a.name.clone())),
+                    "background": a.media.as_ref().map(|m| media_json(m, t.and_then(|t| t.media.as_ref()))),
+                    "origin": a.program.as_ref().and_then(|p| p.origin),
                     "schedule": a.schedule,
                     "workspace": (a.workspace.count > 0).then_some(a.workspace.index),
                     "paused": a.pause.is_some(),
@@ -1246,7 +1386,7 @@ impl Service {
                     "gpu_ms": t.and_then(|t| t.gpu_ms),
                     "resolution": t.map(|t| [t.width, t.height]),
                     "frames": t.map(|t| t.frames),
-                    "error": self.program_error(&a.program),
+                    "error": self.surface_error(a, t),
                     "layer_errors": t.map(|t| t.layer_errors.clone()).unwrap_or_default(),
                     "param_warnings": a.warnings,
                     "widgets": self.widget_status(a, t),

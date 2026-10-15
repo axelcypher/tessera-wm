@@ -112,7 +112,7 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. **Desktop icons**: see below. |
+| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -126,7 +126,7 @@ the package folders are scanned instead; built-in packages are then listed by na
 ### Scene editor
 
 The **Scenes (parallax)** tab of the Wallpaper page composes a wallpaper from a background (an
-installed wallpaper package) and up to four images on top of it that move with the mouse
+installed wallpaper package, an image or a video) and up to four images on top of it that move with the mouse
 ([wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax)).
 
 * **Scene**: pick a scene, or type a name and press **Add scene**. **Use as the default
@@ -136,9 +136,17 @@ installed wallpaper package) and up to four images on top of it that move with t
   same parallax code as the renderer), including the smoothing. The background is a stand-in in
   the colours of the package (the real shader only runs on the desktop); the grid shows how the
   layers move against it.
-* **Background** and its parameters, **Parallax** (strength in percent of the screen size,
-  smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
-  opacity, size, position; reorder or remove a layer with its ⋯ menu).
+* **Background**: a wallpaper package (with its parameters), an image or a video
+  ([wallpapers.md](wallpapers.md#image-and-video-backgrounds)). For an image or video: the file
+  (type it, or **Browse…** for the Windows file dialog), how it fills the screen (**Fit**:
+  cover, contain, stretch, center, tile), the **Colour** around it and a **Fallback** package
+  for when the file cannot be shown. Switching between the kinds keeps what fits: a package
+  becomes the fallback of an image or video, and comes back from it. The preview shows an image
+  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the first
+  monitor, or of all monitors with `span = "desktop"`; a video is shown as a stand-in.
+* **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
+  horizontal/vertical) and **Layers** (image path, depth, opacity, size, position; reorder or
+  remove a layer with its ⋯ menu).
 * **Images**: type the path of a PNG or JPEG file (absolute, or relative to the folder of
   `tessera.toml`) into the **New layer** row and press **Add layer** (or Enter), or drop image
   files onto the window: each dropped file becomes a new layer. A layer is only added with an
