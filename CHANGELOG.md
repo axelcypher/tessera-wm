@@ -52,10 +52,13 @@ such as `-rc.1`.
   while it plays holds its last frame without costing anything, is reported, and is opened again
   after 2 s, then at growing intervals up to 5 minutes, also when it breaks again soon after
   opening (reported once per series). Opening and closing videos never stalls the other
-  monitors, also not for a file on a network drive that is away (files are only read off the
-  render thread). The scene editor chooses the file (with a file dialog), the fit, the colour
-  and the fallback and previews images in the size of the area they fill (the desktop canvas as the
-  renderer builds it, also from per-monitor `span` entries).
+  monitors, also not for a file on a network drive that is away: files the configuration names
+  (images, videos, package directories, the configuration itself) are only read on helper
+  threads, never by the renderer or by the thread that answers `tesserac fx …` and pauses the
+  wallpapers (only the cache of the built-in shaders under `%LOCALAPPDATA%` is read there, when
+  a GPU device is created). The scene editor chooses the file (with a file dialog), the fit,
+  the colour and the fallback and previews images in the size of the area they fill (the
+  desktop canvas as the renderer builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
   its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in

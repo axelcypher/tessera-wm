@@ -884,8 +884,11 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   what it shows (the previous wallpaper, standing still), or shows `color` when it shows nothing
   yet; the `fallback` package is not shown meanwhile. If the monitor must be redrawn before the
   picture is ready (a new size, new layers), it shows `color` from then on. Files are only read
-  off the render thread, so a slow or unreachable network drive never stalls the other monitors,
-  the widgets or the LEDs.
+  on helper threads, never by the renderer or by the thread that decides what is shown, so a
+  slow or unreachable network drive never stalls the other monitors, the widgets, the LEDs, the
+  pausing or `tesserac fx` (only the cache of the built-in shaders under `%LOCALAPPDATA%` is
+  read by the renderer, when it creates its GPU device). A replaced file is noticed by a helper
+  thread the next time the plan is decided (a workspace switch, a pause) and then loaded again.
 * **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
   `color`) is shown instead. The configuration check warns about missing files and unknown file
   types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,

@@ -47,6 +47,8 @@
 //! | `fx-audio` | WASAPI loopback (MTA), only while needed | controller (status); shared analysis |
 //! | `fx-ipc` | tokio `current_thread` runtime with the named pipe server | controller |
 //! | `fx-daemon` | subscription to the window manager (0.5 s → 5 s reconnect) | controller |
+//! | `fx-config`, `fx-packages`, `fx-file-versions` | the file system work of the controller ([`offload`]): loading the configuration, scanning and watching the packages, the versions of image and video files | controller |
+//! | `fx-video` | Media Foundation decoding of one video, also every access to its file | render (frames) |
 //! | `fx-parent`, watchers | parent process wait, `notify` watchers | UI / controller |
 //!
 //! **Ownership choice.** Windows belong to the thread that creates them and their procedures run
@@ -81,6 +83,7 @@ pub mod gpu_guard;
 pub mod host;
 pub mod layers;
 pub mod monitors;
+pub mod offload;
 pub mod package;
 pub mod pause;
 pub mod plan;
