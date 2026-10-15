@@ -227,14 +227,17 @@ such as `-rc.1`.
 ### Fixed
 
 * Audio trace widget: off-beat hi-hats no longer pulse at 100 to 110 BPM or after a tempo
-  change (but for at most one pulse in its first two seconds), and in trap a hi-hat no longer
-  pulses right before the 808. A kick drum on the "and" that counts only for being stronger no
+  change (but for at most one pulse in its first two seconds), and in trap sixteenth hi-hats no
+  longer pulse right before the 808 (a triplet roll right before the downbeat still does at
+  about 130 BPM). A kick drum on the "and" that counts only for being stronger no
   longer sets the beat period, and an onset without a bass part counts as on the beat grid only
   within 75 ms of it. Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
-  pulses per 10 s before, none now; trap 1.7 extra pulses and as many double pulses per 10 s
-  before, none now. Below about 100 BPM an off-beat hi-hat still pulses now and then (1 to 6
-  times in 10 s in pop at 75–95 BPM). docs/wallpapers.md lists this, and it and the settings
-  application suggest `mode = "level"` for trap and trance with an off-beat bass.
+  pulses per 10 s before, none now; trap with sixteenth hi-hats 1.7 extra pulses and as many
+  double pulses per 10 s before, none now. Below about 100 BPM an off-beat hi-hat still pulses
+  now and then (in pop at 70–95 BPM about 2 to 9 weak beats in 10 s, depending on the track, of
+  which the default `sensitivity` draws about 1 to 4). docs/wallpapers.md lists this, and it
+  and the settings application suggest `mode = "level"` for trap and trance with an off-beat
+  bass.
 * Audio trace widget: on a very coarsely sampled line (the lowest `speed`, a rotated 32:9
   monitor, the dot outside it) four or more beats a second could fill the line's point budget
   with the extra points at the corners of the pulses and cut the line off on the monitor. The
