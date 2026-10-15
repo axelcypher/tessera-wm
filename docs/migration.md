@@ -42,9 +42,11 @@ When `--komorebi` is given, `applications.json` and `komorebi.bar.json` are only
 file's references or its directory, never from the home directory. Files may be UTF-8 or UTF-16.
 
 The result is validated together with the machine defaults and policy, exactly as `tesserac
-check` would do after writing it. An invalid result is **not written** (exit code 1) unless
-`--force` is given; the errors are printed. Status messages go to stderr, the TOML (with
-`--dry-run`) to stdout.
+check` would do after writing it. An invalid result — one that is invalid on its own or
+conflicts with valid machine files — is **not written** (exit code 1) unless `--force` is given;
+the errors are printed. Machine files that are broken on their own (e.g. a policy with a typo)
+are not the migration's fault: the result is written and the problem is printed as a warning.
+Status messages go to stderr, the TOML (with `--dry-run`) to stdout.
 
 After migrating, stop whkd/AutoHotkey (Tessera's hotkeys replace them) and komorebi, then run
 `tesserac start`. If a hotkey file yields no binding at all, Tessera's default bindings are used
@@ -173,11 +175,12 @@ Only the JSON format is supported (convert `applications.yaml` with komorebic fi
 | `# comment`, trailing ` # comment` | — | A `#` inside quotes is part of the command. |
 | `.shell` | — | Selects the shell for the conversion above. |
 | `.pause <keys>` | `"<keys>" = "toggle-pause"` | Approximated: whkd suspended its hotkeys, Tessera pauses window management (its hotkeys stay active). |
-| `.pause_hook <command>` | appended to the pause binding: `["toggle-pause", "exec ..."]` | Approximated (reported): runs after toggle-pause with every press of the pause key, as in whkd. Without `.pause` it is reported and has no effect, as in whkd. |
+| `.pause_hook <command>` | appended to the pause binding: `["toggle-pause", "exec ..."]` | Approximated (reported): runs after toggle-pause with every press of the pause key, as in whkd. A hook that is `komorebic toggle-pause` itself (pausing komorebi together with whkd) is not appended: the pause key toggles the pause already, twice would cancel out. Without `.pause` it is reported and has no effect, as in whkd. |
 | commands that use `$wshell` | `exec pwsh ... "$wshell = New-Object -ComObject wscript.shell; ..."` | Approximated (reported): whkd ran all commands in one PowerShell in which it had defined `$wshell`; Tessera starts a new PowerShell per key press, so the command defines it first. `focus-app <exe>` is a faster way to focus an application. |
 | other `.` directives | — | Skipped and reported by name. |
 | application specific blocks `keys [ Proc : cmd ... ]` | `[hotkeys.bindings."keys"]` with `default` and `apps` | The names are kept: whkd compares them with the *file description* of the focused executable (`Google Chrome`, `Windows Terminal`; the file name without `.exe` when it has none), and Tessera's `apps` entries match the file description too (and the executable name, see [configuration.md](configuration.md#application-specific-bindings)). `Default` becomes `default`. |
 | `Proc : Ignore` | `"Proc" = "pass"` | Approximated (reported): whkd swallowed the keys in that application (nothing ran, the application did not receive them either); Tessera passes them to the application. Write `"Proc" = []` to swallow them. |
+| `Default : Ignore` | no `default` (the keys are passed on) | Approximated (reported): whkd swallowed the keys in every application without an entry; Tessera passes them on. Write `default = []` to swallow them. |
 | lines that restart or reload whkd | — | Not needed (Tessera reloads its hotkeys with the configuration). |
 | unknown keys or commands | — | Skipped with the line number. |
 
