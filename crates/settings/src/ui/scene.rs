@@ -3,9 +3,11 @@
 //! same parallax math as the renderer (`tessera_config::parallax`).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use tessera_config::fx::{MAX_SCENE_LAYERS, Parallax, WallpaperLayer};
@@ -22,10 +24,16 @@ use super::widgets::{self, Ctx};
 
 /// Largest image file the preview decodes.
 const MAX_PREVIEW_FILE: u64 = 128 * 1024 * 1024;
+/// Largest image the preview decodes, in pixels per side.
+const MAX_PREVIEW_SIDE: u32 = 16_384;
+/// Most memory the decoder may use for one image.
+const MAX_PREVIEW_ALLOC: u64 = 512 * 1024 * 1024;
 /// Preview textures are scaled down to at most this many pixels per side.
 const PREVIEW_TEXTURE: u32 = 1024;
 /// Width of the preview in points (at most).
 const PREVIEW_WIDTH: f32 = 640.0;
+/// How often the preview checks whether an image file changed (while it is drawn).
+const RECHECK: Duration = Duration::from_secs(1);
 
 /// A layer image decoded for the preview.
 struct PreviewImage {
@@ -34,8 +42,29 @@ struct PreviewImage {
     size: [f32; 2],
 }
 
-/// One version of an image file.
-type ImageKey = (PathBuf, Option<SystemTime>);
+/// An image decoded (and scaled down) on a background thread, ready to become a texture.
+struct Decoded {
+    image: egui::ColorImage,
+    /// Size of the original image in pixels.
+    size: [f32; 2],
+}
+
+/// The preview of a layer image.
+enum Preview {
+    /// Being decoded on a background thread.
+    Loading(Receiver<Result<Decoded, String>>),
+    Ready(PreviewImage),
+    /// Why it cannot be shown.
+    Failed(String),
+}
+
+/// The preview of an image file and the version of the file it shows.
+struct CachedImage {
+    modified: Option<SystemTime>,
+    /// When the modification time was last read.
+    checked: Instant,
+    preview: Preview,
+}
 
 /// State of the scene editor (not part of the configuration).
 #[derive(Default)]
@@ -44,10 +73,14 @@ pub(crate) struct SceneEditor {
     pub selected: Option<String>,
     /// Name typed for a new scene.
     pub new_name: String,
+    /// The image path typed into the "New layer" row.
+    new_layer: String,
+    /// Why the image typed into the "New layer" row cannot be added (after Add was pressed).
+    new_layer_error: Option<String>,
     /// The preview's smoothed parallax position.
     smoothed: Smoothed,
-    /// Preview images (or why they cannot be shown).
-    images: HashMap<ImageKey, Result<PreviewImage, String>>,
+    /// Preview images by path.
+    images: HashMap<PathBuf, CachedImage>,
 }
 
 impl fmt::Debug for SceneEditor {
@@ -55,9 +88,10 @@ impl fmt::Debug for SceneEditor {
         f.debug_struct("SceneEditor")
             .field("selected", &self.selected)
             .field("new_name", &self.new_name)
+            .field("new_layer", &self.new_layer)
             .field("smoothed", &self.smoothed)
             .field("images", &self.images.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -117,16 +151,39 @@ fn config_dir(ctx: &Ctx<'_>) -> PathBuf {
         .map_or_else(tessera_config::paths::config_dir, Path::to_path_buf)
 }
 
-fn load_preview(egui_ctx: &egui::Context, path: &Path) -> Result<PreviewImage, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if meta.len() > MAX_PREVIEW_FILE {
+/// Why a file cannot be read, in words (no "Is a directory (os error 21)").
+fn file_problem(path: &Path, meta: &std::io::Result<std::fs::Metadata>) -> Option<String> {
+    match meta {
+        Ok(m) if m.is_dir() => Some(format!("{} is a folder, not an image file", path.display())),
+        Ok(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!("{} does not exist", path.display())),
+        Err(e) => Some(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Reads and decodes an image file for the preview (on a background thread): at most
+/// [`MAX_PREVIEW_FILE`] bytes and [`MAX_PREVIEW_SIDE`] pixels per side, scaled down to
+/// [`PREVIEW_TEXTURE`] pixels per side.
+fn decode_preview(path: &Path) -> Result<Decoded, String> {
+    let meta = std::fs::metadata(path);
+    if let Some(problem) = file_problem(path, &meta) {
+        return Err(problem);
+    }
+    if meta.is_ok_and(|m| m.len() > MAX_PREVIEW_FILE) {
         return Err(format!("{} is larger than {} MiB", path.display(), MAX_PREVIEW_FILE / (1024 * 1024)));
     }
-    let image = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
         .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .decode()
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PREVIEW_SIDE);
+    limits.max_image_height = Some(MAX_PREVIEW_SIDE);
+    limits.max_alloc = Some(MAX_PREVIEW_ALLOC);
+    reader.limits(limits);
+    let image = reader.decode().map_err(|e| match e {
+        image::ImageError::Limits(_) => format!("{} is too large for the preview", path.display()),
+        e => format!("{}: {e}", path.display()),
+    })?;
     let size = [image.width() as f32, image.height() as f32];
     let image = if image.width() > PREVIEW_TEXTURE || image.height() > PREVIEW_TEXTURE {
         image.thumbnail(PREVIEW_TEXTURE, PREVIEW_TEXTURE)
@@ -135,24 +192,66 @@ fn load_preview(egui_ctx: &egui::Context, path: &Path) -> Result<PreviewImage, S
     };
     let rgba = image.to_rgba8();
     let pixels = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(pixels, rgba.as_raw());
-    let texture = egui_ctx.load_texture(format!("scene-layer:{}", path.display()), color, egui::TextureOptions::LINEAR);
-    Ok(PreviewImage { texture, size })
+    Ok(Decoded { image: egui::ColorImage::from_rgba_unmultiplied(pixels, rgba.as_raw()), size })
+}
+
+/// Starts decoding `path` on a background thread, which asks for a repaint when it is done.
+fn start_decoding(egui_ctx: &egui::Context, path: &Path) -> Preview {
+    let (tx, rx) = mpsc::channel();
+    let path = path.to_path_buf();
+    let repaint = egui_ctx.clone();
+    let thread = std::thread::Builder::new().name("scene-preview".into()).spawn(move || {
+        // The editor may have moved on (another file); then nobody receives the result.
+        let _ = tx.send(decode_preview(&path));
+        repaint.request_repaint();
+    });
+    match thread {
+        Ok(_) => Preview::Loading(rx),
+        Err(e) => Preview::Failed(format!("cannot decode the image: {e}")),
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 impl SceneEditor {
-    /// The preview image of `path`, decoded on first use (and again when the file changes).
-    fn image(&mut self, egui_ctx: &egui::Context, path: &Path) -> Option<&Result<PreviewImage, String>> {
-        if path.as_os_str().is_empty() {
-            return None;
+    /// The preview image of `path`. It is decoded on a background thread on first use, and again
+    /// when the file changes (checked at most every [`RECHECK`], and not while it is decoded).
+    fn image(&mut self, egui_ctx: &egui::Context, path: &Path) -> &Preview {
+        let now = Instant::now();
+        let cached = match self.images.entry(path.to_path_buf()) {
+            Entry::Occupied(entry) => {
+                let cached = entry.into_mut();
+                if !matches!(cached.preview, Preview::Loading(_)) && now.duration_since(cached.checked) >= RECHECK {
+                    cached.checked = now;
+                    let modified = modified(path);
+                    if modified != cached.modified {
+                        cached.modified = modified;
+                        cached.preview = start_decoding(egui_ctx, path);
+                    }
+                }
+                cached
+            }
+            Entry::Vacant(entry) => entry.insert(CachedImage {
+                modified: modified(path),
+                checked: now,
+                preview: start_decoding(egui_ctx, path),
+            }),
+        };
+        if let Preview::Loading(rx) = &cached.preview {
+            cached.preview = match rx.try_recv() {
+                Ok(Ok(decoded)) => {
+                    let name = format!("scene-layer:{}", path.display());
+                    let texture = egui_ctx.load_texture(name, decoded.image, egui::TextureOptions::LINEAR);
+                    Preview::Ready(PreviewImage { texture, size: decoded.size })
+                }
+                Ok(Err(e)) => Preview::Failed(e),
+                Err(TryRecvError::Empty) => return &cached.preview,
+                Err(TryRecvError::Disconnected) => Preview::Failed(format!("{}: cannot be decoded", path.display())),
+            };
         }
-        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let key = (path.to_path_buf(), modified);
-        if !self.images.contains_key(&key) {
-            self.images.retain(|(p, _), _| p != path);
-            self.images.insert(key.clone(), load_preview(egui_ctx, path));
-        }
-        self.images.get(&key)
+        &cached.preview
     }
 }
 
@@ -217,22 +316,36 @@ fn preview(ui: &mut Ui, editor: &mut SceneEditor, scene: &Value, package: Option
     }
     let position = editor.smoothed.position;
     let mut problems = Vec::new();
+    // What is not drawn yet, shown in the corner of the preview.
+    let mut pending = Vec::new();
     // Textures of images no longer used are released.
     let used: Vec<PathBuf> = layers.iter().map(|l| l.resolve_image(base)).collect();
-    editor.images.retain(|(path, _), _| used.contains(path));
+    editor.images.retain(|path, _| used.contains(path));
     for (i, layer) in layers.iter().enumerate().take(MAX_SCENE_LAYERS) {
-        let path = layer.resolve_image(base);
-        match editor.image(ui.ctx(), &path) {
-            Some(Ok(image)) => {
+        if layer.image.as_os_str().is_empty() {
+            pending.push(format!("Layer {}: no image yet", i + 1));
+            continue;
+        }
+        match editor.image(ui.ctx(), &layer.resolve_image(base)) {
+            Preview::Ready(image) => {
                 let r = parallax::layer_rect(&p, layer, image.size, size, position);
                 let at = Rect::from_min_size(rect.min + Vec2::new(r[0], r[1]), Vec2::new(r[2], r[3]));
                 let alpha = (parallax::opacity(layer) * 255.0).round() as u8;
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
                 painter.image(image.texture.id(), at, uv, Color32::from_white_alpha(alpha));
             }
-            Some(Err(e)) => problems.push(format!("Layer {}: {e}", i + 1)),
-            None => {}
+            Preview::Loading(_) => pending.push(format!("Layer {}: loading…", i + 1)),
+            Preview::Failed(e) => problems.push(format!("Layer {}: {e}", i + 1)),
         }
+    }
+    if !pending.is_empty() {
+        painter.text(
+            rect.left_top() + Vec2::new(8.0, 6.0),
+            Align2::LEFT_TOP,
+            pending.join("\n"),
+            FontId::proportional(12.0),
+            Color32::from_white_alpha(200),
+        );
     }
     let caption = if response.hovered() {
         "Move the mouse over the preview: the layers follow it like on the desktop."
@@ -380,16 +493,83 @@ fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &Wallpape
     });
 }
 
-/// Adds the dropped image files as layers of the scene at `scene` (up to the layer limit).
-fn take_dropped_files(ui: &Ui, ctx: &mut Ctx<'_>, scene: &KeyPath, count: usize) {
+/// The image path a "New layer" row or a dropped file adds (as typed, without the quotes of a
+/// path copied in Explorer), or why it cannot be added: a layer is only added with an existing
+/// PNG or JPEG file. Relative paths are relative to `base` (the folder of `tessera.toml`).
+pub(crate) fn check_layer_image(text: &str, base: &Path) -> Result<String, String> {
+    let text = text.trim();
+    let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text).trim();
+    if text.is_empty() {
+        return Err(s::NEW_LAYER_HINT.to_owned());
+    }
+    let path = Path::new(text);
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
+        return Err(format!("{text} is not a PNG or JPEG file (.png, .jpg)"));
+    }
+    let full = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
+    match file_problem(&full, &std::fs::metadata(&full)) {
+        Some(problem) => Err(problem),
+        None => Ok(text.to_owned()),
+    }
+}
+
+/// Adds the dropped image files as layers of the scene at `scene` (up to the layer limit); other
+/// files are refused with a message.
+fn take_dropped_files(ui: &Ui, ctx: &mut Ctx<'_>, scene: &KeyPath, count: usize, base: &Path) {
     let dropped: Vec<PathBuf> = ui.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
     let list = scene.key("layers");
-    for (len, path) in (count..).zip(dropped) {
+    let mut len = count;
+    for path in dropped {
         if len >= MAX_SCENE_LAYERS {
             ctx.error(format!("A scene has at most {MAX_SCENE_LAYERS} layers"));
             break;
         }
-        ctx.insert(&list, len, layer_table(&path.to_string_lossy()));
+        match check_layer_image(&path.to_string_lossy(), base) {
+            Ok(image) => {
+                ctx.insert(&list, len, layer_table(&image));
+                len += 1;
+            }
+            Err(e) => ctx.error(e),
+        }
+    }
+}
+
+/// The "New layer" row: an image path and **Add layer**, which adds the layer only with an
+/// existing image file (also with Enter in the field).
+fn new_layer_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, list: &KeyPath, len: usize, base: &Path) {
+    let mut add = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(s::NEW_LAYER);
+            let field = egui::TextEdit::singleline(&mut editor.new_layer)
+                .hint_text(s::NEW_LAYER_PLACEHOLDER)
+                .desired_width(360.0);
+            let field = ui.add(field);
+            if field.changed() {
+                editor.new_layer_error = None;
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let filled = !editor.new_layer.trim().is_empty();
+            let button = ui.add_enabled(filled, egui::Button::new(s::ADD_LAYER));
+            add = button.on_hover_text(s::NEW_LAYER_DROP).clicked() || (enter && filled);
+        });
+        // Why it was not added, or what to do (always one line, so that nothing below moves).
+        let line = match &editor.new_layer_error {
+            Some(e) => RichText::new(e).color(widgets::ERROR),
+            None => RichText::new(s::NEW_LAYER_HINT).weak(),
+        };
+        ui.add(egui::Label::new(line).truncate());
+    });
+    if add {
+        match check_layer_image(&editor.new_layer, base) {
+            Ok(image) => {
+                ctx.insert(list, len, layer_table(&image));
+                editor.new_layer.clear();
+                editor.new_layer_error = None;
+            }
+            Err(e) => editor.new_layer_error = Some(e),
+        }
     }
 }
 
@@ -493,7 +673,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     preview(ui, editor, &scene, package, aspect, &base);
     let layers = layers_of(&scene);
     if !locked {
-        take_dropped_files(ui, ctx, &path, layers.len());
+        take_dropped_files(ui, ctx, &path, layers.len(), &base);
     }
 
     ui.add_enabled_ui(!locked, |ui| {
@@ -559,9 +739,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             ui.indent((&p, "layer"), |ui| layer_editor(ui, ctx, &p, layer));
         }
         if len < MAX_SCENE_LAYERS {
-            if ui.button(format!("{} layer", s::ADD)).on_hover_text("Or drop image files onto this window.").clicked() {
-                ctx.insert(&list, len, layer_table(""));
-            }
+            new_layer_row(ui, ctx, editor, &list, len, &base);
         } else {
             widgets::hint(ui, &format!("A scene has at most {MAX_SCENE_LAYERS} layers."));
         }
@@ -591,5 +769,75 @@ mod tests {
         assert!(valid_name("lake-2") && !valid_name("Lake") && !valid_name("-x") && !valid_name(""));
         assert_eq!(rounded(0.52, 2), Value::Float(0.52));
         assert_eq!(rounded(0.051_234, 3), Value::Float(0.051));
+    }
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tessera-settings-scene-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A PNG of `w` × `h` pixels.
+    fn png(path: &Path, w: u32, h: u32) {
+        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 100, 50, 128])).save(path).unwrap();
+    }
+
+    /// The "New layer" row (and a dropped file) adds only an existing PNG or JPEG file; the
+    /// reasons are in words (no "Is a directory (os error 21)").
+    #[test]
+    fn new_layers_need_an_existing_image_file() {
+        let dir = tmpdir("check");
+        png(&dir.join("hills.png"), 4, 4);
+        std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        let check = |text: &str| check_layer_image(text, &dir);
+        assert_eq!(check("hills.png"), Ok("hills.png".to_owned()), "relative to the folder of tessera.toml");
+        let full = dir.join("hills.png").display().to_string();
+        assert_eq!(check(&format!("  \"{full}\" ")), Ok(full.clone()), "quotes of a copied path are removed");
+        assert_eq!(check(""), Err(s::NEW_LAYER_HINT.to_owned()));
+        assert_eq!(check("   "), Err(s::NEW_LAYER_HINT.to_owned()));
+        assert!(check("notes.txt").unwrap_err().contains("not a PNG or JPEG"));
+        assert!(check("missing.jpg").unwrap_err().ends_with("does not exist"));
+        assert!(check("folder.png").unwrap_err().ends_with("is a folder, not an image file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The preview decodes on a background thread ("loading…" until then), scales large images
+    /// down and keeps their original size for the placement.
+    #[test]
+    fn preview_images_are_decoded_in_the_background_and_scaled_down() {
+        let dir = tmpdir("decode");
+        let big = dir.join("big.png");
+        png(&big, 2048, 512);
+        let decoded = decode_preview(&big).unwrap();
+        assert_eq!(decoded.size, [2048.0, 512.0]);
+        assert_eq!(decoded.image.size, [1024, 256]);
+        let small = dir.join("small.png");
+        png(&small, 10, 20);
+        assert_eq!(decode_preview(&small).unwrap().image.size, [10, 20]);
+        assert!(decode_preview(&dir).err().unwrap().ends_with("is a folder, not an image file"));
+        assert!(decode_preview(&dir.join("gone.png")).err().unwrap().ends_with("does not exist"));
+        std::fs::write(dir.join("broken.png"), "not an image").unwrap();
+        assert!(decode_preview(&dir.join("broken.png")).is_err());
+
+        let ctx = egui::Context::default();
+        let mut editor = SceneEditor::default();
+        assert!(matches!(editor.image(&ctx, &big), Preview::Loading(_)), "the UI thread does not decode");
+        let start = Instant::now();
+        loop {
+            match editor.image(&ctx, &big) {
+                Preview::Ready(image) => {
+                    assert_eq!(image.size, [2048.0, 512.0]);
+                    break;
+                }
+                Preview::Failed(e) => panic!("{e}"),
+                Preview::Loading(_) => {
+                    assert!(start.elapsed() < Duration::from_secs(20), "decoding takes too long");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

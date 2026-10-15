@@ -66,9 +66,12 @@ installation and are never touched by installing, upgrading or uninstalling.
 **Code signing:** the programs and the installer are not signed with an Authenticode
 certificate yet. Windows SmartScreen therefore warns when you open the downloaded MSI ("Windows
 protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App Control) can only
-allow Tessera with path or hash rules, not with a publisher rule. The release workflow signs the
-programs and the MSI as soon as a certificate is configured for it; whether a file is signed
-shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+allow Tessera with path or hash rules, not with a publisher rule. The release workflow has an
+optional signing step for a certificate supplied as a `.pfx` file; publicly trusted code signing
+certificates issued since June 2023 keep their key in hardware or a cloud signing service and
+cannot be exported that way, so signing official builds will need such a service instead.
+Whether a file is signed shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or
+`NotSigned`).
 
 **Checksums:** `SHA256SUMS.txt` lists the SHA-256 checksum of every file of the release. Check
 the files you downloaded with PowerShell (in the download folder):
@@ -135,7 +138,8 @@ In PowerShell, `msiexec` returns before it is done; to wait for it and get its e
   e.g. with a Group Policy Preference, an Intune script or:
 
   ```powershell
-  reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v Tessera /t REG_SZ /d "\"C:\Program Files\Tessera\tessera.exe\"" /f
+  New-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Tessera `
+    -PropertyType String -Value '"C:\Program Files\Tessera\tessera.exe"' -Force
   ```
 
   Users cannot turn that entry off with `tesserac disable-autostart` (it only removes their own
@@ -215,9 +219,11 @@ the old version first. The new version replaces the old one in the same folder.
   ```
 
 * **If Tessera is running** when the installer replaces its files, Windows Installer asks it to
-  close through the Windows Restart Manager. Tessera handles that like the end of a session: it
-  restores every window and exits; the bar, the wallpaper/RGB service and the settings
-  application close as well. Tessera registers itself for this case, so Windows starts it again
+  close through the Windows Restart Manager. *This path has not been verified on Windows yet;
+  until it has, stop Tessera before upgrading as shown above.* Tessera handles the request like
+  the end of a session: it restores every window and exits; the bar and the wallpaper/RGB
+  service close as well. The settings application does not react to it yet: close it before
+  upgrading. Tessera registers itself for this case, so Windows starts it again
   when the installation is done (with the same `--config`, and the window arrangement of the
   session is restored). With the full user interface Windows may first show which programs it
   will close.

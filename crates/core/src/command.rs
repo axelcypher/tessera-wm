@@ -750,7 +750,16 @@ impl Args<'_> {
             .items
             .get(i)
             .ok_or_else(|| ParseError::new(format!("'{}' is missing the {what} argument", self.name)))?;
-        raw.parse::<T>().map_err(|e| ParseError::new(format!("'{}': invalid {what} '{raw}': {e}", self.name)))
+        raw.parse::<T>().map_err(|e| {
+            let e = e.to_string();
+            // Errors that name the value already say what is wrong with it ("invalid direction
+            // 'sideways' (expected ...)"); they are not repeated.
+            if e.contains(&format!("'{raw}'")) {
+                ParseError::new(format!("'{}': {e}", self.name))
+            } else {
+                ParseError::new(format!("'{}': invalid {what} '{raw}': {e}", self.name))
+            }
+        })
     }
 
     fn toggle(&self, i: usize) -> Result<bool, ParseError> {
@@ -1671,6 +1680,9 @@ mod tests {
         assert!(e.message.contains("expects 1 argument"), "{}", e.message);
         let e = Command::parse("focus sideways").unwrap_err();
         assert!(e.message.contains("invalid direction"), "{}", e.message);
+        assert_eq!(e.message.matches("sideways").count(), 1, "said once: {}", e.message);
+        let e = Command::parse("focus-workspace x").unwrap_err();
+        assert!(e.message.contains("invalid") && e.message.contains("'x'"), "{}", e.message);
         assert!(Command::parse("").is_err());
         assert!(Command::parse("exec").is_err());
         assert!(Command::parse("focus-named-workspace \"unterminated").is_err());
