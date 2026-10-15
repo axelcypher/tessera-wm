@@ -88,9 +88,10 @@ Jede wesentliche Änderung braucht wieder einen Review-Agenten (siehe `CLAUDE.md
 ## Test-Checkliste unter Windows (Windows 11 25H2)
 
 Tessera läuft seit dem 14.10.2026 auf dem Rechner des Auftraggebers (MSI-Installation unter
-`C:\Program Files\Tessera`, Daemon, Bar, fx und Einstellungen). Welche Punkte dabei schon
-bestätigt sind, steht noch aus; die Neuerungen auf `dev` (Fusion 2, QuadCast, Canvas,
-Bild/Video-Hintergrund) waren dort noch nicht installiert.
+`C:\Program Files\Tessera`, Daemon, Bar, fx und Einstellungen). Rückmeldung vom 15.10.2026:
+bisher nur Komfort-Punkte, die bereits geklärt sind. Das Settings-UI braucht optisch noch
+Arbeit, das ist aber kein Release-Hindernis, solange es funktioniert. Die Neuerungen auf `dev`
+(Fusion 2, QuadCast, Canvas, Bild/Video-Hintergrund) waren dort noch nicht installiert.
 
 - [ ] `tesserac fx usb-devices`: Werden H115i Platinum (`1b1c:0c17`), Fusion-Controller
   (`048d:8297`) und QuadCast S erkannt? Bitte die **Text**-Ausgabe weitergeben; die JSON-Ausgabe
