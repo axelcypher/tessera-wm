@@ -1,5 +1,8 @@
 //! The "Desktop icons" tab of the Wallpaper page: `[desktop_icons]`, the opacity, hiding and
-//! auto-hiding of the icons on the desktop, with buttons that try it out on the running Tessera.
+//! auto-hiding of the icons on the desktop, with buttons that try it out on the running Tessera
+//! and a status line that follows what it does ([`StatusRefresh`]).
+
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 use tessera_config::desktop_icons::DesktopIconsStatus;
@@ -13,6 +16,64 @@ use super::widgets::{self, Action, Ctx};
 
 /// The section edited here.
 pub(crate) const SECTION: &str = "desktop_icons";
+
+/// How often the status line is asked for again while the tab is shown: what Tessera does with
+/// the icons changes without the settings application (auto-hide, hotkeys, `tesserac`).
+pub(crate) const STATUS_REFRESH: Duration = Duration::from_secs(2);
+
+/// What to do about the status line now (see [`StatusRefresh::poll`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refresh {
+    /// Ask the running Tessera now.
+    Ask,
+    /// Look again after this long.
+    After(Duration),
+    /// Nothing until the tab is shown or an answer arrives.
+    Idle,
+}
+
+/// Keeps the status line current while the tab is shown and Tessera runs: it asks at once when
+/// the tab is shown, after saving and after the buttons, then every [`STATUS_REFRESH`], one
+/// question at a time. Nothing is asked while the tab is not shown.
+#[derive(Debug, Default)]
+pub(crate) struct StatusRefresh {
+    /// When the last question was sent (`None`: ask at once).
+    asked: Option<Instant>,
+    /// A question is on its way.
+    waiting: bool,
+}
+
+impl StatusRefresh {
+    /// Asks again as soon as possible (after an answer on its way, which may be older than the
+    /// change): the configuration was saved, a button was used.
+    pub(crate) const fn soon(&mut self) {
+        self.asked = None;
+    }
+
+    /// The answer (or an error) arrived.
+    pub(crate) const fn answered(&mut self) {
+        self.waiting = false;
+    }
+
+    /// `shown`: the tab is shown and Tessera runs.
+    pub(crate) fn poll(&mut self, shown: bool, now: Instant) -> Refresh {
+        if !shown {
+            self.asked = None;
+            return Refresh::Idle;
+        }
+        if self.waiting {
+            return Refresh::Idle;
+        }
+        match self.asked {
+            Some(at) if now < at + STATUS_REFRESH => Refresh::After(at + STATUS_REFRESH - now),
+            _ => {
+                self.asked = Some(now);
+                self.waiting = true;
+                Refresh::Ask
+            }
+        }
+    }
+}
 
 /// A number of the section (its effective value, or `default`).
 fn number(ctx: &Ctx<'_>, path: &KeyPath, default: f64) -> f64 {
@@ -37,7 +98,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         Some((ctx, &section)),
         "Desktop icons",
         Some(
-            "Translucent icons, hidden on request, or faded out while the mouse is elsewhere. Windows' own \
+            "Translucent icons, hidden on request, or faded out while the desktop is not used. Windows' own \
              \"Show desktop icons\" setting stays as it is; Tessera gives the icons back when it stops.",
         ),
     );
@@ -81,8 +142,8 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             "Auto-hide",
             Some("Fade out when the desktop is not used."),
             Some(
-                "They come back when the mouse moves onto the desktop, the desktop is clicked or shown (Win+D), \
-                 or has the keyboard focus.",
+                "They come back when the mouse moves over the desktop, the desktop is clicked or shown (Win+D), \
+                 or you type or scroll on the focused desktop with the mouse on it.",
             ),
             |ui, ctx| {
                 let current = flag(ctx, &p);
@@ -251,6 +312,36 @@ mod tests {
             });
             assert!(!d.is_dirty(), "rendering changes nothing");
         }
+    }
+
+    /// Review P10v2-N4: the status line follows the running Tessera while the tab is shown (it
+    /// is no snapshot of the moment the page was opened), one question at a time, and nothing is
+    /// asked while the tab is not shown.
+    #[test]
+    fn the_status_line_is_asked_for_again_while_the_tab_is_shown() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut r = StatusRefresh::default();
+        assert_eq!(r.poll(false, at(0)), Refresh::Idle, "tab not shown");
+        assert_eq!(r.poll(true, at(10)), Refresh::Ask, "shown: at once");
+        assert_eq!(r.poll(true, at(20)), Refresh::Idle, "the answer is on its way");
+        assert_eq!(r.poll(true, at(3000)), Refresh::Idle, "one question at a time");
+        r.answered();
+        assert_eq!(r.poll(true, at(1010)), Refresh::After(Duration::from_millis(1000)));
+        assert_eq!(r.poll(true, at(2010)), Refresh::Ask, "again after the interval");
+        r.answered();
+        // Saved, or a button used, while an answer is on its way: asked again after it.
+        assert_eq!(r.poll(true, at(2500)), Refresh::After(Duration::from_millis(1510)));
+        assert_eq!(r.poll(true, at(4010)), Refresh::Ask);
+        r.soon();
+        assert_eq!(r.poll(true, at(4020)), Refresh::Idle);
+        r.answered();
+        assert_eq!(r.poll(true, at(4030)), Refresh::Ask, "at once");
+        r.answered();
+        // Another tab or page, then back: at once.
+        assert_eq!(r.poll(false, at(4100)), Refresh::Idle);
+        assert_eq!(r.poll(false, at(9000)), Refresh::Idle, "nothing asked meanwhile");
+        assert_eq!(r.poll(true, at(9010)), Refresh::Ask);
     }
 
     #[test]

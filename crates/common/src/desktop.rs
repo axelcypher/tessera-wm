@@ -11,6 +11,8 @@
 //! by `tesserac stop`), undoing only what the recovery list says Tessera changed
 //! ([`IconChanges`]).
 
+use serde::{Deserialize, Serialize};
+
 /// Window classes of the desktop window itself (the window that has the focus when the desktop
 /// was clicked or shown with Win+D).
 pub const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
@@ -22,7 +24,12 @@ pub fn is_desktop_class(class: &str) -> bool {
 }
 
 /// What Tessera changed on the desktop icon view (recorded for crash recovery before the change).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// In the recovery file (field `desktop_icons`, read by the daemon and by `tesserac stop`) it is
+/// written as `{"layered": .., "hidden": ..}`; the first format, `true`, reads as both changes
+/// ([`Self::ALL`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "IconChangesFile")]
 pub struct IconChanges {
     /// Tessera made the view a layered window (translucent).
     pub layered: bool,
@@ -40,10 +47,38 @@ impl IconChanges {
         self.layered || self.hidden
     }
 
+    /// Whether nothing was changed (for `skip_serializing_if`).
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        !self.any()
+    }
+
     /// Both sets of changes.
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self { layered: self.layered || other.layered, hidden: self.hidden || other.hidden }
+    }
+}
+
+/// The forms [`IconChanges`] had in the recovery file: `true` (first format) or the record.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IconChangesFile {
+    Changed(bool),
+    Record {
+        #[serde(default)]
+        layered: bool,
+        #[serde(default)]
+        hidden: bool,
+    },
+}
+
+impl From<IconChangesFile> for IconChanges {
+    fn from(file: IconChangesFile) -> Self {
+        match file {
+            IconChangesFile::Changed(any) => Self { layered: any, hidden: any },
+            IconChangesFile::Record { layered, hidden } => Self { layered, hidden },
+        }
     }
 }
 
@@ -193,8 +228,11 @@ mod imp {
         NotFound,
         /// The icons look normal already.
         Unchanged,
-        /// Made opaque and/or shown again.
-        Restored,
+        /// Made opaque and/or shown again (`shown`: a show of the view was posted).
+        Restored {
+            /// A show of the view was posted (Explorer may not have handled it yet).
+            shown: bool,
+        },
         /// Explorer does not respond; nothing was changed.
         NotResponding,
     }
@@ -208,6 +246,7 @@ mod imp {
     pub fn restore_icon_view(timeout_ms: u32, changes: super::IconChanges) -> RestoreOutcome {
         let Some(h) = find_icon_view() else { return RestoreOutcome::NotFound };
         let mut changed = false;
+        let mut shown_now = false;
         if changes.layered {
             // SAFETY: style and attribute queries with valid out pointers on a window that may be
             // stale (the calls then fail harmlessly).
@@ -234,8 +273,9 @@ mod imp {
                     let _ = ShowWindowAsync(h, SW_SHOWNA);
                 }
                 changed = true;
+                shown_now = true;
             }
         }
-        if changed { RestoreOutcome::Restored } else { RestoreOutcome::Unchanged }
+        if changed { RestoreOutcome::Restored { shown: shown_now } } else { RestoreOutcome::Unchanged }
     }
 }

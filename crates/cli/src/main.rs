@@ -418,18 +418,10 @@ fn cmd_desktop_icons(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// What the recovery list says Tessera changed on the desktop icons: `"desktop_icons": true`
-/// (first format: both) or `{"layered": .., "hidden": ..}`.
+/// What the recovery list says Tessera changed on the desktop icons (field `desktop_icons`, in
+/// the format the daemon writes and reads, see [`tessera_common::desktop::IconChanges`]).
 fn listed_icon_changes(recovery: &serde_json::Value) -> tessera_common::desktop::IconChanges {
-    use tessera_common::desktop::IconChanges;
-    let flag = |o: &serde_json::Map<String, serde_json::Value>, key: &str| {
-        o.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
-    };
-    match recovery.get("desktop_icons") {
-        Some(serde_json::Value::Bool(true)) => IconChanges::ALL,
-        Some(serde_json::Value::Object(o)) => IconChanges { layered: flag(o, "layered"), hidden: flag(o, "hidden") },
-        _ => IconChanges::default(),
-    }
+    recovery.get("desktop_icons").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
 }
 
 /// `tesserac stop` while Tessera does not run: undoes what an instance which crashed (or was
@@ -444,7 +436,7 @@ fn restore_left_desktop_icons() {
     if changes.any() {
         use tessera_common::desktop::{RestoreOutcome, restore_icon_view};
         match restore_icon_view(1000, changes) {
-            RestoreOutcome::Restored => {
+            RestoreOutcome::Restored { .. } => {
                 errln!("note: gave the desktop icons back their normal look (Tessera had stopped without doing so)")
             }
             RestoreOutcome::NotResponding => {

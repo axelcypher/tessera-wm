@@ -3145,6 +3145,7 @@ dependencies = [
 name = "tessera-common"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "tessera-config",
  "tessera-core",
  "thiserror 2.0.21",
