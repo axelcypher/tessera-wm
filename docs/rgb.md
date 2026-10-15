@@ -337,7 +337,14 @@ Rules per backend:
 * **OpenRGB.** A device binds to the first controller, in the server's order, whose name
   contains `match` and that no earlier device uses. Two devices with the same `match` therefore
   bind to two identical controllers (two RAM sticks, for example), and devices with different
-  `zone`s can share one controller. A device with a `zone` only ever updates that zone; the
+  `zone`s can share one controller. Identical controllers that are added automatically are
+  listed as "Name", "Name #2", "Name #3" … by their place in the server's order; `match =
+  "Name #2"` binds exactly the second controller called "Name" (unless a controller's name
+  contains the whole text), and such devices are bound before the others, so the order of the
+  devices in the file does not matter. The settings app's device layout writes this `match`
+  when "… #2" is placed. The number follows the server's order (for RAM sticks the order of
+  their SMBus addresses); if a stick is no longer detected, the numbers of the ones after it
+  shift. A device with a `zone` only ever updates that zone; the
   controller's other zones keep what OpenRGB shows there. Each driven controller is switched to
   its *Direct* mode once after connecting. When the controller list changes (a device is
   plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every

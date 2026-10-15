@@ -250,12 +250,15 @@ dragged device is no longer where it was, the drag ends instead of changing anot
 `tessera.toml` and keeps the rest of the file as it is.
 
 The monitors are those the FX service reports with every answer, named like in the window
-manager (with their aliases); the FX service follows every change of the arrangement, so the
-canvas does too: monitors moved in Windows, another primary monitor, a monitor plugged in or out
-(the view is fitted to the new arrangement). Without the FX service they come from the window
-manager, unless the monitors Windows reports show that its list is out of date, and else from
-Windows directly. The window manager is asked again when the tab is opened, on **Refresh** and
-when the arrangement changes.
+manager (with their aliases, matched by the monitor's id, so a name stays with its monitor when
+two monitors of the same size change places); the FX service follows every change of the
+arrangement, so the canvas does too: monitors moved in Windows, another primary monitor, a
+monitor plugged in or out (the view is fitted to the new arrangement; during a drag, once the
+drag ends). Without the FX service they come from the window manager, unless the monitors
+Windows reports show that its list is out of date, and else from Windows directly. The window
+manager is asked again when the tab is opened, on **Refresh**, when the arrangement changes, and
+at most every five seconds while its list does not fit the FX service's monitors (a monitor it
+does not know yet, or monitors that changed places).
 
 ### Rules
 

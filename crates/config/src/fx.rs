@@ -828,10 +828,11 @@ pub struct RgbDevice {
     /// which does not report them (Tessera's module does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_file: Option<String>,
-    /// OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX
-    /// microphones, Gigabyte Fusion 2: text matched against the device's manufacturer and product
-    /// name, or `vid:pid` in hex (e.g. `"feed:6060"`); without it, the first suitable device is
-    /// used.
+    /// OpenRGB: controller name to match (defaults to `name`); "Name #2" picks the second of
+    /// several controllers called "Name" (as they are listed when added automatically). QMK,
+    /// Roccat, Corsair Hydro, HyperX microphones, Gigabyte Fusion 2: text matched against the
+    /// device's manufacturer and product name, or `vid:pid` in hex (e.g. `"feed:6060"`); without
+    /// it, the first suitable device is used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device

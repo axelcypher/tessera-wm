@@ -37,6 +37,9 @@ pub const ROTATION_SNAP: f32 = 3.0;
 pub struct Monitor {
     /// Index in the window manager's order.
     pub index: usize,
+    /// The monitor's id (its device path; empty if unknown). The same monitor has the same id in
+    /// the window manager's snapshot and in the FX service's answer, wherever it is placed.
+    pub id: String,
     /// Its name (alias or model).
     pub name: String,
     /// Where it is, in desktop pixels.
@@ -52,7 +55,13 @@ pub fn order_monitors(mut list: Vec<(String, String, tessera_core::Rect, bool)>)
     list.sort_by(|a, b| (a.2.x, a.2.y, &a.0).cmp(&(b.2.x, b.2.y, &b.0)));
     list.into_iter()
         .enumerate()
-        .map(|(index, (_, name, rect, primary))| Monitor { index, name, rect: DesktopRect::from_rect(&rect), primary })
+        .map(|(index, (id, name, rect, primary))| Monitor {
+            index,
+            id,
+            name,
+            rect: DesktopRect::from_rect(&rect),
+            primary,
+        })
         .collect()
 }
 
@@ -75,6 +84,7 @@ pub fn snapshot_monitors(monitors: &[tessera_core::snapshot::MonitorSnapshot]) -
         .iter()
         .map(|m| Monitor {
             index: m.index,
+            id: m.id.clone(),
             name: m.alias.clone().unwrap_or_else(|| m.name.clone()),
             rect: DesktopRect::from_rect(&m.rect),
             primary: m.rect.x == 0 && m.rect.y == 0,
@@ -93,13 +103,33 @@ pub fn same_arrangement(a: &[Monitor], b: &[Monitor]) -> bool {
     sorted(a) == sorted(b)
 }
 
+/// The monitor of `snapshot` that `m` (a monitor of the FX service's answer) is: the one with
+/// its id, wherever it is now (two monitors of the same size may have changed places). Only if
+/// the ids are unknown, the one with the same number and rectangle.
+fn snapshot_entry<'a>(snapshot: &'a [Monitor], m: &Monitor) -> Option<&'a Monitor> {
+    if !m.id.is_empty() && snapshot.iter().any(|s| !s.id.is_empty()) {
+        return snapshot.iter().find(|s| s.id == m.id);
+    }
+    snapshot.iter().find(|s| s.index == m.index && s.rect == m.rect)
+}
+
+/// Whether the window manager's `snapshot` is out of date for the monitors of the FX service's
+/// answer (`live`): a monitor there is missing from it (by id) or placed elsewhere, also when
+/// only two monitors of the same size changed places. The editor then asks the window manager
+/// again, so that the names and the order of the monitors are current.
+#[must_use]
+pub fn snapshot_outdated(snapshot: &[Monitor], live: &[Monitor]) -> bool {
+    live.iter().any(|m| snapshot_entry(snapshot, m).is_none_or(|s| s.rect != m.rect))
+}
+
 /// The monitors the editor draws.
 ///
 /// * The monitors of the FX service's last answer (`fetched`), when it reported some: its canvas
 ///   frame is made of exactly these, and it follows every change of the arrangement in Windows
 ///   (moved monitors, another primary one, a monitor plugged in or out), so they are as current
 ///   as the last answer. They are named like in `snapshot` (the window manager's monitors, with
-///   their aliases) where a monitor there has the same number and rectangle.
+///   their aliases): every monitor by its id, wherever it is now (by its number and rectangle
+///   only if the ids are unknown).
 /// * Otherwise (the FX service does not run) the window manager's `snapshot`, in its order and
 ///   with its names, unless the monitors the settings app found itself show that the snapshot is
 ///   out of date (another arrangement): then those.
@@ -111,7 +141,7 @@ pub fn editor_monitors(snapshot: &[Monitor], fetched: Option<&Fetched>) -> Vec<M
     {
         let mut list = live.monitors.clone();
         for m in &mut list {
-            if let Some(s) = snapshot.iter().find(|s| s.index == m.index && s.rect == m.rect) {
+            if let Some(s) = snapshot_entry(snapshot, m) {
                 m.name.clone_from(&s.name);
             }
         }
@@ -284,6 +314,7 @@ impl LiveData {
                 let [x, y, w, h] = r[..] else { return None };
                 Some(Monitor {
                     index: usize::try_from(m["index"].as_u64()?).ok()?,
+                    id: m["id"].as_str().unwrap_or_default().to_owned(),
                     name: m["name"].as_str().unwrap_or_default().to_owned(),
                     rect: DesktopRect::from_rect(&tessera_core::Rect::new(x, y, w, h)),
                     primary: m["primary"].as_bool().unwrap_or(false),
@@ -365,9 +396,10 @@ impl Fetched {
 /// Only entries the FX service reports as added automatically (with their `controller`) are
 /// offered: never a configured device (listed under its own name, whatever its `match`), nor a
 /// controller left out because a native backend drives the device. A device of the file the FX
-/// service has not applied yet (not listed under its name) will take the first free controller
-/// whose name contains its `match` (or its name): of the identical controllers, as many as there
-/// are such devices are not offered, the first ones first, as `tessera-rgb` binds them.
+/// service has not applied yet (not listed under its name) takes a controller as `tessera-rgb`
+/// binds them, so that entry is not offered: with a `match` "Name #k" (made from the entry
+/// listed so) exactly that one, otherwise the first free one whose name contains its `match`
+/// (or its name), after the devices with "Name #k".
 #[must_use]
 pub fn found_controllers<'a>(live: &'a LiveData, items: &[Item]) -> Vec<&'a LiveDevice> {
     let applied = |name: &str| {
@@ -382,24 +414,56 @@ pub fn found_controllers<'a>(live: &'a LiveData, items: &[Item]) -> Vec<&'a Live
         })
         .filter(|m| !m.is_empty())
         .collect();
-    let mut taken = vec![false; pending.len()];
-    let mut out = Vec::new();
-    for d in live.devices.iter().filter(|d| d.backend == RgbBackend::Openrgb) {
-        let Some(controller) = d.controller.as_deref() else { continue };
-        let lower = controller.to_lowercase();
-        match pending.iter().zip(&mut taken).find(|(m, t)| !**t && lower.contains(m.as_str())) {
-            Some((_, t)) => *t = true,
-            None => out.push(d),
+    // The entries added automatically: the controller's name (lower case) and the entry's place
+    // among the controllers of that name ("Name #2" is the second).
+    let entries: Vec<(&LiveDevice, String, usize)> = live
+        .devices
+        .iter()
+        .filter(|d| d.backend == RgbBackend::Openrgb)
+        .filter_map(|d| {
+            let controller = d.controller.as_deref()?;
+            let k = d.name.strip_prefix(controller).and_then(copy_number).map_or(1, |(_, k)| k);
+            Some((d, controller.trim().to_lowercase(), k))
+        })
+        .collect();
+    let mut taken = vec![false; entries.len()];
+    let mut plain = Vec::new();
+    for m in &pending {
+        // As `tessera-rgb` does: "Name #k" picks the k-th "Name" only if no controller's name
+        // contains the whole text.
+        match copy_number(m).filter(|_| !entries.iter().any(|e| e.1.contains(m.as_str()))) {
+            Some((base, k)) => {
+                if let Some(i) = entries.iter().position(|e| e.1 == base && e.2 == k) {
+                    taken[i] = true;
+                }
+            }
+            None => plain.push(m),
         }
     }
-    out
+    for m in plain {
+        if let Some(i) = (0..entries.len()).find(|&i| !taken[i] && entries[i].1.contains(m.as_str())) {
+            taken[i] = true;
+        }
+    }
+    entries.iter().zip(taken).filter(|(_, t)| !t).map(|(e, _)| e.0).collect()
+}
+
+/// `"Name #k"` split into `"Name"` and `k` (at least 1): how the FX service lists the k-th of
+/// several identical OpenRGB controllers, and the `match` that picks exactly that one.
+fn copy_number(text: &str) -> Option<(&str, usize)> {
+    let (base, n) = text.rsplit_once(" #")?;
+    let base = base.trim_end();
+    if !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok().filter(|&k| k >= 1).map(|k| (base, k))
 }
 
 /// The controller name of an entry the FX service lists for identical controllers ("Name #2"
 /// is "Name").
 fn without_copy_number(name: &str) -> &str {
-    match name.rsplit_once(" #") {
-        Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+    match copy_number(name) {
+        Some((base, _)) if !base.is_empty() => base,
         _ => name,
     }
 }
@@ -815,19 +879,20 @@ pub fn default_rect(
 
 /// A new device for a controller the FX service found by itself (an OpenRGB controller that no
 /// device of the file uses, listed as `name`), placed at `rect`. If a device already has its
-/// name (a second identical RAM stick), the new one gets a number; whenever the new name is not
-/// the controller's (also for "Name #2", how the FX service lists a second identical
-/// controller), it matches the controller by `match`.
+/// name (a second identical RAM stick), the new one gets a number. Whenever the new name is not
+/// the listed one, and always for "Name #k" (how the FX service lists the k-th of several
+/// identical controllers), the device gets `match = name`: "Name #k" binds exactly the k-th
+/// controller called "Name", whichever identical controller is placed first.
 #[must_use]
 pub fn new_device(name: &str, backend: RgbBackend, rect: &DesktopRect, items: &[Item]) -> Table {
-    let controller = if backend == RgbBackend::Openrgb { without_copy_number(name) } else { name };
     let mut t = Table::new();
     let unique = unique_name(name, items);
     t.insert("name".into(), Value::String(unique.clone()));
+    let copy = backend == RgbBackend::Openrgb && without_copy_number(name) != name;
     let backend = serde_json::to_value(backend).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     t.insert("backend".into(), Value::String(backend));
-    if unique != controller {
-        t.insert("match".into(), Value::String(controller.to_owned()));
+    if unique != name || copy {
+        t.insert("match".into(), Value::String(name.to_owned()));
     }
     placed_table(&t, rect, 0.0)
 }
@@ -1047,33 +1112,40 @@ mod tests {
             error: None,
             controller: controller.map(str::to_owned),
         };
-        // Two identical RAM sticks: one is configured, the second is still added automatically
-        // (under the controller's name: the configured one is listed under its own).
+        // Two identical RAM sticks: the first is configured, the second is still added
+        // automatically, listed as "… #2" (its place among the controllers of that name).
         let ram = "G.Skill Trident Z Neo";
+        let ram2 = format!("{ram} #2");
         let gpu = "Gigabyte RTX 2070 SUPER";
         let live = LiveData {
-            devices: vec![device(ram, None), device(gpu, Some(gpu)), device(ram, Some(ram))],
+            devices: vec![device(ram, None), device(gpu, Some(gpu)), device(&ram2, Some(ram))],
             ..LiveData::default()
         };
         let configured = items(&[Value::Table(table(&format!("name = \"{ram}\"\nbackend = \"openrgb\"\n")))]);
         let found: Vec<&str> = found_controllers(&live, &configured).iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(found, ["Gigabyte RTX 2070 SUPER", ram], "the second stick is offered as well");
-        // Placing it gives a name of its own that still matches the controller.
-        let second = new_device(ram, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &configured);
-        assert_eq!(second["name"], Value::String(format!("{ram} 2")));
-        assert_eq!(second["match"], Value::String(ram.into()));
+        assert_eq!(found, ["Gigabyte RTX 2070 SUPER", ram2.as_str()], "the second stick is offered as well");
+        // Placing it gives a device that picks exactly that stick (P12v2-N2).
+        let second = new_device(&ram2, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &configured);
+        assert_eq!(second["name"], Value::String(ram2.clone()));
+        assert_eq!(second["match"], Value::String(ram2.clone()));
         let mut all = configured.clone();
         all.push(Item::new(1, &Value::Table(second)).unwrap());
-        assert!(found_controllers(&live, &all).iter().all(|d| d.name != ram), "both sticks are configured now");
-        assert_eq!(unique_name(ram, &all), format!("{ram} 3"));
-        // P12-M1: two sticks no device uses yet are listed as "…" and "… #2"; the second one
-        // matches the controller.
-        let rect = DesktopRect::new(0.0, 0.0, 10.0, 10.0);
-        let second = new_device(&format!("{ram} #2"), RgbBackend::Openrgb, &rect, &[]);
-        assert_eq!(second["match"], Value::String(ram.into()));
+        assert_eq!(
+            found_controllers(&live, &all).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+            [gpu],
+            "both sticks are configured now"
+        );
+        assert_eq!(unique_name(ram, &all), format!("{ram} 2"));
+        // A name that is taken gets a number; `match` stays the listed name.
+        let again = new_device(&ram2, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &all);
+        assert_eq!((again["name"].as_str(), again["match"].as_str()), (Some(&*format!("{ram2} 2")), Some(&*ram2)));
+        let first = new_device(ram, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &configured);
+        assert_eq!((first["name"].as_str(), first["match"].as_str()), (Some(&*format!("{ram} 2")), Some(ram)));
         assert_eq!(without_copy_number("Strip #12"), "Strip");
         assert_eq!(without_copy_number("Strip #a"), "Strip #a");
         assert_eq!(without_copy_number("#2"), "#2");
+        assert_eq!(copy_number(" #3"), Some(("", 3)));
+        assert_eq!(copy_number("Strip #0"), None);
         // The graphics card split into two zones: a copy with another name and the same match.
         let gpu = Item::new(
             0,

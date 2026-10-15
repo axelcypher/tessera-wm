@@ -2420,7 +2420,7 @@
           }
         },
         "match": {
-          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX\nmicrophones, Gigabyte Fusion 2: text matched against the device's manufacturer and product\nname, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without it, the first suitable device is\nused.",
+          "description": "OpenRGB: controller name to match (defaults to `name`); \"Name #2\" picks the second of\nseveral controllers called \"Name\" (as they are listed when added automatically). QMK,\nRoccat, Corsair Hydro, HyperX microphones, Gigabyte Fusion 2: text matched against the\ndevice's manufacturer and product name, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without\nit, the first suitable device is used.",
           "type": [
             "string",
             "null"

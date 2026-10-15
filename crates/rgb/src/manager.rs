@@ -147,8 +147,8 @@ impl DeviceManager {
         let plan = spec::plan(config);
         // Keep the workers whose connection is unchanged; retire the others first, so that a
         // replacement talking to the same peer (for USB devices: any worker of the backend) can
-        // wait for its predecessors to finish. A worker
-        // whose thread ended unexpectedly (it cannot, short of a bug) is replaced as well.
+        // wait for its predecessors to finish. A worker whose thread ended unexpectedly (it
+        // cannot, short of a bug) is replaced as well.
         let (kept, removed): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
             .into_iter()
             .partition(|w| !w.handle.is_finished() && plan.workers.iter().any(|p| p.key == *w.handle.key()));

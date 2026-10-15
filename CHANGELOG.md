@@ -219,6 +219,18 @@ such as `-rc.1`.
   effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
   shapes stay round (over three monitors they were about 1.8 times as wide as high), and
   `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
+* RGB with two identical OpenRGB controllers (two RAM sticks): placing "… #2" in the device
+  layout first made a device that drove the *first* stick, and "… #2" stayed in the list, so the
+  two sticks ended up with each other's colours. `match = "Name #2"` now binds exactly the
+  second controller called "Name" in the server's order (devices with such a `match` are bound
+  first, so the order in the file does not matter), the device layout writes it for "… #2", and
+  the list then offers the other stick. Identical controllers added automatically are numbered
+  by their place among all controllers of that name ("Name #2" stays "Name #2" when the first
+  one is configured; before, it became "Name").
+* RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
+  monitors of the same size changed places, each showed the other's alias. The window manager is
+  also asked again (at most every five seconds) while its monitors do not fit the FX service's.
+  A change of the arrangement during a drag fits the view once the drag ends (it never did).
 
 ## [0.1.0] — first release (not yet published)
 
