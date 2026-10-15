@@ -15,6 +15,7 @@ abgelegt und begründet die vergebene Note.
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
+| 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
@@ -34,9 +35,12 @@ abgelegt und begründet die vergebene Note.
   über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; die erweiterten
   Property-Tests sind `#[ignore]`, das Orakel „maximiert füllt den Monitor“ scheitert bei
   300 000+ Fällen gelegentlich).
-- **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
-  Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
-  und die niedrigen Befunde N1–N10.
+- **Phase 2:** Versuch 4 mit 8.7 bestanden. Offen sind nur niedrige Befunde: V4-N1
+  (`append = ["monitors"]` schaltet die Workspace-Sperre aus), V4-N2 (Maschinenordner, dessen
+  Rechte Benutzer nicht lesen dürfen, macht die Policy unwirksam; dokumentiert, README zu weit),
+  V4-N3 (Owner-Fallback der IPC-Serverprüfung ohne Integritätsprüfung, vermutet), V4-N4 (Bar lädt
+  beim Hot-Reload strikt) sowie Windows-Integrationstests für Rechteprüfung, Shell-Token und
+  Pipe-Fallback.
 - **Phase 3:** Versuch 2 mit 8.4 knapp nicht bestanden; Korrekturen für Versuch 3 laufen
   (M1 Mover-Fix-up nach Monitorwechsel, M2 Minimize-Modus, M3 Stopp wartet nicht auf den
   Style-Worker, M4 Property-Test, N1–N7).
