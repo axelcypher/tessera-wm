@@ -274,6 +274,7 @@ fn ok_place_keeps_the_leds_where_they_sample() {
             led_count: Some(30),
             geometry: Some(geometry.clone()),
             error: None,
+            controller: None,
         };
         let before = led_points(&item, Some(&live_device), &legacy);
         let placed = placed_table(&item.table, &item.rect(&legacy), item.rotation());

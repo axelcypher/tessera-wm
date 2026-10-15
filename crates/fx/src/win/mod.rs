@@ -15,13 +15,20 @@
 //! then destroys the windows and repaints the desktop), and the IPC server stops.
 
 mod audio;
+#[cfg(test)]
+mod bench;
+#[cfg(test)]
+mod canvas_tests;
 mod capture;
 mod compile;
 mod desktop;
 mod gpu;
+#[cfg(test)]
+mod media_tests;
 mod render;
 mod ui;
 mod util;
+mod video;
 
 use std::process::ExitCode;
 use std::sync::Arc;

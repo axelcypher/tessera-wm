@@ -21,6 +21,12 @@ such as `-rc.1`.
   `enabled = false` (also in `policy.toml`) to switch it off.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
+* `[wallpaper] span` also takes `"desktop"` (one seamless canvas over all monitors) and
+  `"monitor"` (the same as `false`). `false` stays the default and `true` keeps its meaning (one
+  window over all monitors), so existing files look as before. `[[wallpaper.monitors]]` entries
+  have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
+* `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
+  `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
 * New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 * New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
   canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
@@ -29,6 +35,28 @@ such as `-rc.1`.
   (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
 
 ### Added
+
+* Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
+  WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
+  still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
+  every monitor that shows them, on the GPU where possible (frames stay on the GPU), at most at
+  their own frame rate, and pause with the wallpaper. Fill modes cover/fill, contain/fit,
+  stretch, center and tile, per monitor or across the desktop canvas; layers, parallax and
+  widgets work over them. A missing file, codec or a damaged file shows a fallback package (or
+  a colour) and is reported in the status, the configuration check and a `media-error`
+  notification. The scene editor chooses the file (with a file dialog), the fit, the colour and
+  the fallback and previews images.
+
+* Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
+  its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
+  the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
+  preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
+  show the same wallpaper share its time and render on a common frame grid. All built-in
+  wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
+  coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
+  and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
+  `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
+  monitor.
 
 * RGB: devices can be placed on the desktop, in the coordinates of the monitors (`position`,
   `size`): beside and below the monitors and across several of them. Effects then cover the
@@ -150,6 +178,32 @@ such as `-rc.1`.
   monitor, the dot outside it) four or more beats a second could fill the line's point budget
   with the extra points at the corners of the pulses and cut the line off on the monitor. The
   corner points are now limited; the spikes keep their full height.
+* RGB with OpenRGB for some devices and native drivers for others (RAM and graphics card through
+  OpenRGB, microphone and mainboard natively): `auto_add` no longer adds OpenRGB's controller of
+  a device that a native backend (`qmk`, `roccat`, `corsair-hydro`, `hyperx-mic`,
+  `gigabyte-fusion2`) drives, recognised by the USB ids in the controller's location (OpenRGB on
+  the same PC only). Such a controller is listed as `disabled` with a warning, also in the log:
+  OpenRGB still talks to the device. docs/rgb.md explains how to turn off its detection in
+  OpenRGB, and that SignalRGB has to be closed or told to leave these devices alone.
+* RGB, waking from standby: the USB devices (QMK, Roccat, Corsair, HyperX, Gigabyte Fusion 2) are
+  opened and set up anew and get the last frame again, also with a still picture. A Gigabyte
+  Fusion 2 controller, which resets on wake (and when OpenRGB starts), showed its own effect on
+  the D_LED headers and, with a still picture, on the fixed zones until `tessera-fx` restarted;
+  it now also gets everything sent again every two seconds while frames come.
+* RGB, Gigabyte Fusion 2: before a suspend, "off" was confirmed up to 33 ms before the black was
+  sent. The 5702 controller takes at most 256 LEDs per D_LED header (was 1024), as OpenRGB
+  limits IT57xx chips.
+* RGB, Corsair coolers (Hydro Platinum and CoolIT): a colour whose request got no answer counted
+  as shown, so with a still picture the cooler kept the old colour. It is sent again now.
+* RGB, USB devices: two configured devices of the same name (or one whose `match` changed while
+  running) could drive one device at the same time. A USB device is now driven by one session at
+  a time, told apart by its device path; a replacement waits for its predecessor. The
+  configuration warns about RGB devices of the same name.
+* Device layout: the list "Found by OpenRGB" offered configured OpenRGB devices again when their
+  name did not contain their `match` (as in the examples of docs/rgb.md), and the second of two
+  identical controllers ("… #2") became a device without a controller. It now lists only the
+  controllers the FX service added automatically (`list-devices` and `rgb-preview` report their
+  `controller`), never natively driven ones, and "… #2" matches the controller.
 * RGB device layout (settings application): after monitors were rearranged in Windows, another
   monitor became the primary one or a monitor was plugged in or out while the settings were
   open, the canvas kept showing the old monitors. It now takes the monitors from every answer of
@@ -163,8 +217,8 @@ such as `-rc.1`.
   placement existed (they differed by rounding, at most 1.8 · 10⁻⁷ of the canvas).
 * RGB effects with devices placed on the desktop: `aspect` is the aspect ratio of the area the
   effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
-  shapes stay round (over three monitors they were about 1.8 times as wide as high).
-  Configurations without `position` are unchanged.
+  shapes stay round (over three monitors they were about 1.8 times as wide as high), and
+  `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
 
 ## [0.1.0] — first release (not yet published)
 

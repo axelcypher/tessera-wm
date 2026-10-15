@@ -180,6 +180,9 @@ pub(crate) enum StatusKey {
     Configured(usize),
     /// An automatically added OpenRGB controller (order of appearance).
     Auto(usize),
+    /// An OpenRGB controller of a device that a native backend drives: not added, reported
+    /// (order of appearance).
+    Native(usize),
 }
 
 /// A device status as kept by a worker.
@@ -229,7 +232,7 @@ pub(crate) struct Derived {
 fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Link, discovered: &Discovered) -> Derived {
     match key {
         WorkerKey::OpenRgb { host, port } => {
-            crate::openrgb::derive(&crate::net::peer(host, *port), specs, settings.auto_add, link, discovered)
+            crate::openrgb::derive(&crate::net::peer(host, *port), specs, settings, link, discovered)
         }
         WorkerKey::Wled { .. } => crate::wled::derive(specs, link, discovered),
         WorkerKey::Razer { .. } => crate::razer::derive(specs, link, discovered),
@@ -253,6 +256,8 @@ struct Inner {
     fresh: bool,
     off: bool,
     off_seq: u64,
+    /// Requests to open the device anew (the PC woke up; see [`Shared::request_reopen`]).
+    reopen_seq: u64,
     stop: bool,
     // worker → manager
     /// The `off_seq` whose black the backend has delivered (see [`Shared::wait_off_delivered`]).
@@ -325,6 +330,7 @@ impl Shared {
                 fresh: false,
                 off,
                 off_seq: 0,
+                reopen_seq: 0,
                 stop: false,
                 off_delivered: 0,
                 link: Link { state: ConnectionState::Connecting, error: None },
@@ -375,8 +381,12 @@ impl Shared {
                 let warned = inner.warned.iter().position(|(k, _)| *k == entry.key);
                 match &new.error {
                     // Connection errors are logged once per connection (see `Ctx::set_link`),
-                    // not once per device.
-                    Some(e) if new.state == ConnectionState::Failed && inner.link.error.as_ref() != Some(e) => {
+                    // not once per device. A disabled entry with an error is a warning (an
+                    // OpenRGB controller of a natively driven device).
+                    Some(e)
+                        if matches!(new.state, ConnectionState::Failed | ConnectionState::Disabled)
+                            && inner.link.error.as_ref() != Some(e) =>
+                    {
                         match warned {
                             Some(i) if inner.warned[i].1 == *e => {
                                 logs.push(Log::Debug(format!("RGB device '{}': {e}", new.name)));
@@ -453,6 +463,13 @@ impl Shared {
         };
         self.wake.notify_one();
         emit(logs);
+    }
+
+    /// Asks the worker to drop its session and open the device anew, as after a reconnect
+    /// (without handing it back first): the PC woke up and the device may have been reset.
+    pub(crate) fn request_reopen(&self) {
+        lock(&self.inner).reopen_seq += 1;
+        self.wake.notify_one();
     }
 
     /// Asks the worker to turn its LEDs off, disconnect and exit.
@@ -536,6 +553,8 @@ pub(crate) struct Ctx {
     shared: Arc<Shared>,
     pub timing: Timing,
     seen_specs: u64,
+    /// The `reopen_seq` the current session started with.
+    seen_reopen: u64,
     /// `(off_seq, topo_gen)` for which black was last handed out.
     seen_off: Option<(u64, u64)>,
     /// The connection error last logged as a warning. The same error after a reconnect (a
@@ -547,7 +566,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(shared: Arc<Shared>, timing: Timing) -> Self {
-        Self { shared, timing, seen_specs: 0, seen_off: None, warned: None, announced: false }
+        Self { shared, timing, seen_specs: 0, seen_reopen: 0, seen_off: None, warned: None, announced: false }
     }
 
     /// Whether a stop was requested.
@@ -665,13 +684,14 @@ impl Ctx {
         }
     }
 
-    /// Waits until `deadline` (`None` = no timeout), a stop request, a specs change or (with
-    /// `accept_frames`) new content to send.
+    /// Waits until `deadline` (`None` = no timeout), a stop request, a specs change, a reopen
+    /// request or (with `accept_frames`) new content to send.
     fn wait(&self, deadline: Option<Instant>, accept_frames: bool) {
         let mut inner = lock(&self.shared.inner);
         loop {
             let content = inner.fresh || (inner.off && self.seen_off != Some((inner.off_seq, inner.topo_gen)));
-            if inner.stop || inner.specs_gen != self.seen_specs || (accept_frames && content) {
+            let reopen = inner.reopen_seq != self.seen_reopen;
+            if inner.stop || inner.specs_gen != self.seen_specs || reopen || (accept_frames && content) {
                 return;
             }
             inner = match deadline {
@@ -716,9 +736,16 @@ impl Ctx {
         changed
     }
 
+    /// Whether the device should be opened anew (see [`Shared::request_reopen`]).
+    fn reopen_requested(&self) -> bool {
+        lock(&self.shared.inner).reopen_seq != self.seen_reopen
+    }
+
     /// Forgets what was sent on the previous connection.
     fn new_session(&mut self) {
         self.seen_off = None;
+        // A session opened now is set up anew already.
+        self.seen_reopen = lock(&self.shared.inner).reopen_seq;
     }
 }
 
@@ -797,7 +824,13 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
         let result = stream(&mut backend, &mut session, &mut ctx, &mut frame, &mut have_frame);
         ctx.set_active(false);
         match result {
-            Ok(()) | Err(WorkerError::Stopped) => {
+            Ok(Ended::Reopen) => {
+                // The device may have been reset (the PC woke up): open and set it up anew. It
+                // is not handed back first, and the last frame follows right away.
+                debug!("{}: opening the device anew", ctx.shared.label);
+                drop(session);
+            }
+            Ok(Ended::Stopped) | Err(WorkerError::Stopped) => {
                 backend.close(session, &mut ctx);
                 return;
             }
@@ -816,20 +849,33 @@ pub(crate) fn run<B: Backend>(mut backend: B, mut ctx: Ctx) {
     }
 }
 
-/// Streams frames over an open session until it fails or a stop is requested.
+/// Why [`stream`] ended without an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// A stop was requested.
+    Stopped,
+    /// The device is to be opened anew ([`Shared::request_reopen`]).
+    Reopen,
+}
+
+/// Streams frames over an open session until it fails, a stop is requested or the device is to
+/// be opened anew.
 fn stream<B: Backend>(
     backend: &mut B,
     session: &mut B::Session,
     ctx: &mut Ctx,
     frame: &mut Frame,
     have_frame: &mut bool,
-) -> Result<(), WorkerError> {
+) -> Result<Ended, WorkerError> {
     // A frame received before a reconnect is sent again right away (render may be paused).
     let mut resend = *have_frame;
     let mut next_send = Instant::now();
     loop {
         if ctx.stopping() {
-            return Ok(());
+            return Ok(Ended::Stopped);
+        }
+        if ctx.reopen_requested() {
+            return Ok(Ended::Reopen);
         }
         let specs_changed = ctx.specs_changed();
         backend.tick(session, ctx, specs_changed)?;
@@ -912,16 +958,13 @@ pub(crate) struct Handle {
 }
 
 impl Handle {
-    /// Starts a worker. `predecessor` is a stopping worker for the same connection; the new one
-    /// waits (bounded) until it has turned the LEDs off, so the two cannot interleave frames.
-    pub(crate) fn spawn(
-        shared: Arc<Shared>,
-        timing: Timing,
-        predecessor: Option<Arc<Shared>>,
-    ) -> std::io::Result<Self> {
+    /// Starts a worker. `predecessors` are stopping workers it must not overlap with (the same
+    /// connection, or a USB device they may hold); the new one waits (bounded) until they have
+    /// turned the LEDs off and let go, so they cannot interleave frames.
+    pub(crate) fn spawn(shared: Arc<Shared>, timing: Timing, predecessors: Vec<Arc<Shared>>) -> std::io::Result<Self> {
         let ctx = Ctx::new(shared.clone(), timing);
         let thread =
-            std::thread::Builder::new().name(shared.key.thread_name()).spawn(move || worker_main(ctx, predecessor))?;
+            std::thread::Builder::new().name(shared.key.thread_name()).spawn(move || worker_main(ctx, predecessors))?;
         Ok(Self { shared, thread: Some(thread) })
     }
 
@@ -949,10 +992,10 @@ impl Handle {
     }
 }
 
-fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
+fn worker_main(ctx: Ctx, predecessors: Vec<Arc<Shared>>) {
     let _guard = ExitGuard(ctx.shared.clone());
-    if let Some(previous) = predecessor {
-        let deadline = Instant::now() + ctx.timing.predecessor;
+    let deadline = Instant::now() + ctx.timing.predecessor;
+    for previous in predecessors {
         while !ctx.stopping() && Instant::now() < deadline {
             if previous.wait_exited((Instant::now() + Duration::from_millis(50)).min(deadline)) {
                 break;
@@ -1026,7 +1069,7 @@ mod tests {
     }
 
     fn ctx(key: WorkerKey, specs: Vec<DeviceSpec>) -> Ctx {
-        let settings = Settings { fps: 30, auto_add: false };
+        let settings = Settings { fps: 30, ..Settings::default() };
         let shared = Shared::new(key, specs.into(), settings, false, Arc::new(AtomicU64::new(0)));
         Ctx::new(shared, Timing::default())
     }

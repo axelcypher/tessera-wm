@@ -23,7 +23,10 @@ on a monitor (see the end of this page).
   box of the monitors and devices, and `aspect` is the aspect ratio of that box (for example
   3.6 for three 1920 × 1080 monitors side by side with a keyboard below them, between 0.1 and
   10). Multiply `uv.x` by `aspect` (not by `resolution.x / resolution.y`) and round shapes stay
-  round on the desktop. Without desktop placement nothing changes.
+  round on the desktop. The effect is then the whole of a desktop canvas of that box: `canvas_size`
+  is its size in desktop pixels and `canvas_uv(uv)` is `uv` (see
+  [wallpapers.md](wallpapers.md#canvas-coordinates-seamless-across-monitors)). Without desktop placement nothing changes (`canvas_size` is
+  `(128, 64)`).
   `workspace_index`, `workspace_count` and `workspace_changed` describe the focused monitor's
   workspace; `local_time` and `date` work like for wallpapers.
 * LEDs sample the canvas with bilinear filtering, so neighbouring LEDs blend smoothly; thin

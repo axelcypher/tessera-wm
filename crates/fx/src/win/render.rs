@@ -16,7 +16,7 @@
 //! at a time and stops GPU work for a while after repeated losses. On the software rasterizer
 //! wallpapers and the canvas are throttled, and a hardware GPU is looked for again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use tessera_config::RgbConfig;
-use tessera_config::parallax;
+use tessera_config::fx::MediaKind;
+use tessera_config::{media, parallax};
 use tessera_core::Rect;
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
@@ -41,6 +42,7 @@ use super::gpu::{
     SwapTarget, hardware_adapters,
 };
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
+use super::video::{VideoPlayer, VideoStatus};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
@@ -49,16 +51,18 @@ use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
-    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, RenderPlan, ShaderStatus,
-    SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
+    CanvasPlacement, CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, MediaNotice,
+    MediaPlan, MediaTelemetry, RenderPlan, ShaderStatus, SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry,
+    WorkspaceInputs, effective_scale, proxy_size,
 };
 use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
 use crate::schedule::{
-    DeviceState, FrameStats, Pacer, Retry, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
+    DeviceState, FrameStats, Pacer, Retry, ShaderClock, SharedClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot,
+    next_deadline,
 };
 use crate::service::Input;
-use crate::shader::{FrameConstants, MAX_LAYERS};
+use crate::shader::{FrameConstants, MAX_LAYERS, MediaConstants};
 use crate::widgets::{Capsule, WidgetDraw, Widgets, overlay_layers};
 
 /// Shown by a wallpaper whose program cannot run (a calm dark grey, close to most themes).
@@ -262,6 +266,135 @@ enum LayerImage {
     Failed(String),
 }
 
+/// What an image or video background shows on a surface.
+#[derive(Debug, Clone)]
+enum MediaShown {
+    /// The picture: its texture and size, whether it is a video, and the video's frame counter.
+    Picture { srv: ID3D11ShaderResourceView, size: [u32; 2], video: bool, serial: u64 },
+    /// It cannot be shown and there is no fallback package: the background colour.
+    Fill([f32; 4]),
+}
+
+impl MediaShown {
+    /// Whether `other` is the same picture (a new video frame is not a new picture).
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Picture { srv: a, size: sa, video: va, .. }, Self::Picture { srv: b, size: sb, video: vb, .. }) => {
+                a == b && sa == sb && va == vb
+            }
+            (Self::Fill(a), Self::Fill(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The frame counter of a video (0 for anything else).
+    const fn serial(&self) -> u64 {
+        match self {
+            Self::Picture { video: true, serial, .. } => *serial,
+            _ => 0,
+        }
+    }
+
+    const fn is_video(&self) -> bool {
+        matches!(self, Self::Picture { video: true, .. })
+    }
+}
+
+/// The state of a surface's image or video.
+enum MediaStatus {
+    /// Being decoded or opened.
+    Pending,
+    /// Ready to draw.
+    Ready(MediaShown),
+    /// It cannot be shown (the fallback is shown).
+    Failed,
+}
+
+/// The state of the image or video `plan` (`can_draw`: the device can draw media at all). While
+/// a replaced image loads, its previous version stays visible.
+fn media_status(
+    images: &HashMap<ImageKey, LayerImage>,
+    videos: &HashMap<ImageKey, VideoPlayer>,
+    plan: &MediaPlan,
+    can_draw: bool,
+) -> MediaStatus {
+    if !can_draw {
+        return MediaStatus::Failed;
+    }
+    match plan.kind {
+        MediaKind::Image => {
+            let ready = |image: &&LayerImage| matches!(image, LayerImage::Ready { .. });
+            let image = images
+                .get(&plan.key)
+                .filter(ready)
+                .or_else(|| images.iter().find(|(k, i)| k.0 == plan.key.0 && ready(i)).map(|(_, i)| i))
+                .or_else(|| images.get(&plan.key));
+            match image {
+                Some(LayerImage::Ready { srv, size }) => {
+                    MediaStatus::Ready(MediaShown::Picture { srv: srv.clone(), size: *size, video: false, serial: 0 })
+                }
+                Some(LayerImage::Failed(_)) => MediaStatus::Failed,
+                Some(LayerImage::Pending) | None => MediaStatus::Pending,
+            }
+        }
+        MediaKind::Video => match videos.get(&plan.key).map(VideoPlayer::status) {
+            Some(VideoStatus::Ready { srv, size, serial }) => {
+                MediaStatus::Ready(MediaShown::Picture { srv, size, video: true, serial })
+            }
+            Some(VideoStatus::Failed) => MediaStatus::Failed,
+            Some(VideoStatus::Loading) | None => MediaStatus::Pending,
+        },
+    }
+}
+
+/// The constants that draw `picture` (`size` pixels) with `plan`'s fit and colour on a surface
+/// of `surface` physical pixels, or its part `canvas` of the desktop canvas.
+pub(crate) fn media_constants(
+    plan: &MediaPlan,
+    size: [u32; 2],
+    surface: [u32; 2],
+    canvas: Option<&CanvasPlacement>,
+    video: bool,
+) -> MediaConstants {
+    let own = [f64::from(surface[0].max(1)), f64::from(surface[1].max(1))];
+    let (area, offset, shown) = match canvas {
+        Some(c) => (c.view.canvas, c.view.offset, c.view.size),
+        None => (own, [0.0; 2], own),
+    };
+    let rect = media::placement(plan.fit, [f64::from(size[0]), f64::from(size[1])], area);
+    let tiled = if media::tiled(plan.fit) { 1.0 } else { 0.0 };
+    MediaConstants {
+        transform: media::texture_transform(rect, offset, shown),
+        fill: plan.color,
+        flags: [tiled, if video { 1.0 } else { 0.0 }, 0.0, 0.0],
+    }
+}
+
+/// Draws a surface's image or video (or its colour) into `target` (`size` pixels; the
+/// surface itself is `surface` physical pixels).
+fn draw_media(
+    gpu: &Gpu,
+    shown: &MediaShown,
+    plan: Option<&SurfacePlan>,
+    surface: [u32; 2],
+    (target, size): (&ID3D11RenderTargetView, (u32, u32)),
+) -> Result<(), GpuError> {
+    match (shown, plan.and_then(|p| p.media.as_deref())) {
+        (MediaShown::Picture { srv, size: picture, video, .. }, Some(media)) => {
+            let canvas = plan.and_then(|p| p.canvas.as_ref());
+            gpu.draw_media(target, size, srv, &media_constants(media, *picture, surface, canvas, *video))
+        }
+        (MediaShown::Fill(color), _) => {
+            gpu.clear(target, *color);
+            Ok(())
+        }
+        (MediaShown::Picture { .. }, None) => {
+            gpu.clear(target, WALLPAPER_FALLBACK);
+            Ok(())
+        }
+    }
+}
+
 /// The image layers of a surface (a scene): the background program renders into `background`
 /// at its own rate, and the layers are composited over it at the window resolution
 /// ([`crate::layers`]).
@@ -330,6 +463,10 @@ struct Surface {
     offscreen: Option<RenderTexture>,
     shown: Option<Rc<GpuProgram>>,
     showing_fallback: bool,
+    /// The image or video background shown instead of the program (`None`: the program).
+    media: Option<MediaShown>,
+    /// The video frame (its counter) of the last drawn frame.
+    media_drawn: u64,
     clock: ShaderClock,
     pacer: Pacer,
     stats: FrameStats,
@@ -361,6 +498,8 @@ impl Surface {
             offscreen: None,
             shown: None,
             showing_fallback: false,
+            media: None,
+            media_drawn: 0,
             clock: ShaderClock::default(),
             pacer: Pacer::new(30),
             stats: FrameStats::default(),
@@ -378,9 +517,23 @@ impl Surface {
         }
     }
 
+    /// What the surface shows: its image or video, or its program.
+    fn showing(&self) -> Showing {
+        match &self.media {
+            Some(m) if m.is_video() => Showing::Program,
+            Some(_) => Showing::Still,
+            None => showing(self.shown.as_ref(), self.showing_fallback),
+        }
+    }
+
+    /// Whether the background changes by itself (a program or a video).
+    fn animated(&self) -> bool {
+        self.showing() == Showing::Program
+    }
+
     fn frame(&self, paused: bool) -> SurfaceFrame {
         SurfaceFrame {
-            showing: showing(self.shown.as_ref(), self.showing_fallback),
+            showing: self.showing(),
             paused,
             needs_frame: self.needs_frame,
             has_swap_chain: self.swap.is_some(),
@@ -402,7 +555,8 @@ impl Surface {
     }
 
     /// Draws one frame into `backbuffer` (through the offscreen texture when scaling or when the
-    /// RGB canvas samples this surface).
+    /// RGB canvas samples this surface). `shared` is the time base of the program on the desktop
+    /// canvas.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
@@ -412,7 +566,31 @@ impl Surface {
         scale: f32,
         rgb: Option<(&mut Canvas, [f32; 4])>,
         inputs: &FrameInputs<'_>,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
+        let surface = [self.window.width, self.window.height];
+        if let Some(media) = self.media.clone() {
+            // An image or video at the monitor's resolution (no render scale: sampling a picture
+            // is cheap, and it stays sharp); through a texture only for the RGB canvas.
+            self.media_drawn = media.serial();
+            return match rgb {
+                Some((canvas, region)) => {
+                    if self.offscreen.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
+                        self.offscreen = Some(gpu.render_texture(width, height)?);
+                    }
+                    let Some(target) = self.offscreen.as_ref() else { return Ok(()) };
+                    draw_media(gpu, &media, Some(plan), surface, (&target.rtv, (width, height)))?;
+                    gpu.blit(target, backbuffer, width, height);
+                    gpu.downsample(target, &canvas.target, region)?;
+                    canvas.readback.copy_from(gpu, &canvas.target.texture);
+                    Ok(())
+                }
+                None => {
+                    self.offscreen = None;
+                    draw_media(gpu, &media, Some(plan), surface, (backbuffer, (width, height)))
+                }
+            };
+        }
         let Some(program) = self.shown.clone() else {
             gpu.clear(backbuffer, WALLPAPER_FALLBACK);
             self.offscreen = None;
@@ -428,13 +606,10 @@ impl Surface {
         }
         let (rw, rh) = self.offscreen.as_ref().map_or((width, height), |t| (t.width, t.height));
         let constants = frame_constants(
-            &mut self.clock,
+            ClockSource { own: &mut self.clock, shared },
             &program,
-            &plan.params,
-            plan.monitor_index,
+            &ShaderInputs::of(plan, Some(&self.window.screen)),
             (rw, rh),
-            plan.workspace,
-            Some(&self.window.screen),
             inputs,
         );
         match &self.offscreen {
@@ -466,6 +641,7 @@ impl Surface {
         inputs: &FrameInputs<'_>,
         images: &HashMap<ImageKey, LayerImage>,
         mut render_background: bool,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
         self.offscreen = None;
         let Some(layers) = self.layers.as_mut() else { return Ok(()) };
@@ -476,21 +652,23 @@ impl Surface {
         }
         let Some(background) = layers.background.as_ref() else { return Ok(()) };
         if render_background {
-            match self.shown.as_ref() {
-                Some(program) => {
+            match (self.media.as_ref(), self.shown.as_ref()) {
+                (Some(media), _) => {
+                    let surface = [self.window.width, self.window.height];
+                    draw_media(gpu, media, Some(plan), surface, (&background.rtv, size))?;
+                    self.media_drawn = media.serial();
+                }
+                (None, Some(program)) => {
                     let constants = frame_constants(
-                        &mut self.clock,
+                        ClockSource { own: &mut self.clock, shared },
                         program,
-                        &plan.params,
-                        plan.monitor_index,
+                        &ShaderInputs::of(plan, Some(&self.window.screen)),
                         size,
-                        plan.workspace,
-                        Some(&self.window.screen),
                         inputs,
                     );
                     gpu.draw_program(&background.rtv, size.0, size.1, &program.ps, &program.textures, &constants)?;
                 }
-                None => gpu.clear(&background.rtv, WALLPAPER_FALLBACK),
+                (None, None) => gpu.clear(&background.rtv, WALLPAPER_FALLBACK),
             }
             layers.background_pacer.frame_done(inputs.now);
         }
@@ -512,7 +690,8 @@ impl Surface {
                 _ => sizes.push(None),
             }
         }
-        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position());
+        let view = plan.canvas.as_ref().map(|c| &c.view);
+        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position(), view);
         match rgb {
             Some((canvas, region)) => {
                 if layers.composite.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
@@ -594,6 +773,8 @@ impl Surface {
         self.drop_swap_chain();
         self.swap_retry.succeeded();
         self.shown = None;
+        self.media = None;
+        self.media_drawn = 0;
         self.timer = None;
         self.widget_targets = None;
         if let Some(layers) = self.layers.as_mut() {
@@ -724,6 +905,14 @@ struct Renderer {
     local: LocalTime,
     published: Option<Instant>,
     telemetry_dirty: bool,
+    /// The grid the frames of the desktop canvas are rendered on (see [`Pacer::set_anchor`]).
+    epoch: Instant,
+    /// The time base of every program shown on the desktop canvas, by program name.
+    clocks: HashMap<String, SharedClock>,
+    /// One player per video in the plan (per file version), shared by its surfaces.
+    videos: HashMap<ImageKey, VideoPlayer>,
+    /// Images and videos whose failure was reported (once per file version).
+    media_reported: HashSet<ImageKey>,
 }
 
 impl Renderer {
@@ -772,6 +961,10 @@ impl Renderer {
             local: SystemClock.now(),
             published: None,
             telemetry_dirty: true,
+            epoch: Instant::now(),
+            clocks: HashMap::new(),
+            videos: HashMap::new(),
+            media_reported: HashSet::new(),
         }
     }
 
@@ -820,6 +1013,11 @@ impl Renderer {
             }
             RenderCommand::Resume => {
                 if let Some(rgb) = self.rgb.as_mut() {
+                    // Windows reports a resume twice (automatic, then by the user): the devices
+                    // are set up anew once.
+                    if rgb.suspended {
+                        rgb_ext::resumed(&rgb.manager);
+                    }
                     rgb.suspended = false;
                     rgb.pacer.reset();
                 }
@@ -908,14 +1106,32 @@ impl Renderer {
             self.shader.proxy_retry.succeeded();
         }
         self.plan = plan;
+        // The time of a program that left the desktop canvas starts again when it returns.
+        let shared: Vec<&str> = self
+            .plan
+            .surfaces
+            .iter()
+            .filter(|s| s.canvas.is_some())
+            .filter_map(|s| s.program.as_ref())
+            .map(|p| p.name.as_str())
+            .collect();
+        self.clocks.retain(|name, _| shared.contains(&name.as_str()));
         self.request_programs();
         self.evict_programs();
         self.request_images();
     }
 
-    /// Every version of an image file the plan's layers show.
+    /// Every version of an image file the plan's layers and image backgrounds show.
     fn wanted_images(&self) -> Vec<ImageKey> {
-        self.plan.surfaces.iter().filter_map(|s| s.layers.as_ref()).flat_map(|l| l.images()).collect()
+        let layers = self.plan.surfaces.iter().filter_map(|s| s.layers.as_ref()).flat_map(|l| l.images());
+        let backgrounds = self
+            .plan
+            .surfaces
+            .iter()
+            .filter_map(|s| s.media.as_ref())
+            .filter(|m| m.kind == MediaKind::Image)
+            .map(|m| m.key.clone());
+        layers.chain(backgrounds).collect()
     }
 
     /// Asks the worker for the layer images of the plan that are not known yet (only while a
@@ -1074,7 +1290,9 @@ impl Renderer {
     }
 
     fn all_programs(&self) -> Vec<Arc<Program>> {
-        let mut list: Vec<Arc<Program>> = self.plan.surfaces.iter().map(|s| Arc::clone(&s.program)).collect();
+        // The fallback package of an image or video is prepared too, so that it shows at once
+        // when the picture fails.
+        let mut list: Vec<Arc<Program>> = self.plan.surfaces.iter().filter_map(|s| s.program.clone()).collect();
         match self.plan.canvas() {
             Some(CanvasSource::Effect { program, .. }) => list.push(Arc::clone(program)),
             Some(CanvasSource::Proxy(proxy)) => list.push(Arc::clone(&proxy.program)),
@@ -1199,7 +1417,7 @@ impl Renderer {
             .plan
             .surfaces
             .iter()
-            .find(|s| s.program.hash == hash)
+            .find(|s| s.program.as_ref().is_some_and(|p| p.hash == hash))
             .map(|s| s.params)
             .or_else(|| match self.plan.canvas() {
                 Some(CanvasSource::Effect { program, params, .. }) if program.hash == hash => Some(**params),
@@ -1213,7 +1431,7 @@ impl Renderer {
                 self.windows.iter().map(|w| (w.width, w.height)).max_by_key(|(w, h)| w * h).unwrap_or((1920, 1080))
             }
         };
-        FrameConstants {
+        let mut constants = FrameConstants {
             time: 1.0,
             delta: 1.0 / 30.0,
             frame: 1,
@@ -1224,7 +1442,16 @@ impl Renderer {
             date: self.local.date(),
             params,
             ..FrameConstants::default()
-        }
+        };
+        // The canvas of the surface the program runs on (loops may depend on its size too).
+        let placement = self
+            .plan
+            .surfaces
+            .iter()
+            .find(|s| s.program.as_ref().is_some_and(|p| p.hash == hash))
+            .and_then(|s| s.canvas);
+        constants.set_canvas(placement.as_ref().map(|p| &p.view));
+        constants
     }
 
     fn prepared(&mut self, prepared: Prepared) {
@@ -1437,6 +1664,8 @@ impl Renderer {
         for s in &mut self.surfaces {
             s.release();
         }
+        // The decoders use the device: they stop first (a new device starts them again).
+        self.videos.clear();
         self.canvas = None;
         self.canvas_retry.succeeded();
         self.shader.release();
@@ -1591,10 +1820,63 @@ impl Renderer {
             }
         }
         self.update_canvas_target(now)?;
+        self.update_media(now)?;
         for i in 0..self.surfaces.len() {
             contain(self.render_surface(i, now))?;
         }
         contain(self.render_canvas(now))
+    }
+
+    /// Keeps one player per video of the plan (per file version; a video spanned over several
+    /// monitors is decoded once), plays it while any surface that shows it is not paused, and
+    /// reports images and videos that cannot be shown (once per file version).
+    fn update_media(&mut self, now: Instant) -> Result<(), GpuError> {
+        let Some(gpu) = self.gpu.as_ref() else { return Ok(()) };
+        let mut wanted: Vec<(ImageKey, bool)> = Vec::new();
+        for s in &self.plan.surfaces {
+            let Some(m) = s.media.as_ref().filter(|m| m.kind == MediaKind::Video) else { continue };
+            match wanted.iter_mut().find(|(k, _)| *k == m.key) {
+                Some((_, playing)) => *playing |= !s.paused,
+                None => wanted.push((m.key.clone(), !s.paused)),
+            }
+        }
+        self.videos.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        for (key, playing) in &wanted {
+            if !self.videos.contains_key(key) && gpu.can_draw_media() {
+                tracing::debug!(path = %key.0.display(), "starting a video player");
+                self.videos.insert(key.clone(), VideoPlayer::open(gpu, &key.0, Arc::clone(&self.wake)));
+            }
+            if let Some(player) = self.videos.get_mut(key) {
+                player.advance(gpu, now, *playing)?;
+            }
+        }
+        // Failures, for the `media-error` notification (the log has them already).
+        let mut failed = Vec::new();
+        for m in self.plan.surfaces.iter().filter_map(|s| s.media.as_ref()) {
+            let error = match m.kind {
+                MediaKind::Image => match self.images.get(&m.key) {
+                    Some(LayerImage::Failed(e)) => Some(e.clone()),
+                    _ => None,
+                },
+                MediaKind::Video => self.videos.get(&m.key).and_then(VideoPlayer::error),
+            };
+            if let Some(error) = error
+                && !self.media_reported.contains(&m.key)
+                && !failed.iter().any(|(k, _): &(ImageKey, String)| *k == m.key)
+            {
+                failed.push((m.key.clone(), error));
+            }
+        }
+        let shown: Vec<&ImageKey> =
+            self.plan.surfaces.iter().filter_map(|s| s.media.as_ref()).map(|m| &m.key).collect();
+        self.media_reported.retain(|k| shown.contains(&k));
+        for (key, error) in failed {
+            let notice = MediaNotice { path: key.0.clone(), error };
+            let _ = self.control.send(ControlEvent::Input(Input::Media(notice)));
+            self.media_reported.insert(key);
+            self.telemetry_dirty = true;
+        }
+        Ok(())
     }
 
     /// Creates or drops the GPU side of the RGB canvas (screen capture has its own). A target
@@ -1634,21 +1916,64 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, videos, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
+        // The surfaces of the desktop canvas render on a common grid with a common time base.
+        let anchor = sp.canvas.is_some().then_some(*epoch);
 
         surface.widgets.sync(&sp.widgets);
         surface.widgets.set_audio(sp.widget_audio);
+
+        // An image or video: the picture once it is ready; when it cannot be shown, the
+        // fallback package (the program switches below) or the background colour.
+        let use_program = match sp.media.as_deref() {
+            None => {
+                if surface.media.take().is_some() {
+                    surface.needs_frame = true;
+                }
+                true
+            }
+            Some(m) => {
+                let next = match media_status(images, videos, m, gpu.can_draw_media()) {
+                    MediaStatus::Ready(shown) => Some(shown),
+                    MediaStatus::Pending => surface.media.clone(),
+                    MediaStatus::Failed if sp.program.is_some() => None,
+                    MediaStatus::Failed => Some(MediaShown::Fill(m.color)),
+                };
+                let changed = match (&surface.media, &next) {
+                    (Some(a), Some(b)) => !a.same(b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if changed {
+                    surface.needs_frame = true;
+                }
+                surface.media = next;
+                surface.media.is_none()
+            }
+        };
+        // The frame rate: a video's own rate at most, a package's cap (also as a fallback).
+        let showing_video = surface.media.as_ref().is_some_and(MediaShown::is_video);
+        let video_fps = sp
+            .media
+            .as_ref()
+            .filter(|_| showing_video)
+            .and_then(|m| videos.get(&m.key))
+            .and_then(VideoPlayer::info)
+            .map(|i| i.fps.ceil() as u32);
+        let program_cap = sp.program.as_ref().and_then(|p| p.fps).filter(|_| use_program);
+        let surface_fps = sp.fps.min(video_fps.or(program_cap).unwrap_or(u32::MAX)).max(1);
 
         // Image layers appear, change or go (without the composite shader, scenes show their
         // background alone). Animating widgets without a scene composite like a scene without
         // image layers, so that they animate at their own rate over a background with a lower
         // one; idle ones are drawn over the background's own frames (unless the background is
         // drawn too rarely to notice audio).
-        let background_fps = (surface.shown.is_some() && !surface.showing_fallback)
-            .then(|| gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height).0);
+        let background_fps = surface
+            .animated()
+            .then(|| gpu_guard::wallpaper_limits(gpu.software, surface_fps, plan.max_render_height).0);
         let overlay_wanted = sp.layers.is_none() && surface.widgets.wants_overlay(background_fps);
         let overlay = overlay_wanted.then(|| match surface.layers.as_ref() {
             Some(l) if *l.plan == overlay_layers(sp.widget_fps) => Arc::clone(&l.plan),
@@ -1687,10 +2012,12 @@ impl Renderer {
             }
         }
         // The software rasterizer renders on the CPU: fewer, smaller frames.
-        let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height);
+        let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, surface_fps, plan.max_render_height);
+        surface.pacer.set_anchor(anchor);
         match surface.layers.as_mut() {
             Some(layers) => {
                 // The surface ticks at the rate the last tick chose; the background has its own.
+                layers.background_pacer.set_anchor(anchor);
                 layers.background_pacer.set_fps(fps);
                 surface.pacer.set_fps(layers.tick_fps);
                 surface.clock.set_interval(layers.background_pacer.interval());
@@ -1701,8 +2028,12 @@ impl Renderer {
             }
         }
 
-        // Program switches.
-        match resolve(programs, sp.program.hash, surface.shown.as_ref()) {
+        // Program switches (a surface whose image or video is shown keeps its program state).
+        let show = match sp.program.as_ref().filter(|_| use_program) {
+            Some(program) => resolve(programs, program.hash, surface.shown.as_ref()),
+            None => Show::Keep,
+        };
+        match show {
             Show::Program(p) => {
                 if surface.shown.as_ref().is_none_or(|s| s.hash != p.hash) || surface.showing_fallback {
                     if surface.shown.as_ref().is_some_and(|s| s.name != p.name) {
@@ -1726,23 +2057,42 @@ impl Renderer {
         if !surface.frame(sp.paused).due(now) {
             return Ok(());
         }
+        // A video draws a frame only when the decoder delivered a new one.
+        let fresh_video = surface.media.as_ref().is_some_and(|m| m.is_video() && m.serial() != surface.media_drawn);
+        let stale_video = surface.media.as_ref().is_some_and(MediaShown::is_video) && !fresh_video;
+        if stale_video && surface.layers.is_none() && !surface.needs_frame {
+            surface.pacer.frame_done(now);
+            return Ok(());
+        }
         // Widgets advance once per tick, with the latest audio analysis.
         if !surface.widgets.is_empty() {
             surface.widgets.update(now, &audio.get());
         }
-        let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
+        // Images and videos are drawn at the monitor's resolution (sampling a picture is cheap,
+        // and it stays sharp); programs at the internal render resolution.
+        let scale = if surface.media.is_some() {
+            1.0
+        } else {
+            effective_scale(plan.render_scale, max_render_height, surface.window.height)
+        };
 
         // Image layers: follow the cursor and decide what this tick draws (often nothing).
         let mut render_background = true;
+        let animated = surface.animated();
+        let video = surface.media.as_ref().is_some_and(MediaShown::is_video);
         if let Some(layers) = surface.layers.as_mut() {
-            let size = [surface.window.width as f32, surface.window.height as f32];
+            // On the desktop canvas the layers lie on the canvas and follow the cursor over all
+            // of its monitors.
+            let (size, area) = match &sp.canvas {
+                Some(c) => ([c.view.canvas[0] as f32, c.view.canvas[1] as f32], screen_area(&c.canvas.rect)),
+                None => {
+                    ([surface.window.width as f32, surface.window.height as f32], screen_area(&surface.window.screen))
+                }
+            };
             // Layers that cannot move do not need the cursor.
             let can_move = parallax::max_shift_px(&layers.plan.parallax, &layers.plan.layers, size) > 0.0;
             let target = if can_move {
-                cursor().map_or_else(
-                    || layers.motion.target(),
-                    |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
-                )
+                cursor().map_or_else(|| layers.motion.target(), |c| parallax::cursor_position(c, area))
             } else {
                 layers.motion.target()
             };
@@ -1760,8 +2110,13 @@ impl Renderer {
                 needs_frame: surface.needs_frame || layers.dirty,
                 needs_background: surface.needs_frame
                     || layers.background.as_ref().is_none_or(|t| (t.width, t.height) != background_size),
-                animated: surface.shown.is_some(),
-                background_due: layers.background_pacer.deadline().is_none_or(|d| now + half >= d),
+                animated,
+                // A video's background is due with each new frame of the video.
+                background_due: if video {
+                    fresh_video
+                } else {
+                    layers.background_pacer.deadline().is_none_or(|d| now + half >= d)
+                },
                 moved: layers.motion.changed(&layers.plan, size),
                 moving,
                 background_fps: fps,
@@ -1846,15 +2201,18 @@ impl Renderer {
             }
             _ => None,
         };
-        if surface.timer.is_none() && surface.shown.is_some() {
+        if surface.timer.is_none() && (surface.shown.is_some() || surface.media.is_some()) {
             surface.timer = GpuTimer::new(gpu).inspect_err(|e| tracing::debug!("no GPU timing: {e}")).ok();
         }
         let measurement = surface.timer.as_mut().and_then(|t| t.begin(gpu));
         let inputs = FrameInputs { now, local, audio };
+        let shared =
+            sp.program.as_ref().filter(|_| sp.canvas.is_some()).map(|p| clocks.entry(p.name.clone()).or_default());
+        let target = (&backbuffer, width, height);
         let drawn = if surface.layers.is_some() {
-            surface.draw_layered(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs, images, render_background)
+            surface.draw_layered(gpu, sp, target, scale, rgb, &inputs, images, render_background, shared)
         } else {
-            surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs)
+            surface.draw(gpu, sp, target, scale, rgb, &inputs, shared)
         };
         let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer) {
             Err(GpuError::Failed(e)) => {
@@ -1891,19 +2249,22 @@ impl Renderer {
 
     /// Renders the effect, or the wallpaper of a covered surface, into the RGB canvas.
     fn render_canvas(&mut self, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, programs, plan, canvas, shader, audio, local, .. } = self;
+        let Self { gpu, programs, plan, canvas, shader, audio, local, clocks, .. } = self;
         let (Some(gpu), Some(canvas)) = (gpu.as_ref(), canvas.as_mut()) else { return Ok(()) };
         let (program, params, fps, monitor_index, workspace, proxy) = match plan.canvas() {
             Some(CanvasSource::Effect { program, params, fps, workspace }) => {
                 (program, **params, *fps, 0, *workspace, None)
             }
             Some(CanvasSource::Proxy(p)) => {
-                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region)))
+                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region, p.canvas)))
             }
             _ => return Ok(()),
         };
-        // An effect is stretched over its area on the desktop: drawn with that aspect ratio.
-        let effect_aspect = crate::rgb_frame::effect_aspect(plan.rgb.as_ref().and_then(|r| r.frame.as_ref()));
+        // An effect is stretched over its area on the desktop: drawn with that aspect ratio, as
+        // the whole of a desktop canvas of that size.
+        let effect_frame = plan.rgb.as_ref().and_then(|r| r.frame.as_ref());
+        let (effect_aspect, effect_view) =
+            (crate::rgb_frame::effect_aspect(effect_frame), crate::rgb_frame::effect_view(effect_frame));
         let (fps, proxy_max) = gpu_guard::canvas_limits(gpu.software, fps, PROXY_MAX);
         let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
         pacer.set_fps(fps);
@@ -1943,7 +2304,7 @@ impl Renderer {
         }
         let started = Instant::now();
         let target = &canvas.target;
-        if let Some((surface, region)) = proxy {
+        if let Some((surface, region, _)) = proxy {
             let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), proxy_max);
             if shader.proxy_target.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
                 shader.proxy_target = None;
@@ -1981,16 +2342,23 @@ impl Renderer {
                 let measurement = shader.timer.as_mut().and_then(|t| t.begin(gpu));
                 let inputs = FrameInputs { now, local, audio };
                 let drawn = match proxy {
-                    Some((_, region)) => match &shader.proxy_target {
+                    Some((_, region, placement)) => match &shader.proxy_target {
                         Some(t) => {
-                            let c = frame_constants(
-                                &mut shader.clock,
-                                &p,
-                                &params,
+                            // On the desktop canvas the LEDs see the monitor's part of it, at the
+                            // time the other monitors show.
+                            let shared = placement.map(|_| clocks.entry(p.name.clone()).or_default());
+                            let inputs_of = ShaderInputs {
+                                params: &params,
                                 monitor_index,
-                                (t.width, t.height),
                                 workspace,
-                                None,
+                                screen: None,
+                                canvas: placement.as_ref(),
+                            };
+                            let c = frame_constants(
+                                ClockSource { own: &mut shader.clock, shared },
+                                &p,
+                                &inputs_of,
+                                (t.width, t.height),
                                 &inputs,
                             );
                             gpu.draw_program(&t.rtv, t.width, t.height, &p.ps, &p.textures, &c)
@@ -1999,17 +2367,17 @@ impl Renderer {
                         None => Ok(()),
                     },
                     None => {
+                        let inputs_of =
+                            ShaderInputs { params: &params, monitor_index, workspace, screen: None, canvas: None };
                         let mut c = frame_constants(
-                            &mut shader.clock,
+                            ClockSource { own: &mut shader.clock, shared: None },
                             &p,
-                            &params,
-                            monitor_index,
+                            &inputs_of,
                             (target.width, target.height),
-                            workspace,
-                            None,
                             &inputs,
                         );
                         c.aspect = effect_aspect;
+                        c.set_canvas(effect_view.as_ref());
                         gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
                     }
                 };
@@ -2246,6 +2614,7 @@ impl Renderer {
                             .collect()
                     })
                     .unwrap_or_default();
+                let plan = self.plan.surfaces.iter().find(|p| p.key == s.window.key);
                 SurfaceTelemetry {
                     key: s.window.key.clone(),
                     width,
@@ -2256,6 +2625,7 @@ impl Renderer {
                     frames: s.stats.frames,
                     layer_errors,
                     widgets: s.widgets.telemetry(),
+                    media: plan.and_then(|p| self.media_telemetry(s, p)),
                 }
             })
             .collect();
@@ -2291,6 +2661,36 @@ impl Renderer {
             t.leds = leds;
             t.canvas_image = canvas_image;
         });
+    }
+
+    /// The state of a surface's image or video for the status.
+    fn media_telemetry(&self, s: &Surface, plan: &SurfacePlan) -> Option<MediaTelemetry> {
+        let m = plan.media.as_ref()?;
+        let (error, info) = match m.kind {
+            MediaKind::Image => match self.images.get(&m.key) {
+                Some(LayerImage::Failed(e)) => (Some(e.clone()), None),
+                _ => (None, None),
+            },
+            MediaKind::Video => {
+                let player = self.videos.get(&m.key);
+                (player.and_then(VideoPlayer::error), player.and_then(VideoPlayer::info))
+            }
+        };
+        let (state, size) = match &s.media {
+            Some(MediaShown::Picture { size, video: true, .. }) => {
+                (if plan.paused { "paused" } else { "playing" }, Some(*size))
+            }
+            Some(MediaShown::Picture { size, .. }) => ("shown", Some(*size)),
+            _ if error.is_some() || !self.gpu.as_ref().is_some_and(Gpu::can_draw_media) => ("failed", None),
+            _ => ("loading", None),
+        };
+        Some(MediaTelemetry {
+            state,
+            size: size.or_else(|| info.map(|i| [i.width, i.height])),
+            fps: info.map(|i| i.fps),
+            decoder: info.map(|i| if i.hardware { "hardware" } else { "software" }),
+            error,
+        })
     }
 
     fn shutdown(&mut self) {
@@ -2350,36 +2750,66 @@ fn mouse_in(screen: &Rect) -> [f32; 2] {
     [((c[0] - a[0]) / a[2]) as f32, ((c[1] - a[1]) / a[3]) as f32]
 }
 
-/// Builds the constant buffer of one frame (advancing the shader clock).
-#[allow(clippy::too_many_arguments)]
-fn frame_constants(
-    clock: &mut ShaderClock,
-    program: &GpuProgram,
-    params: &PackedParams,
+/// The clock of a shader instance and, on the desktop canvas, the time base it shares.
+struct ClockSource<'a> {
+    own: &'a mut ShaderClock,
+    shared: Option<&'a mut SharedClock>,
+}
+
+/// What a shader instance shows: its parameters and where.
+struct ShaderInputs<'a> {
+    params: &'a PackedParams,
     monitor_index: u32,
-    (width, height): (u32, u32),
     workspace: WorkspaceInputs,
-    screen: Option<&Rect>,
+    /// The surface in screen coordinates (for the `mouse` input; `None` for the RGB canvas).
+    screen: Option<&'a Rect>,
+    /// The surface's part of the desktop canvas (`None`: its own canvas).
+    canvas: Option<&'a CanvasPlacement>,
+}
+
+impl<'a> ShaderInputs<'a> {
+    fn of(plan: &'a SurfacePlan, screen: Option<&'a Rect>) -> Self {
+        Self {
+            params: &plan.params,
+            monitor_index: plan.monitor_index,
+            workspace: plan.workspace,
+            screen,
+            canvas: plan.canvas.as_ref(),
+        }
+    }
+}
+
+/// Builds the constant buffer of one frame (advancing the shader clock).
+fn frame_constants(
+    clock: ClockSource<'_>,
+    program: &GpuProgram,
+    shader: &ShaderInputs<'_>,
+    (width, height): (u32, u32),
     inputs: &FrameInputs<'_>,
 ) -> FrameConstants {
-    let tick = clock.tick(inputs.now);
+    let tick = match clock.shared {
+        Some(shared) => clock.own.tick_shared(inputs.now, shared),
+        None => clock.own.tick(inputs.now),
+    };
+    let workspace = shader.workspace;
     let mut c = FrameConstants {
         time: tick.time,
         delta: tick.delta,
         frame: tick.frame,
         resolution: [width as f32, height as f32],
-        monitor_index,
+        monitor_index: shader.monitor_index,
         aspect: width as f32 / height.max(1) as f32,
         workspace_index: workspace.index,
         workspace_count: workspace.count,
         workspace_changed: workspace.seconds_since_change(inputs.now),
         local_time: inputs.local.seconds(),
         date: inputs.local.date(),
-        params: *params,
+        params: *shader.params,
         ..FrameConstants::default()
     };
+    c.set_canvas(shader.canvas.map(|p| &p.view));
     if program.mouse
-        && let Some(screen) = screen
+        && let Some(screen) = shader.screen
     {
         c.mouse = mouse_in(screen);
     }

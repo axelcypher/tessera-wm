@@ -1722,6 +1722,84 @@
         }
       ]
     },
+    "MediaBackground": {
+      "description": "An image or video as the background of a scene (`background = { image = \"…\" }` or\n`{ video = \"…\" }`). Exactly one of `image` and `video` is set.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "The colour around the picture (`contain`, `center`), behind transparent images, and\nshown while it cannot be shown and there is no `fallback`.",
+          "$ref": "#/$defs/Color",
+          "default": "#000000"
+        },
+        "fallback": {
+          "description": "A wallpaper package shown instead while the image or video cannot be shown (a missing\nfile, a missing codec, a damaged file). Without it, `color` is shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fit": {
+          "description": "How the picture fills the area: `\"cover\"` (default), `\"contain\"`, `\"stretch\"`,\n`\"center\"` or `\"tile\"`.",
+          "$ref": "#/$defs/MediaFit",
+          "default": "cover"
+        },
+        "image": {
+          "description": "An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF\nor JPEG XL where the codec is installed (decoded with the Windows Imaging Component). At\nmost 8192 pixels per side and 128 MiB. Absolute or relative to the folder of\n`tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video": {
+          "description": "A video file that Windows can play (MP4 with H.264 everywhere; HEVC, VP9 or AV1 with\ntheir codec extensions), played in a loop without sound. Absolute or relative to the folder\nof `tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MediaFit": {
+      "description": "How an image or video fills its area",
+      "oneOf": [
+        {
+          "description": "fills the area, keeping the aspect ratio; the rest is cut off (alias \"fill\")",
+          "type": "string",
+          "const": "cover"
+        },
+        {
+          "description": "the whole picture, keeping the aspect ratio; color around it (alias \"fit\")",
+          "type": "string",
+          "const": "contain"
+        },
+        {
+          "description": "fills the area exactly; the aspect ratio is not kept",
+          "type": "string",
+          "const": "stretch"
+        },
+        {
+          "description": "at its own size, centred; color around it",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "repeated at its own size from the top-left corner",
+          "type": "string",
+          "const": "tile"
+        },
+        {
+          "description": "the same as \"cover\"",
+          "type": "string",
+          "const": "fill"
+        },
+        {
+          "description": "the same as \"contain\"",
+          "type": "string",
+          "const": "fit"
+        }
+      ]
+    },
     "MonitorMatch": {
       "description": "Criteria that identify a physical monitor. All given criteria must match.",
       "type": "object",
@@ -2320,7 +2398,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
           "type": [
             "integer",
             "null"
@@ -2342,7 +2420,7 @@
           }
         },
         "match": {
-          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: text\nmatched against the device's manufacturer and product name, or `vid:pid` in hex (e.g.\n`\"feed:6060\"`); without it, the first suitable device is used.",
+          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX\nmicrophones, Gigabyte Fusion 2: text matched against the device's manufacturer and product\nname, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without it, the first suitable device is\nused.",
           "type": [
             "string",
             "null"
@@ -2690,6 +2768,18 @@
         }
       ]
     },
+    "SceneBackground": {
+      "description": "The background of a scene: the name of a wallpaper package, or an image or a video",
+      "anyOf": [
+        {
+          "description": "The name of a wallpaper package",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/MediaBackground"
+        }
+      ]
+    },
     "ScratchpadSettings": {
       "description": "Scratchpad window size.",
       "type": "object",
@@ -2996,8 +3086,8 @@
           }
         },
         "span": {
-          "description": "Render one wallpaper spanning all monitors instead of one per monitor.",
-          "type": "boolean",
+          "description": "How wallpapers are laid out over several monitors: `false` (or `\"monitor\"`) shows a\ncomplete wallpaper on every monitor, `\"desktop\"` one seamless canvas over all monitors\n(each renders its own part), `true` one window over the bounding box of all monitors\n(the original span mode).",
+          "$ref": "#/$defs/WallpaperSpan",
           "default": false
         },
         "widgets": {
@@ -3070,15 +3160,25 @@
             "$ref": "#/$defs/ParamValue"
           }
         },
+        "span": {
+          "description": "How this monitor takes part in spanning (overrides `[wallpaper] span` for this monitor):\n`\"desktop\"` joins the desktop canvas, `\"monitor\"` keeps a picture of its own. Not used\nwith `[wallpaper] span = true`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WallpaperSpan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "wallpaper": {
-          "description": "Name of the wallpaper package.",
+          "description": "Name of the wallpaper package or scene (empty or omitted: `default` and the schedule\ndecide, e.g. for an entry that only sets `span`).",
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "monitor",
-        "wallpaper"
+        "monitor"
       ]
     },
     "WallpaperScene": {
@@ -3086,8 +3186,8 @@
       "type": "object",
       "properties": {
         "background": {
-          "description": "The background: the name of a wallpaper package.",
-          "type": "string"
+          "description": "The background: the name of a wallpaper package, or an image or a video\n(`{ image = \"…\" }`, `{ video = \"…\" }` with `fit`, `color`, `fallback`).",
+          "$ref": "#/$defs/SceneBackground"
         },
         "layers": {
           "description": "Image layers over the background, back to front (at most 4).",
@@ -3108,7 +3208,7 @@
           }
         },
         "params": {
-          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`).",
+          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`); with an image or video, of its `fallback`.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"
@@ -3184,6 +3284,23 @@
         }
       },
       "additionalProperties": false
+    },
+    "WallpaperSpan": {
+      "description": "How wallpapers are laid out over several monitors",
+      "anyOf": [
+        {
+          "description": "One canvas over the whole desktop, rendered per monitor (\"desktop\"), or a complete wallpaper per monitor (\"monitor\")",
+          "type": "string",
+          "enum": [
+            "desktop",
+            "monitor"
+          ]
+        },
+        {
+          "description": "true: one window over the bounding box of all monitors (the original span mode); false: a wallpaper per monitor",
+          "type": "boolean"
+        }
+      ]
     },
     "WallpaperWidget": {
       "description": "One widget on the wallpaper, `[[wallpaper.widgets]]`.\n\nWidgets are drawn over the wallpaper (over the image layers of a scene) at the monitor's full\nresolution. They pause with the wallpaper and never keep it from pausing.",

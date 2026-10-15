@@ -22,6 +22,12 @@ pub(crate) fn led_positions(manager: &mut DeviceManager) -> Vec<DeviceLeds> {
     manager.led_positions()
 }
 
+/// The PC woke up from standby: USB devices that may have been reset are set up anew and get
+/// the last frame again.
+pub(crate) fn resumed(manager: &DeviceManager) {
+    manager.resumed();
+}
+
 /// Turns every LED off and releases the device connections with a bounded wait (used when RGB
 /// is disabled and at exit).
 pub(crate) fn shutdown(manager: DeviceManager) {
@@ -38,6 +44,7 @@ mod tests {
         set_canvas_aspect(&mut manager, 2.0);
         set_canvas_frame(&mut manager, Some(&CanvasFrame::default()));
         set_canvas_frame(&mut manager, None);
+        resumed(&manager);
         assert!(led_positions(&mut manager).is_empty());
         shutdown(manager);
     }

@@ -52,7 +52,9 @@ float fbm4(float2 p)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed * 0.05;
-    float2 p = (uv - 0.5) * float2(aspect, 1.0) * scale;
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float2 p = (canvas_uv(uv) - 0.5) * float2(ratio, 1.0) * scale;
 
     float2 q = float2(fbm3(p + float2(0.0, t)), fbm3(p + float2(5.2, 1.3) - t));
     float f = fbm4(p + 3.0 * q + float2(1.7, 9.2) + t * 0.7);
@@ -62,7 +64,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     col = lerp(col, color_b.rgb, saturate(pow(max(f, 0.0), 3.0) * 2.2));
     col *= 0.25 + 1.1 * f * f;
 
-    float2 cell = floor(pos.xy / 3.0);
+    // Stars in cells of 3 render pixels.
+    float2 cell = floor(canvas_pos(uv) / (3.0 * canvas_rect.w / max(resolution.y, 1.0)));
     float star = step(0.997, hash12(cell)) * (0.5 + 0.5 * hash12(cell + 5.0));
     col += star * (1.0 - saturate(f * 1.5));
 

@@ -24,9 +24,9 @@ commands, and able to migrate a komorebi setup in one step.
   disk, network, Wi-Fi, Bluetooth, battery, power menu, volume, microphone, brightness, media,
   weather, keyboard layout, uptime, notification area, custom commands, text and separators;
   mouse actions, popups and different bars per monitor.
-* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, span
-  mode across monitors, *scenes*: up to four image layers over a wallpaper that move with
-  the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
+* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, one
+  seamless canvas across all monitors, *scenes*: an image or a video (or a shader) as background
+  with up to four image layers over it that move with the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
   the music like a heart monitor:
 
   ```toml
@@ -43,8 +43,9 @@ commands, and able to migrate a komorebi setup in one step.
 * **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
   native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
   SignalRGB's), **Roccat Kone Aimo** mice, **Corsair Hydro** Platinum / Pro XT / Elite RGB
-  coolers and **Gigabyte RGB Fusion 2** mainboards, everything **OpenRGB** supports (e.g.
-  mainboards and RAM), and Razer Chroma, Nanoleaf and Govee.
+  coolers, **HyperX QuadCast S / DuoCast / QuadCast 2 S** microphones and **Gigabyte RGB Fusion
+  2** mainboards, everything **OpenRGB** supports (e.g. RAM and graphics cards; side by side
+  with the native drivers), and Razer Chroma, Nanoleaf and Govee.
 * **Settings application** (`tessera-settings`): every setting with a search over all pages
   (Ctrl+F), editors for rules, hotkeys, scenes and wallpaper widgets (with live previews), import from komorebi and yasb, and a text
   editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine

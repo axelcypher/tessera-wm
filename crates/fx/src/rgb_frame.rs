@@ -19,7 +19,7 @@
 //! was before desktop placement existed.
 
 use tessera_config::RgbConfig;
-use tessera_config::desktop_space::DesktopRect;
+use tessera_config::desktop_space::{CanvasView, DesktopRect};
 use tessera_config::rgb_layout::{CanvasFrame, Placement};
 
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH};
@@ -85,8 +85,18 @@ pub fn canvas_frame(
 /// (every device uses canvas coordinates) it is the canvas' own 2:1, as it always was.
 #[must_use]
 pub fn effect_aspect(frame: Option<&CanvasFrame>) -> f32 {
-    let canvas = CANVAS_WIDTH as f32 / CANVAS_HEIGHT as f32;
-    frame.map(|f| f.area).filter(|a| !a.is_empty()).map_or(canvas, |a| a.aspect().clamp(0.1, 10.0))
+    effect_view(frame)
+        .map_or(CANVAS_WIDTH as f32 / CANVAS_HEIGHT as f32, |v| ((v.canvas[0] / v.canvas[1]) as f32).clamp(0.1, 10.0))
+}
+
+/// Where an effect lies in the desktop canvas ([`CanvasView`], the shader inputs `canvas_rect`
+/// and `canvas_size`): with a frame the RGB canvas is the whole of its area, so `canvas_size` is
+/// that area in desktop pixels (its proportions on the desktop) and `canvas_uv(uv) == uv`.
+/// `None` without a frame: the canvas is its own 128 × 64 pixel canvas, as always.
+#[must_use]
+pub fn effect_view(frame: Option<&CanvasFrame>) -> Option<CanvasView> {
+    let area = frame.map(|f| f.area).filter(|a| !a.is_empty())?;
+    Some(CanvasView::whole([f64::from(area.width), f64::from(area.height)]))
 }
 
 /// The frame the device layout preview of the settings app samples the canvas image with: the
@@ -201,6 +211,10 @@ mod tests {
         let frame = canvas_frame(&keyboard, &three, Some(three[1]), Shows::Effect).unwrap();
         assert_eq!(frame.area, DesktopRect::new(0.0, 0.0, 5760.0, 1600.0));
         assert_eq!(effect_aspect(Some(&frame)), 3.6);
+        // In the shared canvas definition the effect is the whole canvas, in desktop pixels.
+        let view = effect_view(Some(&frame)).unwrap();
+        assert!(view.is_whole() && view.canvas == [5760.0, 1600.0]);
+        assert_eq!(effect_view(none.as_ref()), None);
         // A circle of the shader (`uv.x * aspect`) is as wide as high on the desktop: a radius of
         // 0.1 in units of the height covers 0.1 / aspect of the width, 160 px either way.
         let aspect = effect_aspect(Some(&frame));
