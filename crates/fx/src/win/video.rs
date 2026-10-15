@@ -16,6 +16,9 @@
 //! (all of them paused) nobody takes frames, the queue stays full and the decoder thread sleeps,
 //! so a paused video costs nothing. Frames are shown at the video's own rate, never faster.
 //!
+//! The render thread never touches the file: even whether it exists is checked on the decoder
+//! thread (on a network drive that is away that alone takes about 20 seconds).
+//!
 //! Dropping a player never waits for its decoder thread on the render thread: a thread that is
 //! still opening the file (negotiating the hardware decoder, reading from a slow network drive)
 //! stops on its own once that returns, and a short-lived helper thread collects it.
@@ -177,18 +180,33 @@ impl std::fmt::Debug for VideoPlayer {
 
 impl VideoPlayer {
     /// Starts decoding `path` with the render device of `gpu` (hardware decoding unless the
-    /// device is WARP). `wake` is signalled when the first frame or an error arrives.
+    /// device is WARP). `wake` is signalled when the first frame or an error arrives. Returns at
+    /// once: the file is not touched on the calling (render) thread.
     pub(crate) fn open(gpu: &Gpu, path: &Path, wake: Arc<Event>) -> Self {
-        if !path.is_file() {
-            let player = Self::new(path);
-            player.shared.lock().error = Some(format!("{} does not exist", path.display()));
-            return player;
-        }
+        Self::open_checked(gpu, path, wake, Path::is_file)
+    }
+
+    /// [`Self::open`] with the check whether the file exists (`exists`; the tests give it one
+    /// that blocks). The check runs on the decoder thread like everything else that touches the
+    /// file: on a network drive that is away it alone takes about 20 seconds.
+    pub(crate) fn open_checked(
+        gpu: &Gpu,
+        path: &Path,
+        wake: Arc<Event>,
+        exists: impl FnOnce(&Path) -> bool + Send + 'static,
+    ) -> Self {
         let device = (!gpu.software).then(|| gpu.device.clone()).filter(|_| gpu.protect_for_video());
         let thread_path = path.to_path_buf();
         let device = DeviceHandle(device);
         Self::spawn(path, move |shared| {
             let device = device;
+            if !exists(&thread_path) {
+                // Dropped meanwhile: nobody waits for the answer.
+                if !shared.lock().stop {
+                    set_failed(shared, &wake, format!("{} does not exist", thread_path.display()));
+                }
+                return;
+            }
             decoder(&thread_path, device.0.as_ref(), shared, &wake);
         })
     }
@@ -675,13 +693,19 @@ fn frame_data(sample: IMFSample, info: &VideoInfo, stride: i32) -> windows::core
     Ok(FrameData::Cpu { pixels, pitch: row })
 }
 
+/// The video cannot be shown (or stopped playing): hands `message` to the render thread and
+/// wakes it. The render thread logs it (once per series of attempts, see `render.rs`).
+fn set_failed(shared: &Shared, wake: &Event, message: String) {
+    shared.lock().error = Some(message);
+    wake.set();
+}
+
 /// The decoder thread: opens the video, then decodes frames into the queue (waiting while it is
 /// full) and starts over at the end, until the player stops or the video breaks.
 fn decoder(path: &Path, device: Option<&ID3D11Device>, shared: &Shared, wake: &Event) {
     let fail = |message: String| {
-        tracing::warn!(path = %path.display(), "video cannot be shown: {message}");
-        shared.lock().error = Some(message);
-        wake.set();
+        tracing::debug!(path = %path.display(), "video cannot be shown: {message}");
+        set_failed(shared, wake, message);
     };
     let _com = match ComGuard::mta() {
         Ok(com) => com,
@@ -827,6 +851,66 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         drop(player);
+    }
+
+    /// P11v2-M1: `open` does not look at the file on the calling (render) thread. A check that
+    /// blocks (a network drive that is away: about 20 s) runs on the decoder thread; `open`
+    /// returns at once, the player loads meanwhile and fails afterwards; dropping it while the
+    /// check still runs does not wait either.
+    #[test]
+    fn opening_never_waits_for_the_file_system() {
+        let (cache, dir) = temp_cache("video-slow-check");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let slow = |_: &Path| {
+            std::thread::sleep(Duration::from_millis(1500));
+            false
+        };
+        let wake = Arc::new(Event::new().unwrap());
+        let t = Instant::now();
+        let mut player = VideoPlayer::open_checked(&gpu, Path::new(r"\\nas\away\video.mp4"), Arc::clone(&wake), slow);
+        assert!(t.elapsed() < Duration::from_millis(200), "open blocked for {:?}", t.elapsed());
+        assert!(matches!(player.status(), VideoStatus::Loading) && !player.failed());
+        player.advance(&gpu, Instant::now(), true).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(200), "advance blocked for {:?}", t.elapsed());
+        // The answer comes later, with a wake-up of the render thread.
+        wake.wait(Some(Duration::from_secs(10)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !player.failed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(player.status(), VideoStatus::Failed), "{:?}", player.status());
+        assert!(player.error().is_some_and(|e| e.ends_with("does not exist")), "{:?}", player.error());
+        drop(player);
+        // Dropped while the check still runs: returns at once, and no error is set afterwards.
+        let player = VideoPlayer::open_checked(&gpu, Path::new("slow.mp4"), Arc::new(Event::new().unwrap()), slow);
+        let t = Instant::now();
+        drop(player);
+        assert!(t.elapsed() < Duration::from_millis(100), "the drop blocked for {:?}", t.elapsed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P11v2-M1 against a real unreachable network path (an address of the documentation range,
+    /// RFC 5737): `open` returns at once, the check takes its time on the decoder thread. Not in
+    /// the regular suite: it needs the network stack and waits for its timeout (about 20 s).
+    #[test]
+    #[ignore = "waits for the timeout of an unreachable network path"]
+    #[allow(clippy::print_stdout)]
+    fn opening_a_video_on_an_unreachable_share_returns_at_once() {
+        let (cache, dir) = temp_cache("video-unc");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let t = Instant::now();
+        let player =
+            VideoPlayer::open(&gpu, Path::new(r"\\192.0.2.1\share\video.mp4"), Arc::new(Event::new().unwrap()));
+        let opened = t.elapsed();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !player.failed() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("open returned after {opened:?}; the decoder thread answered after {:?}", t.elapsed());
+        assert!(opened < Duration::from_millis(200), "open blocked for {opened:?}");
+        assert!(player.error().is_some_and(|e| e.ends_with("does not exist")), "{:?}", player.error());
+        drop(player);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A video that breaks while it plays holds its last frame, no longer `live`, and shows no

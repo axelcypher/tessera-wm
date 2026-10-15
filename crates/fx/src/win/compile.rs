@@ -482,7 +482,8 @@ pub(crate) struct LoadedImage {
 #[derive(Debug, Clone)]
 pub(crate) struct PrepareJob {
     pub(crate) program: Arc<Program>,
-    /// Ignore the cache (its entry was rejected by the runtime).
+    /// Ignore the cache: its entry was rejected by the runtime and is removed (here, on the
+    /// worker, not on the render thread).
     pub(crate) skip_cache: bool,
 }
 
@@ -521,6 +522,8 @@ fn prepare(
     // Only built-in packages are known to compile quickly.
     let isolated = program.origin != Some(Origin::Builtin);
     let compiled = if job.skip_cache {
+        // The entry the runtime rejected goes first (also if compiling fails now).
+        ShaderCache::invalidate(&cache.dir.join(cache_file_name(key)));
         compile_with(&source.text, PIXEL_TARGET, Some(source), isolated).map(|b| {
             cache.store(&cache.dir.join(cache_file_name(key)), &b);
             Compiled { bytecode: b, from_cache: None }

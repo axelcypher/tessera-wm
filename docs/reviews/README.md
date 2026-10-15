@@ -12,16 +12,20 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 3 | 8.2 | nicht bestanden | [phase-1-attempt-3.md](phase-1-attempt-3.md) |
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
+| 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
+| 2 – Konfiguration, IPC, Common, CLI (Nachtrag: V4-N1 bis N4, IPC-Namespace der Tests) | 5 | 8.9 | **bestanden** | [phase-2-attempt-5.md](phase-2-attempt-5.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
+| 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
+| 4 – Statusleiste tessera-bar (Nachtrag: V3-N1 bis N5) | 4 | 8.8 | **bestanden** | [phase-4-attempt-4.md](phase-4-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -44,6 +48,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
+| 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -52,6 +57,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
+| 10 – Desktop-Icons (Nachtrag: P10v3-N1 bis N3, Testisolation) | 4 | 9.0 | **bestanden** | [phase-10-attempt-4.md](phase-10-attempt-4.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
@@ -68,14 +74,25 @@ abgelegt und begründet die vergebene Note.
   waren; dazu RV5-1 und zwei danach sichtbare Code-Fehler (maximiert geöffnete Floating-Fenster
   wurden auf ihre Regel-Geometrie verschoben; maximierte Floating-/Sticky-Fenster wurden
   maximiert verschoben). Die erweiterten Property-Tests laufen jetzt ohne `#[ignore]` mit allen
-  Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt.
+  Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt. Nachgeprüft in Versuch 6
+  (8.7; 1 000 000 Fälle je Modus grün, das Testgerüst schwächt kein Orakel ab). Offen aus
+  Versuch 6, niedrig (in Arbeit):
+  - RV6-1: Ein verstecktes, maximiertes Fenster, das seinen Marker verlor (Monitor abgesteckt,
+    Stapel gezogen, Neustart) und ohne Tesseras `Show` sichtbar wird, landet maximiert in seiner
+    Kachel (`core/src/wm/mod.rs:834-847`, `daemon/src/win/platform.rs:369-376`).
+  - T-4: Das Gerüst wendet `Unmaximize` sofort an und verdeckt RV6-1; der Übergang Vollbild →
+    maximiert wird nicht mehr erzeugt.
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
   (Datei sperren, nicht den Ordner); Warnung im erhöhten `tesserac check` und ein
   HKLM-Vertrauensanker fehlen. Offen bleiben Windows-Integrationstests für Rechteprüfung,
   Shell-Token und Pipe-Fallback. Neu: Alle Tests nutzen einen eigenen IPC-Namespace
-  (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr.
+  (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr. Nachgeprüft in
+  Versuch 5 (8.9; V4-N3 Ende-zu-Ende mit echten Low-IL-Prozessen geprüft, der Namespace öffnet
+  keinen Weg über eine Rechtegrenze). Offen aus Versuch 5, niedrig (in Arbeit): P2v5-N1
+  (`TESSERA_IPC_NAMESPACE` wirkt auch in Release-Builds; „not running“ nennt ihn nicht, die Doku
+  erwähnt es nicht).
 - **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Nach dem
   Review behoben, nicht nachgeprüft:
   - R3-1 (Wiederherstellen schob nicht verwaltete Fenster auf ihre alte Kachel): `1c51084`, mit
@@ -93,12 +110,21 @@ abgelegt und begründet die vergebene Note.
   - R3-5: Pass-through am Ende eines Oneshot-Modus.
 
   Offen bleibt R3-7: kein Integrationstest des echten Executors auf Windows (bräuchte den
-  UI-Thread mit Tray, globalen Hooks und echten Fenstern).
+  UI-Thread mit Tray, globalen Hooks und echten Fenstern). Nachgeprüft in Versuch 4 (8.7;
+  Simulation mit 25 000 Fällen je Modus grün). Offen aus Versuch 4, niedrig (in Arbeit):
+  P3v4-N1 (Fenster eines Arbeitsbereichs ohne Kachelung zählen als `Location::Tiled` und
+  springen nach Win+Pfeil beim Wiederherstellen zurück, `manager.rs:1097`); vermutet: beim
+  Zeigen minimiert versteckter, nativ maximierter Fenster prüft `unmaximize_now` zu früh, ob
+  das Fenster noch minimiert ist.
 - **Phase 4:** Mit 8.7 bestanden. V3-N1 bis V3-N5 sind nach dem Review in `199d498` behoben,
   nicht nachgeprüft (Poller der Helligkeit, Wetter-Abruf nach einer Vorhersage, Prüfung der
   schwebenden Leiste mit Overrides und physischen Pixeln, Doku, Migration der unteren Leiste).
   V3-N6 (Migration, Absicht des Nutzers unklar) bleibt bewusst offen, ebenso die
-  `--stats`-Messung unter Windows.
+  `--stats`-Messung unter Windows. Nachgeprüft in Versuch 4 (8.8). Offen aus Versuch 4, alle
+  niedrig (in Arbeit): P4v4-N1 (Helligkeitswert während des Rücklesens vom älteren Messwert
+  überholt), P4v4-N2 (ein `[[monitors]]`-Eintrag unterdrückt die Warnung zur schwebenden Leiste
+  für alle Monitore), P4v4-N3 (Wetter: Doku zum nächsten Abruf stimmt im Backoff nicht), P4v4-N4
+  (Migration: untere Leiste auf genau einer gängigen Monitorhöhe wird zur oberen).
 - **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
   dem Review bearbeitet, nicht nachgeprüft:
   - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
@@ -165,7 +191,9 @@ abgelegt und begründet die vergebene Note.
     „geschlossene“ Ports, zu knappe Timeouts, laufzeitabhängige Fusion-2-Zufallssitzungen):
     `8ce24ec`, `984f77d`, `bbcb396`.
 
-  Offen aus Versuch 7, beide niedrig (in Arbeit):
+  Aus Versuch 7, beide niedrig, nach dem Review in `7fade73` behoben, nicht nachgeprüft
+  (Fusion 2: Schwarz wird einmal wiederholt, Apply nur für Zonen, die es annahmen; 24
+  Belastungsläufe ohne „applied without a colour“):
   - P5v7-N1: Die vermutete Fusion-2-Meldung „zone N applied without a colour“ ist bestätigt.
     `restore` schickt das Apply auch für Zonen, deren schwarzer Report fehlschlug
     (`fusion2.rs:903, 934-943`); fällt beim Beenden ein Report aus, bleibt LED1 farbig. Nur
@@ -228,7 +256,12 @@ abgelegt und begründet die vergebene Note.
   migrierte Datei 387–426 ms → 13–18 ms, Auswertung pro Fenster unverändert). Die niedrigen
   Befunde aus Versuch 4 sind nach dem Review in `9b46f1c` behoben, nicht nachgeprüft (negierte
   Bedingungen zählen nur noch neben `exe`/Pfad als Abdeckung, die Probe kennt alle üblichen
-  Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus):
+  Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus). Nachgeprüft in Versuch 5
+  (9.0; an der echten `applications.json` belegt, Kompilierzeit unverändert). Offen aus
+  Versuch 5, niedrig (in Arbeit): P8v5-N1 (eigene Regel mit genau den Bedingungen eines
+  Community-`ignore`s aus Klasse plus negiertem Titel hebt es nicht auf; nur Ableton Live) und
+  P8v5-N2 (die Probe kennt nur `C:\Users\Public`; ein Pfad im echten Benutzerprofil hebt z. B.
+  Zooms `ignore` auf). Die Befunde aus Versuch 4:
   - P8v4-N1: Negierte Klassen- oder Titelbedingungen zählen immer als Abdeckung, auch wenn jedes
     Fenster sie erfüllt (`class != ""` hebt 54 von 168 `ignore`s auf); die Doku sagt das
     Gegenteil.
@@ -266,7 +299,11 @@ abgelegt und begründet die vergebene Note.
   (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Die Befunde aus
   Versuch 3 sind nach dem Review behoben, nicht nachgeprüft: N1 und N2 in `ae5ef05`, N3 und die
   Testisolation in `f1c6798` (eigener IPC-Namespace `TESSERA_IPC_NAMESPACE` für alle Tests; eine
-  ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Die Befunde:
+  ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Nachgeprüft in
+  Versuch 4 (9.0). Offen aus Versuch 4, niedrig (in Arbeit): P10v4-N1 (zurückgehaltene Eingabe
+  wird nicht verworfen, wenn die folgende nicht zählt, und später ohne erneute Prüfung von
+  Fokus und Cursor gemeldet); vermutet: ein sehr kleines Zeitfenster zwischen neuer
+  Icon-Ansicht und `Found` im Manager. Die Befunde aus Versuch 3:
   - P10v3-N1: Ein Modifikator, der vor einem Tessera-Hotkey gedrückt wird, zählt als Aktivität
     (15 von 25 Drücken bei 150 ms Vorlauf); die Doku verspricht mehr.
   - P10v3-N2: `observe_icons` deutet weiter die aktuelle Ansicht; das 2-s-Polling des Tabs lässt
@@ -313,8 +350,10 @@ abgelegt und begründet die vergebene Note.
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
   bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Die drei niedrigen Befunde aus
-  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Offen aus Versuch 3,
-  beide niedrig (in Arbeit):
+  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Aus Versuch 3, beide
+  niedrig, nach dem Review in `7fade73` behoben, nicht nachgeprüft (Warnung für alte „… #2“-
+  Geräte mit Klar-`match`, eine gemeinsame Regel in `tessera-config`; ein leeres `match`
+  bedeutet jetzt auch im FX-Dienst den Namen):
   - P12v3-N1: Geräte, die ein früherer Editor für „… #2“ mit Klar-`match` schrieb, bleiben
     vertauscht; der freie Riegel heißt dann ebenfalls „… #2“, ohne Warnung.
   - P12v3-N2: `copy_number` doppelt mit abweichenden Regeln (`rgb/src/openrgb/mod.rs:177-185`,
