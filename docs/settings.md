@@ -172,7 +172,8 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   check single monitors; names and `"primary"` from the file are kept), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
-  the timeout and what the dot does after it.
+  the timeout and what the dot does after it. The explanation of **Reacts to** suggests the
+  loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
 
 ### Desktop icons
 

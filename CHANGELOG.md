@@ -68,6 +68,22 @@ such as `-rc.1`.
   rule of yours without `exe` or `path` does not override a community `ignore` of an
   application.
 
+### Fixed
+
+* Audio trace widget: off-beat hi-hats no longer pulse at 100 to 110 BPM or after a tempo
+  change (but for at most one pulse in its first two seconds), and in trap a hi-hat no longer
+  pulses right before the 808. A kick drum on the "and" that counts only for being stronger no
+  longer sets the beat period, and an onset without a bass part counts as on the beat grid only
+  within 75 ms of it. Measured with synthetic tracks: pop at 100 and 108 BPM 2.8 and 1.1 extra
+  pulses per 10 s before, none now; trap 1.7 extra pulses and as many double pulses per 10 s
+  before, none now. Below about 100 BPM an off-beat hi-hat still pulses now and then (1 to 6
+  times in 10 s in pop at 75–95 BPM). docs/wallpapers.md lists this, and it and the settings
+  application suggest `mode = "level"` for trap and trance with an off-beat bass.
+* Audio trace widget: on a very coarsely sampled line (the lowest `speed`, a rotated 32:9
+  monitor, the dot outside it) four or more beats a second could fill the line's point budget
+  with the extra points at the corners of the pulses and cut the line off on the monitor. The
+  corner points are now limited; the spikes keep their full height.
+
 ## [0.1.0] — first release (not yet published)
 
 ### Configuration
