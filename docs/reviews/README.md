@@ -24,9 +24,11 @@ abgelegt und begründet die vergebene Note.
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
