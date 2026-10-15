@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_config::community::{
     self, CACHE_VERSION, Cache, CommunityRulesConfig, CommunityStatus, Compiled, MAX_DOWNLOAD_SIZE, Overridden,
-    count_entries,
+    Overrides, Uncovered, count_entries,
 };
 use tessera_core::rules::{Rule, RuleLayer, RuleSet};
 
@@ -220,6 +220,8 @@ pub struct Prepared {
     pub skipped: Vec<String>,
     /// Community rules the configured rules override.
     pub overridden: Vec<Overridden>,
+    /// Community `ignore`s that configured rules for the same application do not cover.
+    pub uncovered: Vec<Uncovered>,
     /// Rules added and removed compared with the previous version.
     pub added: usize,
     /// See [`Self::added`].
@@ -507,22 +509,24 @@ impl<H: Http> Updater<H> {
         let (entries, excluded, skipped) = compiled.as_ref().map_or((0, 0, Vec::new()), |c| {
             (c.converted.entries.len(), c.converted.excluded, c.converted.skipped.clone())
         });
-        let overridden = match (&compiled, self.user_rules.is_empty()) {
+        let Overrides { overridden, uncovered } = match (&compiled, self.user_rules.is_empty()) {
             (Some(c), false) => match RuleSet::compile(&self.user_rules) {
-                Ok(user) => c.overridden_by(&user),
-                Err(_) => Vec::new(),
+                Ok(user) => c.overrides(&user),
+                Err(_) => Overrides::default(),
             },
-            _ => Vec::new(),
+            _ => Overrides::default(),
         };
         let last = &self.prepared;
         let last_rules: Vec<Rule> = last.layer.rules().cloned().collect();
         let new_rules = compiled.as_ref().map(|c| c.converted.rules.as_slice()).unwrap_or_default();
-        let same_rules = new_rules == last_rules.as_slice();
+        // The same rules and the same exempt executables (`exclude` may change only those).
+        let same_rules = new_rules == last_rules.as_slice() && layer.exempt() == last.layer.exempt();
         if same_rules
             && entries == last.entries
             && excluded == last.excluded
             && skipped == last.skipped
             && overridden == last.overridden
+            && uncovered == last.uncovered
         {
             return None;
         }
@@ -536,6 +540,7 @@ impl<H: Http> Updater<H> {
             excluded,
             skipped,
             overridden,
+            uncovered,
             added,
             removed,
             source,

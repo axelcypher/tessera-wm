@@ -3163,6 +3163,7 @@ dependencies = [
  "notify",
  "proptest",
  "regex",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",

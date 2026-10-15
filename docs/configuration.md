@@ -599,6 +599,13 @@ Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-i
 | `"float"` | Manage the window as a floating window. |
 | (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |
 
+Your actions also win over the community rules, with one exception: a community `ignore` that
+concerns only some windows of an application (for instance its dialogs, by their class) gives
+way only to a rule of yours that looks at the class too. `exe = "idea64.exe"` with
+`action = "tile"` tiles the IDE but leaves its dialogs ignored. `tesserac rules community`, the
+*App rules* page and the log name the community rules that keep windows of your rules ignored;
+see [`[community_rules]`](#community_rules).
+
 ### Placement
 
 `workspace` (name or 0-based index) and `monitor` (configured `name` or 0-based index) place a
@@ -639,7 +646,7 @@ automatically, so applications work well without rules of your own.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Download the community rules regularly and apply them. `false`: no download and no community rules. |
-| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`, which leaves out the rules for that executable). Case-insensitive. |
+| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`). No community rule applies to the windows of an excluded executable, or of the executables an excluded entry names, also no rule of another entry that only looks at the class or title. Case-insensitive. |
 | `interval_hours` | integer | `24` | Hours between checks for a new version (1 to 720). |
 | `url` | string | the community file | HTTPS address of the file (`https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json`); point it at a copy on an internal server if you like. Only `https://` addresses are accepted. |
 
@@ -665,26 +672,77 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
   `Zoom.exe`. A rule of yours with `action = "manage"`, `"float"` or `"tile"` lifts it too.
 * A community `ignore` gives way only to a rule of yours that **looks at every property it
   looks at**: for each of `exe`, `class`, `title` and `path` that the community rule has a
-  condition on, your rule has one too (any condition; a `path` condition also counts for `exe`).
-  An `ignore` of a whole application (only `exe`) gives way to every rule of yours for that
-  application. Many community `ignore`s concern only some windows of an application: the
+  condition on, your rule has one too that narrows the property down:
+  * For `exe` and `path`, your condition has to **name the application**. A negated condition
+    (`exe = { equals = "x.exe", negate = true }`) or one that every program satisfies
+    (`regex = ".*"`, `ends_with = ".exe"`, `path = { contains = "\\" }`,
+    `path = { starts_with = "C:\\Program Files" }`) does not. Tessera tries the condition with
+    two made-up programs in the usual installation folders; a condition both satisfy does not
+    name an application. A `path` condition that names the application also counts for `exe`
+    (`path = { ends_with = "\\zoom.exe" }`).
+  * For `class` and `title`, any condition counts, a negated one included
+    (`class = { equals = "SunAwtFrame", negate = true }`: every window of the application
+    except its main window), except one that every window satisfies (`regex = ".*"`).
+
+  An `ignore` of a whole application (only `exe`) gives way to every rule of yours that names
+  the application. Many community `ignore`s concern only some windows of an application: the
   dialogs of the JetBrains IDEs (`class = "SunAwtDialog"`), Photoshop's dialog boxes, plug-in
   or picture-in-picture windows. They stay in force when you place the application with
-  `exe = "idea64.exe"` and `workspace = "code"`, so these windows are not tiled. To manage them
-  as well, write a rule for them, e.g. `exe = "idea64.exe"`, `class = "SunAwtDialog"`,
-  `action = "float"`, or add the entry to `exclude`. A rule of yours that does not name the
-  application (only a `class` or `title`, such as a rule that floats all dialogs) does not
-  lift a community `ignore` of an application. An `ignore` of yours always wins.
+  `exe = "idea64.exe"` and `workspace = "code"`, or tile it with `action = "tile"`, so these
+  windows are not managed. A rule of yours that does not name the application (only a `class`
+  or `title`, such as a rule that floats all dialogs, or a style rule for every program such as
+  `exe = { equals = "x.exe", negate = true }`, `titlebar = false`) does not lift a community
+  `ignore` of an application. An `ignore` of yours always wins.
+* Whether a community `ignore` is lifted does not depend on the order of your rules: if one of
+  your matching rules covers it (and wants the window managed: an action other than `ignore`,
+  or one of the attributes above), the actions of **all** your matching rules apply as usual,
+  also those of rules before it. Without community rules the result is the same.
 * Every other attribute you set overrides the community's. Options (`layered`, `slow-start`,
   ...) and `transparency = false` of matching community rules still apply unless your rule sets
-  them otherwise; to drop a community entry completely, add it to `exclude`.
+  them otherwise.
 
-`tesserac rules community` and the settings application list the community rules that your
-rules override. They are found the way windows are matched: for each community rule and each
-rule of yours, a window that both describe is built from their conditions (e.g. the executable
-of the community rule and the title your rule looks for) and the rules are evaluated for it;
-community rules whose windows only a regular expression describes are not checked. Each entry
-becomes one rule per identifier, converted like
+**To manage windows that a community `ignore` keeps ignored**, either write a rule for them
+that looks at what the community rule looks at, e.g. `exe = "idea64.exe"`,
+`class = "SunAwtDialog"`, `action = "float"`, or take the application out of the community
+rules with `exclude`: `exclude = ["IntelliJ IDEA"]` or `exclude = ["idea64.exe"]`. An excluded
+executable, and every executable an excluded entry names, is left alone by **all** community
+rules, also by rules of other entries that only look at the class or title. That matters because
+entries share such rules: nine JetBrains entries ignore `class = "SunAwtDialog"`, four Office
+entries `_WwB`, Firefox and Zen Browser `MozillaDialogClass`. An entry that names no executable
+(Unity's `UnityWndClass`) can only be excluded as a whole.
+
+`tesserac rules community` and the settings application list:
+
+* **overridden:** the community rules that your rules override: another action of yours, or a
+  lifted `ignore`;
+* **still ignored:** the community `ignore`s that keep some windows of a rule of yours ignored,
+  because your rule does not cover them (e.g. IntelliJ IDEA's `class = "SunAwtDialog"` for a rule
+  with `exe = "idea64.exe"`), with the property your rule would have to look at as well. Listed
+  where the community rule or its entry names the executable your rule names. A class rule of an
+  entry without an executable (`UnityWndClass` for a Unity-based program you tile by its
+  executable) cannot be foreseen: when such a window appears, the log says which community rule
+  keeps it ignored and what your rule does not look at (once per program and window class).
+
+Both are found the way windows are matched: for each community rule and each rule of yours that
+can change what it does, a window that both describe is built from their conditions (e.g. the
+executable of the community rule and the title your rule looks for; a regular expression gets
+an example string from its syntax), and all community rules and all your rules are evaluated for
+it. A community rule and a rule of yours are compared where they are about the same windows: for
+an `ignore`, a rule of yours that covers it, or a rule for the same application; for another
+action, a rule of yours that narrows down a property the community rule looks at. Limits:
+
+* The built window has only the properties the two rules look at. A narrow community `ignore`
+  (one that looks at the class or title) counts as overridden only if your rules also win for
+  windows that the entry's other `ignore`s describe as well: Firefox's picture-in-picture
+  window also has the class of its dialogs, which the community ignores too, so a rule of yours
+  with `exe = "firefox.exe"` and `title = "Picture-in-Picture"` does not override it (the class
+  `ignore` is listed as still in force instead).
+* Community rules with regular expressions that no example string can be built for are not
+  checked.
+* Runtime rules (`manage-rule`, `workspace-rule`, ...) are not included: they are evaluated the
+  same way, but the status only describes the rules of the configuration.
+
+Each entry becomes one rule per identifier, converted like
 `tesserac migrate` converts `applications.json` (see
 [migration.md](migration.md#applicationsjson)); identifiers that cannot be converted are skipped
 and listed by `tesserac rules community`. The entries are read in alphabetical order (the

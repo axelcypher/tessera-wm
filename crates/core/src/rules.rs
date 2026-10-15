@@ -338,23 +338,47 @@ impl Rule {
             || self.options.iter().any(|o| matches!(o, RuleOption::Layered | RuleOption::SlowStart))
     }
 
-    /// Whether this rule looks at every window property `other` looks at: for each of `exe`,
-    /// `class`, `title` and `path` that `other` has a condition on, this rule has one too (any
-    /// condition, negated ones included). A condition on the `path` also counts for `exe`: the
-    /// path names the executable.
+    /// Whether the action, placement or style of the rule wants the window managed: an action
+    /// other than `ignore`, or one of the attributes of [`Rule::implies_management`]. Such a
+    /// configured rule lifts the base layer's `ignore`s that it covers.
+    #[must_use]
+    pub fn wants_management(&self) -> bool {
+        self.action.is_some_and(|a| a != RuleAction::Ignore) || self.implies_management()
+    }
+
+    /// The action the rule sets: its `action`, or `float` for a `geometry` or `sticky = true`.
+    #[must_use]
+    pub fn effective_action(&self) -> Option<RuleAction> {
+        self.action.or_else(|| (self.geometry.is_some() || self.sticky == Some(true)).then_some(RuleAction::Float))
+    }
+
+    /// Whether this rule narrows down every window property `other` looks at: for each of `exe`,
+    /// `class`, `title` and `path` that `other` has a condition on, this rule has a condition
+    /// that narrows that property down (see below). A condition on the `path` that names the
+    /// application also counts for `exe`.
+    ///
+    /// * `exe` and `path`: the condition has to **name the application**. A negated condition
+    ///   (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`,
+    ///   `ends_with = ".exe"`, `path contains "\"`) does not. Whether every program satisfies it
+    ///   is tried with two made-up programs installed in the usual folders: a condition both of
+    ///   them satisfy does not name an application.
+    /// * `class` and `title`: any condition counts, negated ones included
+    ///   (`class != "SunAwtFrame"`: every window of the application except its main window),
+    ///   except one that every window satisfies (`regex = ".*"`, tried the same way).
     ///
     /// A configured rule overrides an `ignore` of the base layer (the community rules) only if
     /// it covers that rule. An `ignore` of a whole application (`exe = "Zoom.exe"`) gives way to
     /// every rule of yours for the application. One that the community narrowed to some of the
     /// application's windows (`class = "SunAwtDialog"`: the dialogs of an IDE) gives way only to
     /// a rule of yours that looks at the class too. A rule of yours that does not name the
-    /// application (only a `class` or `title`) does not override an `ignore` of the application.
+    /// application (only a `class` or `title`, or a broad `exe` condition) does not override an
+    /// `ignore` of the application. Rules that do not compile cover nothing.
     #[must_use]
-    pub const fn covers(&self, other: &Self) -> bool {
-        (other.exe.is_none() || self.exe.is_some() || self.path.is_some())
-            && (other.class.is_none() || self.class.is_some())
-            && (other.title.is_none() || self.title.is_some())
-            && (other.path.is_none() || self.path.is_some())
+    pub fn covers(&self, other: &Self) -> bool {
+        match (compile_rule(self, 0, None), compile_rule(other, 1, None)) {
+            (Ok((rule, ..)), Ok((other, ..))) => rule.covers(&other),
+            _ => false,
+        }
     }
 
     /// Number of conditions (every string or pattern, lists counted element by element) and how
@@ -451,12 +475,44 @@ pub enum Field {
 }
 
 impl Field {
-    const fn name(self) -> &'static str {
+    /// All properties, in the order of the configuration.
+    pub const ALL: [Self; 4] = [Self::Exe, Self::Class, Self::Title, Self::Path];
+
+    /// The key in the configuration (`exe`, `class`, `title`, `path`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Exe => "exe",
             Self::Class => "class",
             Self::Title => "title",
             Self::Path => "path",
+        }
+    }
+
+    /// The bit of the property in [`CompiledRule::looks_at`] and [`CompiledRule::narrows`].
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Exe => 1,
+            Self::Class => 2,
+            Self::Title => 4,
+            Self::Path => 8,
+        }
+    }
+
+    /// Values of the property for two made-up programs (`0`: "Probe", `1`: "ZZ9"), the path in
+    /// two usual installation folders each. A condition that accepts a value of both does not
+    /// narrow the property down (see [`Rule::covers`]).
+    const fn probes(self) -> &'static [(u8, &'static str)] {
+        match self {
+            Self::Exe => &[(0, "probe.exe"), (1, "zz9.exe")],
+            Self::Class => &[(0, "ProbeWindowClass"), (1, "ZZ9")],
+            Self::Title => &[(0, "Probe"), (1, "ZZ9 window")],
+            Self::Path => &[
+                (0, r"C:\Program Files\Probe\probe.exe"),
+                (1, r"C:\Program Files\ZZ9\zz9.exe"),
+                (0, r"C:\Users\Public\AppData\Local\Probe\probe.exe"),
+                (1, r"C:\Users\Public\AppData\Local\ZZ9\zz9.exe"),
+            ],
         }
     }
 
@@ -499,6 +555,20 @@ impl CompiledPattern {
         m != self.negate
     }
 
+    /// [`Self::matches`] for trying a condition out once (see [`narrows`]): a regular expression
+    /// uses a matching cache of its own that is dropped afterwards, so that trying the rules of a
+    /// layer does not keep a cache for every regular expression of the layer.
+    fn matches_once(&self, value: &str, lowered: &str) -> bool {
+        match &self.op {
+            Op::Regex(r) => {
+                let mut cache = r.create_cache();
+                let input = regex_automata::Input::new(value).earliest(true);
+                r.search_with(&mut cache, &input).is_some() != self.negate
+            }
+            _ => self.matches(value, lowered),
+        }
+    }
+
     /// Heap memory of a compiled regular expression (0 for the other operators).
     fn regex_memory(&self) -> usize {
         match &self.op {
@@ -512,6 +582,11 @@ impl CompiledPattern {
 struct CompiledRule {
     conditions: Vec<(Field, Vec<CompiledPattern>)>,
     rule: Rule,
+    /// The properties the rule has a condition on ([`Field::bit`]).
+    looks_at: u8,
+    /// The properties the rule narrows down (see [`Rule::covers`]; 0 for rules compiled within a
+    /// [`Budget`], which are only used as a base layer).
+    narrows: u8,
 }
 
 impl CompiledRule {
@@ -521,6 +596,38 @@ impl CompiledRule {
             let low = lowered.get(*field);
             patterns.iter().all(|p| p.matches(value, low))
         })
+    }
+
+    /// See [`Rule::covers`].
+    const fn covers(&self, base: &Self) -> bool {
+        // A path that names the application names its executable.
+        let narrows = self.narrows | ((self.narrows & Field::Path.bit()) >> 3);
+        base.looks_at & !narrows == 0
+    }
+
+    /// The properties `base` looks at that this rule does not narrow down (see [`Self::covers`]).
+    fn missing(&self, base: &Self) -> Vec<Field> {
+        let narrows = self.narrows | ((self.narrows & Field::Path.bit()) >> 3);
+        Field::ALL.into_iter().filter(|f| base.looks_at & !narrows & f.bit() != 0).collect()
+    }
+}
+
+/// Whether the condition (`patterns`, all of which must match) on `field` narrows the property
+/// down (see [`Rule::covers`]).
+fn narrows(field: Field, patterns: &[CompiledPattern]) -> bool {
+    let mut accepted = [false; 2];
+    for &(program, value) in field.probes() {
+        let lowered = value.to_lowercase();
+        if patterns.iter().all(|p| p.matches_once(value, &lowered)) {
+            accepted[usize::from(program)] = true;
+        }
+    }
+    let every_program = accepted == [true, true];
+    match field {
+        // The application is named: by a condition that is not negated, and not by one that
+        // every program satisfies.
+        Field::Exe | Field::Path => patterns.iter().any(|p| !p.negate) && !every_program,
+        Field::Class | Field::Title => patterns.iter().any(|p| p.negate) || !every_program,
     }
 }
 
@@ -646,6 +753,7 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
     let limits = RegexLimits::of(budget);
     let mut conditions = Vec::new();
     let mut title = false;
+    let (mut looks_at, mut narrowed) = (0, 0);
     for (field, matcher) in
         [(Field::Exe, &rule.exe), (Field::Class, &rule.class), (Field::Title, &rule.title), (Field::Path, &rule.path)]
     {
@@ -656,6 +764,12 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
             return Err(RuleError::EmptyList { index, name, field: field.name() });
         }
         title |= field == Field::Title;
+        looks_at |= field.bit();
+        // Only configured rules cover others; the rules of an untrusted source (the community
+        // rules, compiled within a budget) are a base layer and are not tried out.
+        if budget.is_none() && narrows(field, &patterns) {
+            narrowed |= field.bit();
+        }
         conditions.push((field, patterns));
     }
     if conditions.is_empty() {
@@ -667,7 +781,7 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
         regexes: patterns.clone().filter(|p| matches!(p.op, Op::Regex(_))).count(),
         memory: patterns.map(CompiledPattern::regex_memory).sum(),
     };
-    Ok((CompiledRule { conditions, rule: rule.clone() }, cost, title))
+    Ok((CompiledRule { conditions, rule: rule.clone(), looks_at, narrows: narrowed }, cost, title))
 }
 
 /// The compiled rules of one layer.
@@ -682,6 +796,9 @@ pub struct RuleLayer {
     conditions: usize,
     regexes: usize,
     memory: usize,
+    /// Executables (lower case, sorted) whose windows the layer does not apply to as a base
+    /// layer (see [`Self::set_exempt`]).
+    exempt: Vec<String>,
 }
 
 impl RuleLayer {
@@ -760,24 +877,39 @@ impl RuleLayer {
         self.rules.iter().map(|r| &r.rule)
     }
 
-    /// Whether the rule at `index` matches the window (its conditions only).
+    /// Whether the rule at `index` matches the window (its conditions only; see also
+    /// [`Self::applies_to`]).
     #[must_use]
     pub fn matches(&self, index: usize, w: &WindowInfo) -> bool {
         self.rules.get(index).is_some_and(|r| r.matches(w, &Lowered::new(w)))
     }
 
-    /// A layer of the rule at `index` alone (not compiled again).
+    /// Exempts the windows of these executables (compared case-insensitively) from the layer:
+    /// as the base layer of a [`RuleSet`], none of its rules applies to them. The community
+    /// rules' `exclude` uses it, so that an excluded application is also left alone by rules of
+    /// other entries that only look at the class or title.
+    pub fn set_exempt<S: AsRef<str>>(&mut self, executables: impl IntoIterator<Item = S>) {
+        let mut exempt: Vec<String> = executables.into_iter().map(|e| e.as_ref().trim().to_lowercase()).collect();
+        exempt.retain(|e| !e.is_empty());
+        exempt.sort();
+        exempt.dedup();
+        self.exempt = exempt;
+    }
+
+    /// The exempt executables, in lower case and sorted (see [`Self::set_exempt`]).
     #[must_use]
-    pub fn single(&self, index: usize) -> Option<Self> {
-        let mut layer = Self::default();
-        let rule = self.rules.get(index)?;
-        layer.has_title_conditions = rule.conditions.iter().any(|(f, _)| *f == Field::Title);
-        layer.conditions = rule.conditions.iter().map(|(_, p)| p.len()).sum();
-        let patterns = rule.conditions.iter().flat_map(|(_, p)| p);
-        layer.regexes = patterns.clone().filter(|p| matches!(p.op, Op::Regex(_))).count();
-        layer.memory = patterns.map(CompiledPattern::regex_memory).sum();
-        layer.rules.push(rule.clone());
-        Some(layer)
+    pub fn exempt(&self) -> &[String] {
+        &self.exempt
+    }
+
+    /// Whether the layer applies to the window: its executable is not exempt.
+    #[must_use]
+    pub fn applies_to(&self, w: &WindowInfo) -> bool {
+        self.exempt.is_empty() || self.applies_to_lowered(&w.exe.to_lowercase())
+    }
+
+    fn applies_to_lowered(&self, exe: &str) -> bool {
+        self.exempt.is_empty() || self.exempt.binary_search_by(|e| e.as_str().cmp(exe)).is_err()
     }
 
     /// Whether any rule looks at window titles.
@@ -871,6 +1003,23 @@ impl RuleOutcome {
     }
 }
 
+/// How the action of a window was decided across the layers ([`RuleSet::decide`]). Rules are
+/// named by their index as in [`RuleOutcome::matched`] (the base layer comes first).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decision {
+    /// The action ([`RuleOutcome::action`]).
+    pub action: Option<RuleAction>,
+    /// What the base layer decides on its own.
+    pub base: Option<RuleAction>,
+    /// The configured rule whose action applies, or the one that lifted the base layer's
+    /// `ignore` (`None`: the configured rules decide nothing).
+    pub by: Option<usize>,
+    /// Why the window stays ignored although configured rules want it managed: pairs of a
+    /// base-layer `ignore` and a configured rule that wants the window managed but does not
+    /// cover it. Empty unless the base layer's `ignore` keeps the window ignored that way.
+    pub kept: Vec<(usize, usize)>,
+}
+
 /// A compiled, ready to evaluate set of rules.
 ///
 /// A set can have a *base layer* ([`RuleSet::with_base`]): rules below the configured ones, such
@@ -880,7 +1029,9 @@ impl RuleOutcome {
 /// [`Rule::implies_management`]) lifts the base layer's `ignore`. A base-layer `ignore` gives way
 /// only to a configured rule that covers it ([`Rule::covers`]): the base layer's `ignore`s for
 /// some windows of an application (its dialogs, say) stay in force when your rules place the
-/// application.
+/// application. Once a configured rule lifted it, the actions of all matching configured rules
+/// apply as usual, whatever their order. The base layer does not apply to the windows of its
+/// exempt executables ([`RuleLayer::set_exempt`]).
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     /// The base layer (shared, compiled once).
@@ -964,8 +1115,10 @@ impl RuleSet {
     /// within its layer; options are accumulated. Across layers, an action of a configured rule
     /// replaces the base layer's action, and a configured rule that implies management (see
     /// [`Rule::implies_management`]) lifts the base layer's `ignore`. A base-layer `ignore` is
-    /// replaced or lifted only by a configured rule that covers every base-layer `ignore` that
-    /// matched ([`Rule::covers`]); an `ignore` of the configured rules always wins.
+    /// replaced or lifted only if a configured rule that wants the window managed covers every
+    /// base-layer `ignore` that matched ([`Rule::covers`]); the actions of the configured rules
+    /// then apply in their order, also those of rules before it. An `ignore` of the configured
+    /// rules always wins. See [`Self::decide`].
     #[must_use]
     pub fn evaluate(&self, w: &WindowInfo) -> RuleOutcome {
         self.evaluate_from(w, 0, RuleOutcome::default())
@@ -980,37 +1133,15 @@ impl RuleSet {
         }
         let base_len = self.base.len();
         let lowered = Lowered::new(w);
-        // Whether a configured rule (above the base layer) already decided `ignore`.
-        let mut upper_ignore = out
-            .matched
-            .iter()
-            .any(|&i| i >= base_len && self.get(i).is_some_and(|r| r.action == Some(RuleAction::Ignore)));
+        // The base layer does not apply to the windows of its exempt executables.
+        let start =
+            if start < base_len && !self.base.applies_to_lowered(lowered.get(Field::Exe)) { base_len } else { start };
         for (i, r) in self.base.rules.iter().chain(&self.upper.rules).enumerate().skip(start) {
             if !r.matches(w, &lowered) {
                 continue;
             }
             let rule = &r.rule;
             out.matched.push(i);
-            // `ignore` always wins within its layer (komorebi semantics): later rules cannot
-            // re-enable management. The configured rules override the base layer, though: with
-            // an `ignore` of their own, and with another action or management where they cover
-            // the base layer's `ignore`s.
-            let upper = i >= base_len;
-            let decides = out.action != Some(RuleAction::Ignore)
-                || (upper
-                    && !upper_ignore
-                    && (rule.action == Some(RuleAction::Ignore) || self.covers_base_ignores(rule, &out.matched)));
-            if decides {
-                if let Some(a) = rule.action {
-                    out.action = Some(a);
-                    upper_ignore |= upper && a == RuleAction::Ignore;
-                } else if rule.geometry.is_some() || rule.sticky == Some(true) {
-                    out.action = Some(RuleAction::Float);
-                } else if upper && out.action == Some(RuleAction::Ignore) && rule.implies_management() {
-                    // "Your rules win": a rule that places or styles the window wants it managed.
-                    out.action = None;
-                }
-            }
             if rule.workspace.is_some() {
                 out.workspace.clone_from(&rule.workspace);
             }
@@ -1047,17 +1178,120 @@ impl RuleSet {
                 }
             }
         }
+        // The action depends on all matching rules (whether a base `ignore` is lifted does not
+        // depend on the order of the configured rules): decided from the whole list.
+        out.action = self.decision(&out.matched, false).action;
         out
     }
 
-    /// Whether the configured `rule` covers every `ignore` of the base layer among `matched`
-    /// (see [`Rule::covers`]).
-    fn covers_base_ignores(&self, rule: &Rule, matched: &[usize]) -> bool {
-        matched
-            .iter()
-            .filter_map(|&k| self.base.get(k))
-            .filter(|b| b.action == Some(RuleAction::Ignore))
-            .all(|b| rule.covers(b))
+    /// How the action of a window is decided, from the rules that matched it
+    /// ([`RuleOutcome::matched`]):
+    ///
+    /// * Within a layer, a rule's action (`float` for a `geometry` or `sticky = true`) replaces
+    ///   the actions of the rules before it, except that `ignore` always wins.
+    /// * An `ignore` of the configured rules wins.
+    /// * Without a base-layer `ignore`, an action of the configured rules replaces the base
+    ///   layer's action.
+    /// * A base-layer `ignore` is lifted if a matching configured rule that wants the window
+    ///   managed ([`Rule::wants_management`]) covers every base-layer `ignore` that matched
+    ///   ([`Rule::covers`]). Then the action of the configured rules applies (none: the
+    ///   heuristics decide); otherwise the window stays ignored, and [`Decision::kept`] says
+    ///   which configured rules wanted it managed and which `ignore`s they do not cover.
+    #[must_use]
+    pub fn decide(&self, matched: &[usize]) -> Decision {
+        self.decision(matched, true)
+    }
+
+    /// See [`Self::decide`]; `detail`: fill [`Decision::kept`].
+    fn decision(&self, matched: &[usize], detail: bool) -> Decision {
+        let base_len = self.base.len();
+        let mut d = Decision::default();
+        let mut upper = None;
+        for &i in matched {
+            let Some(a) = self.compiled(i).and_then(|r| r.rule.effective_action()) else { continue };
+            if i < base_len {
+                if d.base != Some(RuleAction::Ignore) {
+                    d.base = Some(a);
+                }
+            } else if upper != Some(RuleAction::Ignore) {
+                upper = Some(a);
+                d.by = Some(i);
+            }
+        }
+        if upper == Some(RuleAction::Ignore) || d.base != Some(RuleAction::Ignore) {
+            d.action = upper.or(d.base);
+            return d;
+        }
+        // A base-layer `ignore` and no configured one: is it lifted?
+        let mut lifting = None;
+        for &u in matched.iter().filter(|&&i| i >= base_len) {
+            let Some(rule) = self.compiled(u).filter(|r| r.rule.wants_management()) else { continue };
+            let mut uncovered = matched
+                .iter()
+                .filter(|&&k| {
+                    self.base.rules.get(k).is_some_and(|b| b.rule.action == Some(RuleAction::Ignore) && !rule.covers(b))
+                })
+                .peekable();
+            if uncovered.peek().is_none() {
+                lifting = Some(u);
+                if !detail {
+                    break;
+                }
+            } else if detail {
+                d.kept.extend(uncovered.map(|&k| (k, u)));
+            }
+        }
+        match lifting {
+            Some(u) => {
+                d.action = upper;
+                d.by = d.by.or(Some(u));
+                d.kept.clear();
+            }
+            None => {
+                d.action = Some(RuleAction::Ignore);
+                d.by = None;
+            }
+        }
+        d
+    }
+
+    /// The compiled rule at `index` (the base layer comes first).
+    fn compiled(&self, index: usize) -> Option<&CompiledRule> {
+        match index.checked_sub(self.base.len()) {
+            None => self.base.rules.get(index),
+            Some(i) => self.upper.rules.get(i),
+        }
+    }
+
+    /// Whether the rule at `index` (as in [`RuleOutcome::matched`]) narrows the property down,
+    /// as [`Rule::covers`] counts it (for `exe` and `path`: it names the application). Always
+    /// `false` for a rule of a base layer compiled within a [`Budget`] (it never covers others).
+    #[must_use]
+    pub fn narrows(&self, index: usize, field: Field) -> bool {
+        self.compiled(index).is_some_and(|r| r.narrows & field.bit() != 0)
+    }
+
+    /// Whether the configured rule `rule` covers the base-layer rule `base` (indices as in
+    /// [`RuleOutcome::matched`]; see [`Rule::covers`]). `false` if the indices are not a
+    /// configured and a base-layer rule.
+    #[must_use]
+    pub fn covers(&self, rule: usize, base: usize) -> bool {
+        rule >= self.base.len()
+            && matches!((self.compiled(rule), self.base.rules.get(base)), (Some(r), Some(b)) if r.covers(b))
+    }
+
+    /// The properties the base-layer rule `base` looks at that the configured rule `rule` does
+    /// not narrow down (indices as in [`RuleOutcome::matched`]; see [`Rule::covers`]). Empty
+    /// if it covers it, or if the indices are not a configured and a base-layer rule.
+    #[must_use]
+    pub fn missing_coverage(&self, rule: usize, base: usize) -> Vec<Field> {
+        if rule < self.base.len() {
+            return Vec::new();
+        }
+        match (self.compiled(rule), self.base.rules.get(base)) {
+            (Some(r), Some(b)) => r.missing(b),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the rule at `index` (the base layer comes first) matches the window (its
@@ -1573,11 +1807,194 @@ mod tests {
         assert!(rule(false, false, false, true).covers(&app), "a path names the executable");
         assert!(!app.covers(&rule(false, false, false, true)), "an executable does not name the path");
         assert!(!rule(true, true, false, false).covers(&rule(true, false, true, false)));
-        // Any condition counts, also a negated one or a regular expression.
+        // For the class and the title any condition counts, also a negated one or a regular
+        // expression ...
         let negated = Rule { class: pattern(|p| (p.equals, p.negate) = (Some("x".into()), true)), ..app.clone() };
         assert!(negated.covers(&dialogs));
-        let regex = Rule { class: pattern(|p| p.regex = Some(".*".into())), ..app };
+        let regex = Rule { class: pattern(|p| p.regex = Some("^Sun".into())), ..app.clone() };
         assert!(regex.covers(&dialogs));
+        // ... except one that every window satisfies.
+        for any in [".*", "^.*$", ""] {
+            let any = Rule { class: pattern(|p| p.regex = Some(any.into())), ..app.clone() };
+            assert!(!any.covers(&dialogs), "{any:?}");
+        }
+        let titled = rule(true, false, true, false);
+        let any_title = Rule { title: pattern(|p| p.contains = Some(String::new())), ..app.clone() };
+        assert!(!any_title.covers(&titled) && rule(true, false, true, false).covers(&titled));
+    }
+
+    /// P8v3-N3: a condition on the executable or the path counts only if it names the
+    /// application: not a negated one, and not one that every program satisfies.
+    #[test]
+    fn only_conditions_that_name_the_application_cover_its_executable() {
+        let app = Rule { exe: equals("Zoom.exe"), ..Rule::default() };
+        let style =
+            |exe: Option<Matcher>, path: Option<Matcher>| Rule { exe, path, titlebar: Some(false), ..Rule::default() };
+        let broad = [
+            style(pattern(|p| (p.equals, p.negate) = (Some("x.exe".into()), true)), None),
+            style(pattern(|p| (p.regex, p.negate) = (Some("^x".into()), true)), None),
+            style(pattern(|p| p.regex = Some(".*".into())), None),
+            style(pattern(|p| p.regex = Some(r"\.exe$".into())), None),
+            style(pattern(|p| p.ends_with = Some(".exe".into())), None),
+            style(pattern(|p| p.contains = Some(".".into())), None),
+            style(None, pattern(|p| p.contains = Some("\\".into()))),
+            style(None, pattern(|p| p.starts_with = Some("C:\\".into()))),
+            style(None, pattern(|p| p.starts_with = Some(r"C:\Program Files".into()))),
+            style(None, pattern(|p| p.contains = Some(r"\AppData\".into()))),
+            style(None, pattern(|p| (p.ends_with, p.negate) = (Some(r"\x.exe".into()), true))),
+            // A list of conditions names nothing unless one of them does.
+            style(
+                Some(Matcher::All(vec![
+                    Matcher::Pattern(Pattern { ends_with: Some(".exe".into()), ..Pattern::default() }),
+                    Matcher::Pattern(Pattern { equals: Some("x.exe".into()), negate: true, ..Pattern::default() }),
+                ])),
+                None,
+            ),
+        ];
+        for r in &broad {
+            assert!(!r.covers(&app), "{r:?}");
+        }
+        let naming = [
+            style(equals("zoom.exe"), None),
+            style(pattern(|p| p.regex = Some("^zoom".into())), None),
+            style(pattern(|p| p.starts_with = Some("Zoom".into())), None),
+            style(None, pattern(|p| p.ends_with = Some(r"\zoom.exe".into()))),
+            style(None, pattern(|p| p.contains = Some(r"\Zoom\".into()))),
+            style(None, pattern(|p| p.starts_with = Some(r"C:\Program Files\Zoom".into()))),
+            style(
+                Some(Matcher::All(vec![
+                    Matcher::Equals("zoom.exe".into()),
+                    Matcher::Pattern(Pattern { equals: Some("x.exe".into()), negate: true, ..Pattern::default() }),
+                ])),
+                None,
+            ),
+        ];
+        for r in &naming {
+            assert!(r.covers(&app), "{r:?}");
+        }
+        // The same for an `ignore` of the path: an executable never names it.
+        let by_path = Rule { path: pattern(|p| p.ends_with = Some(r"\zoom.exe".into())), ..Rule::default() };
+        assert!(naming[3].covers(&by_path) && !naming[0].covers(&by_path) && !broad[6].covers(&by_path));
+        // In a rule set: a broad style rule of yours leaves the community's `ignore` in force, a
+        // rule that names the application lifts it.
+        let base = [Rule { action: Some(RuleAction::Ignore), ..app }];
+        let zoom = win("Zoom.exe", "ZPPTMainFrmWndClassEx", "Zoom");
+        for r in &broad {
+            let rs = RuleSet::compile_layered(&base, std::slice::from_ref(r)).unwrap();
+            assert_eq!(rs.evaluate(&zoom).action, Some(RuleAction::Ignore), "{r:?}");
+        }
+        let rs = RuleSet::compile_layered(&base, &naming[..1]).unwrap();
+        assert_eq!(rs.evaluate(&zoom).action, None);
+    }
+
+    /// P8v3-N4: whether a base `ignore` is lifted does not depend on the order of your rules;
+    /// once it is lifted, the actions of all your matching rules apply in their order.
+    #[test]
+    fn lifting_a_base_ignore_does_not_depend_on_the_order_of_your_rules() {
+        let base = [Rule {
+            exe: equals("Photoshop.exe"),
+            class: pattern(|p| p.starts_with = Some("PSDialogBox".into())),
+            action: Some(RuleAction::Ignore),
+            ..Rule::default()
+        }];
+        let float_dialogs = Rule {
+            class: pattern(|p| p.starts_with = Some("PSDialogBox".into())),
+            action: Some(RuleAction::Float),
+            ..Rule::default()
+        };
+        let place = Rule {
+            exe: equals("photoshop.exe"),
+            class: pattern(|p| p.starts_with = Some("PSDialogBox".into())),
+            workspace: Some(WorkspaceRef::Name("art".into())),
+            ..Rule::default()
+        };
+        let tile_all = Rule { exe: equals("photoshop.exe"), action: Some(RuleAction::Tile), ..Rule::default() };
+        let dialog = win("Photoshop.exe", "PSDialogBoxSave", "Save As");
+        let outcome = |user: &[Rule]| RuleSet::compile_layered(&base, user).unwrap().evaluate(&dialog);
+        for user in [[float_dialogs.clone(), place.clone()], [place.clone(), float_dialogs.clone()]] {
+            let o = outcome(&user);
+            assert_eq!((o.action, o.workspace), (Some(RuleAction::Float), Some(WorkspaceRef::Name("art".into()))));
+        }
+        // The later action of yours wins, as without community rules.
+        assert_eq!(outcome(&[float_dialogs.clone(), place.clone(), tile_all.clone()]).action, Some(RuleAction::Tile));
+        assert_eq!(outcome(&[tile_all.clone(), place.clone(), float_dialogs.clone()]).action, Some(RuleAction::Float));
+        // Not lifted: no rule of yours covers the `ignore`.
+        assert_eq!(outcome(&[float_dialogs.clone(), tile_all]).action, Some(RuleAction::Ignore));
+        // Appended one by one (runtime rules): the same result.
+        let full = outcome(&[float_dialogs.clone(), place.clone()]);
+        let mut inc = RuleSet::compile_layered(&base, std::slice::from_ref(&float_dialogs)).unwrap();
+        let before = inc.evaluate(&dialog);
+        assert_eq!(before.action, Some(RuleAction::Ignore));
+        inc.push(&place).unwrap();
+        assert_eq!(inc.evaluate_from(&dialog, 2, before), full);
+    }
+
+    /// `decide` names the rule that decides, and the `ignore`s that keep a window ignored
+    /// although a rule of yours wants it managed (P8v3-N1).
+    #[test]
+    fn decide_explains_the_action() {
+        let base = [
+            Rule { class: equals("SunAwtDialog"), action: Some(RuleAction::Ignore), ..Rule::default() },
+            exe_rule("idea64.exe", Some(RuleAction::Manage)),
+            exe_rule("zoom.exe", Some(RuleAction::Ignore)),
+        ];
+        let user = [
+            exe_rule("idea64.exe", Some(RuleAction::Tile)),
+            Rule { workspace: Some(WorkspaceRef::Name("code".into())), ..exe_rule("idea64.exe", None) },
+            Rule { workspace: Some(WorkspaceRef::Name("chat".into())), ..exe_rule("zoom.exe", None) },
+        ];
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        let decide = |w: &WindowInfo| rs.decide(&rs.evaluate(w).matched);
+        let dialog = decide(&win("idea64.exe", "SunAwtDialog", "Settings"));
+        assert_eq!(dialog.action, Some(RuleAction::Ignore));
+        assert_eq!((dialog.base, dialog.by), (Some(RuleAction::Ignore), None));
+        assert_eq!(dialog.kept, [(0, 3), (0, 4)]);
+        assert_eq!(rs.missing_coverage(3, 0), [Field::Class]);
+        assert!(rs.missing_coverage(3, 1).is_empty() && rs.missing_coverage(0, 0).is_empty());
+        let main = decide(&win("idea64.exe", "SunAwtFrame", "project"));
+        assert_eq!((main.action, main.base, main.by), (Some(RuleAction::Tile), Some(RuleAction::Manage), Some(3)));
+        assert!(main.kept.is_empty());
+        let zoom = decide(&win("Zoom.exe", "z", "Zoom"));
+        assert_eq!((zoom.action, zoom.by, zoom.kept.as_slice()), (None, Some(5), &[][..]));
+        // No rule of yours wants the window managed: nothing is kept from you.
+        let rs = RuleSet::compile_layered(&base, &[]).unwrap();
+        let d = rs.decide(&rs.evaluate(&win("idea64.exe", "SunAwtDialog", "Settings")).matched);
+        assert_eq!((d.action, d.by, d.kept.len()), (Some(RuleAction::Ignore), None, 0));
+        // `evaluate` agrees with `decide` (it does not collect the details).
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        for w in [win("idea64.exe", "SunAwtDialog", "S"), win("zoom.exe", "z", "Zoom"), win("a.exe", "b", "c")] {
+            let o = rs.evaluate(&w);
+            assert_eq!(o.action, rs.decide(&o.matched).action);
+        }
+    }
+
+    /// P8v3-N2: the base layer does not apply to the windows of its exempt executables, also not
+    /// its rules that only look at the class.
+    #[test]
+    fn a_base_layer_leaves_its_exempt_executables_alone() {
+        let base = [
+            Rule { class: equals("SunAwtDialog"), action: Some(RuleAction::Ignore), ..Rule::default() },
+            Rule { transparency: Some(false), ..exe_rule("idea64.exe", None) },
+        ];
+        let mut layer = RuleLayer::compile(&base).unwrap();
+        layer.set_exempt(["IDEA64.exe ", "", "pycharm64.exe", "idea64.exe"]);
+        assert_eq!(layer.exempt(), ["idea64.exe", "pycharm64.exe"]);
+        let layer = Arc::new(layer);
+        let placed = [Rule { workspace: Some(WorkspaceRef::Name("code".into())), ..exe_rule("idea64.exe", None) }];
+        let rs = RuleSet::with_base(Arc::clone(&layer), &placed).unwrap();
+        let dialog = win("Idea64.exe", "SunAwtDialog", "Settings");
+        assert!(!layer.applies_to(&dialog) && layer.matches(0, &dialog));
+        let o = rs.evaluate(&dialog);
+        assert_eq!((o.action, o.transparency, o.matched.as_slice()), (None, true, &[2][..]));
+        // Other applications still get the rules.
+        let other = win("clion64.exe", "SunAwtDialog", "Settings");
+        assert!(layer.applies_to(&other));
+        assert_eq!(rs.evaluate(&other).action, Some(RuleAction::Ignore));
+        // Also when the evaluation continues after appended rules.
+        let mut inc = RuleSet::with_base(Arc::clone(&layer), &[]).unwrap();
+        let before = inc.evaluate(&dialog);
+        inc.push(&placed[0]).unwrap();
+        assert_eq!(inc.evaluate_from(&dialog, 2, before), o);
     }
 
     /// P8v2-M1: a base-layer `ignore` gives way only to a configured rule that covers it. The
@@ -1675,41 +2092,56 @@ mod tests {
     }
 
     /// A rule of the property test: it looks at the properties of `mask` (bit 0: exe, 1: class,
-    /// 2: title, 3: path), all of which the test window has.
-    fn masked_rule(mask: u8, action: Option<RuleAction>, places: bool) -> Rule {
+    /// 2: title, 3: path), all of which the test window has. Those of `broad` it looks at with a
+    /// condition that does not narrow them down (a negated executable, a catch-all regular
+    /// expression for the class or title, any path with a backslash); `negated`: the class
+    /// condition is negated (it still narrows the class down).
+    fn masked_rule(mask: u8, broad: u8, negated: bool, action: Option<RuleAction>, places: bool) -> Rule {
+        let not = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
+        let any = || pattern(|p| p.regex = Some(".*".into()));
+        let pick = |bit: u8, narrow: Option<Matcher>, wide: Option<Matcher>| match (mask & bit, broad & bit) {
+            (0, _) => None,
+            (_, 0) => narrow,
+            _ => wide,
+        };
         Rule {
-            exe: if mask & 1 == 0 { None } else { equals("a.exe") },
-            class: if mask & 2 == 0 { None } else { equals("c") },
-            title: if mask & 4 == 0 { None } else { equals("t") },
-            path: if mask & 8 == 0 { None } else { equals(r"C:\a.exe") },
+            exe: pick(1, equals("a.exe"), not("x.exe")),
+            class: pick(2, if negated { not("x") } else { equals("c") }, any()),
+            title: pick(4, equals("t"), any()),
+            path: pick(8, equals(r"C:\a.exe"), pattern(|p| p.contains = Some("\\".into()))),
             action,
             workspace: places.then_some(WorkspaceRef::Index(1)),
             ..Rule::default()
         }
     }
 
+    /// A rule of yours in the property test: (properties, broad ones, negated class, action,
+    /// placement).
+    type UpperCase = (u8, u8, bool, Option<RuleAction>, bool);
+
     /// The documented precedence for layers of rules that all match the window, with coverage
     /// computed from the masks (independently of [`Rule::covers`]).
-    fn layered_oracle(
-        base: &[(u8, Option<RuleAction>)],
-        upper: &[(u8, Option<RuleAction>, bool)],
-    ) -> Option<RuleAction> {
-        if upper.iter().any(|u| u.1 == Some(RuleAction::Ignore)) {
+    fn layered_oracle(base: &[(u8, Option<RuleAction>)], upper: &[UpperCase]) -> Option<RuleAction> {
+        if upper.iter().any(|u| u.3 == Some(RuleAction::Ignore)) {
             return Some(RuleAction::Ignore);
         }
         let ignores: Vec<u8> = base.iter().filter(|b| b.1 == Some(RuleAction::Ignore)).map(|b| b.0).collect();
         if ignores.is_empty() {
-            return upper.iter().rev().find_map(|u| u.1).or_else(|| base.iter().rev().find_map(|b| b.1));
+            return upper.iter().rev().find_map(|u| u.3).or_else(|| base.iter().rev().find_map(|b| b.1));
         }
-        // A path counts for the executable.
-        let covers = |u: u8, b: u8| b & !(u | ((u >> 3) & 1)) == 0;
-        // The first rule of yours that covers every base `ignore` and sets an action or a
-        // placement lifts them; from there on, your actions apply (none: the heuristics decide).
-        let Some(p) = upper.iter().position(|u| (u.1.is_some() || u.2) && ignores.iter().all(|&b| covers(u.0, b)))
-        else {
-            return Some(RuleAction::Ignore);
+        // What a rule narrows down: the properties it looks at, without the broad ones; a path
+        // that names the application also names its executable.
+        let covers = |u: &UpperCase, b: u8| {
+            let narrow = u.0 & !u.1;
+            b & !(narrow | ((narrow >> 3) & 1)) == 0
         };
-        upper[p..].iter().rev().find_map(|u| u.1)
+        // Some rule of yours that covers every base `ignore` and sets an action or a placement
+        // lifts them, wherever it is; then your actions apply (none: the heuristics decide).
+        if upper.iter().any(|u| (u.3.is_some() || u.4) && ignores.iter().all(|&b| covers(u, b))) {
+            upper.iter().rev().find_map(|u| u.3)
+        } else {
+            Some(RuleAction::Ignore)
+        }
     }
 
     fn any_action() -> impl proptest::strategy::Strategy<Value = Option<RuleAction>> {
@@ -1731,11 +2163,16 @@ mod tests {
         #[test]
         fn layered_rules_with_coverage_follow_the_oracle(
             base in proptest::collection::vec((1u8..16, any_action()), 0..5),
-            upper in proptest::collection::vec((1u8..16, any_action(), proptest::bool::ANY), 0..5),
+            upper in proptest::collection::vec(
+                (1u8..16, 0u8..16, 0u8..16, proptest::bool::weighted(0.2), any_action(), proptest::bool::ANY),
+                0..5,
+            ),
             split in 0usize..5,
         ) {
-            let b: Vec<Rule> = base.iter().map(|&(m, a)| masked_rule(m, a, false)).collect();
-            let u: Vec<Rule> = upper.iter().map(|&(m, a, p)| masked_rule(m, a, p)).collect();
+            // About every fourth condition of yours is a broad one.
+            let upper: Vec<UpperCase> = upper.iter().map(|&(m, b1, b2, n, a, p)| (m, m & b1 & b2, n, a, p)).collect();
+            let b: Vec<Rule> = base.iter().map(|&(m, a)| masked_rule(m, 0, false, a, false)).collect();
+            let u: Vec<Rule> = upper.iter().map(|&(m, b, n, a, p)| masked_rule(m, b, n, a, p)).collect();
             let mut w = win("a.exe", "c", "t");
             w.path = r"C:\a.exe".into();
             let full = RuleSet::compile_layered(&b, &u).unwrap().evaluate(&w);

@@ -1531,6 +1531,17 @@ impl<P: Platform> Manager<P> {
                 "community rules: a rule of yours overrides a community rule"
             );
         }
+        for u in &prepared.uncovered {
+            tracing::info!(
+                entry = %u.entry,
+                rule = %u.conditions,
+                by = %u.by,
+                missing = %u.missing.join(", "),
+                "community rules: a community ignore stays in force for some windows of a rule of yours, which does \
+                 not look at their {} (add that condition to your rule to manage them)",
+                u.missing.join(" and ")
+            );
+        }
         self.community_rules = prepared;
         changed
     }
@@ -1593,6 +1604,7 @@ impl<P: Platform> Manager<P> {
         s.excluded = applied.excluded;
         s.skipped.clone_from(&applied.skipped);
         s.overridden.clone_from(&applied.overridden);
+        s.uncovered.clone_from(&applied.uncovered);
         s.rules = self.wm.community_rules().len();
         if !config.enabled {
             s.next_check = None;

@@ -98,6 +98,28 @@ such as `-rc.1`.
   those windows (e.g. with `class = "SunAwtDialog"`) or `exclude` still overrides them, and a
   rule of yours without `exe` or `path` does not override a community `ignore` of an
   application.
+* For `exe` and `path` only a condition that names the application counts: a negated one
+  (`exe != "x.exe"`) or one that every program satisfies (`regex = ".*"`, `ends_with = ".exe"`,
+  `path contains "\"`) does not, and neither does a catch-all condition on the class or title.
+  A broad style rule such as "no title bars except for one program" no longer lifts the
+  community's `ignore`s of whole applications.
+* Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
+  of them covers it, the actions of all your matching rules apply, also those of rules before
+  it.
+* `[community_rules] exclude` takes an application out of all community rules: no community rule
+  applies to the windows of an excluded executable or of the executables an excluded entry names,
+  also no class rule that other entries share (`exclude = ["IntelliJ IDEA"]` now also leaves the
+  IDE's dialogs alone, although eight other JetBrains entries ignore `SunAwtDialog` too).
+* `tesserac rules community` and the *App rules* page also list the community `ignore`s that
+  still keep some windows of a rule of yours ignored, with the condition your rule lacks
+  (`uncovered` in the IPC status); the rule editor shows them for its rule. When a window
+  appears that such an `ignore` keeps ignored although a rule of yours wants it managed (also
+  one the status cannot foresee, such as Unity's `UnityWndClass`), the log says so once.
+* The list of overridden community rules is decided with all community rules (a rule of yours
+  for Firefox's picture-in-picture window is no longer listed while the class `ignore` of
+  Firefox's dialogs keeps the window ignored), takes rules of yours with regular expressions
+  into account, and is computed about twenty times faster (a migrated community file as your
+  rules: from about 300 ms to about 15 ms).
 
 ## [0.1.0] — first release (not yet published)
 

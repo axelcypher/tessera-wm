@@ -110,16 +110,22 @@ Times are Unix times in seconds, `null` when unknown:
  "checking":false,"checks":1,"last_check":1760509200,"downloaded_at":1760422800,"next_check":1760595600,
  "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null,
  "overridden":[{"entry":"Zoom","conditions":"exe = \"Zoom.exe\"","effect":"ignore",
-   "by":"exe = \"Zoom.exe\"","instead":"manage"}],"preparing":false}}
+   "by":"exe = \"Zoom.exe\"","instead":"manage"}],
+ "uncovered":[{"entry":"IntelliJ IDEA","conditions":"class = \"SunAwtDialog\"",
+   "by":"exe = \"idea64.exe\"","missing":["class"]}],"preparing":false}}
 ```
 
 `checks` counts the checks finished since Tessera started: after `update-community-rules`, a
 client waits until it grows and `checking` and `preparing` are `false`, then reads `last_error`
 (`null` when the check succeeded). `preparing` is `true` while the background thread converts
-the rules for a changed configuration; `rules`, `entries`, `excluded`, `skipped` and
-`overridden` describe the rules in use. `overridden` lists the community rules that the
-configured rules override: the entry, the community rule's conditions and effect, the configured
-rule (its name or conditions) and what applies instead.
+the rules for a changed configuration; `rules`, `entries`, `excluded`, `skipped`,
+`overridden` and `uncovered` describe the rules in use. `overridden` lists the community rules
+that the configured rules override: the entry, the community rule's conditions and effect, the
+configured rule (its name or conditions) and what applies instead. `uncovered` lists the
+community `ignore`s that keep some windows of a configured rule ignored because the rule does
+not cover them: the entry, the community rule's conditions, the configured rule and the
+properties it would have to look at as well (see `[community_rules]` in
+[configuration.md](configuration.md#community_rules)).
 
 `desktop-icons` describes the desktop icons (`[desktop_icons]` in
 [configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the

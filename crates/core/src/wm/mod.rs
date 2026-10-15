@@ -309,6 +309,10 @@ pub struct WindowManager {
     /// The community rules: the base layer below the configured rules, compiled once (see
     /// [`Self::set_community_layer`]).
     community: Arc<RuleLayer>,
+    /// Windows (executable in lower case, class) that a community `ignore` keeps ignored
+    /// although a rule of yours wants them managed, logged already (see
+    /// [`Self::note_kept_ignored`]; cleared when the rules change).
+    kept_noted: BTreeSet<(String, String)>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
     /// ago), with the hiding behaviour it used (it can change at runtime): a hide notification
     /// of a window hidden with `SW_HIDE` is never the application's doing.
@@ -377,6 +381,7 @@ impl WindowManager {
             self_hidden: BTreeMap::new(),
             runtime_rules: Vec::new(),
             community: Arc::default(),
+            kept_noted: BTreeSet::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -510,6 +515,7 @@ impl WindowManager {
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
+        self.kept_noted.clear();
         self.focus_follows_mouse = settings.general.focus_follows_mouse;
         self.mouse_follows_focus = settings.general.mouse_follows_focus;
         self.cross_monitor_move = settings.general.cross_monitor_move;
@@ -541,6 +547,7 @@ impl WindowManager {
         }
         self.rules = compile_rules(&layer, &self.settings.rules, &self.runtime_rules)?;
         self.community = layer;
+        self.kept_noted.clear();
         let mut released = false;
         for w in self.windows.keys().copied().collect::<Vec<_>>() {
             let Some(m) = self.windows.get_mut(&w) else { continue };
@@ -1132,6 +1139,43 @@ impl WindowManager {
         self.changed("workspace");
     }
 
+    /// Logs that a community `ignore` keeps a window ignored although a rule of yours that wants
+    /// it managed matches it, because the rule does not look at everything the community rule
+    /// looks at (see [`crate::rules::RuleSet::decide`]). Logged once per executable and class
+    /// until the rules change: the windows of such an application come and go.
+    fn note_kept_ignored(&mut self, info: &WindowInfo, outcome: &crate::rules::RuleOutcome) {
+        /// Windows remembered at most (then the list starts over).
+        const MAX_NOTED: usize = 256;
+        if self.community.is_empty() {
+            return;
+        }
+        let d = self.rules.decide(&outcome.matched);
+        if d.kept.is_empty() {
+            return;
+        }
+        if self.kept_noted.len() >= MAX_NOTED {
+            self.kept_noted.clear();
+        }
+        if !self.kept_noted.insert((info.exe.to_lowercase(), info.class.clone())) {
+            return;
+        }
+        let base = self.rules.base_len();
+        for &(k, u) in &d.kept {
+            let community = self.rules.get(k).and_then(|r| r.name.clone()).unwrap_or_default();
+            let rule = self.rules.get(u).and_then(|r| r.name.clone()).unwrap_or_else(|| format!("rules[{}]", u - base));
+            let missing: Vec<&str> = self.rules.missing_coverage(u, k).iter().map(|f| f.name()).collect();
+            tracing::info!(
+                window = %info.describe(),
+                community = %community,
+                rule = %rule,
+                missing = %missing.join(", "),
+                "a community rule keeps the window ignored: your rule wants it managed but does not look at the \
+                 window's {} (add that condition to manage it)",
+                missing.join(" and ")
+            );
+        }
+    }
+
     /// Classifies and, if eligible, manages a window. Returns `true` if it is now managed.
     fn try_manage(&mut self, info: WindowInfo, forced: bool) -> bool {
         let w = info.id;
@@ -1151,6 +1195,9 @@ impl WindowManager {
         let eligibility = crate::rules::classify(&info, &outcome, opts);
         if let crate::rules::Eligibility::Ignore(reason) = eligibility {
             tracing::trace!(window = %info.describe(), reason, "not managing window");
+            if outcome.action == Some(RuleAction::Ignore) {
+                self.note_kept_ignored(&info, &outcome);
+            }
             return false;
         }
         if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) {

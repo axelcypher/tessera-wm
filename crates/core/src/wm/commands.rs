@@ -617,6 +617,7 @@ impl WindowManager {
         let start = self.rules.len();
         self.rules.push(&new).map_err(|e| CommandError::Invalid(e.to_string()))?;
         self.runtime_rules.push(new);
+        self.kept_noted.clear();
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in &ids {
             if let Some(m) = self.windows.get_mut(w) {
