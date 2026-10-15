@@ -30,6 +30,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Autostart-Schalter) | 5 | 8.9 | **bestanden** | [phase-6-attempt-5.md](phase-6-attempt-5.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
@@ -94,6 +95,9 @@ abgelegt und begründet die vergebene Note.
   Seiten, P6-N20/N21) ebenfalls mit 8.6. Dessen niedrige Befunde (N1 Merge nach Undo über ein
   automatisches Neuladen, N2/N3 Suche, N4 „Ebene hinzufügen“, N5 Bilddekodierung im UI-Thread)
   und die kleinen Bedienungsreste sind in `2b5f5dd`, `494311a`, `de93c58` und `6b3c3c4` behoben.
+  Der Nachtrag zum Autostart-Schalter (Versuch 5) ist mit 8.9 bestanden; offen sind vier
+  niedrige Befunde (N1 `\\?\UNC\` im Pfadvergleich, N2 Schalter neben der erhöhten
+  geplanten Aufgabe, N3 `%…%` im Eintrag, N4 Windows-Test räumt den Run-Schlüssel nicht auf).
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
   N1–N7 sind behoben. Für M2 gibt es einen CoolIT-Treiber für `1b1c:0c04`, vermutlich die H110i
