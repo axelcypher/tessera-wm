@@ -18,6 +18,7 @@ abgelegt und begründet die vergebene Note.
 | 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
+| 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -41,12 +42,21 @@ abgelegt und begründet die vergebene Note.
   V4-N3 (Owner-Fallback der IPC-Serverprüfung ohne Integritätsprüfung, vermutet), V4-N4 (Bar lädt
   beim Hot-Reload strikt) sowie Windows-Integrationstests für Rechteprüfung, Shell-Token und
   Pipe-Fallback.
-- **Phase 3:** Versuch 2 mit 8.4 knapp nicht bestanden. Die Korrekturen für Versuch 3 sind
-  umgesetzt (M1–M4, N1–N7; alle 14 Tests des Reviewers sind als `manager/tests_rv3_2.rs` Teil
-  der Crate und grün). Die Simulation bildet jetzt Mover-Fix-ups mit Geometrie-Orakel, den
-  asynchronen Style-Worker mit hängenden Fenstern, Titelleisten und `SW_SHOW` ohne Restore ab;
-  die dabei gefundenen Fälle sind behoben und in den Regressionstabellen. Der Review von
-  Versuch 3 steht aus.
+- **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Offen
+  sind zwei mittlere Befunde:
+  - R3-1: Beim Wiederherstellen schiebt der Executor auch nicht verwaltete Fenster auf ihre
+    alte Kachel, z. B. nach `unmanage` und Verschieben.
+  - R3-2: Der Property-Test ist im Hide-Modus bei 10 000 Fällen nicht grün. Ein Fall zeigt ein
+    von der Anwendung verstecktes Fenster an; im anderen bleibt ein gecloaktes Fenster nach
+    einem Stopp versteckt und fehlt in der Recovery-Liste. Die minimalen Sitzungen stehen in
+    `review-tests/phase-3-attempt-3.rs`.
+
+  Dazu kommen niedrige Befunde:
+  - R3-3: zwei akzeptierte Wettläufe sind unterscheidbar;
+  - R3-4: Wettlauf zwischen Mover-Thread und neuer Position;
+  - R3-5: Pass-through am Ende eines Oneshot-Modus;
+  - R3-6: Doku-Reste;
+  - R3-7: kein Integrationstest des echten Executors auf Windows.
 - **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
   zur Migration) sowie die `--stats`-Messung unter Windows.
 - **Phase 6:** Mit 8.6 bestanden. Offen: P6-N20 (automatisches Neuladen und das nächste Undo
