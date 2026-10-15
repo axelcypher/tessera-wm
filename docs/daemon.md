@@ -13,7 +13,8 @@ icons, crash recovery, elevation, multiple monitors, files and logs, and the kno
 tesserac start            start Tessera in the background (returns once it answers)
 tesserac stop             stop it; every window is restored
 tesserac ping             is it running (and is its window manager responsive)?
-tesserac autostart enable start Tessera at login (per user, no administrator rights needed)
+tesserac autostart enable start Tessera at login (per user, no administrator rights needed;
+                          the settings application has a switch for it as well)
 ```
 
 `tesserac start` launches `tessera.exe` detached from the terminal: closing the terminal does
@@ -30,12 +31,25 @@ You can also start `tessera.exe` directly:
 Only one instance runs per user session; a second start reports "already running" (exit code
 2).
 
-`tesserac autostart enable` writes the value `Tessera` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. `disable` removes it, `status` shows it.
-
 Tessera stops cleanly when you sign out or shut down: the session end is handled before any
 other pending notification, all windows are made visible and opaque again and the arrangement is
 saved, all within the few seconds Windows allows.
+
+### Start at sign-in
+
+`tesserac autostart enable [--config <file>]` writes the value `Tessera` under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`: the quoted path of the `tessera.exe` next
+to `tesserac.exe`, followed by `--config <file>` (made absolute) when given. `disable` removes
+it, `status` prints it. `tesserac enable-autostart` and `disable-autostart` are the same
+commands under their komorebic names. The entry is per user and needs no administrator rights.
+
+The switch **Start Tessera when I sign in** on the **Daemon** page of the settings application
+manages the same entry (see [settings.md](settings.md#start-at-sign-in)); it also tells you when
+the entry starts another `tessera.exe` (an old install location) or another configuration file,
+and rewrites it with **Fix**.
+
+To start Tessera elevated, or for every user of the computer, see
+[installation.md](installation.md#start-at-login).
 
 ### The tray icon
 

@@ -107,7 +107,7 @@ impl Page {
                 "animated wallpapers shaders scenes parallax layers images desktop icons transparent hide"
             }
             Self::Rgb => "keyboard mouse lighting effects openrgb",
-            Self::Daemon => "logs logging session tray icon startup notifications",
+            Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications",
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -256,7 +256,12 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     }
 }
 
-pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::path::Path>) {
+pub(crate) fn daemon(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    config_arg: Option<&std::path::Path>,
+    autostart: &crate::autostart::Autostart,
+) {
     widgets::page_title(
         ui,
         s::PAGE_DAEMON,
@@ -277,7 +282,8 @@ pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::pa
             }
         });
     });
-    ui.add_space(6.0);
+    super::startup::section(ui, ctx, autostart);
+    widgets::section_title(ui, "Process settings", None);
     generic::section(ui, ctx, &KeyPath::parse("daemon"), &[]);
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {

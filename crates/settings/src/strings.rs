@@ -68,6 +68,15 @@ pub const STOP: &str = "■ Stop";
 pub const START_HINT: &str = "Start tessera.exe (next to this program) in the background.";
 pub const STOP_HINT: &str = "Stop Tessera; all windows are restored.";
 
+// Start at sign-in (Daemon page).
+pub const STARTUP: &str = "Startup";
+pub const AUTOSTART: &str = "Start Tessera when I sign in";
+pub const AUTOSTART_HELP: &str = "Only for your user account; no administrator rights needed. Takes effect right \
+                                  away: it is a Windows setting, not part of tessera.toml.";
+pub const AUTOSTART_FIX: &str = "Fix";
+pub const AUTOSTART_FIX_HINT: &str =
+    "Rewrite the entry so that it starts this installation with the configuration file these settings edit.";
+
 // Field status.
 pub const LOCKED: &str = "🔒";
 pub const LOCKED_HINT: &str = "Locked by your administrator";

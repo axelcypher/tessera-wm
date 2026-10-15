@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
+use tessera_common::autostart;
 use tessera_config::community::CommunityStatus;
 use tessera_config::migrate::{
     MigrationInput, ReportLevel, applications_paths, discover, discover_near, migrate, read_custom_layouts,
@@ -172,7 +173,7 @@ enum Sub {
         #[command(subcommand)]
         action: AutostartAction,
     },
-    /// Start Tessera automatically at login (komorebic compatible).
+    /// Start Tessera automatically at login: `autostart enable` under its komorebic name.
     EnableAutostart {
         /// Start with this configuration file.
         #[arg(long, short)]
@@ -183,7 +184,7 @@ enum Sub {
         #[command(flatten)]
         compat: CompatFlags,
     },
-    /// Do not start Tessera at login (komorebic compatible).
+    /// Do not start Tessera at login: `autostart disable` under its komorebic name.
     DisableAutostart,
     /// Print the connected monitors with the identifiers used by `[monitors.match]`. Works without
     /// a running Tessera.
@@ -259,7 +260,11 @@ struct MigrateArgs {
 #[derive(Debug, Subcommand)]
 enum AutostartAction {
     /// Start Tessera at login.
-    Enable,
+    Enable {
+        /// Start with this configuration file.
+        #[arg(long, short)]
+        config: Option<PathBuf>,
+    },
     /// Do not start Tessera at login.
     Disable,
     /// Show whether Tessera starts at login.
@@ -957,11 +962,10 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
 }
 
 fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
-    let exe = tessera_common::process::companion_path("tessera");
-    let config = explicit_config(config)?.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
-    let args: Vec<&str> = config.as_deref().map(|c| vec!["--config", c]).unwrap_or_default();
-    tessera_common::autostart::enable_with_args(&exe, &args)?;
-    outln!("Tessera starts at login ({})", exe.display());
+    let config = explicit_config(config)?;
+    let target = autostart::Target::this_installation(config.as_deref());
+    autostart::enable(&autostart::RegistryRunKey, &target)?;
+    outln!("Tessera starts at login ({})", target.exe.display());
     Ok(())
 }
 
@@ -1088,13 +1092,13 @@ fn run(cli: Cli) -> Result<()> {
         Sub::Log { lines, follow, app } => log::cmd_log(lines, follow, app),
         Sub::Autostart { action } => {
             match action {
-                AutostartAction::Enable => cmd_autostart_enable(None)?,
+                AutostartAction::Enable { config } => cmd_autostart_enable(config)?,
                 AutostartAction::Disable => {
-                    tessera_common::autostart::disable()?;
+                    autostart::disable(&autostart::RegistryRunKey)?;
                     outln!("autostart disabled");
                 }
-                AutostartAction::Status => match tessera_common::autostart::current() {
-                    Some(cmd) => outln!("enabled: {cmd}"),
+                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey)? {
+                    Some(entry) => outln!("enabled: {}", entry.command_line),
                     None => outln!("disabled"),
                 },
             }
@@ -1108,7 +1112,7 @@ fn run(cli: Cli) -> Result<()> {
             cmd_autostart_enable(config)
         }
         Sub::DisableAutostart => {
-            tessera_common::autostart::disable()?;
+            autostart::disable(&autostart::RegistryRunKey)?;
             outln!("autostart disabled");
             Ok(())
         }
@@ -1210,6 +1214,7 @@ mod tests {
             &["tesserac", "stop", "--whkd", "--bar"],
             &["tesserac", "enable-autostart", "--config", "x.toml", "--whkd", "--bar", "--ffm"],
             &["tesserac", "disable-autostart"],
+            &["tesserac", "autostart", "enable", "-c", "x.toml"],
             &["tesserac", "quickstart"],
             &["tesserac", "static-config-schema"],
             &["tesserac", "monitor-information"],

@@ -114,7 +114,7 @@ your file.
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
-| **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
+| **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Advanced (TOML)** | The complete file as text, see [Text editor](#text-editor). |
@@ -444,6 +444,29 @@ The toolbar shows whether Tessera is running (checked every few seconds). **Star
 `--config` as the settings; **Stop** asks Tessera to stop (all windows are restored), like
 `tesserac start` and `tesserac stop`.
 
+### Start at sign-in
+
+The *Startup* group of the **Daemon** page has the switch **Start Tessera when I sign in**. It
+manages the same login entry as `tesserac autostart enable` / `disable` (the value `Tessera`
+under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`): only for your user account, no
+administrator rights needed. It is a Windows setting, not part of `tessera.toml`: it takes
+effect at once (a notice confirms it, or shows why the registry refused it) and does not need
+**Save**; Undo and Discard do not touch it.
+
+* The entry starts the `tessera.exe` in the folder of the settings application. When the
+  settings edit another file than the default one (`--config`), the entry passes that file
+  with `--config`; the help line under the switch says so.
+* The line below shows the entry. When it starts another `tessera.exe` (an old install
+  location, a launcher of another tool) or another configuration file than the one being
+  edited, it says what differs and **Fix** rewrites the entry for this installation and file.
+  Entries written by hand or by other tools are understood (unquoted paths with spaces,
+  `--config=<file>`, `-c <file>`).
+* The entry is read again whenever you open the Daemon page, so changes made with `tesserac`
+  meanwhile show up there.
+* On other systems than Windows the switch is greyed out ("Only on Windows").
+* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) or an
+  elevated scheduled task is not shown here (see [installation.md](installation.md#start-at-login)).
+
 ## Troubleshooting
 
 | Symptom | What to do |
@@ -457,6 +480,7 @@ The toolbar shows whether Tessera is running (checked every few seconds). **Star
 | A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
 | Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
 | A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
+| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. |
 | The wallpaper/effect list shows only names | The FX service is not running; enable wallpapers or RGB, save, and press **Refresh** once it started. |
 
 The settings application logs to the Tessera log folder (`tessera-settings.<date>.log`; File →

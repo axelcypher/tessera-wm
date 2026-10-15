@@ -16,6 +16,7 @@ mod pages;
 mod rules_page;
 mod scene;
 mod search;
+mod startup;
 mod widget_editor;
 mod widgets;
 
@@ -121,6 +122,8 @@ fn reload_question(dirty: bool, typed: bool) -> Vec<&'static str> {
 
 struct App {
     path: PathBuf,
+    /// The "Start Tessera when I sign in" switch.
+    autostart: crate::autostart::Autostart,
     config_arg: Option<PathBuf>,
     doc: Document,
     worker: Worker,
@@ -186,6 +189,7 @@ impl App {
             None => Page::General,
         };
         let mut app = Self {
+            autostart: crate::autostart::Autostart::for_file(&startup.path),
             path: startup.path,
             config_arg: startup.config_arg,
             doc: startup.document,
@@ -920,6 +924,10 @@ impl App {
             return;
         }
         self.entered = Some(self.page);
+        if self.page == Page::Daemon {
+            // `tesserac autostart` may have changed the entry meanwhile.
+            self.autostart.refresh();
+        }
         match self.page {
             Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper
                 if self.live.running() && self.live.snapshot.is_none() =>
@@ -973,7 +981,7 @@ impl App {
                 Page::Bar => bar::page(ui, &mut ctx),
                 Page::Wallpaper => fx::wallpaper(ui, &mut ctx),
                 Page::Rgb => fx::rgb(ui, &mut ctx),
-                Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref()),
+                Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref(), &self.autostart),
                 Page::Other => pages::other(ui, &mut ctx),
                 Page::All => pages::all(ui, &mut ctx),
                 Page::Advanced => advanced::page(ui, &mut ctx, &mut self.raw),
@@ -1130,6 +1138,11 @@ impl App {
                     ctx.request_repaint();
                 }
                 Action::OpenImport => self.import = Some(import::ImportDialog::discovered()),
+                Action::Autostart(request) => {
+                    let outcome = self.autostart.apply(request);
+                    let kind = if outcome.ok { NoticeKind::Success } else { NoticeKind::Error };
+                    self.notice(kind, outcome.text);
+                }
                 Action::OpenPath(path) => {
                     let _ = std::fs::create_dir_all(&path);
                     if let Err(e) = crate::platform::open_path(&path) {

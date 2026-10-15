@@ -45,8 +45,8 @@
 | [`migrate`](#tesserac-migrate) | Convert a komorebi configuration (komorebi.json, applications.json, whkdrc/komorebi.ahk, komorebi.bar.json or a yasb bar) into tessera.toml. Files are auto-detected when not given. |
 | [`log`](#tesserac-log) | Show the log directory, the end of the newest log file, or follow it. |
 | [`autostart`](#tesserac-autostart) | Start Tessera automatically at login. |
-| [`enable-autostart`](#tesserac-enable-autostart) | Start Tessera automatically at login (komorebic compatible). |
-| [`disable-autostart`](#tesserac-disable-autostart) | Do not start Tessera at login (komorebic compatible). |
+| [`enable-autostart`](#tesserac-enable-autostart) | Start Tessera automatically at login: `autostart enable` under its komorebic name. |
+| [`disable-autostart`](#tesserac-disable-autostart) | Do not start Tessera at login: `autostart disable` under its komorebic name. |
 | [`monitor-information`](#tesserac-monitor-information) | Print the connected monitors with the identifiers used by `[monitors.match]`. Works without a running Tessera. |
 | [`visible-windows`](#tesserac-visible-windows) | Print the windows on the visible workspaces of every monitor as JSON. |
 | [`fx`](#tesserac-fx) | Control animated wallpapers and RGB devices. |
@@ -206,7 +206,11 @@ Usage: `tesserac autostart <COMMAND>`
 
 Start Tessera at login.
 
-Usage: `tesserac autostart enable`
+Usage: `tesserac autostart enable [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `-c, --config <CONFIG>` | Start with this configuration file. |
 
 ### `tesserac autostart disable`
 
@@ -222,7 +226,7 @@ Usage: `tesserac autostart status`
 
 ## `tesserac enable-autostart`
 
-Start Tessera automatically at login (komorebic compatible).
+Start Tessera automatically at login: `autostart enable` under its komorebic name.
 
 Usage: `tesserac enable-autostart [OPTIONS]`
 
@@ -237,7 +241,7 @@ Usage: `tesserac enable-autostart [OPTIONS]`
 
 ## `tesserac disable-autostart`
 
-Do not start Tessera at login (komorebic compatible).
+Do not start Tessera at login: `autostart disable` under its komorebic name.
 
 Usage: `tesserac disable-autostart`
 

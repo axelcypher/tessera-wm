@@ -25,6 +25,7 @@
 //! | [`worker`] | Background thread for IPC and file IO; wakes the UI only when a result arrives. |
 //! | [`backend`] | The **only** modules that call `tessera_config` and `tessera_ipc`. |
 //! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
+//! | [`autostart`] | The "Start Tessera when I sign in" switch (the login entry shared with `tesserac autostart`). |
 //!
 //! ## Saving
 //!
@@ -39,6 +40,7 @@
 //! file that changed on disk since it was loaded is never overwritten silently, and content the
 //! file already has is not written at all.
 
+pub mod autostart;
 pub mod backend;
 pub mod cli;
 pub mod community;

@@ -133,18 +133,18 @@ In PowerShell, `msiexec` returns before it is done; to wait for it and get its e
 * **Machine wide configuration:** deploy `defaults.toml` and `policy.toml` into
   `C:\ProgramData\Tessera` after the MSI, which creates the folder with the right permissions
   (see [configuration.md](configuration.md#the-files-must-be-protected)).
-* **Start at login for all users:** the MSI does not enable autostart (users do that with
-  `tesserac enable-autostart`). To start Tessera for everyone, add it to the machine's Run key,
-  e.g. with a Group Policy Preference, an Intune script or:
+* **Start at login for all users:** the MSI does not enable autostart (users do that in the
+  settings application or with `tesserac autostart enable`). To start Tessera for everyone, add
+  it to the machine's Run key, e.g. with a Group Policy Preference, an Intune script or:
 
   ```powershell
   New-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Tessera `
     -PropertyType String -Value '"C:\Program Files\Tessera\tessera.exe"' -Force
   ```
 
-  Users cannot turn that entry off with `tesserac disable-autostart` (it only removes their own
-  entry). A user who also has their own entry is not affected: the second instance exits right
-  away ("already running").
+  Users cannot turn that entry off with `tesserac autostart disable` or the switch of the
+  settings application (both manage only the user's own entry). A user who also has their own
+  entry is not affected: the second instance exits right away ("already running").
 
 ## First start
 
@@ -162,14 +162,23 @@ Coming from komorebi? Run `tesserac migrate` instead of `quickstart` (see
 
 ## Start at login
 
+Turn on **Start Tessera when I sign in** on the **Daemon** page of the settings application, or
+use the command line:
+
 ```powershell
-tesserac enable-autostart                    # or: tesserac autostart enable
-tesserac enable-autostart --config D:\dotfiles\tessera.toml
+tesserac autostart enable                    # or: tesserac enable-autostart (komorebic name)
+tesserac autostart enable --config D:\dotfiles\tessera.toml
 tesserac autostart status
-tesserac disable-autostart
+tesserac autostart disable                   # or: tesserac disable-autostart
 ```
 
-This registers `tessera.exe` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+Both register the `tessera.exe` of this installation in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (per user, no administrator rights needed).
+When the settings application edits another file than the default one (`--config`, e.g. opened
+from the tray of a Tessera started with `--config`), the switch registers that file. After
+moving the installation to another folder, the settings application shows that the entry still
+points to the old location; **Fix** (or `tesserac autostart enable` from the new location)
+updates it.
 
 ### Running elevated
 
@@ -178,7 +187,7 @@ To manage those as well, Tessera itself must run elevated. Use a scheduled task 
 Run key (from an elevated PowerShell):
 
 ```powershell
-tesserac disable-autostart
+tesserac autostart disable
 $exe = (Get-Command tessera.exe).Source
 schtasks /Create /TN "Tessera" /TR "`"$exe`"" /SC ONLOGON /RL HIGHEST /F
 ```
@@ -284,7 +293,7 @@ Stop Tessera and turn off its autostart (for every user who enabled it), then un
 
 ```powershell
 tesserac stop
-tesserac disable-autostart
+tesserac autostart disable
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
 # With the MSI file of the installed version:
 msiexec /x Tessera-0.1.0-windows-x64.msi /qn /norestart
@@ -302,7 +311,7 @@ logs and session state; remove those by hand if you no longer need them (see bel
 
 ```powershell
 tesserac stop
-tesserac disable-autostart
+tesserac autostart disable
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
 Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Tessera"   # the executables
 ```

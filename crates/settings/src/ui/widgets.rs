@@ -47,6 +47,8 @@ pub(crate) enum Action {
     OpenPath(std::path::PathBuf),
     /// Show a page, scrolled to a setting.
     Open(super::pages::Page, Option<KeyPath>),
+    /// Change the sign-in entry (takes effect at once; not part of the file).
+    Autostart(crate::autostart::Request),
 }
 
 /// What is known about the running system.

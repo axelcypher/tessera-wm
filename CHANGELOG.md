@@ -24,6 +24,12 @@ such as `-rc.1`.
 
 ### Added
 
+* Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
+  login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows
+  the entry, and offers **Fix** when the entry starts another `tessera.exe` (an old install
+  location) or another configuration file. `tesserac autostart enable` accepts `--config` like
+  `enable-autostart`.
+
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
   setting is not changed) and auto-hide after a delay without activity over the desktop (the

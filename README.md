@@ -115,7 +115,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | `tesserac migrate` | Convert a komorebi (and yasb) configuration |
 | `tesserac monitor-information` | Monitor ids and serial numbers for `[monitors.match]` |
 | `tesserac log [-n N] [--follow] [--app bar]` | Logs (of the daemon, or of the bar, FX service or settings) |
-| `tesserac enable-autostart` / `disable-autostart` | Start at login |
+| `tesserac autostart enable\|disable\|status` (komorebic: `enable-autostart` / `disable-autostart`) | Start at login (also a switch in the settings application) |
 | `tesserac fx ...` | Wallpapers and RGB |
 
 Exit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running. [docs/cli.md](docs/cli.md) describes every subcommand and option.
