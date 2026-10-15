@@ -32,6 +32,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
+| 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -105,6 +106,11 @@ abgelegt und begründet die vergebene Note.
   (V2-M2; heutige Zertifikate brauchen einen Signaturdienst, Build-Provenance fehlt), V2-N3
   (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
   (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
+- **Phase 8:** Versuch 1 mit 8.0 nicht bestanden. Offen: P8-H1 (eine heruntergeladene Datei mit
+  vielen großen Regex-Bedingungen blockiert den Manager-Thread minutenlang bzw. sprengt den Speicher,
+  dauerhaft über den Cache; Budget und Kompilieren außerhalb des Manager-Threads fehlen), P8-M1
+  (Platzierungsregeln ohne Aktion werden von einem Community-`ignore` still überschattet) und die
+  niedrigen Befunde P8-N1 bis P8-N5.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
