@@ -34,39 +34,60 @@ abgelegt und begründet die vergebene Note.
 - **Phase 1:** Mit 8.5 bestanden. Offen sind nur niedrige Befunde: RV5-1 (nach Neustart oder
   Reload kann ein nativ maximiertes, verstecktes Fenster in Kachelgröße maximiert bleiben),
   RV5-2 (Parken + App-Hide im Minimize-Modus), RV5-3 (geparkte Fenster verlieren ihren Platz
-  über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; die erweiterten
-  Property-Tests sind `#[ignore]`, das Orakel „maximiert füllt den Monitor“ scheitert bei
-  300 000+ Fällen gelegentlich).
+  über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; das Orakel
+  „maximiert füllt den Monitor“ der erweiterten Property-Tests scheitert bei 300 000+ Fällen
+  gelegentlich). Die erweiterten Property-Tests sind weiter `#[ignore]`, laufen aber seit
+  Phase 7 nachts: ohne dieses Orakel blockierend, mit ihm nur als Bericht.
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Offen sind nur niedrige Befunde: V4-N1
   (`append = ["monitors"]` schaltet die Workspace-Sperre aus), V4-N2 (Maschinenordner, dessen
   Rechte Benutzer nicht lesen dürfen, macht die Policy unwirksam; dokumentiert, README zu weit),
   V4-N3 (Owner-Fallback der IPC-Serverprüfung ohne Integritätsprüfung, vermutet), V4-N4 (Bar lädt
   beim Hot-Reload strikt) sowie Windows-Integrationstests für Rechteprüfung, Shell-Token und
   Pipe-Fallback.
-- **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Offen
-  sind zwei mittlere Befunde:
-  - R3-1: Beim Wiederherstellen schiebt der Executor auch nicht verwaltete Fenster auf ihre
-    alte Kachel, z. B. nach `unmanage` und Verschieben.
-  - R3-2: Der Property-Test ist im Hide-Modus bei 10 000 Fällen nicht grün. Ein Fall zeigt ein
-    von der Anwendung verstecktes Fenster an; im anderen bleibt ein gecloaktes Fenster nach
-    einem Stopp versteckt und fehlt in der Recovery-Liste. Die minimalen Sitzungen stehen in
-    `review-tests/phase-3-attempt-3.rs`.
+- **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Nach dem
+  Review behoben, nicht nachgeprüft:
+  - R3-1 (Wiederherstellen schob nicht verwaltete Fenster auf ihre alte Kachel): `1c51084`, mit
+    dem neuen Simulationsorakel „Tessera bewegt nur Fenster, die der Kern verwaltet“;
+  - R3-2 (Property-Test im Hide-Modus): `83561b7`, dazu `0e3312c` für einen dabei gefundenen
+    Fall (nach einem Absturz als versteckt wiederhergestelltes, inzwischen sichtbares Fenster);
+  - R3-4 und R3-6 (Doku): `350e165`.
 
-  Dazu kommen niedrige Befunde:
+  Offen bleiben:
+  - R3-1, Teilfall 5 (vermutet): verwaltete Floating-Fenster, die ohne MoveSize-Ereignis bewegt
+    wurden (Win+Pfeil, die Anwendung selbst), springen beim Wiederherstellen eventuell an die
+    zuletzt angeforderte Position zurück;
   - R3-3: zwei akzeptierte Wettläufe sind unterscheidbar;
-  - R3-4: Wettlauf zwischen Mover-Thread und neuer Position;
   - R3-5: Pass-through am Ende eines Oneshot-Modus;
-  - R3-6: Doku-Reste;
   - R3-7: kein Integrationstest des echten Executors auf Windows.
 - **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
   zur Migration) sowie die `--stats`-Messung unter Windows.
-- **Phase 6:** Mit 8.6 bestanden. Offen: P6-N20 (automatisches Neuladen und das nächste Undo
-  fassen zwei Änderungen zusammen), P6-N21 (Dialogtext) und die Vorschläge zur
-  Übersichtlichkeit (Icon-Gruppen pro Zeile, Gruppierung der allgemeinen Seite, Suche über alle
-  Einstellungen, einzeilige Eingabe neuer Tastenbelegungen).
-- **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
-  Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
-  Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
+- **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
+  dem Review bearbeitet, nicht nachgeprüft:
+  - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
+    (Warn-Schleife des Render-Threads) und N7 (Quarantäne-Heuristik): `fa2fec3`;
+  - N1 (Playlist aus zwei Einträgen) und N2 (Sommerzeit): `64fec66`;
+  - N3 (Nanoleaf-Effekt nach Reconnect): `e75147d`; N4 (Backoff der Aufnahme): `ef95aa7`;
+    N6 (Govee an/aus): `45b358d`; N8 (Negativ-Cache): `f29a2a6`; N9 (Doku): `76a23b4`;
+  - N10 teilweise: Vorschau der LED-Anordnung mit `tesserac fx devices --leds` (`dea2456`);
+    grafischer Layout-Editor und Philips Hue fehlen weiter (in `docs/rgb.md` als Grenzen
+    dokumentiert).
+
+  Offen bleibt die Hardware-Verifikation: Windows 11 24H2, Windows 10 und 11 23H2 (Autostart,
+  Explorer-Neustart, Bitblt-Fall), Bildschirm-Quelle mit gedrehtem Monitor, HDR und exklusivem
+  Vollbild, Nanoleaf und Govee an echten Geräten, `gpu_ms` von `aurora` auf iGPUs. Zwei
+  Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr Auslöser (Senden schlägt nach
+  ICMP „port unreachable“ fehl) Linux-Verhalten ist; zu prüfen ist, ob der Reconnect unter
+  Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
+- **Phase 6:** Mit 8.6 bestanden. P6-N20 (automatisches Neuladen und das nächste Undo fassen
+  zwei Änderungen zusammen), P6-N21 (Dialogtext) und die Vorschläge zur Übersichtlichkeit
+  (Zeilenmenüs statt Icon-Gruppen, gegliederte allgemeine Seite, Suche über alle Einstellungen,
+  einzeilige Eingabe neuer Tastenbelegungen) sind in `411ac0e` umgesetzt, nicht nachgeprüft.
+- **Nach-Review:** Der Code, der nach den bestandenen Reviews der Phasen 5 und 6 hinzukam (QMK,
+  Roccat, Corsair Hydro, Szenen mit Parallax, Umbau der Einstellungsanwendung), wird gerade
+  nachträglich begutachtet; die Befunde werden hier ergänzt.
+- **Phase 7:** Versuch 1 mit 7.8 nicht bestanden. Die Befunde sind für Versuch 2 bearbeitet
+  (siehe dessen Bericht). Offen bleibt die Authenticode-Signatur selbst (M1): der
+  Release-Workflow signiert, sobald ein Zertifikat als Secret hinterlegt ist.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
@@ -75,9 +96,11 @@ abgelegt und begründet die vergebene Note.
   OpenRGB-QMK-Protokoll, das in die Firmware eingebaut wird). Offen: genaues Mainboard und
   Mausmodell, H110i-Variante (H110i, H110i GT oder Platinum) und ob OpenRGB als Zwischenschicht
   akzeptabel ist oder native Treiber gewünscht sind.
-- **Taskleiste wie TranslucentTB (Wunsch des Auftraggebers, 15.10.2026):** Tessera soll die
-  Windows-Taskleiste transparent bzw. mit Blur/Acrylic darstellen (TranslucentTB ist beim
-  Auftraggeber fehlerhaft). Zielsystem: Windows 11 25H2 (Build 26200), also die XAML-Taskleiste;
+- **Taskleiste wie TranslucentTB (Wunsch des Auftraggebers, 15.10.2026; zurückgestellt):** Der
+  Konfigurationsteil (`[taskbar]`) existiert nur auf einem nicht gemergten Branch; im Release ist
+  die Funktion nicht enthalten. Ursprünglicher Plan: Tessera soll die Windows-Taskleiste
+  transparent bzw. mit Blur/Acrylic darstellen (TranslucentTB ist beim Auftraggeber
+  fehlerhaft). Zielsystem: Windows 11 25H2 (Build 26200), also die XAML-Taskleiste;
   das geht nur mit Code im Explorer-Prozess (XAML-Diagnoseschnittstelle
   `InitializeXamlDiagnosticsEx`, wie TranslucentTB). Geplant: eine kleine, strikt abgesicherte
   Hilfs-DLL (bei jedem Fehler bleibt die Taskleiste unverändert), Zustände wie TranslucentTB
