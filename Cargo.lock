@@ -3139,6 +3139,7 @@ dependencies = [
  "tessera-config",
  "tessera-core",
  "tessera-ipc",
+ "tessera-rgb",
 ]
 
 [[package]]
