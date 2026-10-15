@@ -101,7 +101,8 @@ pub struct GeneralSettings {
     pub mouse_follows_focus: bool,
     /// What moving a container past the edge of a monitor does (default `insert`).
     pub cross_monitor_move: CrossMonitorMove,
-    /// Whether new windows get their own container or join the focused stack (default `create`).
+    /// Whether new windows get their own container or join the focused stack (default `create`;
+    /// on a workspace without tiling they always get their own).
     pub new_window: NewWindowBehaviour,
     /// Position of a newly created container in the layout (default `end`).
     pub new_window_position: InsertPosition,

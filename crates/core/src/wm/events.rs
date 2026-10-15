@@ -747,7 +747,8 @@ impl WindowManager {
             match loc {
                 Some(Location::Floating { .. }) => ws.floating.push(FloatingWindow { id: w, pending_rect: None }),
                 _ => match joined.and_then(|ci| ws.container_mut(ci)) {
-                    Some(c) => c.push(w),
+                    // Behind the window in front: what is shown, and the focus, do not change.
+                    Some(c) => c.insert(c.focused_index(), w),
                     None => {
                         let index = outcome.slot.unwrap_or(ws.containers().len());
                         ws.insert_container(index, Container::new(w));

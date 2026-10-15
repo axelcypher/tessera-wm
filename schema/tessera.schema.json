@@ -1326,7 +1326,7 @@
           "default": true
         },
         "new_window": {
-          "description": "Whether new windows get their own container or join the focused stack (default `create`).",
+          "description": "Whether new windows get their own container or join the focused stack (default `create`;\non a workspace without tiling they always get their own).",
           "$ref": "#/$defs/NewWindowBehaviour",
           "default": "create"
         },

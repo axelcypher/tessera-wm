@@ -44,10 +44,13 @@ such as `-rc.1`.
   that Tessera places on a workspace (when it starts managing it, or when an
   `enforce = "always"` rule brings it there) joins the stack of another window of its group on
   that workspace, the one focused last if there are several; without one it gets a tile of its
-  own as before. The group goes before `general.new_window` and `slot`; floating, sticky and
-  ignored windows are not stacked, and `tesserac check` warns about such rules and about empty
-  group names. Stacks the user takes apart stay apart; session restore and reconnected monitors
-  keep the stacks. The *App rules* page edits the group with suggestions of the groups in use.
+  own as before. A new window comes to the front and takes the focus; an enforced move joins
+  behind the window in front, so the focus stays. The group goes before `general.new_window` and
+  `slot`; floating, sticky and ignored windows are not stacked, nor is anything on a workspace
+  without tiling, and `tesserac check` warns about such rules and about empty group names.
+  Group names ignore surrounding spaces and the case of ASCII letters, like workspace names.
+  Stacks the user takes apart stay apart; session restore and reconnected monitors keep the
+  stacks. The *App rules* page edits the group with suggestions of the groups in use.
 
 * Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
   WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
@@ -187,6 +190,10 @@ such as `-rc.1`.
   Tessera is not running (`tesserac`, the settings, the bar's log) then name the namespace.
 
 ### Changed
+
+* Window manager: with `general.new_window = "append"`, a new window on a workspace without
+  tiling gets a tile of its own instead of joining the focused stack. Such a workspace draws no
+  stackbars, so the window behind it was out of reach.
 
 * **IPC, for scripts:** the `wallpaper-changed` notification of the FX service writes `span` like
   the file: `false`, `true`, or now the string `"desktop"`. A subscriber that expects a boolean
