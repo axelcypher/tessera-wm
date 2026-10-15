@@ -900,8 +900,10 @@ impl Session {
                 continue;
             }
             self.sent.fixed[slot] = None;
-            self.fixed_touched |= bit(i);
             self.send(&static_color(i, color))?;
+            // Only a zone whose colour was sent is applied, so only such a zone shows Tessera's
+            // colours and needs to be handed back.
+            self.fixed_touched |= bit(i);
             mask |= bit(i);
         }
         if mask != 0 {
@@ -929,17 +931,25 @@ impl Session {
     /// Hands the controller back: the fixed zones Tessera drove go dark (their effect from
     /// before cannot be read back), the D_LED headers return to their own effect and raised
     /// LED count classes are written back.
+    ///
+    /// A black report or the apply that fails is sent once more. Only the zones whose black was
+    /// accepted are applied: an apply for another zone would show whatever its effect register
+    /// holds (Tessera's last colour, or a colour the host never wrote).
     fn restore(&mut self) {
         let mut problems = Vec::new();
-        if self.fixed_touched != 0 {
-            for i in indices(self.fixed_touched) {
-                if let Err(e) = self.send(&static_color(i, [0; 3])) {
-                    problems.push(format!("LED{}: {e}", u16::from(i) + 1));
-                }
+        let mut dark = 0u8;
+        for i in indices(self.fixed_touched) {
+            let black = static_color(i, [0; 3]);
+            match self.send(&black).or_else(|_| self.send(&black)) {
+                Ok(()) => dark |= bit(i),
+                Err(e) => problems.push(format!("LED{}: {e}", u16::from(i) + 1)),
             }
-            if let Err(e) = self.send(&apply(self.fixed_touched)) {
-                problems.push(format!("apply: {e}"));
-            }
+        }
+        let applied = apply(dark);
+        if dark != 0
+            && let Err(e) = self.send(&applied).or_else(|_| self.send(&applied))
+        {
+            problems.push(format!("apply: {e}"));
         }
         if self.strips_touched {
             if let Err(e) = self.send(&strip_mode(0)) {

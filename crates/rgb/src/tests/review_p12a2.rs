@@ -20,7 +20,7 @@ use super::support::*;
 use crate::ConnectionState;
 use crate::openrgb::protocol::testing::TestController;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 const RAM: &str = "G.Skill Trident Z Neo";
 
 fn cfg(port: u16, devices: serde_json::Value) -> tessera_config::RgbConfig {

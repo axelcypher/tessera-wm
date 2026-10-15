@@ -344,7 +344,12 @@ Rules per backend:
   devices in the file does not matter. The settings app's device layout writes this `match`
   when "… #2" is placed. The number follows the server's order (for RAM sticks the order of
   their SMBus addresses); if a stick is no longer detected, the numbers of the ones after it
-  shift. A device with a `zone` only ever updates that zone; the
+  shift. Earlier versions of the device layout wrote `name = "G.Skill Trident Z Neo #2"` with
+  `match = "G.Skill Trident Z Neo"` instead: that plain `match` binds the first free stick, so
+  such a device may drive the wrong one, and the stick it was meant for is listed as "G.Skill
+  Trident Z Neo #2" a second time. `tesserac check`, the settings app and the log of the FX
+  service warn about such a device; set its `match` to its name to bind the second stick:
+  `match = "G.Skill Trident Z Neo #2"`. A device with a `zone` only ever updates that zone; the
   controller's other zones keep what OpenRGB shows there. Each driven controller is switched to
   its *Direct* mode once after connecting. When the controller list changes (a device is
   plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every
@@ -933,9 +938,11 @@ again every two seconds, about ten reports for the X570 AORUS ELITE example abov
 When Tessera stops (or RGB is disabled), the D_LED headers return to their own effect (the one
 set in RGB Fusion, kept by the controller), a raised LED count class is written back, and the
 fixed zones Tessera drove are turned off: the controller cannot tell which effect they showed
-before, so RGB Fusion or Gigabyte Control Center have to set it again. After a crash of
-`tessera-fx` the board keeps Tessera's last colours until Tessera runs again and hands it back on
-exit.
+before, so RGB Fusion or Gigabyte Control Center have to set it again. A black report the
+controller refuses is sent once more; a zone whose black is refused twice keeps Tessera's last
+colour (the debug log names it), since only the zones that took the black are switched. After a
+crash of `tessera-fx` the board keeps Tessera's last colours until Tessera runs again and hands
+it back on exit.
 
 Tessera only sends lighting commands: no calibration, no firmware or flash commands (the lighting
 the board has saved is never overwritten), no "beat" (music) mode, no lamp array or strip scan

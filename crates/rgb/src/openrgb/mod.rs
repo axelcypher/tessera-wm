@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tessera_config::fx::{LedLayout, RgbBackend};
+use tessera_config::openrgb as openrgb_names;
 use tracing::{debug, trace, warn};
 
 use self::protocol::{ControllerData, HEADER_LEN, Header, ProtocolError, packet};
@@ -173,43 +174,33 @@ struct Binding {
     geometry: Arc<AutoGeometry>,
 }
 
-/// `"name #k"` (lower case) split into `"name"` and `k` (at least 1).
-fn copy_number(text: &str) -> Option<(&str, usize)> {
-    let (base, n) = text.rsplit_once(" #")?;
-    let base = base.trim_end();
-    if base.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    n.parse().ok().filter(|&k| k >= 1).map(|k| (base, k))
-}
-
 /// How the controller at `index` is listed when it is added automatically: its name, and for the
 /// k-th of several controllers with the same name (in server order) "Name #k". A `match` of that
-/// form binds exactly this controller (see [`candidates`]).
+/// form binds exactly this controller (see [`candidates`]). The rules are those of
+/// [`tessera_config::openrgb`], which the settings app follows as well.
 fn listed_name(controllers: &[Controller], index: usize) -> String {
     let c = &controllers[index];
-    let k = 1 + controllers[..index].iter().filter(|o| o.name_lower == c.name_lower).count();
-    if k == 1 { c.name.clone() } else { format!("{} #{k}", c.name) }
+    let key = openrgb_names::name_key(&c.name);
+    let k = 1 + controllers[..index].iter().filter(|o| openrgb_names::name_key(&o.name) == key).count();
+    openrgb_names::listed_name(&c.name, k)
 }
 
 /// The controllers a device may bind, and whether its `match` picks one of several identical
 /// controllers.
 ///
-/// Every controller whose name contains `matcher` (lower case). If none does and `matcher` is
-/// "Name #k", the k-th controller called "Name" (ignoring case) in server order: the one listed
-/// as "Name #k" when it is added automatically ([`listed_name`]), so a device made from that
-/// entry drives that controller, whichever devices come before it in the file.
+/// If `matcher` (lower case) is "Name #k" and no controller's name contains it, the k-th
+/// controller called "Name" (trimmed, ignoring case) in server order
+/// ([`openrgb_names::picked_copy`]): the one listed as "Name #k" when it is added automatically
+/// ([`listed_name`]), so a device made from that entry drives that controller, whichever devices
+/// come before it in the file. Otherwise every controller whose name contains `matcher`.
 fn candidates(matcher: &str, controllers: &[Controller]) -> (Vec<usize>, bool) {
-    let all: Vec<usize> = (0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(matcher)).collect();
-    if !all.is_empty() {
-        return (all, false);
-    }
-    match copy_number(matcher) {
+    match openrgb_names::picked_copy(matcher, controllers.iter().map(|c| c.name.as_str())) {
         Some((base, k)) => {
-            let pick = (0..controllers.len()).filter(|&i| controllers[i].name_lower.trim() == base).nth(k - 1);
+            let pick =
+                (0..controllers.len()).filter(|&i| openrgb_names::name_key(&controllers[i].name) == base).nth(k - 1);
             (pick.into_iter().collect(), true)
         }
-        None => (Vec::new(), false),
+        None => ((0..controllers.len()).filter(|&i| controllers[i].name_lower.contains(matcher)).collect(), false),
     }
 }
 
@@ -223,8 +214,8 @@ fn candidates(matcher: &str, controllers: &[Controller]) -> (Vec<usize>, bool) {
 fn bind(spec: &DeviceSpec, controllers: &[Controller], claims: &mut [Claim], peer: &str) -> Result<Binding, String> {
     let (candidates, pinned) = candidates(&spec.matcher, controllers);
     if candidates.is_empty() {
-        if pinned && let Some((base, k)) = copy_number(&spec.matcher) {
-            let n = controllers.iter().filter(|c| c.name_lower.trim() == base).count();
+        if pinned && let Some((base, k)) = openrgb_names::copy_number(&spec.matcher) {
+            let n = controllers.iter().filter(|c| openrgb_names::name_key(&c.name) == base).count();
             return Err(format!(
                 "\"{}\" asks for controller #{k} called \"{base}\", but {peer} has {n} (controllers: {})",
                 spec.matcher,
@@ -1189,10 +1180,6 @@ mod tests {
             errors[1].as_deref(),
             Some("every controller matching \"trident z neo #2\" is already used by another device")
         );
-        assert_eq!(copy_number("a #12"), Some(("a", 12)));
-        assert_eq!(copy_number("#2"), None);
-        assert_eq!(copy_number("a #"), None);
-        assert_eq!(copy_number("a #x"), None);
     }
 
     /// P5v5-M1: the controllers OpenRGB lists for devices that native backends drive are not
