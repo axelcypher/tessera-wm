@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -209,6 +209,94 @@ pub struct WallpaperMonitor {
     pub params: BTreeMap<String, ParamValue>,
 }
 
+/// The most image layers a scene can have.
+pub const MAX_SCENE_LAYERS: usize = 4;
+
+/// How the image layers of a scene follow the mouse (see [`crate::parallax`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Parallax {
+    /// Largest shift of a layer at depth 1, as a fraction of the screen size per axis
+    /// (0.0–0.25; 0.03 = 3 %, about 58 px horizontally on a 1920 px wide monitor).
+    pub strength: f32,
+    /// Move the layers towards the cursor instead of away from it.
+    pub invert: bool,
+    /// Smoothing time constant in seconds: the layers cover about two thirds of the way to the
+    /// new position in this time (0 = follow the cursor immediately; 0.0–5.0).
+    pub smoothing: f32,
+    /// Follow horizontal mouse movement.
+    pub x: bool,
+    /// Follow vertical mouse movement.
+    pub y: bool,
+}
+
+impl Default for Parallax {
+    fn default() -> Self {
+        Self { strength: 0.03, invert: false, smoothing: 0.3, x: true, y: true }
+    }
+}
+
+/// An image layer of a scene, drawn over the background.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperLayer {
+    /// The image: a PNG (transparency is kept) or JPEG file, absolute or relative to the
+    /// directory of `tessera.toml`. At most 8192 pixels per side.
+    pub image: PathBuf,
+    /// How strongly the layer follows the mouse: 1 = `parallax.strength`, 0 = not at all,
+    /// negative = the other way round (-2.0–2.0). Layers with different depths make a 3D look.
+    #[serde(default = "one")]
+    pub depth: f32,
+    /// Opacity (0.0–1.0).
+    #[serde(default = "one")]
+    pub opacity: f32,
+    /// Size relative to covering the screen (0.1–10.0). 1.0 covers the whole screen (keeping
+    /// the aspect ratio, cropping what does not fit, plus a margin for the parallax shift);
+    /// smaller values leave the background visible around the image.
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// Position of the image centre relative to the screen centre, as a fraction of the screen
+    /// size (`[x, y]`, each -1.0–1.0; `[0.0, 0.25]` is a quarter screen lower).
+    #[serde(default, skip_serializing_if = "is_zero2")]
+    pub offset: [f32; 2],
+}
+
+impl WallpaperLayer {
+    /// A layer showing `image` with default settings.
+    #[must_use]
+    pub fn new(image: impl Into<PathBuf>) -> Self {
+        Self { image: image.into(), depth: 1.0, opacity: 1.0, scale: 1.0, offset: [0.0; 2] }
+    }
+
+    /// The image file: `image` itself when it is absolute, otherwise relative to `base` (the
+    /// directory of the configuration file).
+    #[must_use]
+    pub fn resolve_image(&self, base: &Path) -> PathBuf {
+        if self.image.is_absolute() { self.image.clone() } else { base.join(&self.image) }
+    }
+}
+
+/// A composed wallpaper, `[wallpaper.scenes.<name>]`: a background with image layers on top that
+/// move with the mouse (parallax). The name of a scene is used like a wallpaper name (in
+/// `default`, `[[wallpaper.monitors]]`, schedules and playlists, `tesserac fx wallpaper`); a
+/// scene replaces a package of the same name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperScene {
+    /// The background: the name of a wallpaper package.
+    pub background: String,
+    /// Parameter overrides of the background package (applied over
+    /// `[wallpaper.params.<background>]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, ParamValue>,
+    /// How the layers follow the mouse.
+    #[serde(default)]
+    pub parallax: Parallax,
+    /// Image layers over the background, back to front (at most 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<WallpaperLayer>,
+}
+
 /// The `[wallpaper]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -235,6 +323,8 @@ pub struct WallpaperConfig {
     pub schedule: Vec<WallpaperSchedule>,
     /// Parameter overrides per wallpaper name.
     pub params: BTreeMap<String, BTreeMap<String, ParamValue>>,
+    /// Composed wallpapers: a background with image layers that follow the mouse.
+    pub scenes: BTreeMap<String, WallpaperScene>,
     /// Additional directories searched for wallpaper packages.
     pub directories: Vec<PathBuf>,
     /// Pause while a fullscreen application is in the foreground.
@@ -261,6 +351,7 @@ impl Default for WallpaperConfig {
             monitors: Vec::new(),
             schedule: Vec::new(),
             params: BTreeMap::new(),
+            scenes: BTreeMap::new(),
             directories: Vec::new(),
             pause_on_fullscreen: true,
             pause_on_battery: true,
@@ -442,6 +533,10 @@ const fn white() -> Color {
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "signature required by skip_serializing_if")]
+fn is_zero2(v: &[f32; 2]) -> bool {
+    *v == [0.0; 2]
 }
 
 /// Connection to an OpenRGB SDK server.
