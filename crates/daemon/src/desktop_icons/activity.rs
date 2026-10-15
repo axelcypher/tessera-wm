@@ -554,3 +554,7 @@ mod tests {
 #[cfg(test)]
 #[path = "tests_p10a4.rs"]
 mod tests_p10a4;
+
+#[cfg(test)]
+#[path = "tests_p10a5.rs"]
+mod tests_p10a5;

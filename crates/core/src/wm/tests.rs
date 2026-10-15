@@ -4406,5 +4406,8 @@ include!("tests_rv5.rs");
 // Review 6 (phase 1): the reviewer's tests (RV6-1, T-4) as regression tests.
 include!("tests_rv6.rs");
 
+// Review 7 (phase 1): the reviewer's checks of the harness (T-4).
+include!("tests_rv7.rs");
+
 // Stack groups of window rules: scenario and property tests.
 include!("tests_stack.rs");
