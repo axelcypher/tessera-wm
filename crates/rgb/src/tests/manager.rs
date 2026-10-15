@@ -9,7 +9,7 @@ use super::support::*;
 use crate::ConnectionState;
 use crate::openrgb::protocol::testing::TestController;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 #[test]
 fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
@@ -246,7 +246,9 @@ fn render_and_update_config_never_wait_for_the_network() {
         "openrgb": { "host": "127.0.0.1", "port": silent.port(), "auto_add": false },
         "devices": [{ "name": "Ram", "backend": "openrgb" }]
     }));
-    let mut m = manager(&cfg);
+    // The answer that never comes is waited for 1 s.
+    let timing = crate::worker::Timing { reply: Duration::from_secs(1), ..fast_timing() };
+    let mut m = crate::DeviceManager::with_timing(&cfg, timing);
     wait_for("the connection", T, || (silent.connections() > 0).then_some(()));
     let start = Instant::now();
     for _ in 0..100 {

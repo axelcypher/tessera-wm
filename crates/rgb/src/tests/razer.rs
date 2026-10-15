@@ -1,6 +1,5 @@
 //! The Razer backend against a mock Chroma SDK REST service.
 
-use std::net::TcpListener;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -9,7 +8,7 @@ use super::support::*;
 use crate::color::to_bgr;
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// The session server (a different port, like the real SDK) and the SDK endpoint returning `uri`.
 fn chroma(uri: impl Fn(u16) -> String + Send + Sync + 'static) -> (HttpMock, HttpMock) {
@@ -116,6 +115,8 @@ fn session_effects_heartbeat_and_delete() {
 #[test]
 fn unchanged_colours_are_not_resent_after_the_warmup() {
     let (sdk, session) = chroma(|port| format!("http://127.0.0.1:{port}/chromasdk"));
+    // The session starts after this; an upper bound of its age.
+    let started = std::time::Instant::now();
     let mut m = razer_manager(sdk.port(), json!([{ "name": "Pad", "backend": "razer", "razer_device": "mousepad" }]));
     wait_for("an effect", T, || {
         m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
@@ -125,15 +126,19 @@ fn unchanged_colours_are_not_resent_after_the_warmup() {
         m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Within the first second of the session only the first PUT was needed.
     let puts = session.find("PUT", "/chromasdk/mousepad");
-    assert_eq!(puts.len(), 1, "{puts:?}");
-    assert_eq!(body(&puts[0])["param"], json!(vec![0x00ff_0000u32; 15]));
+    let age = started.elapsed();
+    // Within the first second of the session only the first PUT was needed. On a loaded machine
+    // the test may take longer; then one warm-up refresh per second is due, never one per frame.
+    let allowed = 1 + (age.as_millis() / crate::razer::WARMUP_INTERVAL.as_millis()) as usize;
+    assert!((1..=allowed).contains(&puts.len()), "{} PUTs in {age:?}: {puts:?}", puts.len());
+    assert!(puts.iter().all(|p| body(p)["param"] == json!(vec![0x00ff_0000u32; 15])), "{puts:?}");
 }
 
 #[test]
 fn missing_synapse_and_foreign_session_uris_are_reported() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let closed = crate::net::ClosedPort::new();
+    let port = closed.port();
     let m = razer_manager(port, json!([{ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" }]));
     let s = wait_state(&m, "Keyboard", ConnectionState::Failed);
     assert_eq!(
@@ -148,8 +153,11 @@ fn missing_synapse_and_foreign_session_uris_are_reported() {
 
     let (sdk, session) = chroma(|_| "http://192.168.1.20:55235/chromasdk".into());
     let m = razer_manager(sdk.port(), json!([{ "name": "Keyboard", "backend": "razer", "razer_device": "keyboard" }]));
-    let s = wait_state(&m, "Keyboard", ConnectionState::Failed);
-    assert!(s.error.unwrap().contains("refusing to use it"));
+    // The refusal, not a failed connection to the SDK on a loaded machine before it.
+    wait_for("the refusal", T, || {
+        let s = status(&m, "Keyboard");
+        s.error.filter(|e| s.state == ConnectionState::Failed && e.contains("refusing to use it"))
+    });
     assert!(session.requests().is_empty());
 }
 

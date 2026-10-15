@@ -15,7 +15,7 @@ use crate::fusion2::{MIN_INTERVAL, REPORT_LEN};
 use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink, UsbDevice};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 /// The colour reports of D_LED1–D_LED4.
 const STRIPS: [u8; 4] = [0x58, 0x59, 0x62, 0x63];
 /// Colour orders as (red, green, blue) positions: D_LED1 is GRB, D_LED2 RGB (see `info`).
@@ -421,11 +421,14 @@ fn unchanged_colours_are_not_sent_and_updates_are_limited() {
     // Changing colours at 120 fps: at most one update per MIN_INTERVAL, and the last one
     // arrives although no frame follows it.
     let applied = c.lock().unwrap().applies.len();
+    let started = Instant::now();
     for i in 0..40u8 {
         let level = f32::from(i) / 40.0;
         m.render(&move |_: f32, _: f32| [level, 0.0, 0.0], 1.0);
         std::thread::sleep(Duration::from_millis(8));
     }
+    // About 0.32 s, longer on a loaded machine (or with a coarse system timer).
+    let took = started.elapsed();
     wait_for("the last colour", T, || {
         let c = c.lock().unwrap();
         (c.shown[0] == Some([byte(0.975), 0, 0]) && c.strip(0, GRB)[0] == [byte(0.975), 0, 0]).then_some(())
@@ -437,7 +440,9 @@ fn unchanged_colours_are_not_sent_and_updates_are_limited() {
         gaps.iter().all(|g| *g >= MIN_INTERVAL - Duration::from_millis(5)),
         "{gaps:?} – an update came sooner than {MIN_INTERVAL:?} after the previous one"
     );
-    assert!(times.len() < 20, "{} updates for 40 frames in 0.32 s", times.len());
+    // One update per interval while the frames came, and the last one after them.
+    let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
+    assert!(times.len() <= most, "{} updates for 40 frames in {took:?}", times.len());
     assert!(c.violations.is_empty(), "{:?}", c.violations);
 }
 

@@ -13,7 +13,7 @@ use crate::color::Rgb;
 use crate::hid::HidDevice;
 use crate::roccat::LED_COUNT;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// The lighting state of a simulated mouse.
 #[derive(Debug, Default)]

@@ -29,8 +29,8 @@
 //! can take the beat, and a hit shortly before the downbeat takes its place. Below about
 //! 100 BPM two hits an eighth note apart (a kick drum on the "and" of 3 and the snare on 4) are
 //! further apart than `REFRACTORY` and make the eighth note the beat period: an off-beat
-//! hi-hat on that grid then pulses now and then (in synthetic pop at 75–95 BPM 1 to 6 times in
-//! 10 s).
+//! hi-hat on that grid then pulses now and then (in synthetic pop at 70–95 BPM about 2 to 9
+//! times in 10 s, depending on the hi-hats; these beats are weak).
 
 use super::analysis::BANDS;
 
@@ -72,7 +72,9 @@ const TEMPO_TOLERANCE: f32 = 0.12;
 /// An onset without a bass part counts as on the beat grid only this close to it, in seconds
 /// (and within [`TEMPO_TOLERANCE`]). With a long beat period the tolerance alone reaches a
 /// hi-hat a sixteenth before the beat (trap at 140 BPM: 107 ms, 85 ms after the hop
-/// rounding); a kick drum under a held bass comes within 65 ms in synthetic tests.
+/// rounding); a kick drum under a held bass comes within 65 ms in synthetic tests. The last hat
+/// of a triplet roll before the downbeat (130 BPM: about 60 ms early) still counts; 60 ms would
+/// exclude it but misses kicks with human timing at slow tempos (`tests/review_p9a4.rs`).
 const GRID_SNAP: f32 = 0.075;
 /// The shortest interval that counts as a beat period for [`REFRACTORY`] and the beat grid, in
 /// seconds (about 220 BPM). It excludes eighth notes only above about 110 BPM.

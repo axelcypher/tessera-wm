@@ -10,7 +10,7 @@ use serde_json::json;
 use super::support::*;
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 fn wled_config(port: u16, extra: serde_json::Value) -> tessera_config::RgbConfig {
     let mut device = json!({

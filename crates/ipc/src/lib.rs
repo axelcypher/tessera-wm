@@ -284,12 +284,94 @@ impl Default for ServeOptions {
     }
 }
 
+/// Environment variable that moves the endpoints of a process, and of the processes it starts
+/// (they inherit it), into a namespace of their own: `<namespace>.<service>` takes the place of
+/// the service name in the pipe name and in the file of a private name. Tests use it so that they
+/// never reach a Tessera that runs on the same machine. Accepted are 1–64 ASCII letters, digits,
+/// `-` and `_`; any other value (also an empty one) stands for a namespace derived from it, never
+/// for the standard endpoints. Without it the endpoints are the standard ones.
+pub const NAMESPACE_ENV: &str = "TESSERA_IPC_NAMESPACE";
+
+/// The namespace of this process, fixed at the first use of an endpoint (or by [`isolate`]).
+static NAMESPACE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Whether `name` may be used as a namespace.
+fn valid_namespace(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The namespace from [`NAMESPACE_ENV`], if it is set.
+fn namespace_from_env() -> Option<String> {
+    std::env::var_os(NAMESPACE_ENV).map(|value| namespace_for(value.as_encoded_bytes()))
+}
+
+/// The namespace for the value `value` of [`NAMESPACE_ENV`]: the value itself if it is valid,
+/// otherwise one derived from it. An unusable value must still keep the process (and the processes
+/// it starts with the same value) away from the standard endpoints.
+fn namespace_for(value: &[u8]) -> String {
+    match std::str::from_utf8(value) {
+        Ok(name) if valid_namespace(name) => name.to_owned(),
+        // FNV-1a: the same in every process, unlike the hashers of the standard library.
+        _ => {
+            let hash = value
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+            format!("invalid-{hash:016x}")
+        }
+    }
+}
+
+/// The namespace of this process (`None`: the standard endpoints). The unit tests of this crate
+/// are always isolated.
+fn namespace() -> Option<&'static str> {
+    if cfg!(test) {
+        return isolate();
+    }
+    NAMESPACE.get_or_init(namespace_from_env).as_deref()
+}
+
+/// Moves the endpoints of this process into a namespace of their own, for tests: the one from
+/// [`NAMESPACE_ENV`] if it is set (a test started this process), otherwise a random one. Pass the
+/// result to child processes in [`NAMESPACE_ENV`] so that they use the same endpoints.
+///
+/// Returns `None` when this process already used the standard endpoints; it is too late to
+/// isolate it then, and the caller must not connect.
+#[must_use]
+pub fn isolate() -> Option<&'static str> {
+    NAMESPACE.get_or_init(|| Some(namespace_from_env().unwrap_or_else(random_namespace))).as_deref()
+}
+
+/// A namespace that no other process uses: the process id and 64 random bits.
+fn random_namespace() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    hasher.write_u128(nanos);
+    format!("test-{}-{:016x}", std::process::id(), hasher.finish())
+}
+
+/// The name of `service` in `namespace` (the service itself without one). The dot cannot appear
+/// in a namespace or a standard service name, so a namespaced name never equals a standard one.
+fn scoped(namespace: Option<&str>, service: &str) -> String {
+    match namespace {
+        Some(namespace) => format!("{namespace}.{service}"),
+        None => service.to_owned(),
+    }
+}
+
 /// The address of a service for the current user session.
 ///
 /// On Windows the pipe name contains the session id and the user SID, so that processes of other
 /// users (e.g. started with "Run as different user" in the same session) never collide with it.
+/// [`NAMESPACE_ENV`] and [`isolate`] put a namespace in front of the service name.
 #[must_use]
 pub fn endpoint(service: &str) -> String {
+    endpoint_in(namespace(), service)
+}
+
+/// [`endpoint`] in the namespace `namespace`.
+fn endpoint_in(namespace: Option<&str>, service: &str) -> String {
+    let service = scoped(namespace, service);
     #[cfg(windows)]
     {
         match security::current_user_sid() {
@@ -327,7 +409,7 @@ pub(crate) fn is_private_name(standard: &str, name: &str) -> bool {
 /// other (unprivileged) users can neither read nor write.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn private_name_file(service: &str) -> std::path::PathBuf {
-    tessera_config::paths::data_dir().join("ipc").join(format!("{service}.pipe"))
+    tessera_config::paths::data_dir().join("ipc").join(format!("{}.pipe", scoped(namespace(), service)))
 }
 
 /// The private name a running server of `service` published, if any (Windows only: Unix sockets
@@ -395,6 +477,60 @@ mod tests {
     #[test]
     fn endpoints_differ_per_service() {
         assert_ne!(endpoint(SERVICE_DAEMON), endpoint(SERVICE_FX));
+    }
+
+    /// Without a namespace the endpoints are the standard ones (what the installed Tessera
+    /// serves); with one they differ from every standard name.
+    #[test]
+    fn namespaces_never_reach_the_standard_endpoints() {
+        let standard = endpoint_in(None, SERVICE_DAEMON);
+        #[cfg(windows)]
+        {
+            let sid = security::current_user_sid().unwrap();
+            assert_eq!(standard, format!(r"\\.\pipe\tessera-wm-{}-{sid}", security::session_id()));
+        }
+        #[cfg(not(windows))]
+        {
+            // SAFETY: getuid has no preconditions and cannot fail.
+            let uid = unsafe { libc_getuid() };
+            assert!(standard.ends_with(&format!("tessera-wm-{uid}.sock")), "{standard}");
+        }
+        let isolated = endpoint_in(Some("test-1-ab"), SERVICE_DAEMON);
+        assert!(isolated.contains("tessera-test-1-ab.wm-"), "{isolated}");
+        for service in [SERVICE_DAEMON, SERVICE_FX] {
+            assert_ne!(isolated, endpoint_in(None, service));
+            assert_ne!(endpoint_in(Some("x"), service), endpoint_in(Some("y"), service));
+        }
+        assert_eq!(scoped(None, "fx"), "fx", "the file of a private name keeps its standard name");
+        assert_eq!(scoped(Some("ns"), "fx"), "ns.fx");
+    }
+
+    #[test]
+    fn namespaces_are_checked() {
+        assert!(valid_namespace("test-123-00ff_A"));
+        assert!(valid_namespace(&"a".repeat(64)));
+        for bad in ["", "a.b", r"a\b", "a/b", "a b", "ä", &"a".repeat(65)] {
+            assert!(!valid_namespace(bad), "{bad:?}");
+        }
+        assert_eq!(namespace_for(b"dev"), "dev");
+        for bad in [&b""[..], b"a.b", &[b'a'; 65], &[0xff]] {
+            let derived = namespace_for(bad);
+            assert!(valid_namespace(&derived) && derived.starts_with("invalid-"), "{bad:?} gives {derived}");
+            assert_eq!(namespace_for(bad), derived, "the same value gives the same namespace");
+        }
+        assert_ne!(namespace_for(b"a.b"), namespace_for(b"a.c"));
+        let (a, b) = (random_namespace(), random_namespace());
+        assert!(valid_namespace(&a) && a.starts_with("test-"), "{a}");
+        assert_ne!(a, b);
+    }
+
+    /// `isolate` fixes one namespace for the whole process; every endpoint then uses it.
+    #[test]
+    fn isolated_processes_use_their_namespace() {
+        let Some(namespace) = isolate() else { panic!("an endpoint was used before the test isolated") };
+        assert_eq!(isolate(), Some(namespace), "the namespace stays");
+        assert!(endpoint(SERVICE_DAEMON).contains(&format!("tessera-{namespace}.wm-")));
+        assert!(private_name_file(SERVICE_FX).ends_with(format!("{namespace}.fx.pipe")));
     }
 
     #[test]

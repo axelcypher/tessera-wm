@@ -40,7 +40,7 @@ use crate::openrgb::protocol::testing::TestController;
 use crate::spec::DeviceSpec;
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// A small deterministic random generator (xorshift64).
 struct Rng(u64);
@@ -404,15 +404,17 @@ fn ok_fusion2_sends_only_lighting_commands_in_random_sessions() {
     let led_counts =
         [None, Some(0), Some(1), Some(19), Some(20), Some(33), Some(64), Some(65), Some(300), Some(1024), Some(1025)];
     let (mut total, mut strip_reports, mut fixed_reports, mut raises) = (0, 0, 0, 0);
-    for scenario in 0..24 {
-        let pid = *rng.pick(&pids);
-        let device_num = u8::from(rng.below(4) == 0);
-        let board = *rng.pick(&boards);
+    // 24 random scenarios, then a fixed one that reaches every path counted at the end (a D_LED
+    // header beyond its count class and a fixed zone), so that the coverage does not depend on
+    // how fast the machine is. The random ones keep their configurations whatever the timing.
+    for scenario in 0..25 {
+        let mut pid = *rng.pick(&pids);
+        let mut device_num = u8::from(rng.below(4) == 0);
+        let mut board = *rng.pick(&boards);
         let byte = |rng: &mut Rng| u8::try_from(rng.below(5) | (rng.below(5) << 4)).unwrap();
-        let initial = [byte(&mut rng), byte(&mut rng), byte(&mut rng)];
-        let c = Ite::new(pid, device_num, initial);
+        let mut initial = [byte(&mut rng), byte(&mut rng), byte(&mut rng)];
         let n = 1 + rng.below(5);
-        let devices: Vec<Value> = (0..n)
+        let mut devices: Vec<Value> = (0..n)
             .map(|i| {
                 let z = *rng.pick(&zones);
                 let count = *rng.pick(&led_counts);
@@ -425,25 +427,43 @@ fn ok_fusion2_sends_only_lighting_commands_in_random_sessions() {
                 )
             })
             .collect();
+        if scenario == 24 {
+            (pid, device_num, board, initial) = (0x8297, 0, Some("X570 AORUS ELITE"), [0, 0, 0]);
+            devices = vec![
+                fusion_device("strip", Some("D_LED1"), Some(40), 0.0, 0.5),
+                fusion_device("cover", Some("LED1"), None, 0.5, 0.5),
+            ];
+        }
+        let c = Ite::new(pid, device_num, initial);
         let description =
             format!("scenario {scenario}: {pid:04x} #{device_num} on {board:?}, counts {initial:02x?}, {devices:?}");
         let (mut m, other) = ite_manager(&c, board, json!(devices), 120, None);
+        // The actions get their own generator: how many fit into the 400 ms depends on the
+        // machine, and the scenarios that follow must not (they did, so that on a loaded machine
+        // no scenario raised a count class now and then).
+        let mut actions = Rng(0x0A11_CE5E_ED00_0000 | scenario);
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(400) {
-            match rng.below(16) {
+            match actions.below(16) {
                 0 => m.all_off(),
-                1 => c.lock().unwrap().fail = 1 + rng.below(3),
+                1 => c.lock().unwrap().fail = 1 + actions.below(3),
                 _ => {
-                    let k = rng.next();
+                    let k = actions.next();
                     let (a, b) = (f32::from((k & 0xFF) as u8) / 255.0, f32::from(((k >> 8) & 0xFF) as u8) / 255.0);
                     m.render(&move |x: f32, y: f32| [(a + x) % 1.0, y, b], 1.0);
                 }
             }
-            std::thread::sleep(Duration::from_millis(3 + rng.below(10) as u64));
+            std::thread::sleep(Duration::from_millis(3 + actions.below(10) as u64));
         }
         c.lock().unwrap().fail = 0;
-        // Time for a reconnect (backoff at most 0.2 s here), then the hand-back.
+        // Time for a reconnect (backoff at most 0.2 s here), then the hand-back. On a loaded
+        // machine connecting may take longer: wait until no device is still connecting.
         render_for(&mut m, Duration::from_millis(600), Duration::from_millis(5), &|x, y, _| [x, y, 0.4]);
+        wait_for("the devices to connect", T, || {
+            m.render(&|x, y| [x, y, 0.4], 1.0);
+            std::thread::sleep(Duration::from_millis(5));
+            m.devices().iter().all(|d| d.state != ConnectionState::Connecting).then_some(())
+        });
         m.shutdown();
 
         let s = c.lock().unwrap();

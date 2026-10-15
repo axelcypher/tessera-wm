@@ -15,7 +15,7 @@ use crate::color::Rgb;
 use crate::corsair::{crc8, led_setup};
 use crate::hid::{HidDevice, UsbDevice};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// A simulated cooler.
 #[derive(Debug, Default)]

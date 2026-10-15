@@ -7,8 +7,9 @@
 //!   order the jobs were sent. A save therefore never waits for the daemon (starting or stopping
 //!   it can take seconds);
 //! * the *daemon* thread does IPC, starts and stops the daemon, lists packages and runs the
-//!   komorebi migration. While idle it checks every few seconds whether the daemon runs and
-//!   reports only changes.
+//!   komorebi migration. Every few seconds, also while other jobs keep it busy, it checks
+//!   whether the daemon runs and reports only changes; a request that finds the daemon gone
+//!   reports that at once.
 //!
 //! Changes of the configuration file are reported by a file watcher (no polling).
 //!
@@ -28,7 +29,7 @@ use crate::backend::ipc::{self, DaemonStatus, PackageKind};
 use crate::packages::{self, Packages};
 use crate::storage::{self, DiskState, Fingerprint, StorageError};
 
-/// How often the daemon status is checked while idle.
+/// How often the daemon status is checked.
 const PING_INTERVAL: Duration = Duration::from_secs(4);
 /// How long to wait for the daemon after starting or stopping it.
 const START_STOP_TIMEOUT: Duration = Duration::from_secs(6);
@@ -180,8 +181,8 @@ pub enum Event {
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
     /// Result of [`Job::RgbPreview`].
     RgbPreview(Box<crate::device_layout::Fetched>),
-    /// Result of [`Job::ElevatedTask`]: the path of the task (`None`: there is none).
-    ElevatedTask(Result<Option<String>, String>),
+    /// Result of [`Job::ElevatedTask`]: the elevated task and the tasks that cannot be read.
+    ElevatedTask(Result<tessera_common::autostart::TaskSearch, String>),
 }
 
 /// Wakes the user interface.
@@ -216,7 +217,7 @@ impl Worker {
         let (tx, w) = (event_tx.clone(), Arc::clone(&wake));
         let spawned = std::thread::Builder::new()
             .name("tessera-settings-daemon".into())
-            .spawn(move || run(&job_rx, &tx, &w, Some(PING_INTERVAL)));
+            .spawn(move || run(&job_rx, &tx, &w, Some(StatusCheck { interval: PING_INTERVAL, probe: ipc::ping })));
         if let Err(e) = spawned {
             tracing::error!("cannot start the worker thread: {e}");
         }
@@ -292,27 +293,53 @@ impl Drop for Worker {
     }
 }
 
-/// Runs the jobs of one thread; with `ping`, the daemon status is checked at that interval
-/// while idle.
-fn run(jobs: &Receiver<Job>, events: &Sender<Event>, wake: &Waker, ping: Option<Duration>) {
+/// How the daemon thread checks whether the daemon runs.
+#[derive(Debug, Clone, Copy)]
+struct StatusCheck {
+    /// Time between two checks.
+    interval: Duration,
+    /// The check ([`ipc::ping`]; tests count the calls).
+    probe: fn() -> DaemonStatus,
+}
+
+/// Runs the jobs of one thread; with `check`, the daemon status is checked at its interval.
+///
+/// The checks keep their pace however often jobs arrive (P10v3-N3: the *Desktop icons* tab asks
+/// every two seconds; a check only after a quiet interval never came while it was shown). Only a
+/// job that checks the status itself (ping, start, stop) moves the next check.
+fn run(jobs: &Receiver<Job>, events: &Sender<Event>, wake: &Waker, check: Option<StatusCheck>) {
     let mut status = DaemonStatus::Unknown;
+    let mut due = check.map(|c| Instant::now() + c.interval);
     loop {
-        let next = match ping {
-            Some(interval) => jobs.recv_timeout(interval),
+        let next = match due {
+            Some(due) => jobs.recv_timeout(due.saturating_duration_since(Instant::now())),
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let out = match next {
-            Ok(job) => handle(job, &mut status),
-            Err(RecvTimeoutError::Timeout) => {
-                let now = ipc::ping();
-                if now == status {
-                    continue;
+        let mut out = match next {
+            Ok(job) => {
+                let checks = matches!(job, Job::Ping | Job::StartDaemon { .. } | Job::StopDaemon);
+                let out = handle(job, &mut status);
+                if checks && let Some(c) = check {
+                    due = Some(Instant::now() + c.interval);
                 }
-                status = now.clone();
-                vec![Event::Status(now)]
+                out
             }
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        if let (Some(c), Some(at)) = (check, due)
+            && Instant::now() >= at
+        {
+            let now = (c.probe)();
+            due = Some(Instant::now() + c.interval);
+            if now != status {
+                status = now.clone();
+                out.push(Event::Status(now));
+            }
+        }
+        if out.is_empty() {
+            continue;
+        }
         for e in out {
             if events.send(e).is_err() {
                 return;
@@ -333,30 +360,57 @@ fn wait_for(running: bool) -> DaemonStatus {
     }
 }
 
+/// Whether a request to the daemon failed because the daemon is gone.
+const fn stopped<T>(result: &Result<T, ipc::IpcError>) -> bool {
+    matches!(result, Err(ipc::IpcError::NotRunning(_)))
+}
+
+/// `event`, and the status "not running" if a request just found the daemon gone: reported at
+/// once, not only at the next status check.
+fn noticed(stopped: bool, status: &mut DaemonStatus, event: Event) -> Vec<Event> {
+    if !stopped || *status == DaemonStatus::NotRunning {
+        return vec![event];
+    }
+    *status = DaemonStatus::NotRunning;
+    vec![event, Event::Status(DaemonStatus::NotRunning)]
+}
+
 fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
     match job {
         Job::Ping => {
             *status = ipc::ping();
             vec![Event::Status(status.clone())]
         }
-        Job::FetchState => vec![Event::State(ipc::state().map(Box::new).map_err(|e| e.to_string()))],
-        Job::CommunityStatus => {
-            vec![Event::CommunityStatus(ipc::community_status().map(Box::new).map_err(|e| e.to_string()))]
+        Job::FetchState => {
+            let result = ipc::state();
+            noticed(stopped(&result), status, Event::State(result.map(Box::new).map_err(|e| e.to_string())))
         }
-        Job::DesktopIconsStatus => vec![Event::DesktopIcons(ipc::desktop_icons_status().map_err(|e| e.to_string()))],
+        Job::CommunityStatus => {
+            let result = ipc::community_status();
+            noticed(stopped(&result), status, Event::CommunityStatus(result.map(Box::new).map_err(|e| e.to_string())))
+        }
+        Job::DesktopIconsStatus => {
+            let result = ipc::desktop_icons_status();
+            noticed(stopped(&result), status, Event::DesktopIcons(result.map_err(|e| e.to_string())))
+        }
         Job::UpdateCommunityRules => {
-            vec![Event::CommunityUpdate(ipc::update_community_rules().map_err(|e| e.to_string()))]
+            let result = ipc::update_community_rules();
+            noticed(stopped(&result), status, Event::CommunityUpdate(result.map_err(|e| e.to_string())))
         }
         Job::CommunityList { cache } => {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
         Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
-        Job::ElevatedTask => vec![Event::ElevatedTask(
-            tessera_common::autostart::find_elevated_task().map(|t| t.map(|t| t.path)).map_err(|e| e.to_string()),
-        )],
+        Job::ElevatedTask => {
+            vec![Event::ElevatedTask(tessera_common::autostart::find_elevated_task().map_err(|e| e.to_string()))]
+        }
         Job::Command { command, reason } => {
-            let result = ipc::command(&command).map_err(|e| e.to_string());
-            vec![Event::Command { command, reason, result }]
+            let result = ipc::command(&command);
+            noticed(
+                stopped(&result),
+                status,
+                Event::Command { command, reason, result: result.map_err(|e| e.to_string()) },
+            )
         }
         Job::Save { path, text, bom, expected } => {
             // The authoritative check: the daemon must be able to load the new content.
@@ -485,8 +539,11 @@ mod tests {
         worker.send(Job::Migrate { files: Box::default(), target: path.clone() });
         assert!(matches!(next_event(&worker), Event::Migration(Err(_))));
 
+        // Nothing serves the endpoints of the tests (`backend::ipc::request`): the packages are
+        // scanned, never asked from a tessera-fx that runs on this machine.
         worker.send(Job::Packages { extra_dirs: Vec::new() });
         let Event::Packages(p) = next_event(&worker) else { panic!() };
+        assert!(!p.from_service);
         assert!(p.wallpaper("aurora").is_some());
 
         // Reads the Task Scheduler on Windows (on this thread, off the UI thread).
@@ -496,6 +553,90 @@ mod tests {
 
         assert!(wakes.load(Ordering::SeqCst) >= 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs the daemon thread's loop with status checks every `interval` (`probe` counts them)
+    /// and sends a job without IPC every `every` (none with `None`) for `during`; returns the
+    /// status events.
+    fn status_events(
+        interval: Duration,
+        probe: fn() -> DaemonStatus,
+        every: Option<Duration>,
+        during: Duration,
+    ) -> Vec<DaemonStatus> {
+        let (jobs, job_rx) = mpsc::channel::<Job>();
+        let (tx, events) = mpsc::channel::<Event>();
+        let wake: Waker = Arc::new(|| {});
+        let thread = std::thread::spawn(move || run(&job_rx, &tx, &wake, Some(StatusCheck { interval, probe })));
+        let cache = std::env::temp_dir().join(format!("tessera-settings-no-cache-{}.json", std::process::id()));
+        let start = Instant::now();
+        while start.elapsed() < during {
+            match every {
+                Some(every) => {
+                    jobs.send(Job::CommunityList { cache: cache.clone() }).unwrap();
+                    std::thread::sleep(every);
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        drop(jobs);
+        thread.join().unwrap();
+        events
+            .try_iter()
+            .filter_map(|e| match e {
+                Event::Status(s) => Some(s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Reports another status at every check, so that every check shows as an event.
+    fn flipping(calls: &AtomicUsize) -> DaemonStatus {
+        if calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+            DaemonStatus::Running { version: "test".into() }
+        } else {
+            DaemonStatus::NotRunning
+        }
+    }
+
+    /// Without jobs the loop checks the status at its interval (from the review of phase 10,
+    /// attempt 3).
+    #[test]
+    fn an_idle_worker_checks_the_status() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let events = status_events(Duration::from_millis(300), || flipping(&CALLS), None, Duration::from_millis(1_500));
+        assert!(events.len() >= 2, "{events:?}");
+        assert_eq!(events.len(), CALLS.load(Ordering::SeqCst), "every check reported its change");
+    }
+
+    /// P10v3-N3: jobs that come more often than the check interval (the *Desktop icons* tab asks
+    /// every two seconds, the interval is four) do not stop the status checks. They used to: the
+    /// header kept "running" and *Start* stayed disabled after Tessera stopped. Scaled: checks
+    /// every 400 ms, a job every 200 ms, for 3 s.
+    #[test]
+    fn jobs_more_often_than_the_check_interval_do_not_stop_the_status_checks() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        assert_eq!(PING_INTERVAL, Duration::from_secs(4), "the interval this test scales");
+        let interval = Duration::from_millis(400);
+        let busy = Some(Duration::from_millis(200));
+        let events = status_events(interval, || flipping(&CALLS), busy, Duration::from_secs(3));
+        // 7 checks are due in 3 s; under load some may come late, none may be skipped for long.
+        assert!(events.len() >= 4, "only {} status checks in 3 s while jobs kept coming", events.len());
+    }
+
+    /// A request that finds the daemon gone reports "not running" at once, and only once.
+    #[test]
+    fn a_request_that_finds_the_daemon_gone_reports_it() {
+        let mut status = DaemonStatus::Running { version: "test".into() };
+        // Nothing serves the endpoints of the tests (`backend::ipc::request`).
+        let out = handle(Job::DesktopIconsStatus, &mut status);
+        assert!(matches!(out[..], [Event::DesktopIcons(Err(_)), Event::Status(DaemonStatus::NotRunning)]), "{out:?}");
+        assert_eq!(status, DaemonStatus::NotRunning);
+        let out =
+            handle(Job::Command { command: "reload-configuration".into(), reason: CommandReason::Reload }, &mut status);
+        assert!(matches!(out[..], [Event::Command { result: Err(_), .. }]), "{out:?}");
+        let out = handle(Job::CommunityList { cache: PathBuf::from("does-not-exist.json") }, &mut status);
+        assert!(!out.iter().any(|e| matches!(e, Event::Status(_))), "{out:?}");
     }
 
     /// P6-N18: closing the application while a save is in progress waits until the file is

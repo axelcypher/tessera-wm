@@ -8,7 +8,7 @@ use super::support::*;
 use crate::govee::{MIN_INTERVAL, POWER_REPEAT_INTERVAL};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 fn govee_config(port: u16, extra: Value) -> tessera_config::RgbConfig {
     let mut device = json!({
@@ -135,10 +135,12 @@ fn colour_changes_are_rate_limited() {
     for pair in colours.windows(2) {
         assert!(pair[1].0 - pair[0].0 >= MIN_INTERVAL - Duration::from_millis(20), "{colours:?}");
     }
-    // The last colour is delivered even when the canvas stops changing.
+    // The last colour is delivered even when the canvas stops changing (after a colour of the
+    // window above that was still waiting for its interval, on a loaded machine).
     m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
-    let last = wait_for("the final colour", T, || next(&udp, Duration::from_millis(5)).filter(|c| c.0 != "turn"));
-    assert_eq!(color(&last.1), [0, 0, 255]);
+    wait_for("the final colour", T, || {
+        next(&udp, Duration::from_millis(5)).filter(|c| c.0 != "turn" && color(&c.1) == [0, 0, 255])
+    });
 }
 
 #[test]

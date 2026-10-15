@@ -39,6 +39,15 @@ Security on Windows:
   (`GetNamedPipeClientProcessId` and the client's token). While the daemon runs elevated it
   refuses `exec`, `reload-configuration`, `load` and `save` from clients that are not elevated.
 
+**Separate namespace (tests and development).** With the environment variable
+`TESSERA_IPC_NAMESPACE` set to 1–64 letters, digits, `-` or `_`, a process and the processes it
+starts use `<namespace>.<service>` in place of the service name, for example
+`\\.\pipe\tessera-dev.wm-<session id>-<user SID>` and `%LOCALAPPDATA%\Tessera\ipc\dev.wm.pipe`.
+They neither reach nor disturb a Tessera that runs with the standard names. Any other value
+(also an empty one) gives a namespace derived from it (`invalid-<hash>`), never the standard
+names. The test suites use a random namespace, so `cargo test` never talks to a Tessera that
+runs on the same machine.
+
 PowerShell example:
 
 ```powershell
