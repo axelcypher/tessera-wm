@@ -140,14 +140,20 @@ pub trait Platform {
     /// A minimized window that Tessera manages was restored (by anyone): it is moved to the frame
     /// Tessera last asked for (a position requested while it was minimized is only applied by a
     /// show otherwise, and one that a minimize still queued at the time swallowed is lost),
-    /// unless the user moved the window since (see [`Self::moved_by_user`]). Not called for
-    /// other windows.
+    /// unless the user moved the window since (see [`Self::moved_by_user`]) or it moved elsewhere
+    /// outside the tiling layout (see [`Self::moved_elsewhere`]). Not called for other windows.
     fn window_restored(&mut self, _window: WindowId) {}
     /// The user started or finished moving or resizing a window, managed or not: positions
     /// Tessera requested earlier no longer say where it is (focus follows mouse aims at the
     /// window's real frame, a restore leaves it there) and pending corrections of them must not
     /// move it.
     fn moved_by_user(&mut self, _window: WindowId) {}
+    /// A managed window outside the tiling layout (floating, sticky, in the scratchpad) changed
+    /// its location without a move of the user's (`Win+Arrow`, the application itself): if it
+    /// is no longer at the frame Tessera last asked for, that frame no longer says where it
+    /// belongs, and a restore leaves it where it is. Pending corrections of a move of Tessera's
+    /// still run.
+    fn moved_elsewhere(&mut self, _window: WindowId) {}
     /// Waits at most `timeout` until the style changes requested so far (transparency, title
     /// bars) have been carried out; they may run asynchronously. Returns the windows whose
     /// changes are still outstanding because their application does not respond, or `None` if

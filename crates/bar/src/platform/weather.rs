@@ -200,9 +200,10 @@ impl Probe for WeatherProbe {
     fn read(&mut self, interval: Duration) -> Reading {
         let interval = interval.max(weather::MIN_INTERVAL);
         let now = Instant::now();
-        if let Some(wait) = self.policy.wait(now) {
-            // A refresh soon after the last forecast: show that one again.
-            return Reading::new(self.update(self.last.clone()), wait);
+        if let Some(next) = self.policy.deferred(now, interval) {
+            // A refresh soon after the last forecast (or during the backoff): show that one
+            // again; the next reading stays where it was planned.
+            return Reading::new(self.update(self.last.clone()), next);
         }
         match self.fetch() {
             Ok(info) => {

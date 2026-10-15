@@ -158,3 +158,39 @@ fn review_p3v3_cloaked_window_hidden_again_is_in_the_recovery_list() {
         "the recovery file lists it: the next start shows it"
     );
 }
+
+// ------------------------------------------------------------------------------------------------
+// R3-1, case 5: a managed floating window that is moved without a move of the user's
+// (`Win+Arrow`, the application itself) must not jump back to the frame Tessera last asked for
+// when it is restored.
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn floating_window_moved_without_a_drag_stays_where_it_is_after_a_restore() {
+    for hiding in [HidingBehaviour::Hide, HidingBehaviour::Minimize] {
+        let initial = [(0, Kind::App), (1, Kind::App)];
+        let mut world = World::new(hiding, &initial, &[]);
+        let w = handle(1);
+        steps(&mut world, &[Step::Settle, Step::Click(1), Step::Command(command("toggle-float")), Step::Settle]);
+        assert!(
+            matches!(world.m().wm().locate(w), Some(tessera_core::wm::Location::Floating { .. })),
+            "{hiding:?}: the window floats"
+        );
+        // The application (or Win+Arrow) moves it: no MoveSizeStart/End, only a location change.
+        let moved = {
+            let sim = world.sim();
+            let o = sim.windows.get_mut(&w).expect("exists");
+            let r = o.info.rect;
+            let moved = Rect::new(r.x + 150, r.y + 60, r.width, r.height);
+            o.info.rect = moved;
+            o.normal = moved;
+            o.user_moved = true;
+            sim.emit(RawKind::LocationChanged, w);
+            moved
+        };
+        steps(&mut world, &[Step::Settle, Step::Minimize(1), Step::Settle, Step::Restore(1), Step::Settle]);
+        assert!(world.m().wm().is_managed(w), "{hiding:?}: still managed");
+        assert_eq!(world.sim().windows[&w].info.rect, moved, "{hiding:?}: the window jumped back");
+        world.finish();
+    }
+}

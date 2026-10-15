@@ -177,6 +177,7 @@ impl App {
         let controller =
             window::create_controller(instance).map_err(|e| format!("cannot create the controller window: {e}"))?;
         let factories = Factories::new().map_err(|e| format!("Direct2D/DirectWrite are not available: {e}"))?;
+        let locked = loaded.runtime_locked_keys();
         let cfg = loaded.config.bar;
         let fonts = Fonts::new(&factories.dwrite, &cfg).map_err(|e| format!("cannot create the text format: {e}"))?;
         let device = match Device::new(&factories) {
@@ -196,7 +197,7 @@ impl App {
         if let Err(e) = ipc::spawn_subscriber(Arc::clone(mailbox)) {
             tracing::error!("cannot start the IPC thread; window manager widgets stay empty: {e}");
         }
-        let watcher = watch_config(config_path.as_deref(), Arc::clone(mailbox));
+        let watcher = watch_config(config_path.as_deref(), Arc::clone(mailbox), locked);
         Ok(Self {
             mailbox: Arc::clone(mailbox),
             instance,
@@ -1174,15 +1175,27 @@ fn log_model_warnings(cfg: &BarConfig) {
 }
 
 /// Watches the configuration files; a change loads the configuration on the watcher thread
-/// and hands the result to the UI thread.
-fn watch_config(path: Option<&Path>, mailbox: Arc<Mailbox>) -> Option<Box<dyn Any>> {
+/// and hands the result to the UI thread. Like the daemon, a configuration that cannot be
+/// applied completely keeps the running one, unless the machine policy now locks more than it
+/// (`locked`: the runtime locked keys of the running configuration): then what can be applied
+/// is applied with the policy's locks (fail closed).
+fn watch_config(path: Option<&Path>, mailbox: Arc<Mailbox>, locked: Vec<String>) -> Option<Box<dyn Any>> {
     let sources = Sources::standard(path);
     let files: Vec<PathBuf> =
         [sources.machine_defaults, Some(sources.user), sources.policy].into_iter().flatten().collect();
     let explicit = path.map(Path::to_path_buf);
+    let running = std::sync::Mutex::new(locked);
     let watched = tessera_config::watch::watch_files(&files, move || {
-        let result = tessera_config::load(explicit.as_deref()).map(Box::new).map_err(|e| e.to_string());
-        mailbox.post_config(result);
+        let (loaded, error) = tessera_config::load_with_fallback(explicit.as_deref());
+        let mut running = running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = loaded.into_reload(error.clone(), &running);
+        if let Ok(loaded) = &result {
+            if let Some(e) = error {
+                tracing::error!("the machine policy locks more settings; applying what can be applied:\n{e}");
+            }
+            *running = loaded.runtime_locked_keys();
+        }
+        mailbox.post_config(result.map(Box::new));
     });
     match watched {
         Ok(watcher) => Some(Box::new(watcher)),

@@ -331,6 +331,52 @@ such as `-rc.1`.
   stopped or crashed (the header kept "running" and **Start** stayed disabled): the tab's status
   request every two seconds postponed the four-second check each time. The check now keeps its
   pace, and a request that finds Tessera gone reports that at once.
+* Window manager, maximized windows: a natively maximized window hidden behind another one in a
+  stack (or on an inactive workspace) could end up maximized at the size of its tile after a
+  restart or a reload of Tessera, when another window of the workspace was maximized meanwhile.
+  A hidden maximized window that cannot keep its maximization now leaves it when it is shown.
+  A floating window that opens maximized is no longer moved to its rule's `geometry`, and a
+  maximized floating or sticky window that Tessera moves (for example to another monitor when its
+  monitor is disconnected) leaves the maximized state first; tiled later, it no longer stays
+  maximized at the wrong size.
+* Window manager, virtual desktops: a window on another virtual desktop keeps its place (stack,
+  position) across a restart of Tessera with `restore_session`, and when its monitor is
+  disconnected and reconnected meanwhile, also if it comes back while the monitor is away. With
+  `window_hiding = "minimize"`, a window kept minimized on another virtual desktop whose
+  application hid and showed it there was released (no longer managed) when it came back.
+* Configuration: a policy with `[policy] append = ["monitors"]` no longer lets the workspaces of
+  the user's `[[monitors]]` override a locked `layout.default`, `layout.container_padding`,
+  `layout.workspace_padding` or `general.default_workspaces`.
+* Status bar: a machine policy that cannot be applied and is deployed while the bar runs is now
+  enforced at once (the bar's hot reload applies what can be applied with the policy's locks,
+  like the daemon and `tessera-fx`); before, the bar kept its configuration until a restart.
+* IPC clients (`tesserac`, bar, settings): when the token of the process serving the pipe cannot
+  be read, a pipe owned by the user is accepted only if its integrity label is at least medium.
+  A sandboxed process of the same user that hid its token from the user could otherwise serve
+  the pipe name.
+* Documentation: the README no longer says that a policy users may not read always fails
+  closed; docs/configuration.md explains that restricting the machine folder (instead of the
+  file) makes Tessera ignore it.
+* Window manager: a floating window that was moved with `Win+Arrow` or by its application jumped
+  back to the place Tessera had last put it when it was restored from the taskbar.
+* Window manager: a window Tessera had hidden with `SW_HIDE` and that the user minimized (after
+  its application showed it) was taken for one Tessera minimized once `window_hiding` was
+  switched to `"minimize"` at runtime, and stayed on its workspace.
+* Hotkeys: when a one-shot mode ended with a key that is passed through to the application, a
+  binding of the same combination in the normal bindings was registered again at once and could
+  catch the passed key itself; it is now registered when the pass-through ends.
+* Status bar, brightness: after quick wheel steps or slider moves the widget and the slider no
+  longer jump back to an older level (the level set first was read back before the newer ones
+  were set).
+* Status bar, weather: a refresh shortly after a forecast (unlocking, waking the display, the
+  `refresh` action) no longer causes an extra request five minutes later.
+* `tesserac check`: the check of a bar that does not reserve space also looks at
+  `[[bar.overrides]]` (an override that moves the bar to the other edge, makes it taller or gives
+  it a margin), and warns when `layout.scale_with_dpi = false` makes the work area offsets
+  physical pixels that do not cover the bar on scaled monitors. docs/configuration.md gives the
+  units of the offsets; docs/bar.md no longer says that the bar runs elevated with the daemon.
+* Migration from komorebi-bar: a floating bar a few pixels above the bottom edge of a 1080p or
+  1440p monitor became a top bar.
 
 ## [0.1.0] — first release (not yet published)
 

@@ -34,6 +34,8 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Window manager state machine
+        # Includes the extended harness of the phase 1 reviews (rv3_/rv4_random_sessions_ext_*)
+        # with all of its oracles.
         env:
           PROPTEST_CASES: ${{ github.event.inputs.cases || '200000' }}
         run: cargo test --release --locked -p tessera-core random_sessions
@@ -41,25 +43,8 @@ jobs:
         env:
           PROPTEST_CASES: "25000"
         run: cargo test --release --locked -p tessera-daemon random_desktop_sessions
-      - name: Extended state machine sessions (rv4, without the maximized-fills-monitor oracle)
-        # The extended harness of the phase 1 reviews. Its "a maximized window fills its monitor"
-        # oracle still fails in rare cases (RV5-1, T-3 in docs/reviews/README.md); without it
-        # the test is expected to pass.
-        env:
-          PROPTEST_CASES: ${{ github.event.inputs.cases || '200000' }}
-          RV4_NO_MAXFILL: "1"
-        run: cargo test --release --locked -p tessera-core rv4_random_sessions -- --ignored
-      - name: Extended state machine sessions (rv4, all oracles; known rare failures)
-        # Reports the open cases (the minimal session is in the log and in the artifact) without
-        # failing the run.
-        id: rv4-report
-        continue-on-error: true
-        env:
-          PROPTEST_CASES: "25000"
-        run: cargo test --release --locked -p tessera-core rv4_random_sessions -- --ignored
       - name: Keep the failing cases
-        # Also the cases of the reporting step, which does not fail the job.
-        if: failure() || steps.rv4-report.outcome == 'failure'
+        if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: proptest-regressions

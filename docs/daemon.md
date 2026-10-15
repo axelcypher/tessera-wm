@@ -92,7 +92,8 @@ the very moment the new request is sent, a window of microseconds, can still lan
 window then stays at the corrected earlier place until Tessera positions it again.) A position
 requested while a window is minimized is applied when it is shown or restored again. Only
 windows Tessera manages are moved when they are restored, and only to a place Tessera asked for
-since you last dragged them: a window you unmanaged and moved stays where you put it.
+since you last dragged them: a window you unmanaged and moved stays where you put it. A floating
+window that you moved with `Win+Arrow` or that its application moved stays there, too.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 
@@ -312,9 +313,12 @@ cloaked window as *parked*: it leaves the layout of its workspace (no empty tile
 keeps its place. When it is uncloaked (you switch back, or move the window back) it returns to
 the same workspace, container, stack position and order — also around locked containers, and
 also when the arrangement changed in the meantime. A parked window that is minimized meanwhile
-comes back minimized; a parked window that returns while its monitor was disconnected and
-reconnected goes back to that monitor. Tessera's own workspaces remain the recommended way to
-organise windows; mixing both works.
+comes back minimized. The place is kept when its monitor is disconnected and reconnected
+meanwhile (a window that returns while the monitor is away waits on another monitor and goes
+back with the monitor's other windows) and across a restart of Tessera with `restore_session`
+(a window of the session that is on another desktop at the start is parked, too). It is lost
+if its workspace is closed meanwhile; the window then returns as a new window. Tessera's own
+workspaces remain the recommended way to organise windows; mixing both works.
 
 ## Bar and FX companions
 

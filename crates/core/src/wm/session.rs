@@ -93,15 +93,24 @@ impl WindowManager {
             .map(|m| SessionMonitor {
                 id: m.info.id.clone(),
                 focused_workspace: m.focused_workspace,
-                workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
+                workspaces: m.workspaces.iter().map(|ws| self.blueprint_with_parked(ws)).collect(),
             })
             .collect();
         monitors.extend(self.detached.iter().map(|d| d.blueprint.clone()));
+        // Windows on another virtual desktop keep their place (they are parked again when the
+        // session is restored, see `restore_session`).
+        let parked = |place: fn(&MinimizedFrom) -> bool| {
+            self.windows.iter().filter(move |(_, m)| m.parked.as_ref().is_some_and(place)).map(|(w, _)| *w)
+        };
+        let mut sticky = self.sticky.clone();
+        sticky.extend(parked(|p| matches!(p, MinimizedFrom::Sticky)));
+        let mut scratchpad = self.scratchpad.clone();
+        scratchpad.extend(parked(|p| matches!(p, MinimizedFrom::Scratchpad { .. })));
         SessionState {
             version: SessionState::VERSION,
             monitors,
-            sticky: self.sticky.clone(),
-            scratchpad: self.scratchpad.clone(),
+            sticky,
+            scratchpad,
             hidden: self.hidden_windows().collect(),
             windows: self.windows.values().map(|m| SessionWindow::of(&m.info)).collect(),
             minimized: self
@@ -243,6 +252,17 @@ impl WindowManager {
                 self.adopt_minimized(&info, &entry.place);
             }
         }
+        // Windows on another virtual desktop (cloaked by the shell) keep their place for when
+        // they come back.
+        let cloaked: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, m)| m.minimized.is_none() && m.info.flags.cloaked && m.info.flags.visible)
+            .map(|(w, _)| *w)
+            .collect();
+        for w in cloaked {
+            self.park(w);
+        }
         // Windows the user maximized natively stay maximized (their workspace stops positioning
         // them), as they were before the restart.
         let maximized: Vec<WindowInfo> = self
@@ -323,6 +343,8 @@ impl WindowManager {
         // minimize-hiding the previous instance hid them by minimizing.
         let mut probe = info.clone();
         probe.flags.visible = true;
+        // A window on another virtual desktop is parked once the session is restored.
+        probe.flags.cloaked = false;
         if hidden_before {
             probe.flags.minimized = false;
         }
