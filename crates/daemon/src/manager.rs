@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use tessera_config::community::{Cache, CommunityStatus};
+use tessera_config::community::CommunityStatus;
 use tessera_config::hotkey::FocusedApp;
 use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
@@ -41,6 +41,9 @@ use crate::timers::TimerQueue;
 /// Monitor changes are applied after the display configuration has been quiet this long
 /// (connecting a monitor produces a burst of notifications).
 const DISPLAY_DEBOUNCE_MS: u64 = 500;
+/// How long the start waits for the cached community rules, which the updater thread compiles
+/// (the file of 2026 takes about 15 ms; the limits keep any file well below a second).
+const COMMUNITY_START_WAIT: Duration = Duration::from_millis(500);
 /// The session file is written at most this often.
 const SESSION_SAVE_DELAY_MS: u64 = 5_000;
 /// Interval of the maintenance check: windows that disappeared without a destroy notification,
@@ -184,10 +187,8 @@ pub struct Manager<P: Platform> {
     tray: TrayStatus,
     panics: Vec<u64>,
     stopping: Option<Exit>,
-    /// The last good download of the community rules.
-    community_cache: Option<Cache>,
-    /// What the conversion of the community rules found (entries, exclusions, skipped).
-    community_info: CommunityStatus,
+    /// The community rules applied (compiled on the updater thread).
+    community_rules: Arc<community::Prepared>,
     /// The updater thread of the community rules.
     community: Option<community::Handle>,
 }
@@ -219,12 +220,7 @@ impl<P: Platform> Manager<P> {
         for e in errors {
             tracing::warn!("{e}");
         }
-        // Read before the first window is managed, so that the community rules apply to it.
-        let community_cache = tessera_config::community::load_cache(&options.community_cache).unwrap_or_else(|e| {
-            tracing::warn!("community rules: {e}");
-            None
-        });
-        let mut manager = Self {
+        Ok(Self {
             platform,
             wm,
             config: loaded.config,
@@ -253,12 +249,9 @@ impl<P: Platform> Manager<P> {
             tray: TrayStatus::default(),
             panics: Vec::new(),
             stopping: None,
-            community_cache,
-            community_info: CommunityStatus::default(),
+            community_rules: Arc::default(),
             community: None,
-        };
-        manager.apply_community_rules("cache");
-        Ok(manager)
+        })
     }
 
     /// The window manager (for tests and diagnostics).
@@ -296,8 +289,14 @@ impl<P: Platform> Manager<P> {
     /// undoes what a crashed instance left behind (hidden or transparent windows), registers
     /// hotkeys and starts the companions.
     pub fn start(&mut self) {
-        self.take_over(true);
+        // The updater thread compiles the cached community rules; they normally arrive within
+        // milliseconds and then apply to the windows managed at start. Waiting is bounded: rules
+        // that arrive later apply to the managed windows then (see `apply_community_rules`).
         self.start_community_updates();
+        if let Some(prepared) = self.community.as_ref().and_then(|c| c.initial(COMMUNITY_START_WAIT)) {
+            self.apply_community_rules(prepared);
+        }
+        self.take_over(true);
     }
 
     /// See [`Self::start`]. `inherit`: read what a previous instance left behind (the state
@@ -737,9 +736,11 @@ impl<P: Platform> Manager<P> {
             }
             Msg::CompanionExited => self.poll_companions(),
             Msg::TitlebarRestored(w) => self.titlebar_confirmed(w),
-            Msg::CommunityRules(cache) => {
-                self.community_cache = Some(*cache);
-                self.apply_community_rules("download");
+            Msg::CommunityRules(prepared) => {
+                let rescan = !self.community_rules.layer.is_empty();
+                if self.apply_community_rules(prepared) && rescan {
+                    self.manage_unmanaged_windows();
+                }
             }
             Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
         }
@@ -1331,6 +1332,7 @@ impl<P: Platform> Manager<P> {
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
         self.wm.update_settings(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
         let community_changed = loaded.config.community_rules != self.config.community_rules;
+        let rules_changed = loaded.config.rules != self.config.rules;
         self.platform.configure(self.wm.settings());
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
         for e in errors {
@@ -1352,10 +1354,13 @@ impl<P: Platform> Manager<P> {
         if rewatch {
             self.watch_config();
         }
-        if community_changed {
-            self.apply_community_rules("configuration");
+        if community_changed || rules_changed {
+            if !self.config.community_rules.enabled {
+                // Nothing to compile: off at once.
+                self.clear_community_rules();
+            }
             if let Some(updater) = &self.community {
-                updater.configure(self.config.community_rules.clone());
+                updater.configure(self.config.community_rules.clone(), self.config.rules.clone());
             }
         }
         self.sync_runtime_state();
@@ -1374,10 +1379,12 @@ impl<P: Platform> Manager<P> {
             return;
         }
         let Some(tx) = self.msg_tx.clone() else { return };
-        match community::spawn(
-            community::system_http(),
+        match community::spawn_with(
+            self.platform.community_http(),
+            self.platform.community_clock(),
             self.options.community_cache.clone(),
             self.config.community_rules.clone(),
+            self.config.rules.clone(),
             tx,
         ) {
             Ok(handle) => self.community = Some(handle),
@@ -1385,19 +1392,67 @@ impl<P: Platform> Manager<P> {
         }
     }
 
-    /// Converts the cached community rules with the current configuration and applies them as
-    /// the layer below the configured rules, if they changed. `why`: what triggered it (logged).
-    fn apply_community_rules(&mut self, why: &'static str) {
-        let (rules, info) = community::rules_from(self.community_cache.as_ref(), &self.config.community_rules);
-        self.community_info = info;
-        let (added, removed) = community::diff(self.wm.community_rules(), &rules);
-        if added == 0 && removed == 0 {
+    /// Applies community rules compiled by the updater thread (unless they are older than the
+    /// ones in use): the managed windows are evaluated again (see
+    /// `WindowManager::set_community_layer`). Returns whether the rules changed.
+    fn apply_community_rules(&mut self, prepared: Arc<community::Prepared>) -> bool {
+        if prepared.generation <= self.community_rules.generation {
+            return false;
+        }
+        let current = self.wm.community_rules();
+        let changed = !Arc::ptr_eq(&prepared.layer, current) && !(prepared.layer.is_empty() && current.is_empty());
+        if changed {
+            if let Err(e) = self.wm.set_community_layer(Arc::clone(&prepared.layer)) {
+                tracing::warn!("community rules not applied: {e}");
+                return false;
+            }
+            let p = &prepared;
+            let total = p.layer.len();
+            tracing::info!(added = p.added, removed = p.removed, total, source = p.source, "community rules applied");
+        }
+        for o in &prepared.overridden {
+            tracing::info!(
+                entry = %o.entry,
+                rule = %o.conditions,
+                effect = %o.effect,
+                by = %o.by,
+                instead = %o.instead,
+                "community rules: a rule of yours overrides a community rule"
+            );
+        }
+        self.community_rules = prepared;
+        changed
+    }
+
+    /// Removes the community rules at once (they were switched off).
+    fn clear_community_rules(&mut self) {
+        if let Err(e) = self.wm.set_community_layer(Arc::default()) {
+            tracing::warn!("community rules not removed: {e}");
             return;
         }
-        let total = rules.len();
-        match self.wm.set_community_rules(rules) {
-            Ok(()) => tracing::info!(added, removed, total, source = why, "community rules applied"),
-            Err(e) => tracing::warn!("community rules not applied: {e}"),
+        // The updater's next version (empty as well) supersedes this one.
+        let generation = self.community_rules.generation;
+        self.community_rules =
+            Arc::new(community::Prepared { generation, source: "configuration", ..Default::default() });
+    }
+
+    /// Offers the visible windows that are not managed to the window manager again, after the
+    /// community rules changed (a window they ignored before may be managed now). Windows the
+    /// user unmanaged stay unmanaged.
+    fn manage_unmanaged_windows(&mut self) {
+        for w in self.platform.top_level_windows() {
+            if self.wm.is_managed(w) {
+                continue;
+            }
+            if let Some(info) = self.platform.window_info(w)
+                && info.flags.visible
+                && !info.flags.minimized
+                && !info.flags.cloaked
+            {
+                let now = self.now();
+                self.wm.handle_event(Event::WindowShown(info), now);
+                self.flush();
+            }
         }
     }
 
@@ -1411,22 +1466,17 @@ impl<P: Platform> Manager<P> {
     /// The status of the community rules (`tesserac rules community`).
     fn community_status(&self) -> CommunityStatus {
         let config = &self.config.community_rules;
-        let mut s = self.community.as_ref().map(community::Handle::status).unwrap_or_else(|| {
-            let cache = self.community_cache.as_ref().filter(|c| c.is_from(&config.url));
-            CommunityStatus {
-                last_check: cache.map(|c| c.checked_at),
-                downloaded_at: cache.map(|c| c.fetched_at),
-                ..CommunityStatus::default()
-            }
-        });
+        let mut s = self.community.as_ref().map(community::Handle::status).unwrap_or_default();
         s.enabled = config.enabled;
         s.locked = self.community_locked();
         s.url.clone_from(&config.url);
         s.interval_hours = config.interval_hours;
         s.cache_file = self.options.community_cache.display().to_string();
-        s.entries = self.community_info.entries;
-        s.excluded = self.community_info.excluded;
-        s.skipped.clone_from(&self.community_info.skipped);
+        let applied = &self.community_rules;
+        s.entries = applied.entries;
+        s.excluded = applied.excluded;
+        s.skipped.clone_from(&applied.skipped);
+        s.overridden.clone_from(&applied.overridden);
         s.rules = self.wm.community_rules().len();
         if !config.enabled {
             s.next_check = None;
@@ -1444,8 +1494,8 @@ impl<P: Platform> Manager<P> {
                 "the community rules are disabled ([community_rules] enabled = false)".to_owned()
             });
         }
-        let updater = self.community.as_ref().ok_or("the community rules updater is not running")?;
-        updater.check_now();
+        let updater = self.community.as_ref().ok_or(community::NOT_RUNNING)?;
+        updater.check_now()?;
         Ok("checking for a new version of the community rules".to_owned())
     }
 
@@ -1717,7 +1767,10 @@ impl<P: Platform> Manager<P> {
             Ok(wm) => {
                 // Keep the windows that were alive; the arrangement starts from scratch.
                 self.wm = wm;
-                self.apply_community_rules("restart");
+                // The compiled community rules are reused, not compiled again.
+                if let Err(e) = self.wm.set_community_layer(Arc::clone(&self.community_rules.layer)) {
+                    tracing::warn!("community rules not applied after the restart: {e}");
+                }
                 self.moving = None;
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;

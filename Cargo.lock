@@ -3179,6 +3179,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "regex",
+ "regex-automata",
  "schemars",
  "serde",
  "serde_json",

@@ -202,7 +202,10 @@ red, the last good version stays in use). *Download settings and exclusions* hol
 the address and the `exclude` list. The list of community entries is read-only and searchable
 (application name, conditions or action); the **⋯** menu of an entry excludes it or includes it
 again (it edits `community_rules.exclude`; save to apply). Excluded entries and rules are struck
-through. While the machine policy sets these keys, they are shown as locked.
+through; rules that your own rules override are shown in italics, and their tooltip names your
+rule (the status lists them too). After saving, the status follows the change. A cache that was
+downloaded from another address than the configured one is not listed (it is not in use). While
+the machine policy sets these keys, they are shown as locked.
 
 ### Hotkeys
 

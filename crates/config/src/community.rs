@@ -10,11 +10,13 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tessera_core::rules::{Matcher, Rule};
+use tessera_core::WindowInfo;
+use tessera_core::rules::{Budget, Matcher, Rule, RuleAction, RuleError, RuleLayer, RuleSet};
 
 use crate::migrate::{self, ReportLevel};
 
@@ -164,6 +166,32 @@ pub fn load_cache(path: &Path) -> Result<Option<Cache>, String> {
     Ok(Some(cache))
 }
 
+/// The limits of the community rules. The file comes from the internet (a third-party
+/// repository, a configurable mirror, possibly through a TLS inspecting proxy): what its rules
+/// may cost in compile time, memory and matching time per window is bounded. The file of
+/// October 2026 needs a fraction of every limit (368 rules, 424 conditions, 37 regular
+/// expressions of about 11 KiB each, about 0.4 MiB in all; at most 3 conditions and 43 bytes per
+/// condition).
+///
+/// * A rule with more than 32 conditions, a condition longer than 1 KiB or a regular expression
+///   whose automaton exceeds 64 KiB is skipped (and reported).
+/// * A file with more than 20 000 conditions or 256 regular expressions, or whose regular
+///   expressions need more than 4 MiB together, is rejected: the last good version stays.
+///
+/// With these limits compiling the largest possible layer takes well under a second (on the
+/// updater thread) and evaluating it a few milliseconds for a window the first time (the lazy
+/// DFAs of the regular expressions are built on the way, at most 256 KiB each), microseconds
+/// afterwards.
+pub const BUDGET: Budget = Budget {
+    pattern_len: 1024,
+    regex_size: 64 * 1024,
+    regex_dfa_size: 256 * 1024,
+    conditions_per_rule: 32,
+    conditions: 20_000,
+    regexes: 256,
+    compiled_size: 4 * 1024 * 1024,
+};
+
 /// One application of the community file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -171,7 +199,8 @@ pub struct Entry {
     pub name: String,
     /// The komorebi categories of the entry (`ignore`, `floating`, ...).
     pub categories: Vec<String>,
-    /// Its rules, with whether each is applied (`false`: excluded).
+    /// Its rules, with whether each is applied (`false`: excluded). Rules that were skipped
+    /// ([`Converted::skipped`]) are not listed.
     pub rules: Vec<(Rule, bool)>,
     /// The whole entry is excluded by name.
     pub excluded: bool,
@@ -180,14 +209,25 @@ pub struct Entry {
 /// The community file converted into rules.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Converted {
-    /// The rules to apply, in the order of the file (excluded ones left out).
+    /// The rules to apply (excluded and skipped ones left out), entry by entry.
     pub rules: Vec<Rule>,
-    /// Every application of the file, in the order of the file.
+    /// Every application of the file in alphabetical order (the order in which the JSON object
+    /// is read; the community file is sorted that way anyway).
     pub entries: Vec<Entry>,
-    /// Rules or entries that could not be converted (e.g. an unknown category).
+    /// Rules or entries that could not be converted or exceed the [`BUDGET`].
     pub skipped: Vec<String>,
     /// Number of rules left out because of `exclude`.
     pub excluded: usize,
+}
+
+/// The community file converted and compiled: what the daemon applies.
+#[derive(Debug, Clone, Default)]
+pub struct Compiled {
+    /// The conversion.
+    pub converted: Converted,
+    /// The compiled rules (shared with the rule sets built on them): `layer` rule `i` is
+    /// `converted.rules[i]`.
+    pub layer: Arc<RuleLayer>,
 }
 
 /// Whether `item` of an `exclude` list names an executable (`*.exe`).
@@ -231,10 +271,12 @@ pub fn rule_excluded(name: &str, rule: &Rule, exclude: &[String]) -> bool {
         })
 }
 
-/// Converts the community file, leaving out what `exclude` names. Fails if the text is not a
-/// JSON object of applications or yields no rules at all (a broken download must not replace
-/// the last good one).
-pub fn convert(text: &str, exclude: &[String]) -> Result<Converted, String> {
+/// Converts the community file, leaving out what `exclude` names, and compiles its rules within
+/// the [`BUDGET`]: every rule is compiled once, here. Fails if the text is not a JSON object of
+/// applications, yields no rules at all or exceeds a limit of the whole file (a broken or
+/// hostile download must not replace the last good one); rules that cannot be converted or
+/// exceed a limit of their own are skipped and listed in [`Converted::skipped`].
+pub fn compile(text: &str, exclude: &[String]) -> Result<Compiled, String> {
     let root = match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(o)) => o,
         Ok(_) => return Err("the file is not a JSON object of applications".into()),
@@ -247,28 +289,50 @@ pub fn convert(text: &str, exclude: &[String]) -> Result<Converted, String> {
     if rules.len() > MAX_RULES {
         return Err(format!("the file contains {} rules (at most {MAX_RULES} are accepted)", rules.len()));
     }
+    BUDGET.check_layer(&rules).map_err(|e| format!("the file has {e}"))?;
     let mut out = Converted {
         skipped: report.entries.iter().filter(|e| e.level == ReportLevel::Skipped).map(|e| e.message.clone()).collect(),
         ..Converted::default()
     };
-    // The migration names every rule after its application and keeps the order of the file.
+    let mut layer = RuleLayer::default();
+    // The migration names every rule after its application and keeps the order of the entries.
     let mut rules = rules.into_iter().peekable();
     for (name, value) in root.iter().filter(|(k, _)| !k.starts_with('$')) {
         let excluded = entry_excluded(name, exclude);
         let categories = value.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
         let mut entry = Entry { name: name.clone(), categories, rules: Vec::new(), excluded };
         while let Some(rule) = rules.next_if(|r| r.name.as_deref() == Some(name.as_str())) {
-            let applied = !rule_excluded(name, &rule, exclude);
-            if applied {
-                out.rules.push(rule.clone());
-            } else {
+            if rule_excluded(name, &rule, exclude) {
                 out.excluded += 1;
+                entry.rules.push((rule, false));
+                continue;
             }
-            entry.rules.push((rule, applied));
+            match layer.push_within(&rule, &BUDGET) {
+                Ok(()) => {
+                    out.rules.push(rule.clone());
+                    entry.rules.push((rule, true));
+                }
+                Err(RuleError::OverBudget { layer: true, message, .. }) => {
+                    return Err(format!("the file exceeds the limits of the community rules: {message}"));
+                }
+                Err(e) => {
+                    let message = e.to_string();
+                    let detail = message.split_once(": ").map_or(message.as_str(), |(_, rest)| rest);
+                    out.skipped.push(format!("{name}: {} ({detail}); the rule was skipped", describe(&rule)));
+                }
+            }
         }
         out.entries.push(entry);
     }
-    Ok(out)
+    if out.rules.is_empty() && out.excluded == 0 {
+        return Err("the file contains no usable rules".into());
+    }
+    Ok(Compiled { converted: out, layer: Arc::new(layer) })
+}
+
+/// [`compile`] without keeping the compiled rules (the settings application lists them).
+pub fn convert(text: &str, exclude: &[String]) -> Result<Converted, String> {
+    compile(text, exclude).map(|c| c.converted)
 }
 
 /// Number of applications in a community file (0 if it is not a JSON object).
@@ -284,6 +348,135 @@ pub fn count_entries(text: &str) -> usize {
 #[must_use]
 pub fn describe(rule: &Rule) -> String {
     migrate::describe_conditions(rule)
+}
+
+/// What a rule does, in a few words: `ignore`, `float, layered`, `no transparency`.
+#[must_use]
+pub fn effect(rule: &Rule) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(a) = rule.action {
+        parts.push(action_name(a).to_owned());
+    }
+    for o in &rule.options {
+        if let Ok(Value::String(name)) = serde_json::to_value(o) {
+            parts.push(name);
+        }
+    }
+    if rule.transparency == Some(false) {
+        parts.push("no transparency".to_owned());
+    }
+    parts.join(", ")
+}
+
+const fn action_name(a: RuleAction) -> &'static str {
+    match a {
+        RuleAction::Ignore => "ignore",
+        RuleAction::Manage => "manage",
+        RuleAction::Tile => "tile",
+        RuleAction::Float => "float",
+    }
+}
+
+/// A community rule that a configured rule overrides (`tesserac rules community`, the settings
+/// application).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overridden {
+    /// The application (entry of the community file).
+    pub entry: String,
+    /// The conditions of the community rule ([`describe`]).
+    pub conditions: String,
+    /// What the community rule does ([`effect`]).
+    pub effect: String,
+    /// The configured rule that overrides it: its name, or its conditions.
+    pub by: String,
+    /// What applies instead: an action, or `manage` (a rule of yours that places the window
+    /// lifts the community's `ignore`).
+    pub instead: String,
+}
+
+/// A window that `rule` is meant for, built from its conditions: each property gets the value
+/// of a condition that is satisfied by it (an equal string, the string a `contains`, `starts
+/// with` or `ends with` condition looks for, the id of a komorebi `Legacy` identifier), the others
+/// stay empty. `None` if a property only has other regular expressions.
+#[must_use]
+pub fn example_window(rule: &Rule) -> Option<WindowInfo> {
+    fn value(m: &Matcher) -> Result<Option<String>, ()> {
+        match m {
+            Matcher::Equals(s) => Ok(Some(s.clone())),
+            Matcher::Pattern(p) if p.negate => Ok(None),
+            Matcher::Pattern(p) => match (&p.equals, &p.contains, &p.starts_with, &p.ends_with, &p.regex) {
+                (Some(s), ..) | (_, Some(s), ..) | (_, _, Some(s), ..) | (_, _, _, Some(s), _) => Ok(Some(s.clone())),
+                (.., Some(r)) => migrate::legacy_id(r).map(Some).ok_or(()),
+                _ => Ok(None),
+            },
+            Matcher::All(list) => {
+                let mut found = None;
+                for m in list {
+                    if let Some(v) = value(m)? {
+                        found.get_or_insert(v);
+                    }
+                }
+                Ok(found)
+            }
+        }
+    }
+    let mut w = WindowInfo::default();
+    for (m, slot) in
+        [(&rule.exe, &mut w.exe), (&rule.class, &mut w.class), (&rule.title, &mut w.title), (&rule.path, &mut w.path)]
+    {
+        if let Some(m) = m {
+            *slot = value(m).ok()?.unwrap_or_default();
+        }
+    }
+    Some(w)
+}
+
+impl Compiled {
+    /// The community rules with an action that the configured rules (`user`) override, checked
+    /// against an example window of each community rule ([`example_window`]): the configured
+    /// rules set another action, or lift its `ignore` (see `Rule::implies_management`). Rules
+    /// whose windows cannot be described by an example (other regular expressions) are not
+    /// checked.
+    #[must_use]
+    pub fn overridden_by(&self, user: &RuleSet) -> Vec<Overridden> {
+        if user.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, rule) in self.converted.rules.iter().enumerate() {
+            let Some(action) = rule.action else { continue };
+            let Some(w) = example_window(rule).filter(|w| self.layer.matches(i, w)) else { continue };
+            let o = user.evaluate(&w);
+            let instead = match o.action {
+                Some(a) => a,
+                None if action == RuleAction::Ignore
+                    && o.matched.iter().any(|&j| user.get(j).is_some_and(Rule::implies_management)) =>
+                {
+                    RuleAction::Manage
+                }
+                None => continue,
+            };
+            if instead == action {
+                continue;
+            }
+            let deciding = o
+                .matched
+                .iter()
+                .rev()
+                .filter_map(|&j| user.get(j))
+                .find(|r| r.action.is_some() || r.implies_management());
+            let by = deciding.map(|r| r.name.clone().unwrap_or_else(|| describe(r))).unwrap_or_default();
+            out.push(Overridden {
+                entry: rule.name.clone().unwrap_or_default(),
+                conditions: describe(rule),
+                effect: effect(rule),
+                by,
+                instead: action_name(instead).to_owned(),
+            });
+        }
+        out
+    }
 }
 
 /// A Unix time as local date and time (`2026-10-15 08:30`).
@@ -346,6 +539,11 @@ pub struct CommunityStatus {
     pub last_error: Option<String>,
     /// When it happened.
     pub last_error_at: Option<u64>,
+    /// Community rules that your rules override.
+    pub overridden: Vec<Overridden>,
+    /// The rules are being converted for a changed configuration or a new version (the numbers
+    /// above change once they are applied).
+    pub preparing: bool,
 }
 
 #[cfg(test)]
@@ -354,18 +552,19 @@ mod tests {
 
     use super::*;
 
+    // Not sorted: the entries come out in alphabetical order (P8-N4).
     const FILE: &str = r#"{
         "$schema": "https://example.invalid/schema.json",
-        "Calculator": {"floating": [{"kind": "Exe", "id": "CalculatorApp.exe", "matching_strategy": "Equals"}]},
-        "Odd": {"unknown_category": [{"kind": "Exe", "id": "odd.exe"}]},
         "Steam": {
             "ignore": [{"kind": "Class", "id": "SteamPopup", "matching_strategy": "Equals"}],
             "layered": [{"kind": "Exe", "id": "steamwebhelper.exe", "matching_strategy": "Equals"}]
-        }
+        },
+        "Odd": {"unknown_category": [{"kind": "Exe", "id": "odd.exe"}]},
+        "Calculator": {"floating": [{"kind": "Exe", "id": "CalculatorApp.exe", "matching_strategy": "Equals"}]}
     }"#;
 
     #[test]
-    fn converts_entries_in_file_order() {
+    fn converts_entries_in_alphabetical_order() {
         let c = convert(FILE, &[]).unwrap();
         let names: Vec<&str> = c.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Calculator", "Odd", "Steam"]);
@@ -405,6 +604,106 @@ mod tests {
         let id = r#"{"kind": "Exe", "id": "a.exe"}"#;
         let many = format!(r#"{{"A": {{"ignore": [{}]}}}}"#, vec![id; MAX_RULES + 1].join(","));
         assert!(convert(&many, &[]).unwrap_err().contains("at most 10000"));
+        // Every rule skipped: nothing usable.
+        let bad = r#"{"A": {"ignore": [{"kind": "Title", "id": "(", "matching_strategy": "Regex"}]}}"#;
+        assert!(convert(bad, &[]).unwrap_err().contains("no usable rules"));
+    }
+
+    fn regex_file(regexes: &[&str]) -> String {
+        let entries: Vec<String> = regexes
+            .iter()
+            .enumerate()
+            .map(|(i, re)| {
+                let id = serde_json::to_string(re).unwrap();
+                format!(r#""App{i:05}": {{"ignore": [{{"kind": "Title", "id": {id}, "matching_strategy": "Regex"}}]}}"#)
+            })
+            .collect();
+        format!("{{{}}}", entries.join(","))
+    }
+
+    /// P8-H1: hostile files are bounded. Rules over a limit of their own are skipped and
+    /// reported; files over a limit of the whole layer are rejected before anything is compiled
+    /// (counts) or as soon as the compiled regular expressions get too large.
+    #[test]
+    fn hostile_files_are_bounded_by_the_budget() {
+        // A regular expression over the size limit, a too long string, a rule with too many
+        // conditions: skipped, the rest applies.
+        let long = "x".repeat(BUDGET.pattern_len + 1);
+        let conditions: Vec<String> = (0..=BUDGET.conditions_per_rule)
+            .map(|i| format!(r#"{{"kind": "Title", "id": "t{i}", "matching_strategy": "DoesNotContain"}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"Big": {{"ignore": [{{"kind": "Title", "id": "\\w{{20}}", "matching_strategy": "Regex"}}]}},
+                "Long": {{"ignore": [{{"kind": "Exe", "id": "{long}", "matching_strategy": "Equals"}}]}},
+                "Many": {{"ignore": [[{}]]}},
+                "Ok": {{"floating": [{{"kind": "Exe", "id": "ok.exe", "matching_strategy": "Equals"}}]}}}}"#,
+            conditions.join(",")
+        );
+        let c = compile(&text, &[]).unwrap();
+        assert_eq!(c.converted.rules.len(), 1);
+        assert_eq!(c.layer.len(), 1);
+        assert_eq!(c.converted.skipped.len(), 3, "{:?}", c.converted.skipped);
+        assert!(c.converted.skipped[0].starts_with("Big: title matches") && c.converted.skipped[0].contains("64 KiB"));
+        assert!(c.converted.skipped[1].contains("1025 bytes"), "{:?}", c.converted.skipped);
+        assert!(c.converted.skipped[2].contains("33 conditions"), "{:?}", c.converted.skipped);
+        // Too many regular expressions or conditions: rejected without compiling.
+        let regexes = vec!["^a$"; BUDGET.regexes + 1];
+        let e = compile(&regex_file(&regexes), &[]).unwrap_err();
+        assert!(e.contains("257 regular expressions"), "{e}");
+        let ids = vec![r#"{"kind": "Title", "id": "t", "matching_strategy": "DoesNotContain"}"#; 32];
+        let rule = format!("[{}]", ids.join(","));
+        let text = format!(r#"{{"A": {{"ignore": [{}]}}}}"#, vec![rule.as_str(); BUDGET.conditions / 32 + 1].join(","));
+        let e = compile(&text, &[]).unwrap_err();
+        assert!(e.contains("conditions (at most 20000"), "{e}");
+        // Regular expressions that are each within the limits but too large together.
+        let e = compile(&regex_file(&vec![r"\w+"; 200]), &[]).unwrap_err();
+        assert!(e.contains("exceeds the limits") && e.contains("4096 KiB"), "{e}");
+        // An excluded entry is not compiled.
+        let c = compile(&regex_file(&[r"\w{20}", "^ok$"]), &["App00000".into()]).unwrap();
+        assert_eq!((c.converted.rules.len(), c.converted.excluded, c.converted.skipped.len()), (1, 1, 0));
+    }
+
+    #[test]
+    fn example_windows_and_overridden_rules() {
+        let text = r#"{
+            "Zoom": {"ignore": [{"kind": "Exe", "id": "Zoom.exe", "matching_strategy": "Equals"}],
+                     "layered": [{"kind": "Exe", "id": "Zoom.exe", "matching_strategy": "Equals"}]},
+            "Calc": {"floating": [[{"kind": "Exe", "id": "calc.exe", "matching_strategy": "Equals"},
+                                   {"kind": "Title", "id": "Calculator"}]]},
+            "Re": {"ignore": [{"kind": "Title", "id": "^x+$", "matching_strategy": "Regex"}]},
+            "Not": {"ignore": [{"kind": "Title", "id": "Meeting", "matching_strategy": "DoesNotContain"}]}
+        }"#;
+        let c = compile(text, &[]).unwrap();
+        let w = example_window(&c.converted.rules[0]).unwrap();
+        assert_eq!((w.exe.as_str(), w.title.as_str()), ("calc.exe", "Calculator"));
+        assert!(c.layer.matches(0, &w));
+        assert!(example_window(&c.converted.rules[2]).is_none(), "another regular expression");
+        assert_eq!(example_window(&c.converted.rules[1]).unwrap().title, "", "a negated condition");
+        let user = |rules: &[Rule]| RuleSet::compile(rules).unwrap();
+        let exe = |e: &str| Rule { exe: Some(Matcher::Equals(e.into())), ..Rule::default() };
+        assert!(c.overridden_by(&user(&[])).is_empty());
+        let placed =
+            Rule { workspace: Some(tessera_core::rules::WorkspaceRef::Name("chat".into())), ..exe("zoom.exe") };
+        let o = c.overridden_by(&user(std::slice::from_ref(&placed)));
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            o[0],
+            Overridden {
+                entry: "Zoom".into(),
+                conditions: "exe = \"Zoom.exe\"".into(),
+                effect: "ignore".into(),
+                by: "exe = \"zoom.exe\"".into(),
+                instead: "manage".into(),
+            }
+        );
+        let tile = Rule { action: Some(RuleAction::Tile), name: Some("calc tiled".into()), ..exe("calc.exe") };
+        let o = c.overridden_by(&user(&[tile]));
+        assert_eq!((o[0].entry.as_str(), o[0].by.as_str(), o[0].instead.as_str()), ("Calc", "calc tiled", "tile"));
+        // The same action, or a rule that changes nothing about it: not overridden.
+        let same = Rule { action: Some(RuleAction::Ignore), ..exe("zoom.exe") };
+        assert!(c.overridden_by(&user(&[same])).is_empty());
+        assert!(c.overridden_by(&user(&[exe("zoom.exe")])).is_empty());
+        assert!(c.overridden_by(&user(&[Rule { title: Some(Matcher::Equals("x".into())), ..placed }])).is_empty());
     }
 
     #[test]

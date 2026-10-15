@@ -27,6 +27,20 @@ such as `-rc.1`.
   background and applied below the configured rules, which always win. Conditional requests,
   a cache of the last good version, `exclude`, `tesserac rules community` / `tesserac rules
   update`, and a section on the settings application's *App rules* page.
+* The file is converted and compiled on a background thread within limits (rules, conditions,
+  regular expressions and their compiled size, see `[community_rules]` in
+  docs/configuration.md); a file that exceeds them is rejected and the last good version stays.
+
+### Changed
+
+* **Behaviour of existing configurations:** a configured rule that only places an application
+  (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
+  (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now
+  wins over a community `ignore` of that application: the window is managed and placed as
+  before. Without this, rules such as `exe = "Zoom.exe"`, `workspace = "chat"` would stop
+  working, because the community file ignores Zoom (and e.g. paint.net, Dropbox, the Snipping
+  Tool). The community rules that your rules override are listed by `tesserac rules community`
+  and on the *App rules* page.
 
 ## [0.1.0] — first release (not yet published)
 

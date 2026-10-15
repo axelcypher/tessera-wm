@@ -58,13 +58,14 @@ mod session;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::command::Command;
 use crate::event::{BorderKind, Effect, Event, Stackbar, StackbarTab};
 use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
-use crate::rules::{ClassifyOptions, RuleError, RuleOutcome, RuleSet};
+use crate::rules::{ClassifyOptions, RuleAction, RuleError, RuleLayer, RuleOutcome, RuleSet};
 use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
 use crate::settings::{NewWindowBehaviour, StackbarMode};
 use crate::snapshot::SessionMonitor;
@@ -202,18 +203,18 @@ fn validate_settings(settings: &WmSettings) -> Result<RuleSet, SettingsError> {
     Ok(RuleSet::compile(&settings.rules)?)
 }
 
-/// Compiles the community rules (the base layer), then the configured rules followed by the
-/// runtime rules.
+/// Compiles the configured rules followed by the runtime rules above the community rules (the
+/// base layer, compiled already and shared).
 fn compile_rules(
-    community: &[crate::rules::Rule],
+    community: &Arc<RuleLayer>,
     configured: &[crate::rules::Rule],
     runtime: &[crate::rules::Rule],
 ) -> Result<RuleSet, SettingsError> {
     if runtime.is_empty() {
-        return Ok(RuleSet::compile_layered(community, configured)?);
+        return Ok(RuleSet::with_base(Arc::clone(community), configured)?);
     }
     let all: Vec<crate::rules::Rule> = configured.iter().chain(runtime).cloned().collect();
-    Ok(RuleSet::compile_layered(community, &all)?)
+    Ok(RuleSet::with_base(Arc::clone(community), &all)?)
 }
 
 /// The tiled containers of a workspace: their windows in stack order and the window in front.
@@ -305,9 +306,9 @@ pub struct WindowManager {
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
-    /// The community rules: the base layer below the configured rules (see
-    /// [`Self::set_community_rules`]).
-    community_rules: Vec<crate::rules::Rule>,
+    /// The community rules: the base layer below the configured rules, compiled once (see
+    /// [`Self::set_community_layer`]).
+    community: Arc<RuleLayer>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
     /// ago), with the hiding behaviour it used (it can change at runtime): a hide notification
     /// of a window hidden with `SW_HIDE` is never the application's doing.
@@ -375,7 +376,7 @@ impl WindowManager {
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
             runtime_rules: Vec::new(),
-            community_rules: Vec::new(),
+            community: Arc::default(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -505,7 +506,7 @@ impl WindowManager {
     /// Replaces the settings (configuration hot reload). On error the old settings stay active.
     pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
         validate_settings(&settings)?;
-        let rules = compile_rules(&self.community_rules, &settings.rules, &self.runtime_rules)?;
+        let rules = compile_rules(&self.community, &settings.rules, &self.runtime_rules)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
@@ -529,25 +530,54 @@ impl WindowManager {
         Ok(())
     }
 
-    /// Replaces the community rules, the layer below the configured rules (an action of a
-    /// configured rule always wins over theirs, `ignore` included). The rules of the managed
-    /// windows are evaluated again, as after a configuration reload. On error the old rules stay
-    /// active.
-    pub fn set_community_rules(&mut self, rules: Vec<crate::rules::Rule>) -> Result<(), SettingsError> {
-        self.rules = compile_rules(&rules, &self.settings.rules, &self.runtime_rules)?;
-        self.community_rules = rules;
-        for m in self.windows.values_mut() {
-            m.rule = self.rules.evaluate(&m.info);
+    /// Replaces the community rules, the layer below the configured rules (see
+    /// [`RuleSet::with_base`] for the precedence). The layer is compiled already (on the thread
+    /// that downloads it); only the configured and runtime rules are compiled again. The managed
+    /// windows are evaluated again: a window the new rules ignore is released, a tiled window
+    /// they float floats. On error the old rules stay active.
+    pub fn set_community_layer(&mut self, layer: Arc<RuleLayer>) -> Result<(), SettingsError> {
+        if Arc::ptr_eq(&layer, &self.community) || (layer.is_empty() && self.community.is_empty()) {
+            return Ok(());
+        }
+        self.rules = compile_rules(&layer, &self.settings.rules, &self.runtime_rules)?;
+        self.community = layer;
+        let mut released = false;
+        for w in self.windows.keys().copied().collect::<Vec<_>>() {
+            let Some(m) = self.windows.get_mut(&w) else { continue };
+            let before = std::mem::replace(&mut m.rule, self.rules.evaluate(&m.info)).action;
+            let after = m.rule.action;
+            let window = m.info.describe();
+            if after == Some(RuleAction::Ignore) && before != Some(RuleAction::Ignore) {
+                tracing::debug!(%window, "the community rules ignore the window now: released");
+                self.release(w);
+                released = true;
+            } else if after == Some(RuleAction::Float)
+                && before != Some(RuleAction::Float)
+                && let Some(Location::Tiled { monitor, workspace, .. }) = self.locate(w)
+            {
+                tracing::debug!(%window, "the community rules float the window now");
+                self.float_tiled(w, monitor, workspace);
+            }
+        }
+        if released {
+            self.request_focus(None, false);
+            self.changed("window-unmanaged");
         }
         self.dirty = true;
         self.changed("settings");
         Ok(())
     }
 
-    /// The community rules in use (see [`Self::set_community_rules`]).
+    /// Replaces the community rules with `rules`, compiled here (see
+    /// [`Self::set_community_layer`]; the daemon compiles them on another thread).
+    pub fn set_community_rules(&mut self, rules: &[crate::rules::Rule]) -> Result<(), SettingsError> {
+        self.set_community_layer(Arc::new(RuleLayer::compile(rules)?))
+    }
+
+    /// The community rules in use (see [`Self::set_community_layer`]).
     #[must_use]
-    pub fn community_rules(&self) -> &[crate::rules::Rule] {
-        &self.community_rules
+    pub fn community_rules(&self) -> &Arc<RuleLayer> {
+        &self.community
     }
 
     /// Feeds an event. `now_ms` is a monotonic timestamp in milliseconds.
@@ -1143,7 +1173,8 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         let floating = eligibility == crate::rules::Eligibility::Float;
-        tracing::debug!(window = %info.describe(), floating, rules = ?outcome.matched, "managing window");
+        let (community_rules, rules) = self.rules.matched_by_layer(&outcome.matched);
+        tracing::debug!(window = %info.describe(), floating, ?community_rules, ?rules, "managing window");
         let visible = info.flags.visible && !info.flags.minimized;
         self.windows.insert(
             w,

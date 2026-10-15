@@ -5,7 +5,11 @@
 //! its TLS inspection), and the system's proxy configuration is used
 //! (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`: the configured proxy, WPAD and PAC scripts). Only
 //! `https://` addresses are requested; WinHTTP follows redirects but never from HTTPS to HTTP.
-//! Every step has a timeout and bodies larger than the request's limit are not read.
+//! Every step has a timeout, the whole request a deadline ([`REQUEST_DEADLINE`]: a server that
+//! sends slowly cannot hold the updater thread), and bodies larger than the request's limit are
+//! not read. Errors name WinHTTP's message for the code (`FormatMessage` with `winhttp.dll`).
+
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows::Win32::Networking::WinHttp::{
@@ -15,12 +19,65 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetTimeouts,
 };
-use windows::core::{HRESULT, PCWSTR, w};
+use windows::Win32::System::Diagnostics::Debug::{
+    FORMAT_MESSAGE_FROM_HMODULE, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::core::{HRESULT, PCWSTR, PWSTR, w};
 
 use crate::community::{Http, HttpRequest, HttpResponse};
 
 /// Timeouts of name resolution, connecting, sending and each receive (milliseconds).
 const TIMEOUT_MS: i32 = 30_000;
+/// Deadline of a whole request: checked between the steps and while the body is read, so a
+/// request ends after at most this plus one step's timeout (two minutes; `tesserac rules update`
+/// and the settings application wait 150 s).
+pub const REQUEST_DEADLINE: Duration = Duration::from_secs(90);
+
+/// First and last code of WinHTTP's errors (`ERROR_WINHTTP_*`).
+const WINHTTP_ERRORS: std::ops::RangeInclusive<u32> = 12_000..=12_200;
+
+/// A WinHTTP error with its message: the system does not know WinHTTP's messages, they are in
+/// `winhttp.dll` (e.g. "The operation timed out (0x80072EE2)").
+fn error_text(e: &windows::core::Error) -> String {
+    // HRESULT_FROM_WIN32: facility 7 with the Win32 code in the low word (the cast keeps the bits).
+    #[allow(clippy::cast_sign_loss)]
+    let code = e.code().0 as u32;
+    let win32 = code & 0xFFFF;
+    if code & 0xFFFF_0000 == 0x8007_0000 && WINHTTP_ERRORS.contains(&win32) {
+        let mut buffer = [0u16; 512];
+        // SAFETY: winhttp.dll is loaded (this module uses it); the module handle is only read.
+        let module = unsafe { GetModuleHandleW(w!("winhttp.dll")) };
+        if let Ok(module) = module {
+            // SAFETY: the buffer is valid for its length; no inserts are used.
+            let n = unsafe {
+                FormatMessageW(
+                    FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                    Some(module.0.cast_const()),
+                    win32,
+                    0,
+                    PWSTR(buffer.as_mut_ptr()),
+                    buffer.len() as u32,
+                    None,
+                )
+            };
+            let text = String::from_utf16_lossy(&buffer[..(n as usize).min(buffer.len())]);
+            let text = text.trim();
+            if !text.is_empty() {
+                return format!("{text} ({code:#010X})");
+            }
+        }
+    }
+    e.to_string()
+}
+
+/// Fails once the request's deadline has passed.
+fn check_deadline(deadline: Instant) -> Result<(), String> {
+    if Instant::now() > deadline {
+        return Err(format!("the download took longer than {} s", REQUEST_DEADLINE.as_secs()));
+    }
+    Ok(())
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -32,7 +89,7 @@ struct Handle(*mut core::ffi::c_void);
 impl Handle {
     fn new(raw: *mut core::ffi::c_void, what: &str) -> Result<Self, String> {
         if raw.is_null() {
-            return Err(format!("{what}: {}", windows::core::Error::from_thread()));
+            return Err(format!("{what}: {}", error_text(&windows::core::Error::from_thread())));
         }
         Ok(Self(raw))
     }
@@ -79,13 +136,14 @@ impl WinHttp {
             let session = Handle::new(raw, "WinHttpOpen")?;
             // SAFETY: valid session handle.
             unsafe { WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS) }
-                .map_err(|e| format!("WinHttpSetTimeouts: {e}"))?;
+                .map_err(|e| format!("WinHttpSetTimeouts: {}", error_text(&e)))?;
             self.session = Some(session);
         }
         self.session.as_ref().ok_or_else(|| "no HTTP session".to_owned())
     }
 
     fn request(&mut self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        let deadline = Instant::now() + REQUEST_DEADLINE;
         let url = tessera_config::community::parse_https_url(&req.url)?;
         let session = self.session()?;
         let host = wide(&url.host);
@@ -119,9 +177,13 @@ impl WinHttp {
         let headers: Vec<u16> = headers.encode_utf16().collect();
         let headers = (!headers.is_empty()).then_some(headers.as_slice());
         // SAFETY: valid request handle; the headers are passed with their length; no body.
-        unsafe { WinHttpSendRequest(request.0, headers, None, 0, 0, 0) }.map_err(|e| format!("request failed: {e}"))?;
+        unsafe { WinHttpSendRequest(request.0, headers, None, 0, 0, 0) }
+            .map_err(|e| format!("request failed: {}", error_text(&e)))?;
+        check_deadline(deadline)?;
         // SAFETY: valid request handle.
-        unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }.map_err(|e| format!("no answer: {e}"))?;
+        unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }
+            .map_err(|e| format!("no answer: {}", error_text(&e)))?;
+        check_deadline(deadline)?;
         let status = query_number(&request, WINHTTP_QUERY_STATUS_CODE)?.ok_or("no status code")?;
         let status = u16::try_from(status).map_err(|_| format!("invalid status code {status}"))?;
         let mut response = HttpResponse {
@@ -136,7 +198,7 @@ impl WinHttp {
             {
                 return Err(format!("the file is larger than {} MiB", req.max_size >> 20));
             }
-            response.body = read_body(&request, req.max_size)?;
+            response.body = read_body(&request, req.max_size, deadline)?;
         }
         Ok(response)
     }
@@ -172,7 +234,7 @@ fn query_number(request: &Handle, info: u32) -> Result<Option<u32>, String> {
     match result {
         Ok(()) => Ok(Some(value)),
         Err(e) if e.code() == HRESULT::from_win32(ERROR_WINHTTP_HEADER_NOT_FOUND) => Ok(None),
-        Err(e) => Err(format!("cannot read the answer's headers: {e}")),
+        Err(e) => Err(format!("cannot read the answer's headers: {}", error_text(&e))),
     }
 }
 
@@ -186,7 +248,7 @@ fn query_text(request: &Handle, info: u32) -> Result<Option<String>, String> {
         Ok(()) => return Ok(Some(String::new())),
         Err(e) if e.code() == HRESULT::from_win32(ERROR_WINHTTP_HEADER_NOT_FOUND) => return Ok(None),
         Err(e) if e.code() == HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) => {}
-        Err(e) => return Err(format!("cannot read the answer's headers: {e}")),
+        Err(e) => return Err(format!("cannot read the answer's headers: {}", error_text(&e))),
     }
     let mut buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
     let mut size = u32::try_from(buffer.len() * 2).map_err(|_| "header too long".to_owned())?;
@@ -202,19 +264,20 @@ fn query_text(request: &Handle, info: u32) -> Result<Option<String>, String> {
             &raw mut index,
         )
     }
-    .map_err(|e| format!("cannot read the answer's headers: {e}"))?;
+    .map_err(|e| format!("cannot read the answer's headers: {}", error_text(&e)))?;
     buffer.truncate(size as usize / 2);
     Ok(Some(String::from_utf16_lossy(&buffer)))
 }
 
-/// Reads the body, failing as soon as it exceeds `max` bytes.
-fn read_body(request: &Handle, max: usize) -> Result<Vec<u8>, String> {
+/// Reads the body, failing as soon as it exceeds `max` bytes or the deadline has passed.
+fn read_body(request: &Handle, max: usize, deadline: Instant) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     loop {
+        check_deadline(deadline)?;
         let mut available = 0u32;
         // SAFETY: valid request handle and out pointer.
         unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) }
-            .map_err(|e| format!("reading the answer failed: {e}"))?;
+            .map_err(|e| format!("reading the answer failed: {}", error_text(&e)))?;
         if available == 0 {
             return Ok(body);
         }
@@ -227,7 +290,7 @@ fn read_body(request: &Handle, max: usize) -> Result<Vec<u8>, String> {
         let mut read = 0u32;
         // SAFETY: `body[start..]` has room for `available` bytes.
         unsafe { WinHttpReadData(request.0, body[start..].as_mut_ptr().cast(), available, &raw mut read) }
-            .map_err(|e| format!("reading the answer failed: {e}"))?;
+            .map_err(|e| format!("reading the answer failed: {}", error_text(&e)))?;
         body.truncate(start + usize::try_from(read).unwrap_or(0));
         if read == 0 {
             return Ok(body);

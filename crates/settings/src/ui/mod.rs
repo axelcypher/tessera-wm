@@ -140,12 +140,17 @@ struct App {
     search_index: Vec<search::Entry>,
     /// When to ask the daemon for the community rules status again (while a check runs).
     community_poll: Option<Instant>,
+    /// Keep asking for the community rules status until then (after saving: the daemon reloads
+    /// the configuration and converts the rules again).
+    community_follow: Option<Instant>,
     /// "Update now": the number of finished checks before it, and when to stop waiting.
     community_wait: Option<(u64, Instant)>,
 }
 
 /// How often the status of the community rules is asked for while a check runs.
 const COMMUNITY_POLL: Duration = Duration::from_secs(1);
+/// How long the status is asked for after saving (the daemon reloads after a short delay).
+const COMMUNITY_FOLLOW: Duration = Duration::from_secs(4);
 /// How long "Update now" waits for the result (WinHTTP's timeouts are 30 s per step).
 const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 
@@ -199,6 +204,7 @@ impl App {
             entered: None,
             search_index: Vec::new(),
             community_poll: None,
+            community_follow: None,
             community_wait: None,
         };
         app.search_index = search::index(app.doc.schema());
@@ -282,7 +288,8 @@ impl App {
                 }
                 Event::Command { command, reason, result } => match (reason, result) {
                     (CommandReason::Reload, Ok(_)) => {
-                        self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.")
+                        self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.");
+                        self.follow_community_status();
                     }
                     (CommandReason::Reload, Err(e)) => {
                         self.save_notice(
@@ -383,7 +390,9 @@ impl App {
                 self.notice(NoticeKind::Info, "The check is still running; the page shows its result later.");
             }
         }
-        if (status.checking || self.community_wait.is_some()) && self.page == Page::Rules {
+        let follow = self.community_follow.is_some_and(|t| now < t);
+        if (status.checking || status.preparing || follow || self.community_wait.is_some()) && self.page == Page::Rules
+        {
             self.community_poll = Some(now + COMMUNITY_POLL);
         }
         let list_time = self.live.community_list.as_ref().map(|l| l.fetched_at);
@@ -392,6 +401,16 @@ impl App {
         }
         self.live.community = Some(status);
         self.live.community_error = None;
+    }
+
+    /// After saving: the community rules status changes once the daemon reloaded the
+    /// configuration (a switch, `exclude`, the address), so the page asks again for a while.
+    fn follow_community_status(&mut self) {
+        if self.page == Page::Rules {
+            let now = Instant::now();
+            self.community_follow = Some(now + COMMUNITY_FOLLOW);
+            self.community_poll = Some(now + COMMUNITY_POLL / 2);
+        }
     }
 
     /// Asks for the community rules status when it is due (see [`Self::community_status`]).
@@ -549,6 +568,7 @@ impl App {
                         .send(Job::Command { command: "reload-configuration".into(), reason: CommandReason::Reload });
                 } else if self.live.running() {
                     self.save_notice(NoticeKind::Success, "Saved. Tessera applies the changes automatically.");
+                    self.follow_community_status();
                 } else {
                     self.save_notice(NoticeKind::Success, "Saved. The changes apply when Tessera starts.");
                 }
