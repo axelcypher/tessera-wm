@@ -1247,7 +1247,12 @@ impl Sim {
 
     fn exec_unmaximize(&mut self, w: WindowId) {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
-        if self.exec.hidden.contains_key(&w) || !f.visible {
+        if self.exec.hidden.get(&w) == Some(&HidingBehaviour::Minimize) && f.minimized {
+            // Minimized by Tessera: the placement changes now; still marked (`unmaximize_now`
+            // at the show if the change has not run by then).
+            self.post(w, Req::RestoreToNormal, Why::Layout);
+            self.exec.deferred_unmaximize.insert(w);
+        } else if self.exec.hidden.contains_key(&w) || !f.visible {
             self.exec.deferred_unmaximize.insert(w);
         } else {
             self.exec_unmaximize_now(w, false);
@@ -1257,9 +1262,10 @@ impl Sim {
     /// `WinPlatform::unmaximize_now`.
     fn exec_unmaximize_now(&mut self, w: WindowId, restoring: bool) {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
+        let restores_maximized = self.windows.get(&w).is_some_and(|o| o.restore_maximized);
         if f.minimized && !restoring {
             self.post(w, Req::RestoreToNormal, Why::Layout);
-        } else if f.minimized || f.maximized {
+        } else if (f.minimized && restores_maximized) || f.maximized {
             self.post(w, Req::ShowNoActivate, Why::Layout);
             if let Some(rect) = self.exec.targets.get(&w).copied() {
                 let known = self.exec.measured.contains(&w);
@@ -3575,3 +3581,7 @@ mod tests_rv3_3;
 /// The tests of the phase 3 review, attempt 4 (they use the simulation).
 #[path = "tests_p3v4.rs"]
 mod tests_p3v4;
+
+/// The tests of the phase 3 review, attempt 5 (they use the simulation).
+#[path = "tests_p3v5.rs"]
+mod tests_p3v5;

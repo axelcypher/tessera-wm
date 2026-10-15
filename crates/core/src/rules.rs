@@ -381,12 +381,13 @@ impl Rule {
     ///   `path starts_with "C:\Users\me\AppData\Roaming\"`).
     /// * `class` and `title`: a condition that narrows them down counts, but not one that every
     ///   window satisfies (`regex = ".*"`, tried the same way). A negated condition
-    ///   (`class != "SunAwtFrame"`) counts only in a rule that also narrows another property
-    ///   down: one that names the application by its `exe` or `path` (every window of the
-    ///   application except its main window), or one on the class or title (`class = "X"` with
-    ///   `title` not containing "Y": the dialogs of an application whose windows share a class);
-    ///   without one it holds for almost every window (`class != "Shell_TrayWnd"`,
-    ///   `title != ""`).
+    ///   (`class != "SunAwtFrame"`) counts only in a rule that also names the application by its
+    ///   `exe` or `path` (every window of the application except its main window). A negated
+    ///   title also counts in a rule that narrows the class down (`class = "X"` with `title`
+    ///   not containing "Y": the dialogs of an application whose windows share a class); a
+    ///   narrowed title does not make a negated class count (`title contains " - "` with
+    ///   `class != "Chrome_WidgetWin_1"` covers no `ignore` by class). Without such a condition
+    ///   it holds for almost every window (`class != "Shell_TrayWnd"`, `title != ""`).
     ///
     /// A configured rule overrides an `ignore` of the base layer (the community rules) only if
     /// it covers that rule. An `ignore` of a whole application (`exe = "Zoom.exe"`) gives way to
@@ -778,9 +779,9 @@ enum Narrowing {
     Yes,
     No,
     /// A negated condition on the class or title that every made-up program satisfies
-    /// (`class != "SunAwtFrame"`): it narrows the property down only in a rule that narrows
-    /// another property down, mostly one that names the application (every window of it but
-    /// one kind); on its own it holds for almost every window (`class != "Shell_TrayWnd"`).
+    /// (`class != "SunAwtFrame"`): it narrows the property down only in a rule that names the
+    /// application (every window of it but one kind), a negated title also in one that narrows
+    /// the class down; on its own it holds for almost every window (`class != "Shell_TrayWnd"`).
     IfNamed,
 }
 
@@ -966,12 +967,17 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
     if conditions.is_empty() {
         return Err(RuleError::NoCondition { index, name });
     }
-    // A negated condition on the class or title counts next to one that narrows another
-    // property down: one that names the application (`exe`, `path`), or one on the class or
-    // title (an exact copy of an `ignore` such as `class = "Ableton Live Window Class"` with the
-    // title not containing "Ableton"). Next to negated or catch-all conditions only it does not.
-    if narrowed != 0 {
+    // A negated condition on the class or title counts next to a condition that names the
+    // application (`exe`, `path`). A negated title also counts next to a condition that narrows
+    // the class down (an exact copy of an `ignore` such as `class = "Ableton Live Window Class"`
+    // with the title not containing "Ableton"). Not the other way round: a title is narrowed
+    // down easily (`title contains " - "`), and a style rule for such titles "except Chrome's"
+    // (`class != "Chrome_WidgetWin_1"`) would cover every `ignore` by class. Next to negated or
+    // catch-all conditions only it counts neither.
+    if narrowed & (Field::Exe.bit() | Field::Path.bit()) != 0 {
         narrowed |= if_named;
+    } else if narrowed & Field::Class.bit() != 0 {
+        narrowed |= if_named & Field::Title.bit();
     }
     let patterns = conditions.iter().flat_map(|(_, p)| p);
     let cost = Cost {
@@ -2155,15 +2161,28 @@ mod tests {
     /// P8v5-N1: a rule with exactly the conditions of an `ignore` that combines a class with a
     /// negated title (Ableton Live: the dialogs of the application) covers it; the negated title
     /// counts next to the narrowed class. Negated or catch-all conditions alone still do not.
+    /// P8v6-N1: not the other way round; a narrowed title does not make a negated class count.
     #[test]
-    fn a_negated_condition_counts_next_to_a_narrowed_class_or_title() {
+    fn a_negated_title_counts_next_to_a_narrowed_class() {
         let not = |v: &str| pattern(|p| (p.contains, p.negate) = (Some(v.into()), true));
         let ableton = Rule { class: equals("Ableton Live Window Class"), title: not("Ableton"), ..Rule::default() };
         let copy = Rule { action: Some(RuleAction::Float), ..ableton.clone() };
         assert!(copy.covers(&ableton));
-        // The same with the roles swapped: a narrowed title and a negated class.
-        let swapped = Rule { title: equals("Preferences"), class: not("Shell_"), ..Rule::default() };
-        assert!(swapped.covers(&swapped));
+        // The roles swapped: a narrowed title and a negated class cover no `ignore` by class (a
+        // style rule "titles with ' - ', except Chrome's"), only ones by title.
+        let swapped = Rule {
+            title: pattern(|p| p.contains = Some(" - ".into())),
+            class: pattern(|p| (p.equals, p.negate) = (Some("Chrome_WidgetWin_1".into()), true)),
+            border: Some(false),
+            ..Rule::default()
+        };
+        let by_class = Rule { class: equals("SunAwtDialog"), ..Rule::default() };
+        let by_title = Rule { title: pattern(|p| p.contains = Some(" - Settings".into())), ..Rule::default() };
+        assert!(!swapped.covers(&by_class) && !swapped.covers(&ableton) && swapped.covers(&by_title));
+        let base = [Rule { action: Some(RuleAction::Ignore), ..by_class }];
+        let idea = win("idea64.exe", "SunAwtDialog", "Settings - my-project");
+        let rs = RuleSet::compile_layered(&base, std::slice::from_ref(&swapped)).unwrap();
+        assert_eq!(rs.evaluate(&idea).action, Some(RuleAction::Ignore));
         // Still broad: negations and catch-alls only.
         let differs = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
         let broad = [
@@ -2458,10 +2477,10 @@ mod tests {
     /// A rule of the property test: it looks at the properties of `mask` (bit 0: exe, 1: class,
     /// 2: title, 3: path), all of which the test window has. Those of `broad` it looks at with a
     /// condition that does not narrow them down (a negated executable, a catch-all regular
-    /// expression for the class or title, any path with a backslash); `negated`: the class
-    /// condition is negated (it narrows the class down only in a rule that narrows another
-    /// property down: a narrow exe, title or path).
-    fn masked_rule(mask: u8, broad: u8, negated: bool, action: Option<RuleAction>, places: bool) -> Rule {
+    /// expression for the class or title, any path with a backslash). Those of `negated` (bit 1:
+    /// class, 2: title) that it narrows down it looks at with a negated condition that the test
+    /// window satisfies (`!= "x"`).
+    fn masked_rule(mask: u8, broad: u8, negated: u8, action: Option<RuleAction>, places: bool) -> Rule {
         let not = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
         let any = || pattern(|p| p.regex = Some(".*".into()));
         let pick = |bit: u8, narrow: Option<Matcher>, wide: Option<Matcher>| match (mask & bit, broad & bit) {
@@ -2471,8 +2490,8 @@ mod tests {
         };
         Rule {
             exe: pick(1, equals("a.exe"), not("x.exe")),
-            class: pick(2, if negated { not("x") } else { equals("c") }, any()),
-            title: pick(4, equals("t"), any()),
+            class: pick(2, if negated & 2 != 0 { not("x") } else { equals("c") }, any()),
+            title: pick(4, if negated & 4 != 0 { not("x") } else { equals("t") }, any()),
             path: pick(8, equals(r"C:\a.exe"), pattern(|p| p.contains = Some("\\".into()))),
             action,
             workspace: places.then_some(WorkspaceRef::Index(1)),
@@ -2480,12 +2499,13 @@ mod tests {
         }
     }
 
-    /// A rule of yours in the property test: (properties, broad ones, negated class, action,
+    /// A rule of yours in the property test: (properties, broad ones, negated ones, action,
     /// placement).
-    type UpperCase = (u8, u8, bool, Option<RuleAction>, bool);
+    type UpperCase = (u8, u8, u8, Option<RuleAction>, bool);
 
     /// The documented precedence for layers of rules that all match the window, with coverage
-    /// computed from the masks (independently of [`Rule::covers`]).
+    /// computed from the masks as `docs/configuration.md` states it (independently of
+    /// [`Rule::covers`]).
     fn layered_oracle(base: &[(u8, Option<RuleAction>)], upper: &[UpperCase]) -> Option<RuleAction> {
         if upper.iter().any(|u| u.3 == Some(RuleAction::Ignore)) {
             return Some(RuleAction::Ignore);
@@ -2494,15 +2514,30 @@ mod tests {
         if ignores.is_empty() {
             return upper.iter().rev().find_map(|u| u.3).or_else(|| base.iter().rev().find_map(|b| b.1));
         }
-        // What a rule narrows down: the properties it looks at, without the broad ones; a
-        // negated class only next to another property narrowed down (a narrow exe, title or
-        // path); a path that names the application also names its executable.
+        // What a rule narrows down (exe, class, title, path):
+        // * a property it looks at with a condition that is neither broad nor negated;
+        // * a negated class only if the rule names the application (a narrow exe or path);
+        // * a negated title if the rule names the application or narrows the class down with a
+        //   condition that is not negated (never because of a narrowed title or another
+        //   negation);
+        // * a path that names the application also names its executable.
         let covers = |u: &UpperCase, b: u8| {
-            let mut narrow = u.0 & !u.1;
-            if u.2 && narrow & 0b1101 == 0 {
-                narrow &= !2;
+            let (looks, broad, negated) = (u.0, u.1, u.2);
+            let narrow = looks & !broad;
+            let positive = narrow & !negated;
+            let names_app = positive & 0b1001 != 0;
+            let class_positive = positive & 0b0010 != 0;
+            let mut covered = positive;
+            if narrow & negated & 0b0010 != 0 && names_app {
+                covered |= 0b0010;
             }
-            b & !(narrow | ((narrow >> 3) & 1)) == 0
+            if narrow & negated & 0b0100 != 0 && (names_app || class_positive) {
+                covered |= 0b0100;
+            }
+            if covered & 0b1000 != 0 {
+                covered |= 0b0001;
+            }
+            b & !covered == 0
         };
         // Some rule of yours that covers every base `ignore` and sets an action or a placement
         // lifts them, wherever it is; then your actions apply (none: the heuristics decide).
@@ -2533,14 +2568,25 @@ mod tests {
         fn layered_rules_with_coverage_follow_the_oracle(
             base in proptest::collection::vec((1u8..16, any_action()), 0..5),
             upper in proptest::collection::vec(
-                (1u8..16, 0u8..16, 0u8..16, proptest::bool::weighted(0.2), any_action(), proptest::bool::ANY),
+                (
+                    1u8..16,
+                    0u8..16,
+                    0u8..16,
+                    (proptest::bool::weighted(0.25), proptest::bool::weighted(0.25)),
+                    any_action(),
+                    proptest::bool::ANY,
+                ),
                 0..5,
             ),
             split in 0usize..5,
         ) {
             // About every fourth condition of yours is a broad one.
-            let upper: Vec<UpperCase> = upper.iter().map(|&(m, b1, b2, n, a, p)| (m, m & b1 & b2, n, a, p)).collect();
-            let b: Vec<Rule> = base.iter().map(|&(m, a)| masked_rule(m, 0, false, a, false)).collect();
+            // Negated conditions on the class or title, each in about every fourth rule.
+            let upper: Vec<UpperCase> = upper
+                .iter()
+                .map(|&(m, b1, b2, (nc, nt), a, p)| (m, m & b1 & b2, u8::from(nc) << 1 | u8::from(nt) << 2, a, p))
+                .collect();
+            let b: Vec<Rule> = base.iter().map(|&(m, a)| masked_rule(m, 0, 0, a, false)).collect();
             let u: Vec<Rule> = upper.iter().map(|&(m, b, n, a, p)| masked_rule(m, b, n, a, p)).collect();
             let mut w = win("a.exe", "c", "t");
             w.path = r"C:\a.exe".into();

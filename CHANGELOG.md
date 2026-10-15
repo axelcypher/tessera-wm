@@ -231,9 +231,12 @@ such as `-rc.1`.
   such as `C:\Users\me\AppData\Roaming\` whatever the user name) does not name an application
   either. A negated condition on the class or title (`class != "Shell_TrayWnd"`,
   `title != ""`) counts only in a rule that also names the application (`exe = "idea64.exe"`,
-  `class != "SunAwtFrame"`) or narrows the class or title down (an exact copy of Ableton Live's
-  `ignore`: its window class and a title without "Ableton"); as a style rule for all windows it
-  lifted 54 (class) or 18 (title) of the 168 community `ignore`s, now none.
+  `class != "SunAwtFrame"`); a negated title also next to a condition that narrows the class
+  down (an exact copy of Ableton Live's `ignore`: its window class and a title without
+  "Ableton"). As a style rule for all windows it lifted 54 (class) or 18 (title) of the 168
+  community `ignore`s, now none, and a narrowed title does not make a negated class count
+  (`title contains " - "` with `class != "Chrome_WidgetWin_1"` lifts no more of them than
+  without the exception).
 * Whether a community `ignore` is lifted no longer depends on the order of your rules: once one
   of them covers it, the actions of all your matching rules apply, also those of rules before
   it.
@@ -409,9 +412,10 @@ such as `-rc.1`.
   state while it was hidden (its monitor was disconnected, its stack was moved, Tessera was
   restarted) stayed maximized at the size of its tile when it came back without Tessera:
   restored from the taskbar with `window_hiding = "minimize"`, or shown by its application. It
-  now leaves the maximized state then too. With `window_hiding = "minimize"` such a window also
-  leaves it reliably when Tessera shows it (the restore of the window could come before the
-  change that ends the maximization and leave the window maximized).
+  now leaves the maximized state then too. With `window_hiding = "minimize"` such a window
+  returns in its normal state when Tessera shows it or you restore it (its placement is changed
+  while it is still minimized); before, the restore could come before the change that ends the
+  maximization and leave the window maximized.
 * Window manager: a window Tessera had hidden with `SW_HIDE` and that the user minimized (after
   its application showed it) was taken for one Tessera minimized once `window_hiding` was
   switched to `"minimize"` at runtime, and stayed on its workspace.

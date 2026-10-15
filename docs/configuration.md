@@ -765,13 +765,15 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
     (`class = "SunAwtDialog"`, `class = { starts_with = "Sun" }`), but not one that every window
     satisfies (`regex = ".*"`). A negated condition (`class = { equals = "SunAwtFrame",
     negate = true }`) is satisfied by almost every window; it counts only in a rule that also
-    narrows another property down: one that names the application (`exe = "idea64.exe"` with
-    it: every window of the IDE except its main window), or a condition on the class or title
+    names the application (`exe = "idea64.exe"` with it: every window of the IDE except its
+    main window). A negated title also counts next to a condition that narrows the class down
     (`class = "Ableton Live Window Class"` with `title = { contains = "Ableton",
-    negate = true }`: the dialogs of an application, an exact copy of a community `ignore`). On
-    its own or next to other negated or catch-all conditions
+    negate = true }`: the dialogs of an application, an exact copy of a community `ignore`).
+    A narrowed title does not make a negated class count: `title = { contains = " - " }` with
+    `class = { equals = "Chrome_WidgetWin_1", negate = true }` lifts only the `ignore`s the
+    title condition alone lifts. On its own or next to other negated or catch-all conditions
     (`class = { equals = "Shell_TrayWnd", negate = true }`,
-    `title = { equals = "", negate = true }`: a style rule for all windows) it does not.
+    `title = { equals = "", negate = true }`: a style rule for all windows) it does not count.
 
   An `ignore` of a whole application (only `exe`) gives way to every rule of yours that names
   the application. Many community `ignore`s concern only some windows of an application: the
