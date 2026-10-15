@@ -17,6 +17,7 @@ Tessera ist ein Tiling-Window-Manager für Windows im Stil von komorebi, geschri
 | Wallpaper, RGB, Widgets | `tessera-fx.exe` | `crates/fx`, `crates/rgb` |
 | Einstellungen | `tessera-settings.exe` | `crates/settings` |
 | Gemeinsame Bibliotheken | – | `crates/core`, `config`, `ipc`, `common` |
+| Versionsressourcen beim Build | – | `crates/build` |
 
 Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 
@@ -24,15 +25,16 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 
 - **Release-Kanal:** `main`, der Standard-Branch (seit 15.10.2026, vorher
   `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen nur durch ein
-  Versions-Tag dort.
-- **Entwicklung:** `dev`. Alles hier ist bis einschließlich dieses Dokuments abgenommen, siehe
-  unten.
-- **Übernahme:** per Pull Request `dev` → Release-Kanal, erst nach bestandenem Review. Der
+  Versions-Tag dort; der Release-Workflow lehnt Tags ab, die nicht auf `main` liegen. Ablauf in
+  [`docs/releasing.md`](docs/releasing.md).
+- **Entwicklung:** `dev`. CI läuft bei Pushes auf `main`/`dev` und bei jedem PR mit allen Jobs;
+  Dependabot zielt auf `dev`.
+- **Übernahme:** per Pull Request `dev` → `main`, erst nach bestandenem Review. Der
   Auftraggeber merged.
 
 ## Review-Stand
 
-Alle Phasen sind bestanden (Schwelle 8.5). In Klammern steht der letzte Versuch.
+Alle Phasen sind bestanden (Schwelle 8.5). Angegeben ist der letzte Versuch.
 
 | Phase | Note |
 |---|---|
@@ -40,48 +42,59 @@ Alle Phasen sind bestanden (Schwelle 8.5). In Klammern steht der letzte Versuch.
 | 2 Konfiguration, IPC, CLI | 8.7 |
 | 3 Daemon | 8.6 |
 | 4 Bar | 8.7 |
-| 5 Wallpaper/RGB | 8.7 (Nachtrag: QMK, Roccat, Corsair, Szenen) |
-| 6 Einstellungen | 8.9 (Nachtrag: Autostart-Schalter) |
-| 7 Doku, CI, Release | 8.7 |
-| 8 Community-Regeln (komorebis `applications.json`) | 8.7 |
-| 9 Wallpaper-Widgets (Audio-Trace) | 8.7 |
-| 10 Desktop-Icons | 8.8 |
+| 5 Wallpaper/RGB | 8.9 (Nachprüfung HyperX, Fusion 2, OpenRGB-Nachbarschaft) |
+| 6 Einstellungen | 9.0 (Nachprüfung Autostart) |
+| 7 Doku, CI, Release | 8.9 (Nachtrag: Upgrade, Versionsressourcen, CI für `main`) |
+| 8 Community-Regeln (komorebis `applications.json`) | 8.9 |
+| 9 Wallpaper-Widgets (Audio-Trace) | 8.9 |
+| 10 Desktop-Icons | 8.9 |
+| 11 Wallpaper-Canvas über alle Monitore, Bild/Video | 8.8 |
+| 12 RGB-Canvas | 8.9 |
 
-## Seit dem letzten Release-Stand neu (alles auf `dev`, alles abgenommen)
+Nach diesen Reviews wurden fast alle niedrigen Befunde aller Phasen behoben (Details und
+Commits in `docs/reviews/README.md`). Diese Korrekturen bekommen Nachtrags-Reviews derselben
+Phasen; ihr Stand steht in der Tabelle von `docs/reviews/README.md`.
+
+## Seit dem letzten Release-Stand neu (alles auf `dev`)
 
 - **Community-Regeln:** komorebis `applications.json` wird automatisch und regelmäßig
   importiert. Steuerung über `[community_rules]`, `tesserac rules community` und
   `tesserac rules update`, in den Einstellungen unter „App rules“.
 - **Wallpaper-Widgets:** Audio-Trace im Stil eines Herzmonitors, konfiguriert über
-  `[[wallpaper.widgets]]`. In den Einstellungen gibt es dafür den Tab Wallpaper → Widgets.
+  `[[wallpaper.widgets]]`, mit Beat-Erkennung. In den Einstellungen: Wallpaper → Widgets.
+- **Wallpaper über alle Monitore:** `span = "desktop"` legt eine Leinwand über den ganzen
+  Desktop; Effekte laufen an Monitorgrenzen nahtlos weiter, ohne zusätzliche GPU-Zeit.
+- **Bild- und Video-Hintergründe** (WIC bzw. Media Foundation, GPU-Dekoder mit Rückfall).
+- **RGB:**
+  - neue native Treiber für Gigabyte RGB Fusion 2 (ITE `048d:8297`) und HyperX QuadCast S;
+  - Corsair H115i Platinum über die Platinum-Familie von `corsair-hydro`;
+  - RAM und Grafikkarte über OpenRGB, zwei gleiche RAM-Riegel über `match = "Name #2"`;
+  - OpenRGB lässt nativ angesteuerte Geräte aus (`auto_add`);
+  - **RGB-Canvas:** Geräte in Desktop-Pixeln anordnen (Einstellungen: Editor „Device layout“
+    mit Live-Vorschau), damit die Effekte zum Wallpaper passen.
 - **Desktop-Icons:**
   - Deckkraft, Ein- und Ausblenden und Auto-Hide, konfiguriert über `[desktop_icons]`;
   - Befehle `toggle-desktop-icons`, `show-desktop-icons` und `hide-desktop-icons`.
-- **Autostart-Schalter:** in den Einstellungen unter System → Daemon → Startup.
-- **Ablauf und Links:** `dev`-Workflow, Schema-Links über `HEAD`. Die Taskleisten-Funktion ist
-  gestrichen, der Auftraggeber bleibt bei TranslucentTB.
+- **Autostart-Schalter:** in den Einstellungen unter System → Daemon → Startup; `tesserac
+  autostart` weist auf eine erhöhte geplante Aufgabe hin.
+- **Upgrade bei laufendem Tessera:** Alle Programme schließen sich für den Restart Manager
+  sauber; die Einstellungen lehnen bei ungespeicherten Eingaben ab. Alle EXEs tragen eine
+  Versionsressource mit Icon.
+- **Tests:** Alle Tests nutzen einen eigenen IPC-Namespace (`TESSERA_IPC_NAMESPACE`) und
+  erreichen einen laufenden Tessera nicht mehr; `cargo test --workspace` ist auf dem Rechner des
+  Auftraggebers bei laufendem Tessera sicher.
+- Die Taskleisten-Funktion ist gestrichen, der Auftraggeber bleibt bei TranslucentTB.
 
-## Nächste Schritte (Vorschlag, in dieser Reihenfolge)
+## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Beat-Erkennung, P9v3-N1 (Mittel):**
-   - Problem: Offbeat-Hi-Hats lösen bei 90–108 BPM wieder Pulse aus.
-   - Korrektur (a) aus `docs/reviews/phase-9-attempt-3.md`: Ein Beat, der nur über die
-     1,5×-Regel angenommen wurde, setzt die Periode nicht. Sie ist gemessen und kostet keine
-     Kicks.
-   - Dazu: in Doku und Editor bei Trance/Trap auf `mode = "level"` hinweisen, und die Doku-Zahlen
-     korrigieren (P9v3-N2, N3).
-2. **Desktop-Icons, niedrig:**
-   - P10v2-N1: Eine Statusabfrage direkt nach einem Explorer-Neustart hebt das Ausblenden auf.
-   - P10v2-N3: Bei 1 s Verzögerung flackern die Icons. Minimum auf 2 s anheben oder öfter melden.
-3. **Community-Regeln, niedrig:**
-   - P8v3-N3: Negierte `exe`-Bedingungen zählen als Abdeckung.
-   - P8v3-N1/N2: Wirksame schmale Ausnahmen sind unsichtbar; `exclude` hilft bei JetBrains nicht.
-   - P8v3-N6: `overridden_by` wächst quadratisch mit vielen migrierten Regeln.
-4. **Autostart, niedrig:** P6v5-N1 (`\\?\UNC\`-Pfade), P6v5-N2 (Hinweis auf die erhöhte
-   geplante Aufgabe), P6v5-N4 (der Windows-Test schreibt in den echten Run-Key).
-5. **Wallpaper-Hintergrund selbst** (Bild und Video), angekündigt für die nächste Session. Das
-   Szenen-Modell ist vorbereitet: `background` ist bisher ein Shader-Paket.
-6. Alle übrigen niedrigen Befunde stehen unter „Offene Punkte“ in `docs/reviews/README.md`.
+1. **Nachtrags-Reviews** der Korrekturen nach den Reviews abschließen (siehe
+   `docs/reviews/README.md`); Befunde beheben, falls eine Phase unter 8.5 fällt.
+2. **Pull Request `dev` → `main`**; der Auftraggeber merged.
+3. **Hardware-Test** am Rechner des Auftraggebers mit einem MSI aus `dev`/`main` (Checkliste
+   unten). Befunde daraus beheben.
+4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
+5. **Nach dem Release:** Politur der Einstellungsanwendung (laut Auftraggeber kein
+   Release-Hindernis, solange sie funktioniert).
 
 Jede wesentliche Änderung braucht wieder einen Review-Agenten (siehe `CLAUDE.md`).
 
@@ -91,25 +104,37 @@ Tessera läuft seit dem 14.10.2026 auf dem Rechner des Auftraggebers (MSI-Instal
 `C:\Program Files\Tessera`, Daemon, Bar, fx und Einstellungen). Rückmeldung vom 15.10.2026:
 bisher nur Komfort-Punkte, die bereits geklärt sind. Das Settings-UI braucht optisch noch
 Arbeit, das ist aber kein Release-Hindernis, solange es funktioniert. Die Neuerungen auf `dev`
-(Fusion 2, QuadCast, Canvas, Bild/Video-Hintergrund) waren dort noch nicht installiert.
+waren dort noch nicht installiert.
+
+**Vor den RGB-Tests SignalRGB beenden** (es steuert dieselben Geräte).
 
 - [ ] `tesserac fx usb-devices`: Werden H115i Platinum (`1b1c:0c17`), Fusion-Controller
   (`048d:8297`) und QuadCast S erkannt? Bitte die **Text**-Ausgabe weitergeben; die JSON-Ausgabe
   enthält Seriennummern.
 - [ ] **RGB:**
-  - [ ] Roccat Kone Aimo (`backend = "roccat"`): LED-Reihenfolge, Rückgabe an den eigenen
-    Effekt beim Beenden.
+  - [ ] Gigabyte X570 AORUS ELITE (`backend = "gigabyte-fusion2"`): Zonen und D_LED-Header,
+    Farbe, nach Standby/Aufwachen wieder auf dem eigenen Effekt, Rückgabe beim Beenden.
+  - [ ] HyperX QuadCast S (`backend = "hyperx-mic"`): Flackern, Verzögerung, Rückkehr zur
+    eigenen Beleuchtung beim Beenden, Aufnahme ungestört.
   - [ ] H115i Platinum (`backend = "corsair-hydro"`, Platinum-Familie): Pumpe und beide
     Lüfter, Farbe, Rate, Zurücksetzen beim Beenden.
   - [ ] QMK mit SignalRGB-Firmware (GMMK V2 96 ISO), ggf. mit `layout_file`.
-  - [ ] HyperX QuadCast S (`backend = "hyperx-mic"`): Flackern, Verzögerung, Rückkehr zur
-    eigenen Beleuchtung beim Beenden, Aufnahme ungestört.
-  - [ ] RAM und Grafikkarte über das `openrgb`-Backend (OpenRGB als SDK-Server).
+  - [ ] Roccat Kone Aimo (`backend = "roccat"`): LED-Reihenfolge, Rückgabe an den eigenen
+    Effekt beim Beenden.
+  - [ ] RAM und Grafikkarte über das `openrgb`-Backend (OpenRGB als SDK-Server): Heißen die
+    Riegel in OpenRGB gleich, bindet „… #2“ den zweiten? Werden Mikrofon und Mainboard nicht
+    doppelt angesteuert?
   - [ ] WLED.
+  - [ ] **RGB-Canvas:** Geräte im Editor „Device layout“ anordnen; passen die Farben zum
+    Wallpaper, auch über drei Monitore (`aurora` bleibt rund)? Folgt die Ansicht beim Umordnen
+    der Monitore und beim Wechsel des Hauptmonitors, stimmen die Monitornamen?
 
   Details stehen in `docs/rgb.md` unter „needs hardware verification“.
-- [ ] **Wallpaper-Szenen und Widgets:**
-  - [ ] Parallax-Overlay;
+- [ ] **Wallpaper:**
+  - [ ] `span = "desktop"`: nahtlos über alle Monitore (auch gemischte DPI, Hochkant),
+    GPU-Last wie vorher;
+  - [ ] Bild- und Video-Hintergrund, auch Video nach Standby und über Stunden;
+  - [ ] Parallax-Overlay mit echtem Cursor über mehrere Monitore;
   - [ ] Audio-Trace mit echter Musik (Beat-Treue, Glow bei 100 %/200 %, Last bei ruhender Maus).
 - [ ] **Desktop-Icons:**
   - [ ] Wird `opacity = 40` wirklich halbtransparent, mit Live- und statischem Wallpaper?
@@ -121,19 +146,27 @@ Arbeit, das ist aber kein Release-Hindernis, solange es funktioniert. Die Neueru
   - [ ] Einstellungsseite „App rules“.
 - [ ] **Autostart:** Schalter in den Einstellungen, Anmeldung, „Fix“ nach dem Verschieben der
   Installation.
-- [ ] **Upgrade per MSI bei laufendem Tessera** (Phase 7, V2-M1). Bis das geprüft ist, Tessera
-  vor dem Upgrade stoppen.
+- [ ] **Upgrade per MSI bei laufendem Tessera:**
+  - [ ] mit voller Oberfläche und mit `/qn`;
+  - [ ] Einstellungen offen, mit und ohne ungespeicherte Änderungen (Ablehnung, „Retry“);
+  - [ ] Starten Daemon und Einstellungen danach wieder, und zwar **nicht** erhöht?
+  - [ ] ein laufendes `tesserac log -f` (Konsolenprogramm ohne Fenster);
+  - [ ] ein lokal gebautes MSI über einem CI-Build derselben Version (Dateiversionsregeln).
+
+  Bis das geprüft ist, Tessera vor dem Upgrade stoppen.
 
 ## Lokal bauen und testen (Windows)
 
 ```powershell
-rustup toolchain install stable   # MSRV ist 1.89; CI nutzt 1.97
+rustup toolchain install 1.97.0    # CI-Version; MSRV ist 1.89
 cargo build --release              # Programme liegen in target\release\
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace             # sicher auch bei laufendem Tessera (eigener IPC-Namespace)
+cargo +1.97.0 clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
+- **Clippy** mit der CI-Version 1.97.0 prüfen; neuere stabile Versionen bringen zusätzliche
+  Lints, die in CI nicht gelten.
 - **Generierte Dateien** nach Änderungen an Schema, Befehlen oder CLI-Hilfe: `TESSERA_BLESS=1`
   setzen (PowerShell: `$env:TESSERA_BLESS=1`) und
   - `cargo test -p tessera-config` (Schema),
@@ -142,9 +175,9 @@ cargo fmt --all -- --check
 - **Größere Zufallstests** des Daemons: `PROPTEST_CASES=20000` setzen und
   `cargo test -p tessera-daemon --release random_desktop_sessions`.
 - **Release-Build:** Ein manueller Lauf des Workflows „Release“ (`workflow_dispatch`) baut Zip
-  und MSI, ohne zu veröffentlichen. Veröffentlicht wird nur durch ein gepushtes Tag.
+  und MSI, ohne zu veröffentlichen. Veröffentlicht wird nur durch ein gepushtes Tag auf `main`.
 
-## Offene Fragen an den Auftraggeber
+## Entscheidungen des Auftraggebers
 
 - Geklärt am 15.10.2026 durch lesendes Auflisten der USB-Geräte: Die AIO ist eine **H115i
   Platinum** (`1b1c:0c17`, nicht H110i/CoolIT), die Maus eine Kone Aimo 16K (`1e7d:2e2c`), das
@@ -156,11 +189,20 @@ cargo fmt --all -- --check
   bleibt außen vor. Falls sie doch kommt: Die Werks-Firmware kann nur eine Farbe für die ganze
   Tastatur live setzen (Modus „Screen Sync“, Befehl `0x0E`). Farben pro Taste brauchen eine
   gepatchte Firmware; der öffentliche Patch zielt auf die M1 V5 TMR mit Firmware v407/v408.
+- Build-Provenance (`actions/attest-build-provenance`) läuft nur bei öffentlichem Repository;
+  private Repositories bräuchten GitHub Enterprise Cloud. Signatur weiter nur über eine
+  PFX-Datei (siehe `docs/releasing.md`).
 
 ## Hinweise für die nächste Session
 
-- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10; sparsam mit
-  Kontingent.
+- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10, Reasoning-Stufe
+  `high`; sparsam mit Kontingent.
+- **Plattenplatz:** Jeder Agenten-Worktree baut ein eigenes `target` (mehrere GB). Fertige
+  Worktrees mit `cargo clean` leeren; ältere leere Worktrees unter `.claude/worktrees/` kann der
+  Auftraggeber mit `git worktree remove --force <pfad>` entfernen.
+- **Auf dem Rechner des Auftraggebers läuft Tessera:** keine selbst gebauten Programme starten,
+  keine `tesserac`-Befehle gegen Daemon oder fx, nichts an echte USB/HID-Geräte senden, ohne
+  dass der Auftraggeber zustimmt.
 - **Kein Code im Explorer-Prozess:** Eine Sicherheitsprüfung hat das Bauen einer Explorer-DLL
   für die Taskleiste gestoppt. Solche Funktionen nicht erneut versuchen.
 - **Reviews:** Reviewer schreiben nur Bericht und Tests (`review-tests/`). Wer Befunde behebt,
