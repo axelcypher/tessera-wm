@@ -3,7 +3,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,17 @@ use crate::{ConnectionState, DeviceManager, DeviceStatus};
 
 /// How long a test waits for something that should happen (polled, so only a failing test waits
 /// that long). Generous, so that a loaded machine (a build next to the tests, many test threads)
-/// does not fail them.
-pub(crate) const WAIT: Duration = Duration::from_secs(20);
+/// does not fail them: with eight instances of the suite next to a release build, whole
+/// processes stood still for 10–30 s (every instance of a round took that much longer), and a
+/// handshake with a mock did not finish within 20 s.
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
+
+/// Locks state shared with a mock or simulated device, also after a thread panicked while it
+/// held the lock. The panic itself fails the test with its own message; without this every other
+/// thread of the mock would panic as well (`PoisonError`) and bury that message.
+pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Short delays so reconnects and keepalives happen within milliseconds.
 ///
@@ -55,6 +64,22 @@ pub(crate) fn manager(config: &RgbConfig) -> DeviceManager {
     DeviceManager::with_timing(config, fast_timing())
 }
 
+/// [`fast_timing`] with a minute for every answer of the mocks (and the protocol version reply),
+/// for tests that count connections or check the handshake: a reply that times out ends the
+/// connection and the worker connects again (or assumes protocol 0), so on a machine that stalls
+/// for a few seconds (parallel builds) a second connection would not show what the test checks.
+/// With these timeouts only the cause under test (a changed configuration, a lost connection)
+/// can open one. Reconnect delays (backoff) stay short.
+pub(crate) fn patient_timing() -> Timing {
+    let minute = Duration::from_secs(60);
+    Timing { connect: minute, io: minute, reply: minute, version_reply: minute, ..fast_timing() }
+}
+
+/// A manager with [`patient_timing`].
+pub(crate) fn patient_manager(config: &RgbConfig) -> DeviceManager {
+    DeviceManager::with_timing(config, patient_timing())
+}
+
 pub(crate) fn config(json: serde_json::Value) -> RgbConfig {
     serde_json::from_value(json).unwrap()
 }
@@ -68,15 +93,34 @@ fn join(thread: JoinHandle<()>) {
 }
 
 /// Polls `f` every few milliseconds until it returns `Some` or `timeout` passes.
-pub(crate) fn wait_for<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+pub(crate) fn wait_for<T>(what: &str, timeout: Duration, f: impl FnMut() -> Option<T>) -> T {
+    poll(timeout, f).unwrap_or_else(|| panic!("timed out waiting for {what}"))
+}
+
+/// Polls `f` every few milliseconds until it returns `Some` (`None` after `timeout`), for tests
+/// that tell more about the state when they time out ([`explain`]).
+pub(crate) fn poll<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(value) = f() {
-            return value;
+            return Some(value);
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        if Instant::now() >= deadline {
+            return None;
+        }
         std::thread::sleep(Duration::from_millis(3));
     }
+}
+
+/// What the mock OpenRGB server received and what the manager reports, for the message of a test
+/// that timed out.
+pub(crate) fn explain(server: &MockOpenRgb, manager: &DeviceManager) -> String {
+    let state = server.state();
+    let events = &state.events;
+    let shown: Vec<String> = events.iter().rev().take(12).rev().map(|e| format!("{e:?}")).collect();
+    let devices: Vec<String> =
+        manager.devices().into_iter().map(|d| format!("{} {:?} {:?}", d.name, d.state, d.error)).collect();
+    format!("{} connection(s), {} event(s), the last: {shown:?}; devices: {devices:?}", state.connections, events.len())
 }
 
 /// The sampler used by most tests: red follows x, green follows y, blue is constant.
@@ -127,6 +171,8 @@ pub(crate) struct MockState {
     pub events: Vec<Event>,
     /// Raw bytes to push to the client.
     pub push: Vec<Vec<u8>>,
+    /// The server is "down" ([`MockOpenRgb::go_down`]): connections are closed at once.
+    pub down: bool,
 }
 
 /// An OpenRGB SDK server on 127.0.0.1.
@@ -139,11 +185,7 @@ pub(crate) struct MockOpenRgb {
 
 impl MockOpenRgb {
     pub(crate) fn start(controllers: Vec<TestController>, version: Option<u32>) -> Self {
-        Self::start_on(0, controllers, version)
-    }
-
-    pub(crate) fn start_on(port: u16, controllers: Vec<TestController>, version: Option<u32>) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(MockState { controllers, version, ..MockState::default() }));
@@ -153,8 +195,9 @@ impl MockOpenRgb {
             let mut connections = Vec::new();
             while !st.load(Ordering::SeqCst) {
                 match listener.accept() {
+                    Ok((stream, _)) if lock(&s).down => drop(stream),
                     Ok((stream, _)) => {
-                        s.lock().unwrap().connections += 1;
+                        lock(&s).connections += 1;
                         let (s, st) = (s.clone(), st.clone());
                         connections.push(std::thread::spawn(move || serve_openrgb(stream, &s, &st)));
                     }
@@ -163,9 +206,8 @@ impl MockOpenRgb {
                 }
             }
             drop(listener);
-            for c in connections {
-                c.join().unwrap();
-            }
+            let failed = connections.into_iter().map(JoinHandle::join).filter(Result::is_err).count();
+            assert!(failed == 0, "{failed} connection(s) of the mock OpenRGB server panicked");
         });
         Self { port, state, stop, thread: Some(thread) }
     }
@@ -175,7 +217,7 @@ impl MockOpenRgb {
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, MockState> {
-        self.state.lock().unwrap()
+        lock(&self.state)
     }
 
     pub(crate) fn events(&self) -> Vec<Event> {
@@ -217,9 +259,21 @@ impl MockOpenRgb {
         state.push.push(packet(0, id::DEVICE_LIST_UPDATED, &[]));
     }
 
-    /// Closes the listener and all connections.
-    pub(crate) fn stop(mut self) {
-        self.shutdown();
+    /// Stands for a server that stopped: closes every connection, and every new one at once.
+    /// The port stays bound, unlike after closing the listener: a port given up could go to the
+    /// mock of another test (in this process or another one running at the same time), which the
+    /// reconnecting client would then talk to.
+    pub(crate) fn go_down(&self) {
+        self.state().down = true;
+    }
+
+    /// Stands for the server started again: connections are served again, and the events start
+    /// over.
+    pub(crate) fn come_back(&self) {
+        let mut state = self.state();
+        state.down = false;
+        state.events.clear();
+        state.connections = 0;
     }
 
     fn shutdown(&mut self) {
@@ -246,6 +300,28 @@ fn nonblocking(stream: &TcpStream) {
     stream.set_nonblocking(true).unwrap();
 }
 
+/// Writes all of `data` to a mock's non-blocking socket, waiting while the socket's buffer is
+/// full (`WouldBlock`, possible on a loaded machine) instead of failing. `false`: the peer is gone,
+/// the mock stops, or the peer read nothing for [`WAIT`] (so that the mock never blocks its own
+/// shutdown on a client that no longer reads).
+fn send_all(stream: &mut TcpStream, mut data: &[u8], stop: &AtomicBool) -> bool {
+    let deadline = Instant::now() + WAIT;
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => return false,
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => {
+                if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// After a read found no data: a short pause instead of spinning.
 fn idle(e: &io::Error) -> bool {
     let waiting = crate::net::is_timeout(e);
@@ -255,28 +331,29 @@ fn idle(e: &io::Error) -> bool {
     waiting
 }
 
-fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicBool) {
+fn serve_openrgb(mut stream: TcpStream, state_mutex: &Mutex<MockState>, stop: &AtomicBool) {
     nonblocking(&stream);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 65536];
     loop {
-        if stop.load(Ordering::SeqCst) {
+        if stop.load(Ordering::SeqCst) || lock(state_mutex).down {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
-        let pushes = std::mem::take(&mut state.lock().unwrap().push);
-        for p in pushes {
-            stream.write_all(&p).unwrap();
+        let pushes = std::mem::take(&mut lock(state_mutex).push);
+        if !pushes.iter().all(|p| send_all(&mut stream, p, stop)) {
+            lock(state_mutex).events.push(Event::Disconnected);
+            return;
         }
         match stream.read(&mut chunk) {
             Ok(0) => {
-                state.lock().unwrap().events.push(Event::Disconnected);
+                lock(state_mutex).events.push(Event::Disconnected);
                 return;
             }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(e) if idle(&e) => {}
             Err(_) => {
-                state.lock().unwrap().events.push(Event::Disconnected);
+                lock(state_mutex).events.push(Event::Disconnected);
                 return;
             }
         }
@@ -288,13 +365,16 @@ fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicB
             }
             let body = buf[HEADER_LEN..total].to_vec();
             buf.drain(..total);
-            let mut state = state.lock().unwrap();
+            // The answer is written after the lock is released, so that a slow socket never
+            // holds up the test reading the state.
+            let mut answer = None;
+            let mut state = lock(state_mutex);
             let u32_at = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
             match header.id {
                 id::REQUEST_PROTOCOL_VERSION => {
                     state.events.push(Event::Version(u32_at(&body, 0)));
                     if let Some(v) = state.version {
-                        stream.write_all(&packet(0, id::REQUEST_PROTOCOL_VERSION, &v.to_le_bytes())).unwrap();
+                        answer = Some(packet(0, id::REQUEST_PROTOCOL_VERSION, &v.to_le_bytes()));
                     }
                 }
                 id::SET_CLIENT_NAME => {
@@ -304,14 +384,14 @@ fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicB
                 id::REQUEST_CONTROLLER_COUNT => {
                     state.events.push(Event::Count);
                     let count = state.controllers.len() as u32;
-                    stream.write_all(&packet(0, id::REQUEST_CONTROLLER_COUNT, &count.to_le_bytes())).unwrap();
+                    answer = Some(packet(0, id::REQUEST_CONTROLLER_COUNT, &count.to_le_bytes()));
                 }
                 id::REQUEST_CONTROLLER_DATA => {
                     let version = (body.len() >= 4).then(|| u32_at(&body, 0));
                     state.events.push(Event::Data { index: header.dev_idx, version });
                     if let Some(c) = state.controllers.get(header.dev_idx as usize) {
                         let data = c.encode(version.unwrap_or(0));
-                        stream.write_all(&packet(header.dev_idx, id::REQUEST_CONTROLLER_DATA, &data)).unwrap();
+                        answer = Some(packet(header.dev_idx, id::REQUEST_CONTROLLER_DATA, &data));
                     }
                 }
                 id::RGBCONTROLLER_SETCUSTOMMODE => state.events.push(Event::CustomMode(header.dev_idx)),
@@ -335,6 +415,13 @@ fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicB
                     state.events.push(Event::ZoneUpdate(header.dev_idx, zone, colors));
                 }
                 other => state.events.push(Event::Other(other)),
+            }
+            drop(state);
+            if let Some(answer) = answer
+                && !send_all(&mut stream, &answer, stop)
+            {
+                lock(state_mutex).events.push(Event::Disconnected);
+                return;
             }
         }
     }
@@ -413,9 +500,8 @@ impl HttpMock {
                     Err(_) => break,
                 }
             }
-            for c in connections {
-                c.join().unwrap();
-            }
+            let failed = connections.into_iter().map(JoinHandle::join).filter(Result::is_err).count();
+            assert!(failed == 0, "{failed} connection(s) of the HTTP mock panicked");
         });
         Self { port, requests, stop, thread: Some(thread) }
     }
@@ -425,7 +511,7 @@ impl HttpMock {
     }
 
     pub(crate) fn requests(&self) -> Vec<Request> {
-        self.requests.lock().unwrap().clone()
+        lock(&self.requests).clone()
     }
 
     /// Requests whose method and path match.
@@ -495,12 +581,12 @@ fn serve_http(stream: TcpStream, requests: &Mutex<Vec<Request>>, stop: &AtomicBo
         }
         let request = Request { method, path, body: String::from_utf8(body).unwrap() };
         let (status, response) = handler(&request);
-        requests.lock().unwrap().push(request);
+        lock(requests).push(request);
         let head = format!(
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             response.len()
         );
-        if writer.write_all(head.as_bytes()).and_then(|()| writer.write_all(response.as_bytes())).is_err() {
+        if !send_all(&mut writer, head.as_bytes(), stop) || !send_all(&mut writer, response.as_bytes(), stop) {
             return;
         }
     }
@@ -526,7 +612,7 @@ impl RawServer {
             while !st.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        *c.lock().unwrap() += 1;
+                        *lock(&c) += 1;
                         stream.set_nonblocking(false).unwrap();
                         serve(stream, &st);
                     }
@@ -542,7 +628,7 @@ impl RawServer {
     }
 
     pub(crate) fn connections(&self) -> usize {
-        *self.connections.lock().unwrap()
+        *lock(&self.connections)
     }
 }
 
@@ -556,14 +642,16 @@ impl Drop for RawServer {
 }
 
 /// Keeps a connection open, discarding input, until the peer closes it or the server stops.
+/// Non-blocking like the other mocks ([`nonblocking`]): with a read timeout, a loaded machine
+/// could leave the socket broken after a timed-out read, and the connection closed early.
 pub(crate) fn hold(mut stream: TcpStream, stop: &AtomicBool) {
-    stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    nonblocking(&stream);
     let mut buf = [0u8; 4096];
     while !stop.load(Ordering::SeqCst) {
         match stream.read(&mut buf) {
             Ok(0) => return,
             Ok(_) => {}
-            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(e) if idle(&e) => {}
             Err(_) => return,
         }
     }
@@ -623,11 +711,11 @@ struct SimLink(SimHandle);
 
 impl HidLink for SimLink {
     fn write(&mut self, data: &[u8]) -> io::Result<()> {
-        self.0.lock().unwrap().write(data)
+        lock(&self.0).write(data)
     }
 
     fn read(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        if let Some(r) = self.0.lock().unwrap().read() {
+        if let Some(r) = lock(&self.0).read() {
             return Ok(Some(r));
         }
         std::thread::sleep(timeout.min(Duration::from_millis(5)));
@@ -635,15 +723,15 @@ impl HidLink for SimLink {
     }
 
     fn set_feature(&mut self, data: &[u8]) -> io::Result<()> {
-        self.0.lock().unwrap().set_feature(data)
+        lock(&self.0).set_feature(data)
     }
 
     fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
-        self.0.lock().unwrap().get_feature(id)
+        lock(&self.0).get_feature(id)
     }
 
     fn flush_input(&mut self) -> io::Result<()> {
-        self.0.lock().unwrap().flush();
+        lock(&self.0).flush();
         Ok(())
     }
 }
