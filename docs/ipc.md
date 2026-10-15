@@ -25,13 +25,16 @@ Security on Windows:
   stays busy), it serves under a private name instead — the standard name followed by 128
   random bits — and writes that name to `%LOCALAPPDATA%\Tessera\ipc\<service>.pipe`, which
   other users can neither read nor write. `tessera-ipc` clients read that file when the standard
-  name does not exist or belongs to another user. Scripts that connect to the pipe directly
-  should do the same (see the example). If the name is held by the same user, another instance
-  is running and the daemon does not start a second one.
+  name does not exist, belongs to another user or stays busy for half a second (a squatter can
+  keep its own instance busy; a server that is merely busy is still waited for until the
+  timeout). Scripts that connect to the pipe directly should do the same (see the example). If
+  the name is held by the same user, another instance is running and the daemon does not start a
+  second one.
 * Clients open the pipe with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` (the server may
   identify the client but cannot impersonate it) and verify that the server process runs as the
-  same user (`GetNamedPipeServerProcessId` and the process token; for an elevated server whose
-  token cannot be read, the pipe's owner must be the user, `Administrators` or `SYSTEM`).
+  same user with at least medium integrity (`GetNamedPipeServerProcessId` and the process token:
+  a sandboxed process of the same user is refused like another user; for an elevated server
+  whose token cannot be read, the pipe's owner must be the user, `Administrators` or `SYSTEM`).
 * The server learns the client's process id, elevation and integrity level
   (`GetNamedPipeClientProcessId` and the client's token). While the daemon runs elevated it
   refuses `exec`, `reload-configuration`, `load` and `save` from clients that are not elevated.

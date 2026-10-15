@@ -257,13 +257,19 @@ fn open_until(path: &str, service: &str, deadline: Instant) -> Result<Stream, Cl
     }
 }
 
+/// How long every instance of the standard name may stay busy before the private name is tried
+/// as well: a squatter can keep its own instance busy forever (the server counts a name that
+/// stays busy as taken, see `server.rs`).
+const BUSY_BEFORE_PRIVATE: Duration = Duration::from_millis(500);
+
 /// Whether a failure to open the standard name means that the server may be found under a
-/// private name: the name does not exist, or it belongs to another user.
+/// private name: the name does not exist, it belongs to another user, or it stayed busy for
+/// [`BUSY_BEFORE_PRIVATE`] (a [`ClientError::Timeout`]).
 fn standard_name_unusable(e: &ClientError) -> bool {
     match e {
-        ClientError::NotRunning { .. } => true,
+        ClientError::NotRunning { .. } | ClientError::Timeout { .. } => true,
         ClientError::Io(e) => e.kind() == io::ErrorKind::PermissionDenied,
-        _ => false,
+        ClientError::Closed | ClientError::Protocol(_) => false,
     }
 }
 
@@ -271,16 +277,24 @@ impl Client {
     /// Connects to a service, retrying for up to `timeout` while the server is busy. Responses
     /// are awaited for at most [`DEFAULT_IO_TIMEOUT`] (see [`Client::set_timeout`]).
     ///
-    /// When the standard name does not exist or is served by another user (pipe name squatting),
-    /// the private name the server published is tried (see `docs/ipc.md`).
+    /// When the standard name does not exist, is served by another user or stays busy (pipe name
+    /// squatting), the private name the server published is tried (see `docs/ipc.md`). A server
+    /// that is merely busy is still waited for until `timeout`.
     pub fn connect(service: &str, timeout: Duration) -> Result<Self, ClientError> {
         let deadline = Instant::now() + timeout;
-        let mut stream = match open_until(&endpoint(service), service, deadline) {
+        let standard = endpoint(service);
+        let first = open_until(&standard, service, deadline.min(Instant::now() + BUSY_BEFORE_PRIVATE));
+        let mut stream = match first {
             Ok(stream) => stream,
-            Err(e) if standard_name_unusable(&e) => match crate::private_endpoint(service) {
-                Some(private) => open_until(&private, service, deadline).map_err(|_| e)?,
-                None => return Err(e),
-            },
+            Err(e) if standard_name_unusable(&e) => {
+                let busy = matches!(e, ClientError::Timeout { .. });
+                match crate::private_endpoint(service).map(|private| open_until(&private, service, deadline)) {
+                    Some(Ok(stream)) => stream,
+                    // No (usable) private name: a busy server is waited for until the deadline.
+                    _ if busy => open_until(&standard, service, deadline)?,
+                    _ => return Err(e),
+                }
+            }
             Err(e) => return Err(e),
         };
         set_timeout(&mut stream, Some(DEFAULT_IO_TIMEOUT))?;
@@ -514,8 +528,10 @@ mod tests {
             io::ErrorKind::PermissionDenied,
             "other user"
         ))));
-        assert!(!standard_name_unusable(&ClientError::Timeout { service: "wm".into() }));
+        // N8 (phase 2, attempt 3): a name that stays busy counts as taken, as for the server.
+        assert!(standard_name_unusable(&ClientError::Timeout { service: "wm".into() }));
         assert!(!standard_name_unusable(&ClientError::Io(io::Error::other("x"))));
+        assert!(!standard_name_unusable(&ClientError::Closed));
     }
 
     #[test]
