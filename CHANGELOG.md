@@ -232,6 +232,22 @@ such as `-rc.1`.
   effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
   shapes stay round (over three monitors they were about 1.8 times as wide as high), and
   `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
+* Window manager, maximized windows: a natively maximized window hidden behind another one in a
+  stack (or on an inactive workspace) could end up maximized at the size of its tile after a
+  restart or a reload of Tessera, when another window of the workspace was maximized meanwhile.
+  A hidden maximized window that cannot keep its maximization now leaves it when it is shown.
+  A floating window that opens maximized is no longer moved to its rule's `geometry`, and a
+  maximized floating or sticky window that Tessera moves (for example to another monitor when its
+  monitor is disconnected) leaves the maximized state first; tiled later, it no longer stays
+  maximized at the wrong size.
+* Window manager, virtual desktops: a window on another virtual desktop keeps its place (stack,
+  position) across a restart of Tessera with `restore_session`, and when its monitor is
+  disconnected and reconnected meanwhile, also if it comes back while the monitor is away. With
+  `window_hiding = "minimize"`, a window kept minimized on another virtual desktop whose
+  application hid and showed it there was released (no longer managed) when it came back.
+* Configuration: a policy with `[policy] append = ["monitors"]` no longer lets the workspaces of
+  the user's `[[monitors]]` override a locked `layout.default`, `layout.container_padding`,
+  `layout.workspace_padding` or `general.default_workspaces`.
 
 ## [0.1.0] — first release (not yet published)
 

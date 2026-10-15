@@ -313,6 +313,8 @@ impl Harness {
                 });
                 if let Some(o) = self.os.get_mut(id) {
                     o.info.flags.maximized = true;
+                    // A zoomed window is reported maximized, not fullscreen (win/info.rs).
+                    o.info.flags.fullscreen = false;
                     if let Some(t) = target {
                         o.info.rect = t;
                     }
@@ -1698,6 +1700,9 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                     let o = h.os.get_mut(&id).unwrap();
                     o.info.flags.fullscreen = !o.info.flags.fullscreen;
                     if o.info.flags.fullscreen {
+                        // The daemon reports fullscreen only for windows that are not zoomed
+                        // (win/info.rs): the application leaves the maximized state first.
+                        o.info.flags.maximized = false;
                         // Covers the monitor it is on.
                         o.info.rect = if o.info.rect.center().x >= 1000 {
                             Rect::new(1000, 0, 1000, 800)
@@ -3359,7 +3364,8 @@ fn run_ops3(hiding: HidingBehaviour, ops: &[Op3]) {
             Op3::Base(base) => run_one(&mut h, base),
             Op3::NativeMaximize(n) => {
                 let id = w(u64::from(*n) + 1);
-                if h.os_visible(id) && !h.os[&id].info.flags.maximized {
+                // A fullscreen window has no title bar to maximize it with.
+                if h.os_visible(id) && !h.os[&id].info.flags.maximized && !h.os[&id].info.flags.fullscreen {
                     let r = h.rect(id);
                     let m = rv3_monitor_rect_of(&h, &r)
                         .or_else(|| h.wm.monitors().iter().find(|m| m.info.primary).map(|m| m.info.rect))
@@ -3525,6 +3531,8 @@ fn run_one(h: &mut Harness, op: &Op) {
                 let o = h.os.get_mut(&id).unwrap();
                 o.info.flags.fullscreen = !o.info.flags.fullscreen;
                 if o.info.flags.fullscreen {
+                    // Never maximized and fullscreen at once (see `run_ops`).
+                    o.info.flags.maximized = false;
                     o.info.rect = if o.info.rect.center().x >= 1000 {
                         Rect::new(1000, 0, 1000, 800)
                     } else {
@@ -3791,7 +3799,7 @@ fn arrangement(h: &Harness) -> Vec<String> {
     sticky.sort();
     let mut scratchpad = h.wm.scratchpad.clone();
     scratchpad.sort();
-    out.push(format!("sticky {sticky:?} scratchpad {scratchpad:?}"));
+    out.push(format!("sticky {sticky:?} scratchpad {scratchpad:?} shown {:?}", h.wm.scratchpad_visible));
     out
 }
 
@@ -4288,3 +4296,6 @@ fn p3v3_cloaked_window_shown_and_hidden_again_stays_hidden_by_tessera() {
 
 // Review 4 (phase 1): the reviewer's tests and extended property test.
 include!("tests_rv4.rs");
+
+// Review 5 (phase 1): the reviewer's tests (RV5-1 to RV5-3) as regression tests.
+include!("tests_rv5.rs");

@@ -222,14 +222,55 @@ impl WindowManager {
         }
     }
 
+    /// Like [`Self::workspace_blueprint`], with the windows of the workspace that are parked on
+    /// another virtual desktop at their place (in their stack, or floating), so that they find
+    /// it again after a restart or when their monitor comes back.
+    pub(super) fn blueprint_with_parked(&self, ws: &Workspace) -> SessionWorkspace {
+        let mut blueprint = Self::workspace_blueprint(ws);
+        let uid = ws.uid.get();
+        let parked_here = |floating: bool| {
+            self.windows.iter().filter(move |(_, m)| {
+                matches!(&m.parked, Some(MinimizedFrom::Workspace { workspace_uid, floating: f, .. })
+                    if *workspace_uid == uid && *f == floating)
+            })
+        };
+        if parked_here(false).next().is_some() {
+            let arrangement = self.arrangement_with_parked(ws);
+            let focused = ws.containers().get(ws.focused_index()).map(Container::focused_window);
+            blueprint.focused = focused
+                .and_then(|f| arrangement.iter().position(|(windows, _)| windows.contains(&f)))
+                .unwrap_or(blueprint.focused);
+            blueprint.containers = arrangement
+                .into_iter()
+                .map(|(windows, front)| {
+                    let focused = windows.iter().position(|w| *w == front).unwrap_or(0);
+                    SessionContainer { windows, focused }
+                })
+                .collect();
+        }
+        blueprint.floating.extend(parked_here(true).map(|(w, _)| *w));
+        blueprint
+    }
+
     /// Moves the windows of a disconnected monitor to the fallback monitor (same workspace
     /// index where possible) and remembers the layout for when the monitor returns.
     fn detach_monitor(&mut self, mut m: Monitor) {
         let blueprint = SessionMonitor {
             id: m.info.id.clone(),
             focused_workspace: m.focused_workspace,
-            workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
+            workspaces: m.workspaces.iter().map(|ws| self.blueprint_with_parked(ws)).collect(),
         };
+        // Windows of the monitor that are parked on another virtual desktop return with it
+        // (`reattach_monitor`), also if they come back while it is disconnected.
+        let uids: std::collections::BTreeSet<u64> = m.workspaces.iter().map(|ws| ws.uid.get()).collect();
+        let origin = Origin { monitor_id: m.info.id.clone() };
+        for entry in self.windows.values_mut() {
+            if let Some(MinimizedFrom::Workspace { workspace_uid, .. }) = &entry.parked
+                && uids.contains(workspace_uid)
+            {
+                entry.origin.get_or_insert_with(|| origin.clone());
+            }
+        }
         let mut maximized = Vec::new();
         let contents: Vec<(Vec<Container>, Vec<WindowId>)> = m
             .workspaces
@@ -409,6 +450,22 @@ impl WindowManager {
         for (w, wi, container, floating) in away {
             let Some(workspace_uid) = uids.get(wi).copied() else { continue };
             let Some(mw) = self.windows.get_mut(&w) else { continue };
+            if mw.parked.is_some()
+                && !floating
+                && !self.park_snapshots.contains_key(&workspace_uid)
+                && let Some(bw) = blueprint.workspaces.get(wi)
+            {
+                // Its place in the stack, from the blueprint (see `place_back`).
+                let snapshot = bw
+                    .containers
+                    .iter()
+                    .filter_map(|sc| {
+                        let front = sc.windows.get(sc.focused).or_else(|| sc.windows.first())?;
+                        Some((sc.windows.clone(), *front))
+                    })
+                    .collect();
+                self.park_snapshots.insert(workspace_uid, snapshot);
+            }
             let spot = MinimizedFrom::Workspace {
                 workspace_uid,
                 monitor_id: monitor_id.clone(),

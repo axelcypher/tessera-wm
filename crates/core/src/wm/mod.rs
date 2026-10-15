@@ -834,7 +834,16 @@ impl WindowManager {
     fn expire_pending(&mut self) {
         let now = self.now_ms;
         self.pending.retain(|_, p| p.expires_ms >= now);
-        self.unmaximizing.retain(|_, expires| *expires >= now);
+        // The platform ends the maximization of a hidden window only when it shows it again (a
+        // restore would show it): until then, and for a moment after the show, its reports
+        // still say "maximized" and are stale.
+        let known_visible = &self.known_visible;
+        self.unmaximizing.retain(|w, expires| {
+            if known_visible.get(w) == Some(&false) {
+                *expires = (*expires).max(now + UNMAXIMIZE_GUARD_MS);
+            }
+            *expires >= now
+        });
     }
 
     fn note_focus(&mut self, w: WindowId) {
@@ -891,6 +900,18 @@ impl WindowManager {
         self.applied.remove(&w);
     }
 
+    /// A window outside the tiling layout (floating, sticky, a workspace without tiling) that
+    /// Tessera moves somewhere else leaves its native maximization first: a maximized window
+    /// that is moved stays maximized at its new size, and once it is tiled again, nothing would
+    /// bring it back to the size of its monitor.
+    fn unmaximize_before_move(&mut self, w: WindowId) {
+        let now = self.now_ms;
+        let maximized = self.windows.get(&w).is_some_and(|m| m.info.flags.maximized && !m.info.flags.minimized);
+        if maximized && !self.unmaximizing.get(&w).is_some_and(|until| *until >= now) {
+            self.restore_native(w);
+        }
+    }
+
     /// Keeps the maximize markers of the workspaces in line with the windows' native state, so
     /// that Tessera never positions a window that is still maximized (or fullscreen):
     /// * a marked window that lies on another monitor than its workspace (the workspace moved,
@@ -899,9 +920,14 @@ impl WindowManager {
     ///   gets the marker when it is on the monitor of its workspace and the workspace has none.
     ///   This covers every way a window gets back into the tree (restored from the taskbar,
     ///   back from another virtual desktop, adopted after a restart), also while it is hidden;
-    /// * a visible, natively maximized window that cannot get the marker (another window has
-    ///   it, or it is on another monitor) is asked to leave the maximized state, after which it
-    ///   is tiled. A fullscreen window cannot be asked; it is tiled.
+    /// * a natively maximized window that cannot get the marker (another window has it, or it is
+    ///   on another monitor) is asked to leave the maximized state, after which it is tiled. That
+    ///   includes hidden windows (the platform ends the maximization when it shows them; until
+    ///   then their reports count as stale, see `expire_pending`). A fullscreen window cannot be
+    ///   asked; it is tiled.
+    ///
+    /// Windows outside the tiling layout leave the maximized state before Tessera moves them
+    /// (`unmaximize_before_move`).
     fn sync_maximized(&mut self) {
         let now = self.now_ms;
         let mut release: Vec<(usize, usize, WindowId, bool)> = Vec::new();
@@ -935,7 +961,10 @@ impl WindowManager {
                     if marked.is_none() && on_own(info) {
                         marked = Some(w);
                         mark.push((mi, wi, w));
-                    } else if maximized && info.flags.visible && !info.flags.minimized {
+                    } else if maximized {
+                        // Also a hidden window (the platform does it when it shows the window):
+                        // it is positioned into its tile when it comes into view, and its show
+                        // notification must not find it maximized.
                         unmaximize.push(w);
                     }
                 }
@@ -1362,6 +1391,12 @@ impl WindowManager {
     /// onto the target monitor if it currently is elsewhere.
     fn floating_target_rect(&self, info: &WindowInfo, outcome: &RuleOutcome, mi: usize) -> Option<Rect> {
         let area = self.monitor_area(mi);
+        if (info.flags.maximized || info.flags.fullscreen) && self.monitor_for_rect(&info.rect) == Some(mi) {
+            // Opened maximized (or fullscreen) on its monitor: left alone like any maximized
+            // floating window. Moving it would leave it maximized at the rule's size, also once
+            // it is tiled later.
+            return None;
+        }
         if let Some(g) = &outcome.geometry {
             return Some(g.resolve(area));
         }
@@ -1373,6 +1408,7 @@ impl WindowManager {
 
     /// One-shot position for a window outside the tiling layout (floating, sticky, scratchpad).
     fn queue_position(&mut self, w: WindowId, rect: Rect) {
+        self.unmaximize_before_move(w);
         let cross_monitor = self.window_rect(w).and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);
         self.effects.push(Effect::Position { window: w, rect, cross_monitor, animate: false });
         if let Some(m) = self.windows.get_mut(&w) {
@@ -1526,6 +1562,9 @@ impl WindowManager {
             }
             if tiled && self.applied.get(&w) == Some(&rect) {
                 continue;
+            }
+            if !tiled {
+                self.unmaximize_before_move(w);
             }
             let previous = self.window_rect(w);
             let cross_monitor = previous.and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);
