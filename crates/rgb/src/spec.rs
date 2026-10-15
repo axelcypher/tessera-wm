@@ -40,7 +40,8 @@ pub(crate) struct DeviceSpec {
     pub name: String,
     pub placement: Placement,
     pub calibration: Calibration,
-    /// OpenRGB: lower-case substring matched against controller names.
+    /// OpenRGB: lower-case substring matched against controller names (`match`, or the name when
+    /// it is missing or blank: [`tessera_config::openrgb::device_matcher`]).
     pub matcher: String,
     /// OpenRGB: zone name.
     pub zone: Option<String>,
@@ -63,7 +64,7 @@ impl DeviceSpec {
             name: d.name.clone(),
             placement: Placement::from_device(d),
             calibration: Calibration::from_device(d),
-            matcher: d.matcher.as_deref().unwrap_or(&d.name).trim().to_lowercase(),
+            matcher: tessera_config::openrgb::device_matcher(d),
             zone: d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty()).map(str::to_owned),
             led_count: d.led_count,
             razer: d.razer_device,

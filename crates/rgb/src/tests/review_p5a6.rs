@@ -30,10 +30,10 @@ use crate::fusion2;
 use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink, Selector, UsbDevice};
 use crate::openrgb::protocol::testing::TestController;
 use crate::spec::{NativeDevice, Settings, WorkerKey};
-use crate::worker::{Discovered, Link, StatusKey};
+use crate::worker::{Discovered, Link, StatusKey, Timing};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 // ================================================================================================
 // P5v5-M1: OpenRGB controllers of natively driven devices
@@ -820,8 +820,11 @@ fn mic_bus(mic: &Arc<Mutex<QuadCastS>>) -> MicBus {
 }
 
 fn mic_manager(bus: &MicBus) -> DeviceManager {
+    mic_manager_with(bus, fast_timing())
+}
+
+fn mic_manager_with(bus: &MicBus, mut timing: Timing) -> DeviceManager {
     let devices = json!([{ "name": "Mic", "backend": "hyperx-mic", "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 }]);
-    let mut timing = fast_timing();
     timing.hid_bus = BusHandle(Arc::new(bus.clone()));
     DeviceManager::with_timing(&rgb(devices, 120), timing)
 }
@@ -851,17 +854,23 @@ fn ok_hyperx_reopens_without_broken_frames() {
 }
 
 /// P5v6-N1 (Niedrig): after a stable session, a reopen whose first attempt finds no device (the
-/// microphone is still re-enumerating after the wake-up) waits with the backoff that grew at
-/// start-up (30 s in production, 200 ms here) instead of starting from the shortest one (1 s,
-/// 20 ms here): the failure path resets the backoff after a stable session, the reopen does not.
+/// microphone is still re-enumerating after the wake-up) waited with the backoff that grew at
+/// start-up (30 s in production, 2 s here) instead of starting from the shortest one (1 s, 20 ms
+/// here): the failure path reset the backoff after a stable session, the reopen did not.
+///
+/// The cap is raised from `fast_timing`'s 200 ms to 2 s, so that the grown backoff (2 s) stays far
+/// above the bound of 500 ms on a loaded machine, and the shortest one (20 ms) far below it.
 #[test]
 fn p5v6_n1_reopen_after_a_stable_session_starts_with_the_shortest_backoff() {
     let mic = Arc::new(Mutex::new(QuadCastS::default()));
     let bus = mic_bus(&mic);
-    // Not there at start-up for a while: the backoff grows to its cap (200 ms with fast_timing).
+    // Not there at start-up for a while: the backoff grows to its cap (attempts after 20, 40, …,
+    // 1280 ms; the one after 2.5 s finds the microphone and leaves the next wait at 2 s).
     bus.present.store(false, Ordering::SeqCst);
-    let mut m = mic_manager(&bus);
-    render_for(&mut m, Duration::from_millis(900), Duration::from_millis(5), &|x, y, _| [x, y, 0.4]);
+    let mut timing = fast_timing();
+    timing.backoff_max = Duration::from_secs(2);
+    let mut m = mic_manager_with(&bus, timing);
+    render_for(&mut m, Duration::from_millis(1500), Duration::from_millis(5), &|x, y, _| [x, y, 0.4]);
     bus.present.store(true, Ordering::SeqCst);
     wait_for("frames", T, || {
         m.render(&gradient, 1.0);
@@ -885,5 +894,5 @@ fn p5v6_n1_reopen_after_a_stable_session_starts_with_the_shortest_backoff() {
     let took = back.elapsed();
     m.shutdown();
     eprintln!("frames again {took:?} after the microphone came back");
-    assert!(took < Duration::from_millis(100), "the reopen waited {took:?} (backoff from start-up)");
+    assert!(took < Duration::from_millis(500), "the reopen waited {took:?} (backoff from start-up)");
 }

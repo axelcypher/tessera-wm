@@ -17,6 +17,7 @@ use std::cmp::Ordering;
 
 use tessera_config::desktop_space::{DesktopRect, rotate_point};
 use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
+use tessera_config::openrgb as openrgb_names;
 use tessera_config::rgb_layout::{self, AutoGeometry, CanvasFrame, Placement};
 use toml::{Table, Value};
 
@@ -408,30 +409,27 @@ pub fn found_controllers<'a>(live: &'a LiveData, items: &[Item]) -> Vec<&'a Live
     let pending: Vec<String> = items
         .iter()
         .filter(|i| i.device.backend == RgbBackend::Openrgb && i.device.enabled && !applied(&i.device.name))
-        .map(|i| {
-            let m = i.device.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty());
-            m.unwrap_or(&i.device.name).trim().to_lowercase()
-        })
+        .map(|i| openrgb_names::device_matcher(&i.device))
         .filter(|m| !m.is_empty())
         .collect();
-    // The entries added automatically: the controller's name (lower case) and the entry's place
-    // among the controllers of that name ("Name #2" is the second).
+    // The entries added automatically: the controller's name (compared trimmed, in lower case)
+    // and the entry's place among the controllers of that name ("Name #2" is the second).
     let entries: Vec<(&LiveDevice, String, usize)> = live
         .devices
         .iter()
         .filter(|d| d.backend == RgbBackend::Openrgb)
         .filter_map(|d| {
             let controller = d.controller.as_deref()?;
-            let k = d.name.strip_prefix(controller).and_then(copy_number).map_or(1, |(_, k)| k);
-            Some((d, controller.trim().to_lowercase(), k))
+            Some((d, openrgb_names::name_key(controller), openrgb_names::listed_copy(&d.name, controller)))
         })
         .collect();
     let mut taken = vec![false; entries.len()];
     let mut plain = Vec::new();
     for m in &pending {
-        // As `tessera-rgb` does: "Name #k" picks the k-th "Name" only if no controller's name
-        // contains the whole text.
-        match copy_number(m).filter(|_| !entries.iter().any(|e| e.1.contains(m.as_str()))) {
+        // The rule of `tessera-rgb` ("Name #k" picks the k-th "Name" only if no controller's name
+        // contains the whole text), applied to the controllers known here: the ones added
+        // automatically (the controllers of configured devices are not reported by name).
+        match openrgb_names::picked_copy(m, entries.iter().map(|e| e.1.as_str())) {
             Some((base, k)) => {
                 if let Some(i) = entries.iter().position(|e| e.1 == base && e.2 == k) {
                     taken[i] = true;
@@ -446,26 +444,6 @@ pub fn found_controllers<'a>(live: &'a LiveData, items: &[Item]) -> Vec<&'a Live
         }
     }
     entries.iter().zip(taken).filter(|(_, t)| !t).map(|(e, _)| e.0).collect()
-}
-
-/// `"Name #k"` split into `"Name"` and `k` (at least 1): how the FX service lists the k-th of
-/// several identical OpenRGB controllers, and the `match` that picks exactly that one.
-fn copy_number(text: &str) -> Option<(&str, usize)> {
-    let (base, n) = text.rsplit_once(" #")?;
-    let base = base.trim_end();
-    if !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    n.parse().ok().filter(|&k| k >= 1).map(|k| (base, k))
-}
-
-/// The controller name of an entry the FX service lists for identical controllers ("Name #2"
-/// is "Name").
-fn without_copy_number(name: &str) -> &str {
-    match copy_number(name) {
-        Some((base, _)) if !base.is_empty() => base,
-        _ => name,
-    }
 }
 
 /// `name`, or with a number appended if a device of `items` is already called that.
@@ -888,7 +866,7 @@ pub fn new_device(name: &str, backend: RgbBackend, rect: &DesktopRect, items: &[
     let mut t = Table::new();
     let unique = unique_name(name, items);
     t.insert("name".into(), Value::String(unique.clone()));
-    let copy = backend == RgbBackend::Openrgb && without_copy_number(name) != name;
+    let copy = backend == RgbBackend::Openrgb && openrgb_names::copy_number(name).is_some();
     let backend = serde_json::to_value(backend).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     t.insert("backend".into(), Value::String(backend));
     if unique != name || copy {
@@ -1141,11 +1119,13 @@ mod tests {
         assert_eq!((again["name"].as_str(), again["match"].as_str()), (Some(&*format!("{ram2} 2")), Some(&*ram2)));
         let first = new_device(ram, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &configured);
         assert_eq!((first["name"].as_str(), first["match"].as_str()), (Some(&*format!("{ram} 2")), Some(ram)));
-        assert_eq!(without_copy_number("Strip #12"), "Strip");
-        assert_eq!(without_copy_number("Strip #a"), "Strip #a");
-        assert_eq!(without_copy_number("#2"), "#2");
-        assert_eq!(copy_number(" #3"), Some(("", 3)));
-        assert_eq!(copy_number("Strip #0"), None);
+        // Only "Name #k" gets a `match` for its number.
+        for (listed, copy) in
+            [("Strip #12", true), ("Strip #a", false), ("#2", false), (" #3", false), ("Strip #0", false)]
+        {
+            let made = new_device(listed, RgbBackend::Openrgb, &DesktopRect::new(0.0, 0.0, 10.0, 10.0), &[]);
+            assert_eq!(made.get("match").and_then(Value::as_str), copy.then_some(listed), "{listed:?}");
+        }
         // The graphics card split into two zones: a copy with another name and the same match.
         let gpu = Item::new(
             0,

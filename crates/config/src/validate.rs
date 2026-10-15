@@ -622,6 +622,18 @@ fn fx(c: &mut Checker, cfg: &Config) {
                 ),
             );
         }
+        if d.backend == RgbBackend::Openrgb
+            && let Some(fixed) = crate::openrgb::plain_match_of_a_copy(d)
+        {
+            c.warn(
+                format!("{base}.match"),
+                format!(
+                    "binds the first free controller called '{}', not the one listed as '{fixed}' (an earlier \
+                     device layout wrote it so); set match = \"{fixed}\" (see docs/rgb.md)",
+                    d.matcher.as_deref().unwrap_or_default().trim()
+                ),
+            );
+        }
         let no_host = d.host.as_deref().is_none_or(|h| h.trim().is_empty());
         match d.backend {
             RgbBackend::Wled | RgbBackend::Nanoleaf | RgbBackend::Govee if no_host => {
@@ -1351,6 +1363,34 @@ mod tests {
         let twice = format!("{}{}", device(""), device("zone = \"LED1\"\n"));
         let w = warnings(&twice);
         assert!(w.len() == 1 && w[0].contains("rgb.devices[1].name") && w[0].contains("called 'd' too"), "{w:?}");
+    }
+
+    /// P12v3-N1: a device an earlier device layout wrote for "Name #2" (plain `match`) binds the
+    /// first free controller; the warning names the `match` that binds the second.
+    #[test]
+    fn openrgb_copies_with_a_plain_match() {
+        let device = |name: &str, matcher: &str| {
+            format!("[[rgb.devices]]\nname = \"{name}\"\nbackend = \"openrgb\"\nmatch = \"{matcher}\"\n")
+        };
+        let old = device("G.Skill Trident Z Neo #2", "G.Skill Trident Z Neo");
+        assert!(errors(&old).is_empty());
+        let w = warnings(&old);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("rgb.devices[0].match")
+                && w[0].contains("not the one listed as 'G.Skill Trident Z Neo #2'")
+                && w[0].contains("set match = \"G.Skill Trident Z Neo #2\""),
+            "{w:?}"
+        );
+        for fine in [
+            device("G.Skill Trident Z Neo #2", "G.Skill Trident Z Neo #2"),
+            device("G.Skill Trident Z Neo 2", "G.Skill Trident Z Neo"),
+            device("Left", "G.Skill Trident Z Neo"),
+        ] {
+            assert!(warnings(&fine).is_empty(), "{fine}");
+        }
+        let wled = "[[rgb.devices]]\nname = \"Strip #2\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\nmatch = \"Strip\"\n";
+        assert!(warnings(wled).iter().all(|w| !w.contains("listed as")), "only OpenRGB");
     }
 
     #[test]
