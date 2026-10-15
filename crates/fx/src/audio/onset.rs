@@ -13,11 +13,12 @@
 //!
 //! * The low bands must rise by themselves ([`MIN_LOW_RISE`]): a kick drum or a bass note
 //!   counts; a hi-hat, a clap or a hiss alone does not. Exception: on a confirmed beat grid
-//!   (one to four beat periods after the last beat, where an onset has come before) any onset
-//!   counts, so that a kick drum under a held bass is not lost.
+//!   (one to four beat periods after the last beat, where an onset has come before, and at most
+//!   [`GRID_SNAP`] off it) any onset counts, so that a kick drum under a held bass is not lost.
 //! * After an onset, the next one within [`REFRACTORY`] (0.32 s) needs 1.5 times its flux,
 //!   unless it comes one beat period (at least [`MIN_BEAT_PERIOD`]) after it. Onsets closer
-//!   than [`MIN_INTERVAL`] need the same.
+//!   than [`MIN_INTERVAL`] need the same. Such a beat is a hit between two beats (a kick drum on
+//!   the "and"): it sets no beat period.
 //! * A stronger onset with a bass part soon after a beat makes no beat but moves the beat
 //!   phase to itself.
 //!
@@ -25,7 +26,11 @@
 //! sound makes pulses on some syllables (about 0.5 to 2.5 per second instead of 3 to 3.5). A
 //! kick drum under a held bass line is missed now and then (in synthetic tests 10 to 40 %),
 //! because it hardly raises the levels of the low bands. An off-beat bass as strong as the kick
-//! can take the beat, and a hit shortly before the downbeat takes its place.
+//! can take the beat, and a hit shortly before the downbeat takes its place. Below about
+//! 100 BPM two hits an eighth note apart (a kick drum on the "and" of 3 and the snare on 4) are
+//! further apart than [`REFRACTORY`] and make the eighth note the beat period: an off-beat
+//! hi-hat on that grid then pulses now and then (in synthetic pop at 75–95 BPM 1 to 6 times in
+//! 10 s).
 
 use super::analysis::BANDS;
 
@@ -64,8 +69,13 @@ const REFRACTORY: f32 = 0.32;
 const REFRACTORY_GAIN: f32 = 1.5;
 /// An interval within this fraction of the last beat period counts as on the beat.
 const TEMPO_TOLERANCE: f32 = 0.12;
+/// An onset without a bass part counts as on the beat grid only this close to it, in seconds
+/// (and within [`TEMPO_TOLERANCE`]). With a long beat period the tolerance alone reaches a
+/// hi-hat a sixteenth before the beat (trap at 140 BPM: 107 ms, 85 ms after the hop
+/// rounding); a kick drum under a held bass comes within 65 ms in synthetic tests.
+const GRID_SNAP: f32 = 0.075;
 /// The shortest interval that counts as a beat period for [`REFRACTORY`] and the beat grid, in
-/// seconds (about 220 BPM); shorter ones are eighth notes.
+/// seconds (about 220 BPM). It excludes eighth notes only above about 110 BPM.
 const MIN_BEAT_PERIOD: f32 = 0.27;
 
 /// Streaming onset detector, fed once per analysis hop.
@@ -135,22 +145,29 @@ impl OnsetDetector {
         // period counts, not the interval of eighth notes: two onsets an eighth apart would
         // otherwise lock the beat to twice the tempo.
         let beat_period = self.period >= MIN_BEAT_PERIOD && self.since >= MIN_INTERVAL;
-        let near = |m: f32| beat_period && (self.since - m * self.period).abs() <= TEMPO_TOLERANCE * self.period;
+        let within = |m: f32, tolerance: f32| beat_period && (self.since - m * self.period).abs() <= tolerance;
+        let near = |m: f32| within(m, TEMPO_TOLERANCE * self.period);
         // Soon after an onset only a clearly stronger one counts, or one on the beat period.
         let on_tempo = near(1.0);
         // On the beat grid, also after up to three missed beats.
         let skipped = near(2.0) || near(3.0) || near(4.0);
         let on_grid = on_tempo || skipped;
-        let free = self.since >= REFRACTORY || on_tempo || flux >= REFRACTORY_GAIN * self.last;
+        let snap = (TEMPO_TOLERANCE * self.period).min(GRID_SNAP);
+        let snapped = within(1.0, snap) || within(2.0, snap) || within(3.0, snap) || within(4.0, snap);
+        // Within the refractory time only for being clearly stronger.
+        let early = self.since < REFRACTORY && !on_tempo;
+        let free = !early || flux >= REFRACTORY_GAIN * self.last;
         let onset = found.is_none() && self.candidate.is_none() && flux > threshold;
         // On a confirmed beat grid the low bands need not rise: a kick drum under a held bass
         // hardly moves them.
-        if onset && (low >= MIN_LOW_RISE || (on_grid && self.steady)) && free {
+        if onset && (low >= MIN_LOW_RISE || (snapped && self.steady)) && free {
             self.candidate = Some(flux);
             self.steady = on_grid;
-            // Missed beats in between keep the period.
+            // Missed beats in between keep the period. An early beat sets none: it is a hit
+            // between two beats (a kick drum on the "and"), and its interval would make the
+            // eighth note the period, with the off-beat hi-hats on the grid.
             if !skipped {
-                self.period = if self.since < 2.0 { self.since } else { 0.0 };
+                self.period = if self.since < 2.0 && !early { self.since } else { 0.0 };
             }
             self.since = 0.0;
         } else if onset && low >= MIN_LOW_RISE && self.since >= MIN_INTERVAL && flux > self.last {
