@@ -381,16 +381,20 @@ such as `-rc.1`.
   catch the passed key itself; it is now registered when the pass-through ends.
 * Status bar, brightness: after quick wheel steps or slider moves the widget and the slider no
   longer jump back to an older level (the level set first was read back before the newer ones
-  were set).
+  were set, or while a newer one was being requested).
 * Status bar, weather: a refresh shortly after a forecast (unlocking, waking the display, the
   `refresh` action) no longer causes an extra request five minutes later.
 * `tesserac check`: the check of a bar that does not reserve space also looks at
   `[[bar.overrides]]` (an override that moves the bar to the other edge, makes it taller or gives
   it a margin), and warns when `layout.scale_with_dpi = false` makes the work area offsets
-  physical pixels that do not cover the bar on scaled monitors. docs/configuration.md gives the
-  units of the offsets; docs/bar.md no longer says that the bar runs elevated with the daemon.
+  physical pixels that do not cover the bar on scaled monitors. It checks the monitor of each
+  `[[monitors]]` entry by itself: one monitor with enough offset no longer hides the warning for
+  the others. docs/configuration.md gives the units of the offsets; docs/bar.md no longer says
+  that the bar runs elevated with the daemon.
 * Migration from komorebi-bar: a floating bar a few pixels above the bottom edge of a 1080p or
-  1440p monitor became a top bar.
+  1440p monitor became a top bar. One whose start is exactly a common monitor height (a 24 px
+  bar at y = 1050) still does, as it looks like a bar at the top of a lower monitor; the report
+  says so (docs/migration.md).
 
 ## [0.1.0] — first release (not yet published)
 
