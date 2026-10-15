@@ -777,8 +777,14 @@ impl Document {
 
     /// Replaces the working text (raw editor, komorebi import); the edits are replaced too. This
     /// is one undo step, which brings back the previous text.
+    ///
+    /// The line breaks of `text` get the line endings of the current text
+    /// ([`crate::line_endings::restore`]): its lines keep their endings, new lines get the ending
+    /// most of its lines have. So text typed with plain line breaks (the text editor) or an
+    /// imported configuration follows the line endings of a CRLF file.
     pub fn replace_text(&mut self, text: &str) -> Result<(), String> {
-        let table = parse(text)?;
+        let text = crate::line_endings::restore(&self.working.text, text);
+        let table = parse(&text)?;
         if text == self.working.text
             && self.working.origin != Origin::Template
             && value::same_table(&value::normalized(&table), &value::normalized(&self.edited))
@@ -786,12 +792,7 @@ impl Document {
             return Ok(()); // The same text and values: nothing changes.
         }
         self.snapshot(None);
-        self.working = Arc::new(Working {
-            text: text.to_owned(),
-            values: table.clone(),
-            origin: Origin::Replaced,
-            syntax_error: None,
-        });
+        self.working = Arc::new(Working { text, values: table.clone(), origin: Origin::Replaced, syntax_error: None });
         self.edited = table;
         self.touch();
         Ok(())
@@ -883,9 +884,21 @@ impl Document {
             .find(|parent| value::get(values, parent).is_some_and(|v| !v.is_table()))
     }
 
-    /// Discards all edits and loads `disk`.
+    /// Discards all edits and loads `disk`. The undo history stays, and unsaved changes become an
+    /// undo step: Undo brings them back (unsaved).
     pub fn reload(&mut self, disk: DiskState) {
+        let unsaved = self.is_dirty().then(|| self.step());
+        let undo = std::mem::take(&mut self.undo);
+        let generation = self.generation;
         *self = Self::open(disk, Arc::clone(&self.schema), Arc::clone(&self.layers));
+        self.undo = undo;
+        self.generation = generation + 1;
+        if let Some(step) = unsaved {
+            self.undo.push(step);
+            if self.undo.len() > HISTORY_LIMIT {
+                self.undo.remove(0);
+            }
+        }
     }
 
     /// Replaces the machine layers (after the machine files changed).

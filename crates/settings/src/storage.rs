@@ -11,10 +11,14 @@
 //!     partial one, and the file never disappears;
 //!   * a symbolic link (e.g. into a dotfiles repository) is followed: the file it points to is
 //!     replaced the same way (the temporary file is created next to it) and the link stays;
-//!   * a file with several hard links, or in a folder where no temporary file can be created, is
+//!   * a file with several hard links, or one in a folder where no temporary file can be
+//!     created (reachable through a symbolic link: the backups are written next to the link), is
 //!     rewritten in place (a rename would detach it from its other names): the new content is
 //!     written over the old one and flushed to disk. This is not atomic; the backup was written
 //!     before, and if writing fails the previous content is written back.
+//!
+//! The backup is written first, through a temporary file next to `path`. In a folder without
+//! write permission it cannot be written, so the save fails and the file stays as it was.
 //!
 //! On Unix the permissions of the file are kept. On Windows the replaced file gets the
 //! permissions its folder passes on to new files (a custom access list set on the file itself

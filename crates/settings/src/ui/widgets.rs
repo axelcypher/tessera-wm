@@ -89,6 +89,10 @@ pub(crate) enum CaptureTarget {
 pub(crate) struct UiState {
     /// Text of fields that are being typed into and may be invalid in between.
     pub buffers: HashMap<KeyPath, String>,
+    /// Key combination fields being typed into (stored when they lose the focus, or by
+    /// `hotkeys_page::commit_typed_keys` before saving and closing): the buffer key,
+    /// where the combination goes and the combination the field showed.
+    pub typed_keys: HashMap<KeyPath, (CaptureTarget, String)>,
     /// Names typed for new map entries.
     pub new_keys: HashMap<KeyPath, String>,
     /// Hotkey capture in progress.

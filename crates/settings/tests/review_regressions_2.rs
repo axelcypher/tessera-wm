@@ -20,7 +20,7 @@ use tessera_settings::document::{Document, EditError};
 use tessera_settings::keypath::{KeyPath, Seg};
 use tessera_settings::raw_text::{PendingText, RawText, SavePlan, plan_save};
 use tessera_settings::schema::Schema;
-use tessera_settings::storage::{DiskState, Fingerprint};
+use tessera_settings::storage::{self, DiskState, Fingerprint, StorageError};
 use tessera_settings::validation::Severity;
 use tessera_settings::value;
 use toml::{Table, Value};
@@ -442,6 +442,127 @@ fn policy_binding_of_a_mode_is_locked_as_a_whole() {
 }
 
 // =============================================================================================
+// P6-N14: line endings in the text editor.
+// =============================================================================================
+
+/// Lines typed into the TOML editor of a CRLF file: the editor shows plain line breaks (the
+/// text field inserts `\n` for Enter), and the saved file gets the file's line endings.
+#[test]
+fn lines_typed_in_the_text_editor_of_a_crlf_file_get_crlf() {
+    let text = "[general]\r\nresize_delta = 5\r\n";
+    let mut d = doc(text);
+    let mut raw = RawText::default();
+    raw.sync(&d);
+    assert!(!raw.text().contains('\r'), "no invisible carriage returns in the editor: {:?}", raw.text());
+    raw.type_text(&format!("{}focus_follows_mouse = true\n", raw.text()));
+    let SavePlan::Write(out) = plan_save(&mut d, &mut raw, PendingText::Include) else { panic!() };
+    assert!(
+        !out.replace("\r\n", "").contains('\n'),
+        "a line typed into the text editor of a CRLF file is written with LF: {out:?}"
+    );
+}
+
+/// Pseudo random files with mixed line endings and tricky strings (quotes, `#`, multi-line
+/// basic and literal strings with quotes before the delimiter, escapes), edited through the
+/// document API: rendering never fails and lines that were not edited keep their endings.
+#[test]
+fn random_mixed_line_endings_and_tricky_strings() {
+    let fragments: &[&str] = &[
+        "# comment with \"quotes\" and 'single' and \"\"\" and '''",
+        "[general]",
+        "resize_delta = 30 # px \"x\"",
+        "[layout]",
+        "default = \"bsp\" # '#'",
+        "[[rules]]",
+        "exe = \"a#b.exe\"",
+        "name = \"\"\"multi\nline with \"\" quotes\"\"\"\"",
+        "[[rules]]",
+        "exe = 'c:\\path\\x.exe'",
+        "name = '''lit\n''line'''''",
+        "title = { contains = \"x\\\"y\" }",
+        "[bar]",
+        "right = [\n    \"cpu\", # c\n    \"memory\",\n]",
+        "[hotkeys.bindings]",
+        "\"alt+h\" = \"focus left\" # h",
+        "\"Alt + J\" = [\"focus down\", \"retile\"]",
+        "",
+    ];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n.max(1) as u64) as usize
+    };
+    type Edit = dyn Fn(&mut Document) -> Result<(), EditError>;
+    let edits: [&Edit; 6] = [
+        &|d| d.set(&p("general.resize_delta"), Value::Integer(31)),
+        &|d| d.set(&p("general.focus_follows_mouse"), Value::Boolean(true)),
+        &|d| d.set(&p("rules[0].name"), Value::String("new\r\nname \"q\"".into())),
+        &|d| d.insert_element(&p("bar.right"), 0, Value::String("clock".into())),
+        &|d| d.reset(&p("layout.default")),
+        &|d| d.set(&p("hotkeys.bindings.\"alt+k\""), Value::String("close".into())),
+    ];
+    let mut failures = Vec::new();
+    let mut rounds = 0;
+    for round in 0..1500 {
+        // Fragments in their fixed order (sections stay valid), each line ending chosen at random.
+        let mut text = String::new();
+        for f in fragments {
+            if rnd(5) == 0 && !f.starts_with('[') {
+                continue;
+            }
+            for (i, line) in f.split('\n').enumerate() {
+                if i > 0 {
+                    // Line breaks inside the fragment (arrays; strings keep LF).
+                    if rnd(2) == 0 && !f.contains("\"\"\"") && !f.contains("'''") {
+                        text.push_str("\r\n");
+                    } else {
+                        text.push('\n');
+                    }
+                }
+                text.push_str(line);
+            }
+            text.push_str(if rnd(2) == 0 { "\r\n" } else { "\n" });
+        }
+        if text.parse::<toml_edit::DocumentMut>().is_err() || toml::from_str::<Table>(&text).is_err() {
+            continue;
+        }
+        rounds += 1;
+        let mut d = doc(&text);
+        for _ in 0..(1 + rnd(3)) {
+            let _ = edits[rnd(edits.len())](&mut d);
+        }
+        match d.render() {
+            Ok(out) => {
+                let back: Table = toml::from_str(&out).unwrap();
+                if value::normalized(&back) != value::normalized(d.user()) {
+                    failures.push(format!("round {round}: values differ"));
+                }
+                // A line that occurs exactly once in both texts keeps its line ending.
+                let raw_lines = |t: &str| -> Vec<(String, bool)> {
+                    t.split('\n').map(|l| (l.trim_end_matches('\r').to_owned(), l.ends_with('\r'))).collect()
+                };
+                let (a, b) = (raw_lines(&text), raw_lines(&out));
+                for (line, crlf) in &a {
+                    let once = |v: &Vec<(String, bool)>| v.iter().filter(|(l, _)| l == line).count() == 1;
+                    if line.is_empty() || !once(&a) || !once(&b) {
+                        continue;
+                    }
+                    let other = b.iter().find(|(l, _)| l == line).map(|(_, c)| *c);
+                    if other != Some(*crlf) {
+                        failures.push(format!("round {round}: line {line:?} changed its ending\n{text:?}\n{out:?}"));
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("round {round}: {e}\n{text:?}")),
+        }
+    }
+    assert!(rounds > 500, "{rounds}");
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures[..failures.len().min(5)].join("\n"));
+}
+
+// =============================================================================================
 // P6-N15: `nan`.
 // =============================================================================================
 
@@ -469,4 +590,209 @@ fn a_nan_parameter_does_not_block_saving() {
         "{plan:?}"
     );
     assert!(fallback.is_ok(), "{fallback:?}");
+}
+
+// =============================================================================================
+// P6-N16: a folder without write permission (the documentation now says what happens).
+// =============================================================================================
+
+/// docs/settings.md ("Links"): in a folder without write permission no backup can be kept, so
+/// saving fails and the file stays as it was. Needs an unprivileged user: run with
+/// `setpriv --reuid=65534 --regid=65534 --clear-groups <test binary> --ignored --exact <name>`.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs an unprivileged user (see the documentation)"]
+fn read_only_folder_fails_to_save_and_keeps_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("tessera-settings-p6a2-ro-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tessera.toml");
+    std::fs::write(&path, "a = 1\n").unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let state = storage::read(&path).unwrap();
+    let result = storage::save(&path, "a = 2\n", false, &state.fingerprint);
+    let now = std::fs::read_to_string(&path).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(result.as_ref().is_err_and(|e| e.to_string().contains("back up")), "{result:?}");
+    assert_eq!(now, "a = 1\n");
+}
+
+// =============================================================================================
+// P6-N17: "Reload from disk" (and "Discard changes") can be undone.
+// =============================================================================================
+
+/// Reloading drops the unsaved changes as one undo step: Undo brings them back (with the text
+/// they were made on), unsaved; the history from before stays.
+#[test]
+fn reload_with_unsaved_changes_can_be_undone() {
+    let mut d = doc(COMMENTED);
+    d.replace_text(&COMMENTED.replace("# chat apps\n", "")).unwrap();
+    d.set(&p("general.resize_delta"), Value::Integer(5)).unwrap();
+    assert!(d.is_dirty());
+    d.reload(disk(COMMENTED));
+    assert!(!d.is_dirty());
+    assert_eq!(d.user_value(&p("general.resize_delta")), Some(&Value::Integer(80)));
+    assert!(d.undo(), "the reload is an undo step");
+    assert!(d.is_dirty(), "the changes are back and unsaved");
+    assert_eq!(d.user_value(&p("general.resize_delta")), Some(&Value::Integer(5)));
+    assert!(!d.render().unwrap().contains("# chat apps"), "with the text they were made on");
+    assert!(d.undo() && d.undo(), "the history from before the reload stays");
+    assert!(d.render().unwrap().contains("# chat apps"));
+    assert!(d.redo() && d.redo());
+    assert!(d.redo(), "redo the reload");
+    assert!(!d.is_dirty());
+    // Reloading without unsaved changes adds no step.
+    let mut d = doc(COMMENTED);
+    d.reload(disk(COMMENTED));
+    assert_eq!(d.history(), (false, false));
+}
+
+/// Reloading a version that another program wrote, then Undo: the dropped changes come back on
+/// top of the text they were made on and are unsaved against the new file.
+#[test]
+fn undo_of_a_reload_of_a_changed_file_is_unsaved() {
+    let mut d = doc(COMMENTED);
+    d.set(&p("general.resize_delta"), Value::Integer(5)).unwrap();
+    let theirs = COMMENTED.replace("\"columns\"", "\"bsp\"");
+    d.reload(disk(&theirs));
+    assert_eq!(d.user_value(&p("layout.default")).and_then(Value::as_str), Some("bsp"));
+    assert!(d.undo());
+    assert!(d.is_dirty());
+    assert_eq!(d.render().unwrap(), COMMENTED.replace("resize_delta = 80", "resize_delta = 5"));
+}
+
+// =============================================================================================
+// Storage (the reviewer's checks of risky paths).
+// =============================================================================================
+
+#[cfg(unix)]
+#[test]
+fn symbolic_link_loop_is_refused() {
+    let dir = tmpdir("loop");
+    let a = dir.join("a.toml");
+    let b = dir.join("b.toml");
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    let err = storage::save(&a, "x = 1\n", false, &Fingerprint::missing());
+    assert!(err.is_err(), "{err:?}");
+    assert!(std::fs::symlink_metadata(&a).unwrap().file_type().is_symlink());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hard link (written in place): a write that fails half way restores the previous content.
+/// Needs a file size limit of 16 KiB with SIGXFSZ ignored, e.g. with this Python runner:
+/// `import os, resource, signal, sys; signal.signal(signal.SIGXFSZ, signal.SIG_IGN);
+/// resource.setrlimit(resource.RLIMIT_FSIZE, (16384, 16384)); os.execv(sys.argv[1], sys.argv[1:])`
+/// followed by `<test binary> --ignored --exact <name>`.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a 16 KiB file size limit (see the documentation)"]
+fn in_place_write_failure_restores_the_previous_content() {
+    let dir = tmpdir("inplace-fail");
+    let path = dir.join("tessera.toml");
+    let original = format!("# original\n{}", "a = 1\n".repeat(300));
+    std::fs::write(&path, &original).unwrap();
+    std::fs::hard_link(&path, dir.join("other-name.toml")).unwrap();
+    let state = storage::read(&path).unwrap();
+    let big = format!("# new\n{}", "b = 2\n".repeat(6000)); // 36 KiB > the 16 KiB limit
+    let err = storage::save(&path, &big, false, &state.fingerprint).unwrap_err();
+    let now = std::fs::read_to_string(&path).unwrap();
+    let other = std::fs::read_to_string(dir.join("other-name.toml")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(err.to_string().contains("written back"), "{err}");
+    assert_eq!(now, original, "the previous content was not restored");
+    assert_eq!(other, original);
+}
+
+/// Normal file: the temporary file cannot be written completely; the file stays as it was and
+/// no temporary file is left. Same environment as above.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a 16 KiB file size limit (see the documentation)"]
+fn failed_temporary_file_leaves_the_file_alone() {
+    let dir = tmpdir("tmp-fail");
+    let path = dir.join("tessera.toml");
+    let original = "# original\na = 1\n";
+    std::fs::write(&path, original).unwrap();
+    let state = storage::read(&path).unwrap();
+    let big = format!("# new\n{}", "b = 2\n".repeat(6000));
+    let err = storage::save(&path, &big, false, &state.fingerprint);
+    let now = std::fs::read_to_string(&path).unwrap();
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(err.is_err());
+    assert_eq!(now, original);
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// Backups rotate through five generations, also when the file is a symbolic link (backups
+/// next to the link), and an unchanged save writes no backup.
+#[cfg(unix)]
+#[test]
+fn backups_of_a_linked_file_rotate_next_to_the_link() {
+    let dir = tmpdir("rotate-link");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("tessera.toml"), "v = 0\n").unwrap();
+    let link = dir.join("tessera.toml");
+    std::os::unix::fs::symlink("repo/tessera.toml", &link).unwrap();
+    let mut state = storage::read(&link).unwrap();
+    for v in 1..=7 {
+        state = storage::save(&link, &format!("v = {v}\n"), false, &state.fingerprint).unwrap();
+    }
+    let again = storage::save(&link, "v = 7\n", false, &state.fingerprint).unwrap();
+    assert_eq!(again, state);
+    let kept: Vec<String> = storage::backup_paths(&link).iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    assert_eq!(kept, ["v = 6\n", "v = 5\n", "v = 4\n", "v = 3\n", "v = 2\n"]);
+    assert_eq!(std::fs::read_dir(&repo).unwrap().count(), 1, "only the file in the repository");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A conflict is detected also when the other program wrote the same length (the fingerprint
+/// hashes the content).
+#[test]
+fn conflict_with_same_length() {
+    let dir = tmpdir("same-len");
+    let path = dir.join("tessera.toml");
+    std::fs::write(&path, "a = 1\n").unwrap();
+    let state = storage::read(&path).unwrap();
+    std::fs::write(&path, "a = 2\n").unwrap();
+    assert!(matches!(storage::save(&path, "a = 3\n", false, &state.fingerprint), Err(StorageError::Conflict(_))));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = 2\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// =============================================================================================
+// Saving with text in the TOML editor.
+// =============================================================================================
+
+/// Typed text that equals the file is "unchanged": nothing is written.
+#[test]
+fn typed_text_equal_to_the_file_is_unchanged() {
+    let mut d = doc(COMMENTED);
+    let mut raw = RawText::default();
+    raw.sync(&d);
+    raw.type_text(COMMENTED);
+    assert_eq!(plan_save(&mut d, &mut raw, PendingText::Include), SavePlan::Unchanged);
+    assert!(!raw.has_unapplied());
+}
+
+/// Invalid typed text blocks saving even when the values are dirty (nothing is dropped).
+#[test]
+fn invalid_text_blocks_saving_of_other_changes() {
+    let mut d = doc(COMMENTED);
+    let mut raw = RawText::default();
+    raw.sync(&d);
+    raw.type_text("[general\n");
+    d.set(&p("general.resize_delta"), Value::Integer(5)).unwrap();
+    assert!(matches!(plan_save(&mut d, &mut raw, PendingText::Include), SavePlan::InvalidText(_)));
+    assert_eq!(raw.text(), "[general\n");
 }

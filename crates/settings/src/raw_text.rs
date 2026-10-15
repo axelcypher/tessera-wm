@@ -1,8 +1,11 @@
 //! The text of the "Advanced (TOML)" page, and what saving does with text typed there that was
 //! not applied yet.
 //!
-//! The text shows the file as it would be saved. Typing into it does not change the document
-//! until the text is applied; [`plan_save`] makes sure such text is never dropped silently:
+//! The text shows the file as it would be saved, with plain line breaks (a text field treats the
+//! `\r` of a CRLF line ending as a character of its own); applying the text gives its lines the
+//! line endings of the file again ([`Document::replace_text`]). Typing into it does not change
+//! the document until the text is applied; [`plan_save`] makes sure such text is never dropped
+//! silently:
 //!
 //! * valid text is applied before saving (like saving in a text editor);
 //! * invalid text blocks saving (nothing is written, the text stays);
@@ -13,7 +16,7 @@ use toml::Table;
 
 use crate::backend::config as adapter;
 use crate::document::Document;
-use crate::value;
+use crate::{line_endings, value};
 
 /// State of the text editor.
 #[derive(Debug, Default)]
@@ -30,10 +33,11 @@ pub struct RawText {
 }
 
 impl RawText {
-    /// Shows the current document, unless the user typed into the text.
+    /// Shows the current document (with plain line breaks), unless the user typed into the text.
     pub fn sync(&mut self, doc: &Document) {
         if !self.edited && self.generation != doc.generation() {
-            self.text = doc.render().unwrap_or_else(|_| doc.base_text().to_owned());
+            let text = doc.render().unwrap_or_else(|_| doc.base_text().to_owned());
+            self.text = line_endings::to_lf(&text);
             self.generation = doc.generation();
             self.rendered_from = doc.user().clone();
         }
@@ -265,6 +269,32 @@ mod tests {
         d.set(&KeyPath::parse("general.focus_follows_mouse"), Value::Boolean(true)).unwrap();
         d.undo();
         assert!(!raw.is_stale(&d));
+    }
+
+    /// P6-N14: the text editor of a CRLF file shows plain line breaks (no invisible `\r` that
+    /// Backspace could leave behind); typed lines are saved with the file's line endings, and
+    /// the lines of a mixed file keep theirs.
+    #[test]
+    fn line_endings_of_typed_text() {
+        let crlf = "[general]\r\nresize_delta = 5\r\n";
+        let (mut d, mut raw) = opened(crlf);
+        assert_eq!(raw.text(), "[general]\nresize_delta = 5\n");
+        // Backspace at the start of an empty line removes the whole line break.
+        raw.type_text(&format!("{}\nfocus_follows_mouse = true\n", raw.text()));
+        raw.type_text(&raw.text().replacen("5\n\nfocus", "5\nfocus", 1));
+        assert_eq!(raw.check(), Ok(()));
+        let SavePlan::Write(out) = plan_save(&mut d, &mut raw, PendingText::Include) else { panic!() };
+        assert_eq!(out, "[general]\r\nresize_delta = 5\r\nfocus_follows_mouse = true\r\n");
+        // Typing the unchanged text of a CRLF file changes nothing.
+        let (mut d, mut raw) = opened(crlf);
+        raw.type_text("[general]\nresize_delta = 5\n");
+        assert_eq!(plan_save(&mut d, &mut raw, PendingText::Include), SavePlan::Unchanged);
+        // Mixed endings: every line keeps its own.
+        let mixed = "# lf\n[general]\r\nresize_delta = 5\r\n";
+        let (mut d, mut raw) = opened(mixed);
+        raw.type_text(&raw.text().replace("5", "6"));
+        let SavePlan::Write(out) = plan_save(&mut d, &mut raw, PendingText::Include) else { panic!() };
+        assert_eq!(out, "# lf\n[general]\r\nresize_delta = 6\r\n");
     }
 
     #[test]

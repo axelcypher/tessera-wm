@@ -41,9 +41,14 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   [Saving](#saving)), **Discard changes** (also drops text typed into the text editor), undo
   (Ctrl+Z) and redo (Ctrl+Y). On the right: whether Tessera is running (and its version) with
   **Start** and **Stop**.
-* **Undo** takes back one change at a time, also **Apply text** in the text editor, an import
-  and a merge: the text they replaced comes back with its comments. Undo works across saving;
-  saving afterwards writes the restored state.
+* **Reload from disk** reads `tessera.toml` and the machine configuration files (defaults and
+  policy) again, for example to see new settings of your administrator. With unsaved changes it
+  asks first, because reloading drops them.
+* **Undo** takes back one change at a time, also **Apply text** in the text editor, an import,
+  a merge and a reload (**Discard changes**, **Reload from disk**): the text they replaced comes
+  back with its comments and the values you had changed. Undo works across saving; saving
+  afterwards writes the restored state. Text typed into the text editor and not applied is not
+  part of the undo history.
 * **Sidebar**: the pages. A page with problems shows their number (⛔ errors, ⚠ warnings).
 * **Problems** (bottom): every error and warning of the current values. Click the path of a
   problem to jump to the page of that setting.
@@ -228,7 +233,12 @@ backups. Otherwise:
 
 You can go on editing while the file is written: values you change, text you apply in the text
 editor and an import stay as they are and unsaved. Reloading or merging a version that another
-program wrote waits until the file is written.
+program wrote waits until the file is written. Closing the window while the file is written
+lets the save finish first.
+
+A key combination typed into a field of the Hotkeys page is stored when the field loses the
+focus, and also when you save (Ctrl+S) or close the window while the field still has it: an
+invalid combination stops the save and is reported, and closing then asks first.
 
 Example: changing *Resize delta* to 75 and adding a rule in this file
 
@@ -269,6 +279,9 @@ Other details:
 * Line endings are kept per line: every line that was in the file keeps its line ending (CRLF
   or LF); new lines get the line ending most lines of the file have (on a tie, that of the
   first line). Line breaks inside multi-line strings are part of the value and never change.
+  The text editor shows plain line breaks (no invisible carriage returns); text applied there
+  gets the line endings of the file the same way: unchanged lines keep theirs, typed lines get
+  the most common one.
   A UTF-8 byte order mark is kept. Files saved as UTF-16 (for example by Windows PowerShell 5)
   are read and written back as UTF-8 with a byte order mark.
 * Special numbers that TOML allows (`nan`, `inf`) are values like any other: a file containing
@@ -290,12 +303,15 @@ that changes nothing writes no backup.
   write to the file the link points to, in the same safe way (the temporary file is created next
   to that file), and the link stays. The backups are kept next to the link, not in the linked
   folder.
-* **Hard link** (the file has several names), or a folder where no temporary file can be
-  created: replacing the file would separate it from its other names, so the new content is
-  written into the file itself and flushed to the disk, after the backup was written. This is
-  not a single step: a program reading the file at that moment can see a partial file (Tessera's
-  file watcher waits for the writes to settle). If writing fails, the previous content is written
-  back.
+* **Hard link** (the file has several names), or a symbolic link to a file in a folder where no
+  temporary file can be created: replacing the file would separate it from its other names (or
+  is not possible), so the new content is written into the file itself and flushed to the disk,
+  after the backup was written. This is not a single step: a program reading the file at that
+  moment can see a partial file (Tessera's file watcher waits for the writes to settle). If
+  writing fails, the previous content is written back.
+* The backups are written next to `tessera.toml` (next to the link for a symbolic link). In a
+  folder where you cannot create files no backup can be kept, so saving fails with "cannot back
+  up" and the file stays as it was.
 * On Windows the new file gets the permissions its folder gives new files; permissions set on
   the file itself (a custom access list) are not copied. On other systems the permissions of the
   file are kept.

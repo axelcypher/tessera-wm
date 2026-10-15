@@ -56,21 +56,55 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
     };
     if resp.has_focus() {
         ctx.state.buffers.insert(buffer_key.clone(), text.clone());
+        ctx.state.typed_keys.insert(buffer_key.clone(), (target.clone(), current.to_owned()));
     } else {
         ctx.state.buffers.remove(buffer_key);
+        ctx.state.typed_keys.remove(buffer_key);
     }
     if resp.lost_focus() && text != current {
-        match (&target, parse_hotkey(&text)) {
-            (_, Err(e)) => ctx.error(format!("'{text}': {e}")),
-            (CaptureTarget::BindingKey(table, old), Ok(new)) => ctx.rename(table, old, &new),
-            (CaptureTarget::NewBinding(table), Ok(new)) => ctx.add_binding(table, &new),
-            (CaptureTarget::Value(path), Ok(new)) => ctx.set(path, Value::String(new)),
-        }
+        store_key(ctx, &target, &text);
     }
     let recording = ctx.state.capture.as_ref().is_some_and(|c| c.target == target);
     if ui.selectable_label(recording, "⏺").on_hover_text("Record: press the key combination").clicked() {
         ctx.state.capture = if recording { None } else { Some(Capture { target, win: hotkeys::has_win(current) }) };
     }
+}
+
+/// Stores a typed key combination; returns whether it was valid.
+fn store_key(ctx: &mut Ctx<'_>, target: &CaptureTarget, text: &str) -> bool {
+    match (target, parse_hotkey(text)) {
+        (_, Err(e)) => {
+            ctx.error(format!("'{text}': {e}"));
+            return false;
+        }
+        (CaptureTarget::BindingKey(table, old), Ok(new)) => ctx.rename(table, old, &new),
+        (CaptureTarget::NewBinding(table), Ok(new)) => ctx.add_binding(table, &new),
+        (CaptureTarget::Value(path), Ok(new)) => ctx.set(path, Value::String(new)),
+    }
+    true
+}
+
+/// Stores the key combinations typed into fields that still have the focus (their text is
+/// otherwise stored when they lose it), before saving and before closing, so that Ctrl+S saves
+/// them and closing asks about them. Returns whether a typed combination is left that is not
+/// valid (it stays in its field; the error is shown).
+pub(crate) fn commit_typed_keys(ctx: &mut Ctx<'_>) -> bool {
+    let mut invalid = false;
+    for (key, (target, current)) in std::mem::take(&mut ctx.state.typed_keys) {
+        let Some(text) = ctx.state.buffers.get(&key).cloned() else { continue };
+        if text == current {
+            continue;
+        }
+        if store_key(ctx, &target, &text) {
+            // The field shows the stored value; losing the focus later stores nothing again.
+            ctx.state.buffers.remove(&key);
+        } else {
+            invalid = true;
+            ctx.state.typed_keys.insert(key, (target, current));
+        }
+    }
+    ctx.doc.end_edit();
+    invalid
 }
 
 fn matches_filter(filter: &str, key: &str, value: &Value) -> bool {
@@ -396,7 +430,66 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::backend::config::{Layers, schema_json};
+    use crate::document::Document;
+    use crate::schema::Schema;
+    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::widgets::{Action, Live, NoticeKind, UiState};
+
+    fn doc(text: &str) -> Document {
+        let disk = DiskState {
+            path: "tessera.toml".into(),
+            text: text.to_owned(),
+            bom: false,
+            fingerprint: Fingerprint::of(text.as_bytes()),
+        };
+        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
+    }
+
+    /// Types `text` into a focused key combination field (what `key_field` records).
+    fn typing(state: &mut UiState, field: &str, target: CaptureTarget, current: &str, text: &str) {
+        let key = KeyPath::parse(field);
+        state.buffers.insert(key.clone(), text.to_owned());
+        state.typed_keys.insert(key, (target, current.to_owned()));
+    }
+
+    /// P6-N19: a key combination typed into a field that still has the focus is stored before
+    /// saving and closing (Ctrl+S saves it, closing asks about it); an invalid one stays in its
+    /// field and is reported.
+    #[test]
+    fn typed_key_combinations_are_stored_before_saving() {
+        let file = "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n";
+        let mut d = doc(file);
+        let mut state = UiState::default();
+        let live = Live::default();
+        let bindings = KeyPath::parse("hotkeys.bindings");
+        typing(&mut state, "new-binding", CaptureTarget::NewBinding(bindings.clone()), "", "alt+k");
+        typing(&mut state, "key-h", CaptureTarget::BindingKey(bindings.clone(), "alt+h".into()), "alt+h", "alt+h");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert!(!commit_typed_keys(&mut ctx), "nothing invalid is left");
+        assert!(d.is_dirty(), "the typed binding counts as unsaved");
+        assert!(d.user_value(&bindings.key("alt+k")).is_some());
+        assert!(d.user_value(&bindings.key("alt+h")).is_some(), "an unchanged field changes nothing");
+        assert!(!state.buffers.contains_key(&KeyPath::parse("new-binding")), "the field shows the stored value");
+        assert!(state.actions.is_empty());
+        // Committing again (or the field losing the focus) does not add it twice.
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert!(!commit_typed_keys(&mut ctx));
+        assert!(state.actions.is_empty(), "no 'already bound' error");
+
+        let mut d = doc(file);
+        let mut state = UiState::default();
+        typing(&mut state, "new-binding", CaptureTarget::NewBinding(bindings), "", "alt+");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert!(commit_typed_keys(&mut ctx), "an invalid combination is left");
+        assert_eq!(state.buffers.get(&KeyPath::parse("new-binding")).map(String::as_str), Some("alt+"));
+        assert!(state.typed_keys.contains_key(&KeyPath::parse("new-binding")));
+        assert!(matches!(state.actions.as_slice(), [Action::Notice(NoticeKind::Error, _)]));
+        assert!(!d.is_dirty());
+    }
 
     #[test]
     fn filter() {

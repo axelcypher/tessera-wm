@@ -11,6 +11,10 @@
 //!   reports only changes.
 //!
 //! Changes of the configuration file are reported by a file watcher (no polling).
+//!
+//! When the worker is finished ([`Worker::finish`], also when it is dropped), the file thread
+//! completes the jobs already sent (a save in progress is written completely) before the
+//! application exits.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -155,10 +159,13 @@ pub enum Event {
 /// Wakes the user interface.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
-/// Handle of the worker threads. Dropping it ends the threads.
+/// Handle of the worker threads. Dropping it ends the threads; it waits for the file thread
+/// ([`Worker::finish`]).
 pub struct Worker {
     jobs: Sender<Job>,
-    file_jobs: Sender<Job>,
+    /// The queue of the file thread; `None` once the worker is finished.
+    file_jobs: Option<Sender<Job>>,
+    file_thread: Option<std::thread::JoinHandle<()>>,
     events: Receiver<Event>,
     event_tx: Sender<Event>,
     wake: Waker,
@@ -186,13 +193,12 @@ impl Worker {
             tracing::error!("cannot start the worker thread: {e}");
         }
         let (tx, w) = (event_tx.clone(), Arc::clone(&wake));
-        let spawned = std::thread::Builder::new()
+        let file_thread = std::thread::Builder::new()
             .name("tessera-settings-files".into())
-            .spawn(move || run(&file_rx, &tx, &w, None));
-        if let Err(e) = spawned {
-            tracing::error!("cannot start the file thread: {e}");
-        }
-        let mut worker = Self { jobs, file_jobs, events, event_tx, wake, watch: None };
+            .spawn(move || run(&file_rx, &tx, &w, None))
+            .inspect_err(|e| tracing::error!("cannot start the file thread: {e}"))
+            .ok();
+        let mut worker = Self { jobs, file_jobs: Some(file_jobs), file_thread, events, event_tx, wake, watch: None };
         worker.watch(config_path);
         worker
     }
@@ -222,12 +228,26 @@ impl Worker {
 
     /// Queues a job (on the file thread or the daemon thread, see the module documentation).
     pub fn send(&self, job: Job) {
-        let queue = match job {
-            Job::Save { .. } | Job::Read { .. } | Job::Layers { .. } => &self.file_jobs,
-            _ => &self.jobs,
+        let sent = match job {
+            Job::Save { .. } | Job::Read { .. } | Job::Layers { .. } => {
+                self.file_jobs.as_ref().is_some_and(|q| q.send(job).is_ok())
+            }
+            _ => self.jobs.send(job).is_ok(),
         };
-        if queue.send(job).is_err() {
+        if !sent {
             tracing::error!("the worker thread is gone");
+        }
+    }
+
+    /// Waits until the file thread has done the jobs sent so far (a save in progress is written
+    /// completely) and ends it; further file jobs are not done. Called before the application
+    /// exits.
+    pub fn finish(&mut self) {
+        self.file_jobs = None; // The file thread ends when its queue is empty.
+        if let Some(thread) = self.file_thread.take()
+            && thread.join().is_err()
+        {
+            tracing::error!("the file thread panicked");
         }
     }
 
@@ -235,6 +255,12 @@ impl Worker {
     #[must_use]
     pub fn poll(&self) -> Vec<Event> {
         self.events.try_iter().collect()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -423,5 +449,22 @@ mod tests {
 
         assert!(wakes.load(Ordering::SeqCst) >= 4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P6-N18: closing the application while a save is in progress waits until the file is
+    /// written; the file thread is not cut off.
+    #[test]
+    fn dropping_the_worker_completes_the_save_in_progress() {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-worker-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tessera.toml");
+        let text = format!("[general]\nresize_delta = 30\n{}", "# padding\n".repeat(20_000));
+        let worker = Worker::start(&path, Arc::new(|| {}));
+        worker.send(Job::Save { path: path.clone(), text: text.clone(), bom: false, expected: Fingerprint::missing() });
+        drop(worker);
+        let written = std::fs::read_to_string(&path).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(written.as_deref(), Some(text.as_str()), "the save in progress was cut off");
     }
 }

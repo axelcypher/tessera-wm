@@ -68,6 +68,8 @@ pub fn run(startup: Startup) -> Result<(), String> {
 #[derive(Debug)]
 enum Dialog {
     ConfirmClose,
+    /// "Reload from disk" with unsaved changes.
+    ConfirmReload,
     Conflict(Box<DiskState>),
     PatchFailed(String),
     SaveRefused(String),
@@ -254,10 +256,16 @@ impl App {
     fn disk_read(&mut self, reason: ReadReason, disk: DiskState) {
         match reason {
             ReadReason::Reload | ReadReason::Conflict => {
+                let dropped = self.doc.is_dirty();
                 self.doc.reload(disk);
                 self.raw.revert();
                 self.external = None;
-                self.notice(NoticeKind::Info, "Reloaded tessera.toml from disk.");
+                let text = if dropped {
+                    "Reloaded tessera.toml from disk; Undo brings back the dropped changes."
+                } else {
+                    "Reloaded tessera.toml from disk."
+                };
+                self.notice(NoticeKind::Info, text);
             }
             ReadReason::Changed => {
                 if disk.fingerprint == self.doc.disk().fingerprint {
@@ -296,6 +304,11 @@ impl App {
             self.save_notice(NoticeKind::Error, text);
             return;
         }
+        if self.commit_typed_keys() {
+            // A key combination typed into a field is not valid (reported); it stays there.
+            self.close_after_save = false;
+            return;
+        }
         match raw_text::plan_save(&mut self.doc, &mut self.raw, pending) {
             SavePlan::Write(text) => self.send_save(text, self.doc.disk().fingerprint),
             SavePlan::Unchanged => {
@@ -314,6 +327,19 @@ impl App {
             }
             SavePlan::PatchFailed(e) => self.dialog = Some(Dialog::PatchFailed(e)),
         }
+    }
+
+    /// Stores key combinations typed into a field that still has the focus; returns whether an
+    /// invalid one is left ([`hotkeys_page::commit_typed_keys`]).
+    fn commit_typed_keys(&mut self) -> bool {
+        let mut c = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
+        hotkeys_page::commit_typed_keys(&mut c)
+    }
+
+    /// Reads tessera.toml and the machine files again; unsaved changes are dropped (an undo step).
+    fn reload_from_disk(&mut self) {
+        self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
+        self.worker.send(Job::Layers { path: self.path.clone() });
     }
 
     /// Closes the window after "Save and close" if nothing is left unsaved; otherwise asks again.
@@ -405,11 +431,13 @@ impl App {
         }
     }
 
+    /// Asks before closing with unsaved changes (also a key combination still being typed).
     fn close_requests(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.allow_close
-            && (self.doc.is_dirty() || self.raw.has_unapplied())
-        {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
+            return;
+        }
+        let invalid_key = self.commit_typed_keys();
+        if invalid_key || self.doc.is_dirty() || self.raw.has_unapplied() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::ConfirmClose);
         }
@@ -431,9 +459,12 @@ impl App {
                     self.state.actions.push(Action::OpenImport);
                     ui.close();
                 }
-                if ui.button(s::RELOAD_FROM_DISK).clicked() {
-                    self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
-                    self.worker.send(Job::Layers { path: self.path.clone() });
+                if ui.button(s::RELOAD_FROM_DISK).on_hover_text(s::RELOAD_FROM_DISK_HINT).clicked() {
+                    if self.doc.is_dirty() || self.raw.has_unapplied() {
+                        self.dialog = Some(Dialog::ConfirmReload);
+                    } else {
+                        self.reload_from_disk();
+                    }
                     ui.close();
                 }
                 ui.separator();
@@ -739,6 +770,22 @@ impl App {
                         }
                     });
                 }
+                Dialog::ConfirmReload => {
+                    ui.heading(s::RELOAD_TITLE);
+                    ui.label(s::RELOAD_TEXT);
+                    if self.raw.has_unapplied() {
+                        ui.label(s::RELOAD_TEXT_RAW);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(s::RELOAD_CONFIRM).clicked() {
+                            self.reload_from_disk();
+                            keep = false;
+                        }
+                        if ui.button(s::CANCEL).clicked() {
+                            keep = false;
+                        }
+                    });
+                }
                 Dialog::Conflict(current) => {
                     ui.heading(s::CONFLICT_TITLE);
                     ui.label(s::CONFLICT_TEXT);
@@ -865,6 +912,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// A save in progress is written completely before the application exits.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.worker.finish();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events(ctx);
         self.doc.refresh();

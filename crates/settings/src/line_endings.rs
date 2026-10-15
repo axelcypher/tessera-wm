@@ -13,6 +13,9 @@
 //!
 //! [`crate::patch::render`] converts before it verifies the result, so a conversion that changed a
 //! value could never be written.
+//!
+//! The text editor works with plain line breaks ([`to_lf`]): a text field treats `\r` as a
+//! character of its own. Applied text gets the line endings back with [`restore`].
 
 use std::collections::HashMap;
 
@@ -113,6 +116,20 @@ pub fn mostly_crlf(text: &str) -> bool {
     let crlf = lines.iter().filter(|(_, c)| *c).count();
     let lf = lines.len() - crlf;
     crlf > lf || (crlf == lf && lines.first().is_some_and(|(_, c)| *c))
+}
+
+/// `text` with plain line breaks (`\n`) between its lines; line breaks inside multi-line strings
+/// are part of the value and stay as they are.
+#[must_use]
+pub fn to_lf(text: &str) -> String {
+    let (lines, rest) = lines(text);
+    let mut out = String::with_capacity(text.len());
+    for (line, _) in lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `text` with the line endings of `original` (see the module documentation).
@@ -226,6 +243,20 @@ mod tests {
         assert_eq!(restore(original, edited), "a = 2\r\ns = \"\"\"x\ny\"\"\"\r\n");
         let back: toml::Table = toml::from_str(&restore(original, edited)).unwrap();
         assert_eq!(back["s"].as_str(), Some("x\ny"));
+    }
+
+    #[test]
+    fn plain_line_breaks_for_the_text_editor() {
+        let original = "# header\r\n[general]\nresize_delta = 5\r\ns = \"\"\"x\r\ny\"\"\"\r\nlast = 1";
+        let plain = to_lf(original);
+        assert_eq!(plain, "# header\n[general]\nresize_delta = 5\ns = \"\"\"x\r\ny\"\"\"\nlast = 1");
+        assert_eq!(restore(original, &plain), original, "the round trip keeps every ending");
+        let back: toml::Table = toml::from_str(&plain).unwrap();
+        assert_eq!(back["general"]["s"].as_str(), Some("x\r\ny"), "line breaks inside strings are values");
+        // A line typed into a CRLF file gets CRLF.
+        let crlf = "[general]\r\nresize_delta = 5\r\n";
+        let typed = format!("{}focus_follows_mouse = true\n", to_lf(crlf));
+        assert_eq!(restore(crlf, &typed), "[general]\r\nresize_delta = 5\r\nfocus_follows_mouse = true\r\n");
     }
 
     #[test]
