@@ -180,6 +180,11 @@ moving the installation to another folder, the settings application shows that t
 points to the old location; **Fix** (or `tesserac autostart enable` from the new location)
 updates it.
 
+Windows replaces environment variables such as `%LOCALAPPDATA%` in the entry when it runs it, so
+an entry written by a script with them is understood. For the same reason a path that contains
+the name of a defined variable between `%` signs (a folder named `%USERNAME%`) cannot be
+registered: both commands refuse it, because the entry would start another file.
+
 ### Running elevated
 
 Windows does not let a normal process move windows of elevated (administrator) applications.
@@ -191,6 +196,12 @@ tesserac autostart disable
 $exe = (Get-Command tessera.exe).Source
 schtasks /Create /TN "Tessera" /TR "`"$exe`"" /SC ONLOGON /RL HIGHEST /F
 ```
+
+Leave **Start Tessera when I sign in** in the settings application off then: with the Run key
+entry as well, two instances start at sign-in, and if that one is first, Tessera runs without
+administrator rights. The settings application points this out when it finds such a task (in the
+root folder of the Task Scheduler, named `Tessera` or starting a `tessera.exe`; it only reads the
+Task Scheduler).
 
 While Tessera runs elevated, it starts every program — `exec` commands, the bar, the
 wallpaper/RGB service and the settings application — with your normal (unelevated) rights, as a

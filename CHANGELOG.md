@@ -28,7 +28,12 @@ such as `-rc.1`.
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows
   the entry, and offers **Fix** when the entry starts another `tessera.exe` (an old install
   location) or another configuration file. `tesserac autostart enable` accepts `--config` like
-  `enable-autostart`.
+  `enable-autostart`. Entries are compared as Windows runs them: environment variables
+  (`%LOCALAPPDATA%`, also in `REG_SZ` values) are replaced and the long UNC form
+  `\\?\UNC\server\share\…` is the same path as `\\server\share\…`. A path that contains the name
+  of a defined variable between `%` signs is refused, because Windows would start another file.
+  When a scheduled task starts Tessera elevated at sign-in ("Running elevated"), the switch
+  advises staying off (the Task Scheduler is only read, in the background).
 
 * Desktop icons: a configurable opacity (10–100 %), the commands `toggle-desktop-icons`,
   `show-desktop-icons` and `hide-desktop-icons` (hotkeys; Windows' own "Show desktop icons"
