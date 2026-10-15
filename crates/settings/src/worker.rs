@@ -113,6 +113,8 @@ pub enum Job {
         /// The cache file.
         cache: PathBuf,
     },
+    /// Ask the FX service for the RGB canvas (the device layout and its live colours).
+    RgbPreview,
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -173,6 +175,8 @@ pub enum Event {
     CommunityUpdate(Result<Option<String>, String>),
     /// Result of [`Job::CommunityList`] (`None`: there is no cache yet).
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
+    /// Result of [`Job::RgbPreview`].
+    RgbPreview(Box<crate::device_layout::Fetched>),
 }
 
 /// Wakes the user interface.
@@ -341,6 +345,7 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         Job::CommunityList { cache } => {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
+        Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
         Job::Command { command, reason } => {
             let result = ipc::command(&command).map_err(|e| e.to_string());
             vec![Event::Command { command, reason, result }]
