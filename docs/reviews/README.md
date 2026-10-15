@@ -11,6 +11,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 2 | 7.6 | nicht bestanden | [phase-1-attempt-2.md](phase-1-attempt-2.md) |
 | 1 – tessera-core | 3 | 8.2 | nicht bestanden | [phase-1-attempt-3.md](phase-1-attempt-3.md) |
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
+| 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -26,11 +27,12 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 15.10.2026)
 
-- **Phase 1:** Die Korrekturen für Versuch 5 sind umgesetzt (alle 19 Tests des Reviewers aus
-  Versuch 4 sind grün); der Review von Versuch 5 steht aus. Der erweiterte Property-Test des
-  Reviewers (`rv4_random_sessions_ext_*`) ist vorerst `#[ignore]`: Er findet bei 50 000+ Fällen
-  noch seltene Fälle, z. B. Vollbild → native Maximierung → `toggle-maximize` (ein maximiertes
-  Fenster wird in eine Kachel gesetzt).
+- **Phase 1:** Mit 8.5 bestanden. Offen sind nur niedrige Befunde: RV5-1 (nach Neustart oder
+  Reload kann ein nativ maximiertes, verstecktes Fenster in Kachelgröße maximiert bleiben),
+  RV5-2 (Parken + App-Hide im Minimize-Modus), RV5-3 (geparkte Fenster verlieren ihren Platz
+  über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; die erweiterten
+  Property-Tests sind `#[ignore]`, das Orakel „maximiert füllt den Monitor“ scheitert bei
+  300 000+ Fällen gelegentlich).
 - **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
   Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
   und die niedrigen Befunde N1–N10.
