@@ -1,9 +1,13 @@
 name: CI
 
+# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+
 on:
   push:
     branches: ["**"]
     tags-ignore: ["v*"]
+  # Branches of this repository are covered by their push runs; pull requests only add a run for
+  # branches of forks (see the `if` of each job), so a pull request does not run twice.
   pull_request:
   workflow_dispatch:
 
@@ -11,8 +15,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A newer push to a branch cancels the run of the older one, except on the default branch,
+  # where every commit is checked.
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 env:
   # The toolchain the code is verified with; new compiler lints are adopted deliberately.
@@ -25,9 +31,11 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
@@ -36,13 +44,15 @@ jobs:
   windows:
     name: Windows (build, clippy, test)
     runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
@@ -60,9 +70,9 @@ jobs:
             if ($p.ExitCode -ne 0) { throw "$exe --version exited with $($p.ExitCode)" }
           }
           ./target/release/tesserac.exe check --help
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tessera-windows-x64-${{ github.sha }}
+          name: Tessera-${{ github.sha }}-windows-x64-binaries
           path: |
             target/release/tessera.exe
             target/release/tesserac.exe
@@ -74,13 +84,15 @@ jobs:
   linux:
     name: Linux (portable crates, clippy, test)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
@@ -97,14 +109,63 @@ jobs:
   msrv:
     name: Minimum supported Rust version
     runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read rust-version
         id: msrv
         shell: bash
         run: echo "version=$(grep -m1 '^rust-version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo check --workspace --all-targets --locked
+
+  firmware:
+    name: QMK firmware module (host test)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Compile tessera_rgb.c against QMK stand-ins and play the protocol
+        # Once with RGB_MATRIX_LED_COUNT (QMK 0.19+), once with DRIVER_LED_TOTAL (older QMK).
+        run: |
+          for variant in "" "-DTEST_LEGACY_QMK"; do
+            cc -std=gnu11 -Wall -Wextra -Wstrict-prototypes -Werror $variant -fsanitize=address,undefined \
+              -Ifirmware/qmk/test -Ifirmware/qmk firmware/qmk/tessera_rgb.c firmware/qmk/test/test_tessera_rgb.c \
+              -o "$RUNNER_TEMP/test_tessera_rgb"
+            "$RUNNER_TEMP/test_tessera_rgb"
+          done
+
+  deny:
+    name: Dependencies (cargo deny)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Pinned release of cargo-deny; the archive is checked against this SHA-256 (the one
+      # published with the release).
+      CARGO_DENY_VERSION: "0.20.2"
+      CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install cargo-deny
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$name.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          install "$RUNNER_TEMP/$name/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+      - name: Licenses, bans and sources (deny.toml)
+        run: cargo deny --locked check bans licenses sources
+      - name: Security advisories (RUSTSEC)
+        # A newly published advisory must not block unrelated changes: here it is reported as a
+        # failed step without failing the job. The nightly workflow runs the same check and fails.
+        continue-on-error: true
+        run: cargo deny --locked check advisories

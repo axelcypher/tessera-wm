@@ -1,0 +1,19 @@
+# Weekly update pull requests for the pinned GitHub Actions (SHA pins with a version comment) and
+# for the Cargo dependencies (Cargo.lock; the MSRV in Cargo.toml limits what the resolver picks).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]

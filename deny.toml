@@ -1,0 +1,60 @@
+# cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/), checked by the `deny`
+# job of .github/workflows/ci.yml: `cargo deny check advisories bans licenses sources`.
+
+[graph]
+# The release target, and Linux for the platform independent crates that CI tests there.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = false
+no-default-features = false
+
+[advisories]
+# Vulnerabilities, unsound code and yanked crates fail the check. "Unmaintained" notices fail
+# only for direct dependencies of the workspace: for an indirect one (e.g. ttf-parser below
+# egui, RUSTSEC-2026-0192) there is nothing to do until the crate that pulls it in moves on.
+# An advisory that does not affect Tessera is listed under `ignore` with a reason.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses whose terms the release meets by shipping THIRD-PARTY-NOTICES.html (about.toml uses
+# the same list). Copyleft licenses are not on it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    # The fonts egui embeds in tessera-settings.
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[licenses.private]
+# The workspace crates are not published (publish = false).
+ignore = true
+
+[bans]
+# Duplicate versions are common in a GUI dependency tree (windows-sys, bitflags); they are
+# reported, not fatal.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
