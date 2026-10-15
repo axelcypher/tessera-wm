@@ -27,9 +27,10 @@ commands, and able to migrate a komorebi setup in one step.
   converts `komorebi.json`, `applications.json`, `whkdrc`/`komorebi.ahk` and
   `komorebi.bar.json` with a detailed report.
 * **Enterprise ready:** machine wide defaults and a policy whose settings users cannot change in
-  their file; runtime commands that would change a locked setting are refused (every command is
-  classified). Machine files are only read when only administrators can change them, and a
-  policy that cannot be applied fails closed.
+  their file (also not per workspace); runtime commands and wallpaper/RGB requests that would
+  change a locked setting are refused (every command and request is classified). Machine files
+  are only read when only administrators can change them, and a policy that cannot be applied —
+  also one users may not read, or one deployed while Tessera runs — fails closed.
 * **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
 
 ## Quick start

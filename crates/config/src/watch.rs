@@ -78,11 +78,13 @@ fn forward(res: notify::Result<notify::Event>, tx: &mpsc::Sender<Signal>) {
 /// Watches the directories of the configuration files and calls `on_change` (debounced) when
 /// one of the files is modified, created, renamed or removed.
 ///
-/// The returned watcher must be kept alive; dropping it stops watching.
+/// The returned watcher must be kept alive; dropping it stops watching. A directory that cannot
+/// be watched (e.g. no permission to list it) is skipped with a warning; the other files are
+/// still watched.
 ///
 /// # Errors
 ///
-/// Fails if the platform watcher cannot be created or an existing directory cannot be watched.
+/// Fails if the platform watcher or its thread cannot be created.
 pub fn watch_files(files: &[PathBuf], on_change: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
     let targets: Vec<PathBuf> = files.to_vec();
     let (tx, rx) = mpsc::channel::<Signal>();
@@ -94,7 +96,11 @@ pub fn watch_files(files: &[PathBuf], on_change: impl Fn() + Send + 'static) -> 
     })?;
     let initial = watch_dirs(&resolve(&targets));
     for dir in &initial {
-        watcher.watch(dir, RecursiveMode::NonRecursive)?;
+        // A directory that cannot be watched (e.g. a machine directory users may not list) must
+        // not switch off watching the other files.
+        if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+            tracing::warn!(dir = %dir.display(), error = %e, "cannot watch configuration directory; changes in it are noticed after a restart");
+        }
     }
     std::thread::Builder::new()
         .name("tessera-config-watch".into())

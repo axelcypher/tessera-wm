@@ -137,22 +137,22 @@ fn join_with_timeout(name: &str, handle: std::thread::JoinHandle<()>) {
     }
 }
 
-fn load_config(args: &Args) -> (Config, Option<String>) {
-    match tessera_config::load(args.config.as_deref()) {
-        Ok(loaded) => {
-            for w in &loaded.warnings {
-                tracing::warn!("configuration: {w}");
-            }
-            (loaded.config, None)
-        }
-        Err(e) => (Config::default(), Some(e.to_string())),
+/// Loads the configuration like the daemon: what cannot be applied is left out and the machine
+/// policy stays enforceable (fail closed). Returns the configuration, the keys the policy locks at
+/// runtime and the error, if not everything could be applied.
+fn load_config(args: &Args) -> (Config, Vec<String>, Option<String>) {
+    let (loaded, error) = tessera_config::load_with_fallback(args.config.as_deref());
+    for w in &loaded.warnings {
+        tracing::warn!("configuration: {w}");
     }
+    let locked_keys = loaded.runtime_locked_keys();
+    (loaded.config, locked_keys, error)
 }
 
 /// Runs the service; returns when it shuts down.
 pub fn run(args: &Args) -> ExitCode {
     set_dpi_awareness();
-    let (config, config_error) = load_config(args);
+    let (config, locked_keys, config_error) = load_config(args);
     let _log = logging::init(&LogOptions {
         app: "tessera-fx",
         level: args.log_level.unwrap_or(config.daemon.log_level),
@@ -161,7 +161,7 @@ pub fn run(args: &Args) -> ExitCode {
     });
     tracing::info!(version = %tessera_common::version(), "tessera-fx starting");
     if let Some(e) = &config_error {
-        tracing::error!("configuration not loaded, using defaults until it is fixed: {e}");
+        tracing::error!("configuration not applied completely: {e}");
     }
     let _instance = match tessera_common::instance::acquire("fx") {
         Ok(guard) => guard,
@@ -179,7 +179,7 @@ pub fn run(args: &Args) -> ExitCode {
         post_to_ui(msg::SHUTDOWN, EXIT_FATAL as usize, 0);
     });
 
-    match serve(args, &config, config_error) {
+    match serve(args, &config, locked_keys, config_error) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(e) => {
@@ -189,7 +189,7 @@ pub fn run(args: &Args) -> ExitCode {
     }
 }
 
-fn serve(args: &Args, config: &Config, config_error: Option<String>) -> Result<i32, String> {
+fn serve(args: &Args, config: &Config, locked_keys: Vec<String>, config_error: Option<String>) -> Result<i32, String> {
     let sources = Sources::standard(args.config.as_deref());
     let (control_tx, control_rx) = crossbeam_channel::unbounded::<ControlEvent>();
     let (notify_tx, _) = broadcast::channel(64);
@@ -212,7 +212,8 @@ fn serve(args: &Args, config: &Config, config_error: Option<String>) -> Result<i
         ui: ui_handle,
         audio: AudioCapture::new(shared_audio.clone(), control_tx.clone()),
     };
-    let service = Service::new(config, sources.user.clone(), config_error, standard_search());
+    let mut service = Service::new(config, sources.user.clone(), config_error, standard_search());
+    service.set_locked_keys(locked_keys);
     let controller = Controller::new(
         service,
         control_rx,

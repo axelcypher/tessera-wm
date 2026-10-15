@@ -198,6 +198,31 @@ pub struct Service {
     gpu_epoch: u64,
     /// When the schedule changes next (relative to the last decision).
     wake: Option<Duration>,
+    /// Keys the machine policy locks ([`tessera_config::LoadedConfig::runtime_locked_keys`]):
+    /// requests that would change them are refused (see [`settings_changed_by`]).
+    locked_keys: Vec<String>,
+}
+
+/// The configuration keys an FX request changes at runtime, like
+/// [`tessera_config::policy::settings_changed_by`] for window manager commands. A request is
+/// refused while one of them is locked by the machine policy. The `match` is exhaustive: a new
+/// request does not compile until it is classified.
+#[must_use]
+pub const fn settings_changed_by(request: &FxRequest) -> &'static [&'static str] {
+    match request {
+        // Which wallpaper a monitor shows: the default, the monitor entries and the schedule.
+        FxRequest::SetWallpaper { .. } => &["wallpaper.default", "wallpaper.monitors", "wallpaper.schedule"],
+        FxRequest::SetEffect { .. } => &["rgb.effect"],
+        // Pausing switches the wallpapers off until `resume`; resuming changes no setting.
+        FxRequest::SetPaused { paused: true } => &["wallpaper.enabled"],
+        FxRequest::SetPaused { paused: false }
+        | FxRequest::ListWallpapers
+        | FxRequest::ListEffects
+        | FxRequest::ListDevices
+        | FxRequest::Status
+        | FxRequest::Subscribe
+        | FxRequest::Ping => &[],
+    }
 }
 
 impl std::fmt::Debug for Service {
@@ -268,9 +293,21 @@ impl Service {
             gpu_disabled: None,
             gpu_epoch: 0,
             wake: None,
+            locked_keys: Vec::new(),
         };
         service.rescan();
         service
+    }
+
+    /// Sets the keys the machine policy locks (requests that change them are refused).
+    pub fn set_locked_keys(&mut self, keys: Vec<String>) {
+        self.locked_keys = keys;
+    }
+
+    /// The keys the machine policy locks.
+    #[must_use]
+    pub fn locked_keys(&self) -> &[String] {
+        &self.locked_keys
     }
 
     /// Replaces the local clock (tests use a controllable one).
@@ -826,6 +863,14 @@ impl Service {
     /// Handles an IPC request. `Subscribe` and `Ping` are answered by the transport and only
     /// handled here for completeness.
     pub fn request(&mut self, request: FxRequest, info: &RuntimeInfo) -> (Response, Outputs) {
+        if let Some(key) =
+            tessera_config::policy::locked_setting_among(settings_changed_by(&request), &self.locked_keys)
+        {
+            return (
+                Response::error(format!("the request was refused: the setting {key} is locked by the machine policy")),
+                Outputs::default(),
+            );
+        }
         let response = match request {
             FxRequest::SetWallpaper { monitor, name } => self.set_wallpaper(monitor, name.trim()),
             FxRequest::SetEffect { name } => self.set_effect(name.trim()),

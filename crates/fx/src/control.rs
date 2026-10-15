@@ -57,20 +57,19 @@ pub trait Platform {
     fn audio(&mut self, enabled: bool);
 }
 
-/// Loads the configuration for a reload.
-pub type ConfigLoader = Box<dyn Fn() -> Result<Box<tessera_config::Config>, String> + Send>;
+/// Loads the configuration for a reload, like [`tessera_config::load_with_fallback`]: the
+/// configuration to run with and, if the files could not be applied as they are, the error.
+pub type ConfigLoader = Box<dyn Fn() -> (Box<tessera_config::LoadedConfig>, Option<String>) + Send>;
 
-/// The standard loader: `tessera_config::load` with an optional explicit user file.
+/// The standard loader: [`tessera_config::load_with_fallback`] with an optional explicit user file.
 #[must_use]
 pub fn standard_loader(user: Option<PathBuf>) -> ConfigLoader {
-    Box::new(move || match tessera_config::load(user.as_deref()) {
-        Ok(loaded) => {
-            for w in &loaded.warnings {
-                tracing::warn!("configuration: {w}");
-            }
-            Ok(Box::new(loaded.config))
+    Box::new(move || {
+        let (loaded, error) = tessera_config::load_with_fallback(user.as_deref());
+        for w in &loaded.warnings {
+            tracing::warn!("configuration: {w}");
         }
-        Err(e) => Err(e.to_string()),
+        (Box::new(loaded), error)
     })
 }
 
@@ -174,10 +173,24 @@ impl<P: Platform> Controller<P> {
             ControlEvent::Input(input) => self.service.handle(input, Instant::now()),
             ControlEvent::ConfigChanged => {
                 tracing::info!("configuration changed; reloading");
-                let result = (self.loader)();
-                if let Err(e) = &result {
-                    tracing::error!("configuration not applied (keeping the previous one): {e}");
-                }
+                let (loaded, error) = (self.loader)();
+                let result = match error {
+                    None => Ok(loaded),
+                    // The machine policy locks more than before: what can be applied is applied
+                    // with its locks (fail closed), as in the daemon.
+                    Some(e) if !loaded.locks_beyond(self.service.locked_keys()).is_empty() => {
+                        tracing::error!("configuration not applied completely: {e}");
+                        Ok(loaded)
+                    }
+                    Some(e) => {
+                        tracing::error!("configuration not applied (keeping the previous one): {e}");
+                        Err(e)
+                    }
+                };
+                let result = result.map(|loaded| {
+                    self.service.set_locked_keys(loaded.runtime_locked_keys());
+                    Box::new(loaded.config)
+                });
                 self.service.handle(Input::Config(result), Instant::now())
             }
             ControlEvent::Shutdown => return false,
@@ -421,7 +434,7 @@ mod tests {
     #[test]
     fn requests_round_trip_through_the_controller_thread() {
         let (ctl, tx, recorder, mut notifications) =
-            controller("[wallpaper]\nenabled = true\n", Box::new(|| Err("unused".into())));
+            controller("[wallpaper]\nenabled = true\n", Box::new(|| (loaded("", &[]), Some("unused".into()))));
         let handle = std::thread::spawn(move || ctl.run());
         tx.send(ControlEvent::Input(Input::Monitors(vec![tessera_core::MonitorInfo {
             id: "M".into(),
@@ -458,11 +471,26 @@ mod tests {
         assert!(matches!(reply, Reply::Response(Response::Error { .. })), "{reply:?}");
     }
 
+    /// A loaded configuration as the loader returns it.
+    fn loaded(text: &str, locked_keys: &[&str]) -> Box<tessera_config::LoadedConfig> {
+        let user = PathBuf::from("tessera.toml");
+        Box::new(tessera_config::LoadedConfig {
+            config: tessera_config::parse_str(text, "t").unwrap(),
+            path: user.clone(),
+            user_file_exists: true,
+            files: vec![user.clone()],
+            sources: tessera_config::Sources { machine_defaults: None, user, policy: None },
+            locked_keys: locked_keys.iter().map(|k| (*k).to_owned()).collect(),
+            appended_keys: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+
     #[test]
     fn config_reload_uses_the_loader_and_keeps_old_config_on_error() {
         let loads = Arc::new(Mutex::new(vec![
-            Err("broken".to_owned()),
-            Ok(Box::new(tessera_config::parse_str("[wallpaper]\nenabled = true\n", "t").unwrap())),
+            (loaded("", &[]), Some("broken".to_owned())),
+            (loaded("[wallpaper]\nenabled = true\n", &[]), None),
         ]));
         let l = Arc::clone(&loads);
         let (mut ctl, _tx, recorder, _n) = controller("", Box::new(move || l.lock().unwrap().remove(0)));
@@ -473,6 +501,45 @@ mod tests {
         assert!(ctl.step(ControlEvent::ConfigChanged));
         assert!(recorder.0.lock().unwrap().contains(&"windows true".to_owned()));
         assert!(!ctl.step(ControlEvent::Shutdown));
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_applied_is_enforced_at_reload() {
+        // N9 (phase 2, attempt 3): the FX service fails closed like the daemon.
+        let loads = Arc::new(Mutex::new(vec![(loaded("", &["rgb.effect"]), Some("broken policy".to_owned()))]));
+        let l = Arc::clone(&loads);
+        let (mut ctl, _tx, _recorder, _n) = controller("", Box::new(move || l.lock().unwrap().remove(0)));
+        let outputs = ctl.service.start();
+        ctl.apply(outputs);
+        assert!(ctl.service.locked_keys().is_empty());
+        assert!(ctl.step(ControlEvent::ConfigChanged));
+        assert_eq!(ctl.service.locked_keys(), ["rgb.effect"], "the new lock applies although the files are broken");
+    }
+
+    #[test]
+    fn requests_that_change_locked_settings_are_refused() {
+        // N9 (phase 2, attempt 3): FX requests are checked against the policy like commands.
+        let (mut ctl, _tx, _recorder, _n) = controller("", Box::new(|| (loaded("", &[]), None)));
+        let info = crate::service::RuntimeInfo::default();
+        let refused =
+            |response: &Response| matches!(response, Response::Error { message } if message.contains("locked"));
+        ctl.service.set_locked_keys(vec!["rgb.effect".into(), "wallpaper".into()]);
+        for request in [
+            FxRequest::SetEffect { name: "spectrum".into() },
+            FxRequest::SetWallpaper { monitor: None, name: "plasma".into() },
+            FxRequest::SetWallpaper { monitor: Some(0), name: "plasma".into() },
+            FxRequest::SetPaused { paused: true },
+        ] {
+            let (response, _) = ctl.service.request(request.clone(), &info);
+            assert!(refused(&response), "{request:?}: {response:?}");
+        }
+        for request in [FxRequest::SetPaused { paused: false }, FxRequest::ListEffects, FxRequest::Ping] {
+            let (response, _) = ctl.service.request(request.clone(), &info);
+            assert!(!refused(&response), "{request:?}: {response:?}");
+        }
+        ctl.service.set_locked_keys(vec!["wallpaper.fps".into()]);
+        let (response, _) = ctl.service.request(FxRequest::SetPaused { paused: true }, &info);
+        assert!(!refused(&response), "another key of the section is locked: {response:?}");
     }
 
     /// A clock whose time the test sets; every wall time is "10 ms away".
@@ -492,7 +559,7 @@ mod tests {
     fn the_controller_wakes_up_for_schedule_changes() {
         let config = "[wallpaper]\nenabled = true\n\
                       [[wallpaper.schedule]]\nplaylist = [\"plasma\", \"waves\"]\ninterval_minutes = 1\n";
-        let (mut ctl, tx, recorder, _n) = controller(config, Box::new(|| Err("unused".into())));
+        let (mut ctl, tx, recorder, _n) = controller(config, Box::new(|| (loaded("", &[]), Some("unused".into()))));
         let minute = |m: u32| crate::playlist::LocalTime::from_civil(2026, 10, 14, m * 60_000).unwrap();
         let clock = TestClock(Arc::new(Mutex::new(minute(0))));
         ctl.service.set_clock(Box::new(clock.clone()));
