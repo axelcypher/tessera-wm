@@ -86,12 +86,14 @@
 //!    Tessera's own request. With minimize-hiding the same holds for a window the user minimized
 //!    a moment before, whether Tessera hides or shows it: Tessera's minimize and the user's look
 //!    identical (the documented limitation of `HidingBehaviour::Minimize`). With hide-hiding, a
-//!    window the user minimized a moment before Tessera hid it is told apart, but becomes as
-//!    ambiguous when the hiding behaviour is switched to minimizing later. So is a window the user
-//!    minimized a moment before Tessera minimized it on request (`minimize`), and, with
-//!    minimize-hiding, a window the user minimizes after Tessera skipped minimizing it (its
-//!    application had hidden it: minimizing would have shown it) and before Tessera showed it
-//!    again: the user's minimize looks like the late echo of Tessera's.
+//!    window the user minimized a moment before Tessera hid it is told apart, also when the
+//!    hiding behaviour is switched to minimizing later (the core remembers that it used
+//!    `SW_HIDE`). Ambiguous is a window the user minimized a moment before Tessera minimized it on
+//!    request (`minimize`). *Simplified*, not indistinguishable: with minimize-hiding, a window
+//!    the user minimizes after Tessera skipped minimizing it (its application had hidden it:
+//!    minimizing would have shown it) and before Tessera showed it again: the executor knows that
+//!    it sent nothing, but does not tell the core, so the user's minimize is taken for the late
+//!    echo of Tessera's (the window stays on its workspace instead of leaving it).
 //! 3. **Undone and redone.** Tessera hid a window; its application or the user showed (restored)
 //!    it and it is hidden (minimized) again before Tessera processed the first notification: the
 //!    second action looks like a late echo of Tessera's own hide.
@@ -1053,11 +1055,10 @@ impl Sim {
         let (hide_note, min_note, undid) = (o.hide_note, o.min_note, o.undid_tessera);
         let app_hid =
             hide && mode == HidingBehaviour::Hide && o.hidden_by == Some(Cause::App) && self.pending(hide_note);
-        // With hide-hiding the core tells the user's minimize from Tessera's hide, but the window's
-        // state is ambiguous once minimize-hiding is switched on later.
-        let user_min = (mode == HidingBehaviour::Minimize || hide)
-            && o.minimized_by == Some(Cause::User)
-            && self.pending(min_note);
+        // With hide-hiding the core tells the user's minimize from Tessera's hide, also once
+        // minimize-hiding is switched on later (it remembers that it used `SW_HIDE`).
+        let user_min =
+            mode == HidingBehaviour::Minimize && o.minimized_by == Some(Cause::User) && self.pending(min_note);
         let o = self.windows.get_mut(&w).expect("exists");
         if app_hid {
             o.hidden_ambiguous = true;
@@ -1531,6 +1532,17 @@ impl Platform for Sim {
     fn moved_by_user(&mut self, window: WindowId) {
         self.exec.targets.remove(&window);
         self.mover_cmd(MoveCmd::Cancel(window));
+    }
+
+    fn moved_elsewhere(&mut self, window: WindowId) {
+        let Some(target) = self.exec.targets.get(&window).copied() else { return };
+        let Some(o) = self.windows.get(&window) else { return };
+        if o.info.flags.minimized || o.info.flags.maximized {
+            return;
+        }
+        if o.info.rect != target {
+            self.exec.targets.remove(&window);
+        }
     }
 
     fn flush_styles(&mut self, _timeout: Duration) -> Option<Vec<WindowId>> {

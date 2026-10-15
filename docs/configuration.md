@@ -83,7 +83,9 @@ then merged:
   workspaces in `[[monitors]]` of the lower layers that would override it (`layout` and
   `layout_rules`, `container_padding`, `workspace_padding`) are not used; while it locks
   `general.default_workspaces`, their workspace lists are not used. `tesserac check` reports each
-  of them. A policy that sets `[[monitors]]` itself decides the workspaces' values.
+  of them. A policy that sets `[[monitors]]` itself (without `append`) decides the workspaces'
+  values; with `append = ["monitors"]` the monitors of the lower layers stay, and their values
+  under a locked key are left out as described.
 * The merged result is validated once more. Any error makes the whole configuration invalid (the
   previous configuration stays active).
 
@@ -104,8 +106,8 @@ what can be applied, and show the error as a notification:
 A policy is never "half applied": either it is valid and applied, or its keys are locked to
 their defaults. The same holds while Tessera runs: a policy deployed or changed later that
 cannot be applied is enforced at the next reload with its locks. A broken user file alone keeps
-the running configuration (and its locks) active until it is fixed. The wallpaper/RGB service
-(`tessera-fx`) follows the same rules.
+the running configuration (and its locks) active until it is fixed. The status bar
+(`tessera-bar`) and the wallpaper/RGB service (`tessera-fx`) follow the same rules.
 
 ## Machine defaults and policy
 
@@ -163,7 +165,11 @@ policy restricted to administrators — is **not** ignored: only an administrato
 there, so Tessera fails closed and locks all settings (see
 [When a file cannot be applied](#when-a-file-cannot-be-applied)). The same holds when users may
 not even look into the protected directory. A directory whose own permissions users cannot read
-cannot be verified and is ignored like an unprotected one.
+cannot be verified and is ignored like an unprotected one (any user could have created it). So
+to keep the policy from users, restrict **the file**, not the folder: removing `Users` from the
+folder (for example with `icacls` and grants for `Administrators` and `SYSTEM` only) also takes
+away their right to read its permissions, and the policy is then ignored for every standard
+user.
 
 The MSI installer creates `C:\ProgramData\Tessera` with these permissions (owner
 `Administrators`; full control for `Administrators` and `SYSTEM`, read for `Users`; no
@@ -356,8 +362,11 @@ Focus, hiding and placement behaviour.
 | `window_hiding` | `"hide"` \| `"minimize"` | `"hide"` | How windows on inactive workspaces are hidden (default `hide`). |
 | `workspace_back_and_forth` | bool | `false` | Focusing the already focused workspace switches to the previous one. |
 
-`global_work_area_offset` (and the per-monitor `work_area_offset`) are plain insets in logical
-pixels: `{ top = 40 }` keeps 40 pixels free at the top of every monitor (e.g. for another bar).
+`global_work_area_offset` (and the per-monitor `work_area_offset`) are plain insets: `{ top = 40 }`
+keeps 40 pixels free at the top of every monitor (e.g. for another bar). They are logical pixels
+with `layout.scale_with_dpi = true` (the default) and physical pixels with `false` (as written by
+the komorebi migration): then a monitor scaled to 150 % needs 1.5 times the offset to keep a
+40 px bar free.
 
 ## [layout]
 
@@ -948,7 +957,7 @@ Lengths (`height`, `margin`, paddings, radii, widths, spacing) and font sizes ar
 | `overrides` | list of tables | `[]` | Settings for some monitors, see [`[[bar.overrides]]`](#baroverrides). |
 | `padding` | number | `8.0` | Space between the bar's edges and the first and last widget (0–200). |
 | `position` | `"top"` \| `"bottom"` | `"top"` | Monitor edge the bar is attached to. |
-| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom`, or the bar covers the edge of tiled windows (`tesserac check` warns). |
+| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom` (times the monitor's scaling with `layout.scale_with_dpi = false`; also for `[[bar.overrides]]` that move or enlarge the bar), or the bar covers the edge of tiled windows (`tesserac check` warns). |
 | `right` | list of widget names | `["media", "cpu", "memory", "network", "volume", "battery", "power"]` | Widgets on the right side. |
 | `warning_color` | colour | `"#f9e2af"` | Text of widgets at or above their `warning` threshold. |
 | `widget_background` | colour |  | Background "pill" behind every widget (none = transparent). |

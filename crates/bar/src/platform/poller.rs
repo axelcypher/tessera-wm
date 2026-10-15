@@ -100,21 +100,40 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob, paused: b
         tracing::error!(kind = ?job.kind, "no dedicated poller for this source");
         return;
     };
+    poll(rx, probe.as_mut(), job, paused, |update| mailbox.post_source(update));
+}
+
+/// The loop of a poller: takes the readings when they are due and handles the control
+/// messages, until the control channel is disconnected. `post` hands a changed reading to the UI.
+fn poll(
+    rx: &Receiver<PollerMsg>,
+    probe: &mut dyn Probe,
+    job: PollJob,
+    paused: bool,
+    mut post: impl FnMut(SourceUpdate),
+) {
     let kind = job.kind.clone();
     // Paused before anything is due (V2-N3): no reading (for the weather an HTTPS request)
     // while nobody can see the bar.
     let mut schedule: Scheduler<()> =
         Scheduler::started(std::slice::from_ref(&job), None, paused, Instant::now(), |_| ());
+    // A level was set and is read back next.
+    let mut read_back = false;
     loop {
         let now = Instant::now();
-        for j in schedule.due(now) {
-            let reading = probe.read(j.interval);
-            if let Some(update) = reading.update
-                && j.is_new(&update)
-            {
-                mailbox.post_source(update);
+        // Levels requested while the last one was being set are set first: reading back the
+        // older one would make the widget and the slider jump back (V3-N1).
+        if !(read_back && !rx.is_empty()) {
+            read_back = false;
+            for j in schedule.due(now) {
+                let reading = probe.read(j.interval);
+                if let Some(update) = reading.update
+                    && j.is_new(&update)
+                {
+                    post(update);
+                }
+                j.run_after(Instant::now(), reading.next);
             }
-            j.run_after(Instant::now(), reading.next);
         }
         let first = match schedule.deadline() {
             Some(d) => rx.recv_deadline(d),
@@ -143,8 +162,53 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<PollerMsg>, job: PollJob, paused: b
                     // Read the new level back at once (it is posted even if it did not change,
                     // so that a slider snaps back to the real value).
                     schedule.refresh(Instant::now());
+                    read_back = true;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossbeam_channel::Sender;
+
+    use super::*;
+
+    /// A display whose `set_level` is slow: while it sets the first level, the user turns the
+    /// wheel on (`more`).
+    struct SlowDisplay {
+        level: u8,
+        more: Option<(Sender<PollerMsg>, Vec<u8>)>,
+    }
+
+    impl Probe for SlowDisplay {
+        fn read(&mut self, interval: Duration) -> Reading {
+            Reading::new(Some(SourceUpdate::Brightness(Some(self.level))), interval)
+        }
+
+        fn set_level(&mut self, percent: u8) {
+            if let Some((tx, levels)) = self.more.take() {
+                for level in levels {
+                    tx.send(PollerMsg::SetLevel(level)).expect("the poller listens");
+                }
+            }
+            self.level = percent;
+        }
+    }
+
+    /// V3-N1: three quick wheel steps (55, 60, 65): the level set first is not read back while
+    /// the newer ones wait; the widget sees 50 and then 65, never 55 again.
+    #[test]
+    fn read_back_waits_for_newer_levels() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut display = SlowDisplay { level: 50, more: Some((tx.clone(), vec![60, 65])) };
+        tx.send(PollerMsg::SetLevel(55)).expect("the poller listens");
+        drop(tx);
+        let mut posted = Vec::new();
+        let job = PollJob { kind: PollKind::Brightness, interval: Duration::from_secs(5) };
+        poll(&rx, &mut display, job, false, |update| posted.push(update));
+        assert_eq!(display.level, 65);
+        assert_eq!(posted, vec![SourceUpdate::Brightness(Some(50)), SourceUpdate::Brightness(Some(65))]);
     }
 }

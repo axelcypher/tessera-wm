@@ -2,7 +2,7 @@
 //
 // Included by tests.rs (the tests use its private Harness and the rv3_ helpers). Run them with
 // `cargo test -p tessera-core rv4_`; the property tests with `PROPTEST_CASES=100000 cargo test
-// --release -p tessera-core rv4_random_sessions -- --ignored`.
+// --release -p tessera-core rv4_random_sessions` (CI and the nightly run include them).
 //
 // Each of these failed on 9378d26 and confirms a finding of docs/reviews/phase-1-attempt-4.md;
 // all of them pass since the fixes of attempt 5:
@@ -827,7 +827,8 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     Op3::Base(base) => run_one(&mut h, base),
                     Op3::NativeMaximize(n) => {
                         let id = w(u64::from(*n) + 1);
-                        if h.os_visible(id) && !h.os[&id].info.flags.maximized {
+                        // A fullscreen window has no title bar to maximize it with.
+                        if h.os_visible(id) && !h.os[&id].info.flags.maximized && !h.os[&id].info.flags.fullscreen {
                             let r = h.rect(id);
                             let m = rv3_monitor_rect_of(&h, &r)
                                 .or_else(|| h.wm.monitors().iter().find(|m| m.info.primary).map(|m| m.info.rect))
@@ -926,13 +927,11 @@ proptest! {
     })]
 
     #[test]
-    #[ignore = "open rare cases at 50 000+ cases, see docs/reviews/README.md (Offene Punkte)"]
     fn rv4_random_sessions_ext_hide(ops in proptest::collection::vec(op4(), 1..60)) {
         run_ops4(HidingBehaviour::Hide, &ops);
     }
 
     #[test]
-    #[ignore = "open rare cases at 50 000+ cases, see docs/reviews/README.md (Offene Punkte)"]
     fn rv4_random_sessions_ext_minimize(ops in proptest::collection::vec(op4(), 1..60)) {
         run_ops4(HidingBehaviour::Minimize, &ops);
     }

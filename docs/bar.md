@@ -396,7 +396,8 @@ units = "metric"             # or "imperial"
   forecast and retries after 2, 4, 8, … minutes; when nothing succeeded for two hours it hides.
   Refreshes (waking the display, the `refresh` action) request again only when the last forecast
   is older than five minutes, and after a failure not before the next retry is due (at most five
-  minutes after the failed request).
+  minutes after the failed request). A refresh that does not request again shows the last
+  forecast and leaves the next regular request where it was.
 
 ### `tray`
 
@@ -863,9 +864,10 @@ every exit, also after a crash (a panic, or an access violation in a driver or s
 Only when its process is killed forcefully (Task Manager, `taskkill /f`) or aborts can the
 space stay reserved until Explorer notices; restarting the bar or Explorer fixes it.
 
-**The bar runs as administrator.** When the daemon runs elevated, the bar does too. It still
-receives Explorer's notifications (Explorer restarts, fullscreen applications), which Windows
-would otherwise block between processes of different integrity levels.
+**Running as administrator.** The bar runs with the user's normal rights, also when the daemon
+runs elevated (the daemon starts it unelevated). Started elevated by hand, it still receives
+Explorer's notifications (Explorer restarts, fullscreen applications), which Windows would
+otherwise block between processes of different integrity levels.
 
 **Without Explorer (another shell).** The bar cannot reserve its band without Explorer; it then
 stays above other windows instead and becomes a normal reserved bar again once Explorer starts.
