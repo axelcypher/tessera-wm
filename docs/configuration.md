@@ -353,7 +353,7 @@ Focus, hiding and placement behaviour.
 | `follow_activation` | bool | `true` | Switch to a window's workspace when it activates itself (e.g. a notification click). |
 | `global_work_area_offset` | `{ left, top, right, bottom }` | `{"bottom": 0, "left": 0, "right": 0, "top": 0}` | Offset applied to the work area of every monitor. |
 | `mouse_follows_focus` | bool | `true` | Move the mouse cursor to the focused window (default `true`). |
-| `new_window` | `"create"` \| `"append"` | `"create"` | Whether new windows get their own container or join the focused stack (default `create`). |
+| `new_window` | `"create"` \| `"append"` | `"create"` | Whether new windows get their own container or join the focused stack (default `create`; on a workspace without tiling they always get their own). |
 | `new_window_monitor` | `"focused"` \| `"window"` | `"focused"` | Which monitor a new window without a placement rule is assigned to (default `focused`). |
 | `new_window_position` | `"end"` \| `"after-focused"` \| `"start"` | `"end"` | Position of a newly created container in the layout (default `end`). |
 | `resize_delta` | integer | `50` | Pixels a `resize-edge` command moves an edge. |
@@ -645,27 +645,45 @@ workspace = "music"
 # Discord and Telegram share a stack; Spotify gets a stack of its own on "music".
 ```
 
-* When Tessera places a tiled window of a group on a workspace (when it starts managing the
-  window, or when a rule with `enforce = "always"` brings it to another workspace) and a tiled
-  window of the same group is already there, the window joins that window's stack, on top. A
-  window Tessera starts managing also takes the focus of the workspace, as with
-  `general.new_window = "append"`. With several stacks of the group on the workspace, it joins
-  the one that had the focus last.
+* When Tessera places a tiled window of a group on a workspace and a tiled window of the same
+  group is already there, the window joins that window's stack. With several stacks of the group
+  on the workspace, it joins the one that had the focus last.
 * Otherwise the window gets a tile of its own as usual (by `slot` and
   `general.new_window_position`; also with `new_window = "append"`, so that it does not end up in
   the stack of an unrelated window).
 * The group goes before `general.new_window`, and `slot` is ignored while the group's stack
   exists. Windows without a group behave as before.
 * Groups apply per workspace: a window of the group on another workspace does not count.
+* On a workspace without tiling (`tiling = false`, `toggle-tiling`) nothing is stacked: such a
+  workspace draws no stackbars, so the windows behind the front window of a stack would be out
+  of reach. Every new window gets a tile of its own there, also with `new_window = "append"`.
 * Floating (`action = "float"`, `geometry`), sticky and ignored windows are not stacked;
   `tesserac check` warns about a rule that combines `stack` with one of them, and about an empty
   group name (which Tessera ignores).
-* Group names ignore case and surrounding spaces. Like every attribute, the last matching rule
-  that sets `stack` wins (rules that the policy appends come last), and a rule with `stack`
-  counts as placement: it lifts a community `ignore` it covers, like `workspace`.
+* Group names ignore surrounding spaces and the case of ASCII letters, like workspace names
+  (`"Chat"` and `"CHAT"` are one group, `"ärzte"` and `"ÄRZTE"` two). Like every attribute, the
+  last matching rule that sets `stack` wins (rules that the policy appends come last), and a rule
+  with `stack` counts as placement: it lifts a community `ignore` it covers, like `workspace`.
 * You can move a window out of its stack at any time; Tessera does not put it back on its own,
   only the next time it places the window. Restoring a session after a restart and reconnecting a
   monitor keep the stacks as they were.
+
+Tessera places a window, and stacks it, in these cases:
+
+* **It starts managing the window**: the window opens, or it is shown again after Tessera had let
+  it go. With `window_hiding = "hide"` (the default) Tessera lets a window go that its
+  application hides, for example when Discord closes to the tray; when it comes back it is
+  managed anew and joins the group's stack again, also if you had taken it out. The window comes
+  to the front of the stack and takes the focus of the workspace, as with
+  `general.new_window = "append"`.
+* **A rule with `enforce = "always"` brings it to another workspace** (when it is shown again or
+  changes its title, or right away for a rule added with a command such as `workspace-rule`).
+  The window joins the stack behind the window in front: what you see and
+  the focus do not change.
+
+These do not place the window, so it keeps its tile: restoring it from the minimized state,
+its return from another virtual desktop, `toggle-float` back to tiling, a reload of the
+configuration, and your own commands (`move-to-workspace`, `unstack`, ...).
 
 ### Geometry and sticky windows
 

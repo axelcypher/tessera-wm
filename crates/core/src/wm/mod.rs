@@ -1365,7 +1365,9 @@ impl WindowManager {
                         c.push(w);
                     }
                     ws.set_focused(ci);
-                } else if append && outcome.slot.is_none() && !ws.containers().is_empty() {
+                } else if append && outcome.slot.is_none() && ws.tiling && !ws.containers().is_empty() {
+                    // Not on a workspace without tiling: it draws no stackbars, so the window
+                    // behind the new one would be out of reach.
                     if let Some(c) = ws.focused_container_mut() {
                         c.push(w);
                     }

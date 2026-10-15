@@ -588,16 +588,12 @@ fn stack_group(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
                 let mut text = current.clone();
                 let resp = ui.add(egui::TextEdit::singleline(&mut text).hint_text("none").desired_width(160.0));
                 if resp.changed() {
-                    match rules::stack_value(&text) {
-                        Some(v) => ctx.set(&kp, v),
-                        None => ctx.reset(&kp),
-                    }
+                    type_stack_group(ctx, &kp, &text);
                 }
                 if resp.lost_focus() {
                     ctx.doc.end_edit();
                 }
-                let others: Vec<String> =
-                    groups.into_iter().filter(|g| !g.eq_ignore_ascii_case(current.trim())).collect();
+                let others = other_stack_groups(groups, &current);
                 if !others.is_empty() {
                     egui::ComboBox::from_id_salt((&kp, "groups"))
                         .selected_text(s::STACK_GROUPS_IN_USE)
@@ -605,7 +601,7 @@ fn stack_group(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
                         .show_ui(ui, |ui| {
                             for g in others {
                                 if ui.selectable_label(false, &g).clicked() {
-                                    ctx.set(&kp, Value::String(g));
+                                    choose_stack_group(ctx, &kp, g);
                                 }
                             }
                         });
@@ -613,6 +609,28 @@ fn stack_group(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             },
         );
     });
+}
+
+/// The text of the stack group field changed: store it, or remove the key for an empty or blank
+/// text. Typing is one undo step until the field loses the focus.
+fn type_stack_group(ctx: &mut Ctx<'_>, kp: &KeyPath, text: &str) {
+    match rules::stack_value(text) {
+        Some(v) => ctx.set(kp, v),
+        None => ctx.reset(kp),
+    }
+}
+
+/// A group chosen from "Groups in use" (one undo step of its own).
+fn choose_stack_group(ctx: &mut Ctx<'_>, kp: &KeyPath, group: String) {
+    ctx.doc.end_edit();
+    ctx.set(kp, Value::String(group));
+    ctx.doc.end_edit();
+}
+
+/// The groups offered for a rule whose group is `current`: the other groups in use (names
+/// ignore the case of ASCII letters, like in Tessera).
+fn other_stack_groups(groups: Vec<String>, current: &str) -> Vec<String> {
+    groups.into_iter().filter(|g| !g.eq_ignore_ascii_case(current.trim())).collect()
 }
 
 /// Editor of a window condition: operator, text, "not" and case sensitivity. Lists of
@@ -781,6 +799,37 @@ mod tests {
         }
         assert!(!d.is_dirty(), "rendering changes nothing");
         assert_eq!(rules::stack_groups(d.effective()), ["chat", "media"]);
+    }
+
+    /// Typing a group, clearing the field (the key is removed, no blank group is written),
+    /// choosing a group in use, and undo: typing is one step, clearing and choosing one each.
+    #[test]
+    fn editing_the_stack_group() {
+        let mut d = doc("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"Telegram.exe\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let kp = KeyPath::parse("rules[1].stack");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        for text in ["m", "me", "media"] {
+            type_stack_group(&mut ctx, &kp, text);
+        }
+        ctx.doc.end_edit();
+        assert_eq!(ctx.doc.user_value(&kp).and_then(Value::as_str), Some("media"));
+        type_stack_group(&mut ctx, &kp, " ");
+        ctx.doc.end_edit();
+        assert!(ctx.doc.user_value(&kp).is_none(), "a blank field removes the key");
+        let offered = other_stack_groups(rules::stack_groups(ctx.doc.effective()), "");
+        assert_eq!(offered, ["chat"]);
+        assert!(other_stack_groups(vec!["chat".into()], " CHAT ").is_empty(), "the rule's own group is not offered");
+        choose_stack_group(&mut ctx, &kp, "chat".into());
+        assert_eq!(ctx.doc.user_value(&kp).and_then(Value::as_str), Some("chat"));
+        assert!(d.undo());
+        assert!(d.user_value(&kp).is_none(), "undo the choice");
+        assert!(d.undo());
+        assert_eq!(d.user_value(&kp).and_then(Value::as_str), Some("media"), "undo the clearing");
+        assert!(d.undo());
+        assert!(d.user_value(&kp).is_none(), "typing was one step");
+        assert!(!d.is_dirty());
     }
 
     #[test]

@@ -1607,7 +1607,9 @@ fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
          [[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n\
          [[rules]]\nexe = \"float.exe\"\naction = \"float\"\n\
          [[rules]]\nexe = \"player.exe\"\naction = \"manage\"\n\
-         [[rules]]\nexe = \"app2.exe\"\ntitlebar = false\n"
+         [[rules]]\nexe = \"app2.exe\"\ntitlebar = false\n\
+         [[rules]]\nexe = \"app0.exe\"\nstack = \"chat\"\n\
+         [[rules]]\nexe = \"app1.exe\"\nstack = \"chat\"\n"
     );
     if variant == 2 {
         text.push_str("[[rules]]\nexe = \"app1.exe\"\naction = \"ignore\"\n");

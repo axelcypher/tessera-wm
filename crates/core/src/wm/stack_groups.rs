@@ -21,8 +21,13 @@ impl WindowManager {
     /// The container of `ws` that a window of `group` joins: one holding another window of the
     /// group. With several, the most recently focused one (by the focus history, then the
     /// focused container of the workspace, then the first in layout order). `except` is the
-    /// window being placed.
+    /// window being placed. None on a workspace without tiling: it draws no stackbars, so the
+    /// windows behind the front window of a stack would be out of reach. Group names ignore the
+    /// case of ASCII letters, like workspace names.
     pub(super) fn stack_group_container(&self, ws: &Workspace, group: &str, except: WindowId) -> Option<usize> {
+        if !ws.tiling {
+            return None;
+        }
         let of_group =
             |w: &WindowId| *w != except && self.stack_group_of(*w).is_some_and(|g| g.eq_ignore_ascii_case(group));
         let candidates: Vec<usize> = ws
