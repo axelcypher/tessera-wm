@@ -1172,6 +1172,9 @@ impl Sim {
                 } else {
                     self.post(w, Req::ShowNoActivate, Why::User);
                     self.exec.restoring.insert(w);
+                    if self.exec.deferred_unmaximize.remove(&w) {
+                        self.exec_unmaximize_now(w, true);
+                    }
                 }
             }
             Effect::Unmaximize(w) => self.exec_unmaximize(w),
@@ -1203,6 +1206,9 @@ impl Sim {
         let posted = if self.exec.deferred_restore.remove(&w) {
             self.post(w, Req::ShowNoActivate, Why::User);
             self.exec.restoring.insert(w);
+            if unmaximize {
+                self.exec_unmaximize_now(w, true);
+            }
             true
         } else {
             let req = match hidden_by {
@@ -1218,7 +1224,7 @@ impl Sim {
             }
             if unmaximize {
                 if req.is_some() {
-                    self.exec_unmaximize_now(w);
+                    self.exec_unmaximize_now(w, hidden_by == Some(HidingBehaviour::Minimize));
                 } else {
                     self.exec.deferred_unmaximize.insert(w);
                 }
@@ -1244,16 +1250,16 @@ impl Sim {
         if self.exec.hidden.contains_key(&w) || !f.visible {
             self.exec.deferred_unmaximize.insert(w);
         } else {
-            self.exec_unmaximize_now(w);
+            self.exec_unmaximize_now(w, false);
         }
     }
 
     /// `WinPlatform::unmaximize_now`.
-    fn exec_unmaximize_now(&mut self, w: WindowId) {
+    fn exec_unmaximize_now(&mut self, w: WindowId, restoring: bool) {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
-        if f.minimized {
+        if f.minimized && !restoring {
             self.post(w, Req::RestoreToNormal, Why::Layout);
-        } else if f.maximized {
+        } else if f.minimized || f.maximized {
             self.post(w, Req::ShowNoActivate, Why::Layout);
             if let Some(rect) = self.exec.targets.get(&w).copied() {
                 let known = self.exec.measured.contains(&w);
@@ -1507,6 +1513,14 @@ impl Platform for Sim {
         self.exec.restoring.remove(&window);
         self.exec.targets.remove(&window);
         self.mover_cmd(MoveCmd::Cancel(window));
+    }
+
+    fn release_hidden(&mut self, window: WindowId) {
+        let visible = self.windows.get(&window).is_some_and(|o| o.info.flags.visible);
+        if self.exec.deferred_unmaximize.remove(&window) && visible {
+            self.exec_unmaximize_now(window, false);
+        }
+        self.release_window(window);
     }
 
     fn window_restored(&mut self, window: WindowId) {
@@ -3555,3 +3569,7 @@ fn regressions_minimize() {
 /// The tests of the phase 3 review, attempt 3 (they use the simulation).
 #[path = "tests_rv3_3.rs"]
 mod tests_rv3_3;
+
+/// The tests of the phase 3 review, attempt 4 (they use the simulation).
+#[path = "tests_p3v4.rs"]
+mod tests_p3v4;

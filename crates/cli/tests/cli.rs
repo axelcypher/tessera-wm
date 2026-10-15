@@ -128,6 +128,10 @@ fn commands_need_a_running_daemon() {
         let run = sb.run(args);
         run.expect(3);
         assert!(run.stderr().contains("is not running"), "{args:?}: {}", run.stderr());
+        // P2v5-N1: the namespace is named, since a Tessera started without it is not reached.
+        let namespace = format!("in the IPC namespace \"{}\" (TESSERA_IPC_NAMESPACE)", sb.namespace);
+        assert!(run.stderr().contains(&namespace), "{args:?}: {}", run.stderr());
+        assert!(!run.stderr().contains("tesserac start"), "{args:?}: {}", run.stderr());
     }
 }
 

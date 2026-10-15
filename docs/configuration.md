@@ -732,9 +732,13 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
     two made-up programs, each installed in the usual places: `C:\Program Files`,
     `C:\Program Files (x86)`, `WindowsApps`, `AppData\Local`, `AppData\Local\Programs`,
     `AppData\Roaming`, `C:\Windows` and `System32`, the root of every drive (`C:\` to `Z:\`) and
-    a network share (`\\server\share`). A condition that both programs satisfy in one of these
-    places only names a place, not an application, and does not count
-    (`path = { starts_with = "D:\\" }`, `path = { contains = "\\AppData\\Roaming\\" }`). A folder
+    a network share (`\\server\share`); the per-user places (`AppData\Local`,
+    `AppData\Local\Programs`, `AppData\Roaming`) in your own profile and in every profile a
+    `path` condition names (`C:\Users\<name>\…`, whatever the user name). A condition that both
+    programs satisfy in one of these places only names a place, not an application, and does
+    not count (`path = { starts_with = "D:\\" }`,
+    `path = { contains = "\\AppData\\Roaming\\" }`,
+    `path = { starts_with = "C:\\Users\\me\\AppData\\Roaming\\" }`). A folder
     of your own that holds several programs (`D:\Apps\`) cannot be told from the folder of one
     application and counts. A `path` condition that names the application also counts for `exe`
     (`path = { ends_with = "\\zoom.exe" }`).
@@ -742,8 +746,12 @@ layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
     (`class = "SunAwtDialog"`, `class = { starts_with = "Sun" }`), but not one that every window
     satisfies (`regex = ".*"`). A negated condition (`class = { equals = "SunAwtFrame",
     negate = true }`) is satisfied by almost every window; it counts only in a rule that also
-    names the application (`exe = "idea64.exe"` with it: every window of the IDE except its
-    main window). On its own (`class = { equals = "Shell_TrayWnd", negate = true }`,
+    narrows another property down: one that names the application (`exe = "idea64.exe"` with
+    it: every window of the IDE except its main window), or a condition on the class or title
+    (`class = "Ableton Live Window Class"` with `title = { contains = "Ableton",
+    negate = true }`: the dialogs of an application, an exact copy of a community `ignore`). On
+    its own or next to other negated or catch-all conditions
+    (`class = { equals = "Shell_TrayWnd", negate = true }`,
     `title = { equals = "", negate = true }`: a style rule for all windows) it does not.
 
   An `ignore` of a whole application (only `exe`) gives way to every rule of yours that names
@@ -1000,7 +1008,7 @@ Lengths (`height`, `margin`, paddings, radii, widths, spacing) and font sizes ar
 | `overrides` | list of tables | `[]` | Settings for some monitors, see [`[[bar.overrides]]`](#baroverrides). |
 | `padding` | number | `8.0` | Space between the bar's edges and the first and last widget (0–200). |
 | `position` | `"top"` \| `"bottom"` | `"top"` | Monitor edge the bar is attached to. |
-| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom` (times the monitor's scaling with `layout.scale_with_dpi = false`; also for `[[bar.overrides]]` that move or enlarge the bar), or the bar covers the edge of tiled windows (`tesserac check` warns). |
+| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom` (times the monitor's scaling with `layout.scale_with_dpi = false`; also for `[[bar.overrides]]` that move or enlarge the bar), or the bar covers the edge of tiled windows (`tesserac check` warns, for the monitor of each `[[monitors]]` entry by itself). |
 | `right` | list of widget names | `["media", "cpu", "memory", "network", "volume", "battery", "power"]` | Widgets on the right side. |
 | `warning_color` | colour | `"#f9e2af"` | Text of widgets at or above their `warning` threshold. |
 | `widget_background` | colour |  | Background "pill" behind every widget (none = transparent). |

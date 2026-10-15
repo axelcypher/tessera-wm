@@ -387,8 +387,11 @@ fn tiled_by_workspace(h: &Harness) -> BTreeMap<WindowId, (u64, Vec<WindowId>)> {
     out
 }
 
+/// A restart of the daemon with session restore, as `rv3_restart` with the given settings.
 fn stack_restart(h: &mut Harness, settings: &WmSettings) {
     h.flush();
+    // A new daemon process knows nothing of the unmaximize requests the old one deferred.
+    h.deferred_unmaximize.clear();
     let session = h.wm.session();
     let alive: BTreeMap<WindowId, WindowInfo> =
         session.window_ids().into_iter().filter(|id| h.os.contains_key(id)).map(|id| (id, h.info(id))).collect();

@@ -288,6 +288,9 @@ fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationRepor
         // The top edge of a monitor below another one (the bar starts exactly at a common
         // monitor height), unless the bar ends exactly at the bottom of a monitor; otherwise the
         // bottom edge of its monitor (a floating bottom bar ends a few pixels above it, V3-N5).
+        // A floating bottom bar that starts exactly at a common height cannot be told from a bar
+        // at the top of a lower monitor (P4v4-N4): it becomes a top bar, and the report says how
+        // to change that.
         let bottom = edge_distance(|h| h - (y + height));
         let at_monitor_top = COMMON_HEIGHTS.iter().any(|h| (y - h).abs() < 0.5);
         if y < 0.0 || (at_monitor_top && bottom.is_none_or(|b| b > 0.0)) {
@@ -296,7 +299,8 @@ fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationRepor
                 SRC,
                 format!(
                     "position: start.y = {y} px is not taken for a margin ({screen} above or below the first one) \
-                     → position = \"top\"; set margin.top by hand if the bar was inset"
+                     → position = \"top\"; set margin.top by hand if the bar was inset, or position = \"bottom\" if \
+                     it floated above the bottom edge of its monitor"
                 ),
             );
         } else {

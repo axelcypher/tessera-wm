@@ -10,6 +10,10 @@
 //!   0.5 s → 5 s backoff) and forwards its snapshots.
 //! * File watchers (the configuration files, the package search directories) post change
 //!   events; see [`crate::watch`].
+//! * Helper threads do the file system work of the controller, which never waits for a file or
+//!   directory the user chose (it may lie on a network drive that is away): loading the
+//!   configuration ([`ControlEvent::ConfigLoaded`]), scanning and watching the packages and
+//!   reading the versions of image and video files ([`crate::offload`]).
 
 use std::io;
 use std::path::PathBuf;
@@ -41,8 +45,11 @@ pub enum ControlEvent {
     Request(FxRequest, oneshot::Sender<Response>),
     /// A state machine input.
     Input(Input),
-    /// A configuration file changed.
+    /// A configuration file changed (it is loaded on a helper thread).
     ConfigChanged,
+    /// The configuration was loaded after [`ControlEvent::ConfigChanged`]: what to run with and,
+    /// if the files could not be applied as they are, the error.
+    ConfigLoaded(Box<tessera_config::LoadedConfig>, Option<String>),
     /// Stop the controller.
     Shutdown,
 }
@@ -59,12 +66,13 @@ pub trait Platform {
 
 /// Loads the configuration for a reload, like [`tessera_config::load_with_fallback`]: the
 /// configuration to run with and, if the files could not be applied as they are, the error.
-pub type ConfigLoader = Box<dyn Fn() -> (Box<tessera_config::LoadedConfig>, Option<String>) + Send>;
+/// Called on a helper thread.
+pub type ConfigLoader = Arc<dyn Fn() -> (Box<tessera_config::LoadedConfig>, Option<String>) + Send + Sync>;
 
 /// The standard loader: [`tessera_config::load_with_fallback`] with an optional explicit user file.
 #[must_use]
 pub fn standard_loader(user: Option<PathBuf>) -> ConfigLoader {
-    Box::new(move || {
+    Arc::new(move || {
         let (loaded, error) = tessera_config::load_with_fallback(user.as_deref());
         for w in &loaded.warnings {
             tracing::warn!("configuration: {w}");
@@ -83,6 +91,8 @@ pub struct Controller<P: Platform> {
     telemetry: SharedTelemetry,
     audio: SharedAudio,
     loader: ConfigLoader,
+    /// The thread that loads the configuration (started with the first reload).
+    config_jobs: Option<Sender<()>>,
     package_watcher: Option<PackageWatcher>,
     watched_dirs: Vec<PathBuf>,
     /// When the wallpaper schedule changes next ([`Input::Tick`] is handled then).
@@ -118,6 +128,7 @@ impl<P: Platform> Controller<P> {
             telemetry,
             audio,
             loader,
+            config_jobs: None,
             package_watcher: None,
             watched_dirs: Vec::new(),
             deadline: None,
@@ -127,6 +138,11 @@ impl<P: Platform> Controller<P> {
     /// Runs until [`ControlEvent::Shutdown`] or until every sender is gone. Between events
     /// the thread sleeps; it only wakes up by itself when the wallpaper schedule changes.
     pub fn run(mut self) {
+        let sender = self.sender.clone();
+        self.service.work_in_background(move |input| {
+            // Fails only while shutting down.
+            let _ = sender.send(ControlEvent::Input(input));
+        });
         let outputs = self.service.start();
         self.apply(outputs);
         loop {
@@ -173,7 +189,10 @@ impl<P: Platform> Controller<P> {
             ControlEvent::Input(input) => self.service.handle(input, Instant::now()),
             ControlEvent::ConfigChanged => {
                 tracing::info!("configuration changed; reloading");
-                let (loaded, error) = (self.loader)();
+                self.load_config();
+                return true;
+            }
+            ControlEvent::ConfigLoaded(loaded, error) => {
                 let result = match error {
                     None => Ok(loaded),
                     // The machine policy locks more than before: what can be applied is applied
@@ -218,6 +237,34 @@ impl<P: Platform> Controller<P> {
             let _ = self.notifications.send(n);
         }
         self.deadline = self.service.next_wake().map(|d| Instant::now() + d);
+    }
+
+    /// Loads the configuration on the loader thread, which posts
+    /// [`ControlEvent::ConfigLoaded`]; changes that come while it loads make one more load.
+    fn load_config(&mut self) {
+        if let Some(jobs) = &self.config_jobs
+            && jobs.send(()).is_ok()
+        {
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::unbounded::<()>();
+        let (loader, controller) = (Arc::clone(&self.loader), self.sender.clone());
+        let spawned = std::thread::Builder::new().name("fx-config".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                while rx.try_recv().is_ok() {}
+                let (loaded, error) = loader();
+                if controller.send(ControlEvent::ConfigLoaded(loaded, error)).is_err() {
+                    return;
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => {
+                let _ = tx.send(());
+                self.config_jobs = Some(tx);
+            }
+            Err(e) => tracing::error!("cannot start the configuration loader; configuration not reloaded: {e}"),
+        }
     }
 
     fn watch_packages(&mut self, dirs: &[PathBuf]) {
@@ -409,7 +456,7 @@ mod tests {
         loader: ConfigLoader,
     ) -> (Controller<Recorder>, Sender<ControlEvent>, Recorder, broadcast::Receiver<Notification>) {
         let cfg = tessera_config::parse_str(config, "test").unwrap();
-        let search: SearchFn = Box::new(|kind, _| {
+        let search: SearchFn = Arc::new(|kind, _| {
             vec![SearchDir {
                 path: PathBuf::from("/nonexistent/tessera-test").join(kind.dir_name()),
                 origin: Origin::User,
@@ -435,7 +482,7 @@ mod tests {
     #[test]
     fn requests_round_trip_through_the_controller_thread() {
         let (ctl, tx, recorder, mut notifications) =
-            controller("[wallpaper]\nenabled = true\n", Box::new(|| (loaded("", &[]), Some("unused".into()))));
+            controller("[wallpaper]\nenabled = true\n", Arc::new(|| (loaded("", &[]), Some("unused".into()))));
         let handle = std::thread::spawn(move || ctl.run());
         tx.send(ControlEvent::Input(Input::Monitors(vec![tessera_core::MonitorInfo {
             id: "M".into(),
@@ -487,6 +534,14 @@ mod tests {
         })
     }
 
+    /// A reload: the configuration is loaded on the loader thread, which hands it back.
+    fn reload(ctl: &mut Controller<Recorder>) -> bool {
+        assert!(ctl.step(ControlEvent::ConfigChanged));
+        let event = ctl.events.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(event, ControlEvent::ConfigLoaded(..)), "{event:?}");
+        ctl.step(event)
+    }
+
     #[test]
     fn config_reload_uses_the_loader_and_keeps_old_config_on_error() {
         let loads = Arc::new(Mutex::new(vec![
@@ -494,12 +549,12 @@ mod tests {
             (loaded("[wallpaper]\nenabled = true\n", &[]), None),
         ]));
         let l = Arc::clone(&loads);
-        let (mut ctl, _tx, recorder, _n) = controller("", Box::new(move || l.lock().unwrap().remove(0)));
+        let (mut ctl, _tx, recorder, _n) = controller("", Arc::new(move || l.lock().unwrap().remove(0)));
         let outputs = ctl.service.start();
         ctl.apply(outputs);
-        assert!(ctl.step(ControlEvent::ConfigChanged));
+        assert!(reload(&mut ctl));
         assert_eq!(recorder.0.lock().unwrap().len(), 3, "an invalid configuration changes nothing");
-        assert!(ctl.step(ControlEvent::ConfigChanged));
+        assert!(reload(&mut ctl));
         assert!(recorder.0.lock().unwrap().contains(&"windows true".to_owned()));
         assert!(!ctl.step(ControlEvent::Shutdown));
     }
@@ -509,18 +564,18 @@ mod tests {
         // N9 (phase 2, attempt 3): the FX service fails closed like the daemon.
         let loads = Arc::new(Mutex::new(vec![(loaded("", &["rgb.effect"]), Some("broken policy".to_owned()))]));
         let l = Arc::clone(&loads);
-        let (mut ctl, _tx, _recorder, _n) = controller("", Box::new(move || l.lock().unwrap().remove(0)));
+        let (mut ctl, _tx, _recorder, _n) = controller("", Arc::new(move || l.lock().unwrap().remove(0)));
         let outputs = ctl.service.start();
         ctl.apply(outputs);
         assert!(ctl.service.locked_keys().is_empty());
-        assert!(ctl.step(ControlEvent::ConfigChanged));
+        assert!(reload(&mut ctl));
         assert_eq!(ctl.service.locked_keys(), ["rgb.effect"], "the new lock applies although the files are broken");
     }
 
     #[test]
     fn requests_that_change_locked_settings_are_refused() {
         // N9 (phase 2, attempt 3): FX requests are checked against the policy like commands.
-        let (mut ctl, _tx, _recorder, _n) = controller("", Box::new(|| (loaded("", &[]), None)));
+        let (mut ctl, _tx, _recorder, _n) = controller("", Arc::new(|| (loaded("", &[]), None)));
         let info = crate::service::RuntimeInfo::default();
         let refused =
             |response: &Response| matches!(response, Response::Error { message } if message.contains("locked"));
@@ -560,7 +615,7 @@ mod tests {
     fn the_controller_wakes_up_for_schedule_changes() {
         let config = "[wallpaper]\nenabled = true\n\
                       [[wallpaper.schedule]]\nplaylist = [\"plasma\", \"waves\"]\ninterval_minutes = 1\n";
-        let (mut ctl, tx, recorder, _n) = controller(config, Box::new(|| (loaded("", &[]), Some("unused".into()))));
+        let (mut ctl, tx, recorder, _n) = controller(config, Arc::new(|| (loaded("", &[]), Some("unused".into()))));
         let minute = |m: u32| crate::playlist::LocalTime::from_civil(2026, 10, 14, m * 60_000).unwrap();
         let clock = TestClock(Arc::new(Mutex::new(minute(0))));
         ctl.service.set_clock(Box::new(clock.clone()));

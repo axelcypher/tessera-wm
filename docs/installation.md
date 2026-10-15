@@ -95,12 +95,18 @@ Every file must show `OK`. The checksums come from the same release page as the 
 detect a damaged download, not a tampered release.
 
 **Build provenance:** releases of the public repository carry a build provenance attestation
-for the zip and the MSI. It proves that the file was built by the release workflow of this
-repository from the tagged commit; check it with the [GitHub CLI](https://cli.github.com/):
+for the zip and the MSI. Check it with the [GitHub CLI](https://cli.github.com/), naming the
+release workflow and the tag of the version you downloaded:
 
 ```powershell
-gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager
+gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager `
+    --signer-workflow axelcypher/windowmanager/.github/workflows/release.yml `
+    --source-ref refs/tags/v0.2.0
 ```
+
+This proves that the file was built by the release workflow of this repository from the commit
+of that tag. With `--repo` alone, the command only checks that some workflow of the repository
+attested the file.
 
 While the repository is private, releases have no attestation (see
 [releasing.md](releasing.md#build-provenance)).
@@ -194,7 +200,7 @@ When the settings application edits another file than the default one (`--config
 from the tray of a Tessera started with `--config`), the switch registers that file. After
 moving the installation to another folder, the settings application shows that the entry still
 points to the old location; **Fix** (or `tesserac autostart enable` from the new location)
-updates it.
+updates it. `tesserac autostart status` points out such an entry as well.
 
 Windows replaces environment variables such as `%LOCALAPPDATA%` in a `REG_EXPAND_SZ` entry when
 it runs it, and Tessera reads entries the same way, so an entry written by a script with them is
@@ -218,11 +224,13 @@ schtasks /Create /TN "Tessera" /TR "`"$exe`"" /SC ONLOGON /RL HIGHEST /F
 
 Leave **Start Tessera when I sign in** in the settings application off then: with the Run key
 entry as well, two instances start at sign-in, and if that one is first, Tessera runs without
-administrator rights. The settings application and `tesserac autostart enable` / `status` point
-this out when they find such a task (in the root folder of the Task Scheduler, named `Tessera` or
-starting a `tessera.exe`; they only read the Task Scheduler). Tasks there that your account may
-not read (for example one that another administrator account created) are named as well, since
-one of them might be it.
+administrator rights. The settings application and `tesserac autostart enable` point this out
+when they find such a task (in the root folder of the Task Scheduler, named `Tessera` or starting
+a `tessera.exe`; they only read the Task Scheduler), and so does `tesserac autostart status`
+while the Run key entry exists. Should the Task Scheduler list tasks there that your account may
+not read (for example one that another administrator account created), they are named as well,
+since one of them might be it. Whether Windows lists such tasks to your account at all has not
+been verified; if it does not, no note can point to them.
 
 While Tessera runs elevated, it starts every program — `exec` commands, the bar, the
 wallpaper/RGB service and the settings application — with your normal (unelevated) rights, as a

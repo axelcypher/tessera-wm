@@ -330,6 +330,26 @@ fn namespace() -> Option<&'static str> {
     NAMESPACE.get_or_init(namespace_from_env).as_deref()
 }
 
+/// The namespace the endpoints of this process are in (`None`: the standard endpoints). It is
+/// fixed at the first use of an endpoint; calling this fixes it as well.
+#[must_use]
+pub fn current_namespace() -> Option<&'static str> {
+    namespace()
+}
+
+/// For a message that says a service is not running: ` in the IPC namespace "<name>"
+/// (TESSERA_IPC_NAMESPACE)` while the endpoints of this process are in a namespace, otherwise
+/// nothing. A Tessera started without the variable runs in the standard namespace and is not
+/// reached from another one; the message has to say so.
+#[must_use]
+pub fn namespace_note() -> String {
+    note_for(namespace())
+}
+
+fn note_for(namespace: Option<&str>) -> String {
+    namespace.map_or_else(String::new, |name| format!(" in the IPC namespace \"{name}\" ({NAMESPACE_ENV})"))
+}
+
 /// Moves the endpoints of this process into a namespace of their own, for tests: the one from
 /// [`NAMESPACE_ENV`] if it is set (a test started this process), otherwise a random one. Pass the
 /// result to child processes in [`NAMESPACE_ENV`] so that they use the same endpoints.
@@ -531,6 +551,21 @@ mod tests {
         assert_eq!(isolate(), Some(namespace), "the namespace stays");
         assert!(endpoint(SERVICE_DAEMON).contains(&format!("tessera-{namespace}.wm-")));
         assert!(private_name_file(SERVICE_FX).ends_with(format!("{namespace}.fx.pipe")));
+    }
+
+    /// P2v5-N1: "not running" names the namespace when there is one (the variable works in
+    /// release builds as well, so a forgotten one must show), and nothing without one.
+    #[test]
+    fn not_running_names_the_namespace() {
+        assert_eq!(note_for(None), "");
+        assert_eq!(note_for(Some("dev")), " in the IPC namespace \"dev\" (TESSERA_IPC_NAMESPACE)");
+        let Some(namespace) = isolate() else { panic!("an endpoint was used before the test isolated") };
+        assert_eq!(current_namespace(), Some(namespace));
+        let err = ClientError::NotRunning { service: SERVICE_DAEMON.into() }.to_string();
+        assert_eq!(
+            err,
+            format!("Tessera (wm) is not running in the IPC namespace \"{namespace}\" (TESSERA_IPC_NAMESPACE)")
+        );
     }
 
     #[test]

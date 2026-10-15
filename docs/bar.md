@@ -397,7 +397,9 @@ units = "metric"             # or "imperial"
   Refreshes (waking the display, the `refresh` action) request again only when the last forecast
   is older than five minutes, and after a failure not before the next retry is due (at most five
   minutes after the failed request). A refresh that does not request again shows the last
-  forecast and leaves the next regular request where it was.
+  forecast. After a forecast it leaves the next regular request where it was; after a failure it
+  makes the request when a refresh may (five minutes after the failed request), so during a
+  longer backoff (8 minutes and more) the next attempt comes earlier.
 
 ### `tray`
 

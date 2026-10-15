@@ -29,8 +29,9 @@ type Stream = std::os::unix::net::UnixStream;
 /// Errors of the client.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// The service is not running (no pipe / socket with its name exists).
-    #[error("Tessera ({service}) is not running")]
+    /// The service is not running (no pipe / socket with its name exists); names the IPC
+    /// namespace of this process if there is one ([`crate::namespace_note`]).
+    #[error("Tessera ({service}) is not running{}", crate::namespace_note())]
     NotRunning {
         /// The service name.
         service: String,

@@ -70,7 +70,21 @@ struct Harness {
     app_hidden: BTreeSet<WindowId>,
     /// Windows the user minimized and has not restored (oracle: they must stay minimized).
     user_minimized: BTreeSet<WindowId>,
+    /// Windows the executor hid (`Effect::Hide`) and did not show since: the daemon's list of
+    /// hidden windows (`WinPlatform::hidden`, the recovery list).
+    exec_hidden: BTreeSet<WindowId>,
+    /// `Effect::Unmaximize` of windows that are hidden or invisible, deferred like the daemon
+    /// does until Tessera shows the window, or until the window manager no longer keeps it
+    /// hidden although Tessera did not show it (`Harness::release_hidden`).
+    deferred_unmaximize: BTreeSet<WindowId>,
+    /// Windows that entered fullscreen while maximized, with the time: they return to the
+    /// maximized state when they leave fullscreen (a browser with F11).
+    fullscreen_from_maximized: BTreeMap<WindowId, u64>,
 }
+
+/// The shortest fullscreen session of a window that returns to the maximized state (a fullscreen
+/// video, a game): longer than the 400 ms guard of the window manager against stale reports.
+const FULLSCREEN_MIN_MS: u64 = 1_000;
 
 fn monitor(id: &str, x: i32, w: i32, h: i32) -> MonitorInfo {
     MonitorInfo {
@@ -115,6 +129,9 @@ impl Harness {
             immediate: true,
             app_hidden: BTreeSet::new(),
             user_minimized: BTreeSet::new(),
+            exec_hidden: BTreeSet::new(),
+            deferred_unmaximize: BTreeSet::new(),
+            fullscreen_from_maximized: BTreeMap::new(),
         };
         h.event(Event::MonitorsChanged(monitors));
         h
@@ -163,6 +180,7 @@ impl Harness {
                 trace(&format!("  -> {e:?}"));
                 self.apply(e);
             }
+            self.release_hidden();
             self.wm.check_invariants().unwrap_or_else(|e| panic!("invariant violated: {e}"));
             if !self.immediate {
                 return;
@@ -215,6 +233,8 @@ impl Harness {
                 }
             }
             Effect::Show(id) => {
+                self.exec_hidden.remove(id);
+                let deferred = self.deferred_unmaximize.remove(id);
                 let Some(o) = self.os.get_mut(id) else { return };
                 match self.hiding {
                     HidingBehaviour::Hide => {
@@ -238,9 +258,21 @@ impl Harness {
                         }
                     }
                 }
+                if deferred {
+                    if o.visible {
+                        // Like the daemon: the deferred unmaximize runs behind the show (for a
+                        // minimized window behind the restore, see `WinPlatform::unmaximize_now`).
+                        o.info.flags.maximized = false;
+                    } else {
+                        // Invisible (its application hid it): with minimize-hiding no show is
+                        // posted, it stays deferred.
+                        self.deferred_unmaximize.insert(*id);
+                    }
+                }
             }
             Effect::Hide(id) => {
                 let Some(o) = self.os.get_mut(id) else { return };
+                self.exec_hidden.insert(*id);
                 match self.hiding {
                     HidingBehaviour::Hide => {
                         if o.visible {
@@ -286,6 +318,11 @@ impl Harness {
                 }
             }
             Effect::Restore(id) => {
+                if self.os.get(id).is_some_and(|o| o.visible) && !self.exec_hidden.contains(id) {
+                    // Carried out now, together with an unmaximize deferred while the window was
+                    // invisible.
+                    self.deferred_unmaximize.remove(id);
+                }
                 if let Some(o) = self.os.get_mut(id) {
                     o.info.flags.maximized = false;
                     if o.minimized {
@@ -295,8 +332,15 @@ impl Harness {
                 }
             }
             Effect::Unmaximize(id) => {
+                let hidden = self.exec_hidden.contains(id);
                 if let Some(o) = self.os.get_mut(id) {
-                    o.info.flags.maximized = false;
+                    if hidden || !o.visible {
+                        // Like the daemon: restoring would show the window, the request waits
+                        // until it becomes visible. Until then it still reports "maximized".
+                        self.deferred_unmaximize.insert(*id);
+                    } else {
+                        o.info.flags.maximized = false;
+                    }
                 }
             }
             Effect::Maximize(id) => {
@@ -339,6 +383,96 @@ impl Harness {
         }
     }
 
+    /// What the daemon does after the effects of an event (`Manager::apply_effects`): windows
+    /// it hid that the window manager no longer keeps hidden, although Tessera did not show
+    /// them (the user restored them, their application showed or hid them), are released, and
+    /// an unmaximize deferred until they are shown is carried out if they are visible. Windows
+    /// parked while hidden (on another virtual desktop) stay listed.
+    fn release_hidden(&mut self) {
+        if self.exec_hidden.is_empty() {
+            return;
+        }
+        let kept: BTreeSet<WindowId> = self.wm.hidden_windows().collect();
+        let released: Vec<WindowId> = self.exec_hidden.iter().filter(|id| !kept.contains(id)).copied().collect();
+        for id in released {
+            let Some(o) = self.os.get(&id) else {
+                self.exec_hidden.remove(&id);
+                self.deferred_unmaximize.remove(&id);
+                continue;
+            };
+            let parked_hidden = self.wm.is_managed(id)
+                && o.info.flags.cloaked
+                && match self.hiding {
+                    HidingBehaviour::Hide => !o.visible,
+                    HidingBehaviour::Minimize => o.minimized,
+                };
+            if parked_hidden {
+                continue;
+            }
+            self.exec_hidden.remove(&id);
+            if self.deferred_unmaximize.remove(&id) && o.visible {
+                trace(&format!("  released {id}: deferred unmaximize"));
+                if let Some(o) = self.os.get_mut(&id) {
+                    o.info.flags.maximized = false;
+                }
+            }
+        }
+    }
+
+    /// A new window with the handle of a destroyed one: what the daemon and the application
+    /// knew about the old one is gone (the daemon forgets destroyed windows).
+    fn forget_executor_state(&mut self, id: WindowId) {
+        self.exec_hidden.remove(&id);
+        self.deferred_unmaximize.remove(&id);
+        self.fullscreen_from_maximized.remove(&id);
+    }
+
+    /// The application enters or leaves borderless fullscreen. The daemon reports fullscreen
+    /// only for windows that are not zoomed (`win/info.rs`): a maximized window leaves the
+    /// maximized state first, and returns to it when it leaves fullscreen again (a browser with
+    /// F11), after at least [`FULLSCREEN_MIN_MS`].
+    fn toggle_fullscreen(&mut self, id: WindowId) {
+        if !self.os_visible(id) {
+            return;
+        }
+        let r = self.rect(id);
+        let entering = !self.os[&id].info.flags.fullscreen;
+        let back = if entering { None } else { self.fullscreen_from_maximized.remove(&id) };
+        if let Some(since) = back {
+            self.now = self.now.max(since + FULLSCREEN_MIN_MS);
+        }
+        let maximized = back.map(|_| {
+            self.wm
+                .monitor_for_rect(&r)
+                .or_else(|| self.wm.monitors().iter().position(|m| m.info.primary))
+                .or_else(|| (!self.wm.monitors().is_empty()).then_some(0))
+                .and_then(|mi| self.wm.monitors().get(mi).map(|m| m.info.rect))
+                .unwrap_or(r)
+        });
+        let now = self.now;
+        let o = self.os.get_mut(&id).unwrap();
+        if entering {
+            if o.info.flags.maximized {
+                self.fullscreen_from_maximized.insert(id, now);
+            } else {
+                self.fullscreen_from_maximized.remove(&id);
+            }
+            o.info.flags.fullscreen = true;
+            o.info.flags.maximized = false;
+            // Covers the monitor it is on.
+            o.info.rect =
+                if o.info.rect.center().x >= 1000 { Rect::new(1000, 0, 1000, 800) } else { Rect::new(0, 0, 1000, 800) };
+        } else {
+            o.info.flags.fullscreen = false;
+            if let Some(m) = maximized {
+                o.info.flags.maximized = true;
+                o.info.rect = m;
+            }
+        }
+        let info = self.info(id);
+        self.event(Event::WindowStateChanged(info));
+    }
+
     fn spawn(&mut self, id: u64, exe: &str) -> WindowId {
         self.spawn_with(id, exe, |_| {})
     }
@@ -362,6 +496,7 @@ impl Harness {
         self.deliver_pending_for(wid);
         self.app_hidden.remove(&wid);
         self.user_minimized.remove(&wid);
+        self.forget_executor_state(wid);
         self.os.insert(wid, OsWindow { info: info.clone(), visible: true, minimized: false });
         self.event(Event::WindowShown(self.info(wid)));
         self.foreground = Some(wid);
@@ -1694,26 +1829,7 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                     h.event(Event::MoveResizeEnded { window: id, rect: moved, cursor: target });
                 }
             }
-            Op::Fullscreen(n) => {
-                let id = w(u64::from(*n) + 1);
-                if h.os_visible(id) {
-                    let o = h.os.get_mut(&id).unwrap();
-                    o.info.flags.fullscreen = !o.info.flags.fullscreen;
-                    if o.info.flags.fullscreen {
-                        // The daemon reports fullscreen only for windows that are not zoomed
-                        // (win/info.rs): the application leaves the maximized state first.
-                        o.info.flags.maximized = false;
-                        // Covers the monitor it is on.
-                        o.info.rect = if o.info.rect.center().x >= 1000 {
-                            Rect::new(1000, 0, 1000, 800)
-                        } else {
-                            Rect::new(0, 0, 1000, 800)
-                        };
-                    }
-                    let info = h.info(id);
-                    h.event(Event::WindowStateChanged(info));
-                }
-            }
+            Op::Fullscreen(n) => h.toggle_fullscreen(w(u64::from(*n) + 1)),
             Op::SpawnBatched(n) => {
                 let id = w(u64::from(*n) + 1);
                 if !h.os.contains_key(&id) {
@@ -1721,6 +1837,7 @@ fn run_ops(hiding: HidingBehaviour, ops: &[Op]) {
                     h.deliver_pending_for(id);
                     h.app_hidden.remove(&id);
                     h.user_minimized.remove(&id);
+                    h.forget_executor_state(id);
                 }
                 if let std::collections::btree_map::Entry::Vacant(e) = h.os.entry(id) {
                     let exe = format!("app{n}.exe");
@@ -3319,6 +3436,9 @@ fn rv3_assert_tessera_minimized_are_managed(h: &Harness, hiding: HidingBehaviour
 
 fn rv3_restart(h: &mut Harness, hiding: HidingBehaviour, tessera_hidden: &BTreeSet<WindowId>) {
     h.flush();
+    // A new daemon process: it adopts the windows the old one hid (the recovery list), but
+    // knows nothing of the unmaximize requests it deferred.
+    h.deferred_unmaximize.clear();
     let session = h.wm.session();
     let alive: BTreeMap<WindowId, WindowInfo> =
         session.window_ids().into_iter().filter(|id| h.os.contains_key(id)).map(|id| (id, h.info(id))).collect();
@@ -3525,24 +3645,7 @@ fn run_one(h: &mut Harness, op: &Op) {
             };
             h.event(Event::MonitorsChanged(list));
         }
-        Op::Fullscreen(n) => {
-            let id = w(u64::from(*n) + 1);
-            if h.os_visible(id) {
-                let o = h.os.get_mut(&id).unwrap();
-                o.info.flags.fullscreen = !o.info.flags.fullscreen;
-                if o.info.flags.fullscreen {
-                    // Never maximized and fullscreen at once (see `run_ops`).
-                    o.info.flags.maximized = false;
-                    o.info.rect = if o.info.rect.center().x >= 1000 {
-                        Rect::new(1000, 0, 1000, 800)
-                    } else {
-                        Rect::new(0, 0, 1000, 800)
-                    };
-                }
-                let info = h.info(id);
-                h.event(Event::WindowStateChanged(info));
-            }
-        }
+        Op::Fullscreen(n) => h.toggle_fullscreen(w(u64::from(*n) + 1)),
         Op::Delay(_) | Op::TimeJump | Op::SpawnBatched(_) => {}
     }
 }
@@ -4299,6 +4402,9 @@ include!("tests_rv4.rs");
 
 // Review 5 (phase 1): the reviewer's tests (RV5-1 to RV5-3) as regression tests.
 include!("tests_rv5.rs");
+
+// Review 6 (phase 1): the reviewer's tests (RV6-1, T-4) as regression tests.
+include!("tests_rv6.rs");
 
 // Stack groups of window rules: scenario and property tests.
 include!("tests_stack.rs");
