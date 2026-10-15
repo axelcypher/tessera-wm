@@ -1028,6 +1028,48 @@ workspace = "chat"
         assert_eq!(unchanged_lines, USER.lines().count() - 3, "only three lines differ");
     }
 
+    /// The edits of the scene editor (wallpaper page) keep comments and produce a configuration
+    /// that tessera-fx reads back.
+    #[test]
+    fn scene_editor_roundtrip() {
+        let before = "# my wallpapers\n[wallpaper]\nenabled = true\ndefault = \"aurora\"   # calm\n";
+        let mut d = doc(before);
+        let mut scene = Table::new();
+        scene.insert("background".into(), Value::String("aurora".into()));
+        d.set(&p("wallpaper.scenes.lake"), Value::Table(scene)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.parallax.strength"), Value::Float(0.05)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.parallax.invert"), Value::Boolean(true)).unwrap();
+        let mut layer = Table::new();
+        layer.insert("image".into(), Value::String("C:\\Pictures\\fg.png".into()));
+        d.insert_element(&p("wallpaper.scenes.lake.layers"), 0, Value::Table(layer)).unwrap();
+        d.set(&p("wallpaper.scenes.lake.layers[0].depth"), Value::Float(-0.5)).unwrap();
+        let offset = Value::Array(vec![Value::Float(0.1), Value::Float(0.0)]);
+        d.set(&p("wallpaper.scenes.lake.layers[0].offset"), offset).unwrap();
+        d.set(&p("wallpaper.default"), Value::String("lake".into())).unwrap();
+        let out = d.render().unwrap();
+        assert!(out.starts_with("# my wallpapers\n[wallpaper]\n"), "{out}");
+        assert!(out.contains("default = \"lake\"   # calm"), "{out}");
+        let cfg = tessera_config::parse_str(&out, "test").unwrap();
+        let lake = &cfg.wallpaper.scenes["lake"];
+        assert_eq!(lake.background, "aurora");
+        assert!(lake.parallax.invert && (lake.parallax.strength - 0.05).abs() < 1e-6, "{out}");
+        assert_eq!(lake.layers[0].image, std::path::PathBuf::from("C:\\Pictures\\fg.png"));
+        assert_eq!((lake.layers[0].depth, lake.layers[0].offset), (-0.5, [0.1, 0.0]));
+
+        // A later edit changes one line and keeps the rest of the file as it is.
+        let mut again = doc(&out);
+        again.set(&p("wallpaper.scenes.lake.layers[0].opacity"), Value::Float(0.75)).unwrap();
+        let edited = again.render().unwrap();
+        let added: Vec<&str> = edited.lines().filter(|l| !out.lines().any(|o| o == *l)).collect();
+        assert_eq!(added, ["opacity = 0.75"], "{edited}");
+        assert_eq!(edited.lines().count(), out.lines().count() + 1);
+        // Deleting the scene removes all of it.
+        again.reset(&p("wallpaper.scenes.lake")).unwrap();
+        let removed = again.render().unwrap();
+        assert!(!removed.contains("lake]") && !removed.contains("fg.png"), "{removed}");
+        assert!(tessera_config::parse_str(&removed, "test").unwrap().wallpaper.scenes.is_empty());
+    }
+
     /// The example of docs/settings.md ("Saving").
     #[test]
     fn documented_example() {

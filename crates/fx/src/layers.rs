@@ -1,0 +1,292 @@
+//! Surfaces with image layers (scenes), platform independent.
+//!
+//! A layered surface renders its background program into a texture at the program's own frame
+//! rate and composites the layers over it at the window's resolution. The layers follow the
+//! smoothed cursor position ([`tessera_config::parallax`]), so between two background frames a
+//! frame is only composited when the layers moved, and nothing at all happens on the GPU while
+//! the cursor rests and the smoothing has settled over a static background ([`plan_tick`]).
+//! The cursor is only looked at while the surface ticks, i.e. while it is visible and not
+//! paused.
+
+use std::time::Instant;
+
+use tessera_config::parallax::{self, Smoothed};
+
+use crate::plan::LayerPlan;
+use crate::shader::{LayerConstants, MAX_LAYERS};
+
+/// The tick rate of a surface whose layers rest over a static background: how often it looks
+/// whether the cursor moved (no GPU work).
+pub const IDLE_POLL_FPS: u32 = 15;
+
+/// Longest smoothing step in seconds (a stalled thread does not make the layers jump).
+const MAX_STEP: f32 = 0.25;
+
+/// The motion of one surface's layers.
+#[derive(Debug, Clone, Default)]
+pub struct LayerMotion {
+    smoothed: Smoothed,
+    last: Option<Instant>,
+    /// The position of the last composited frame.
+    drawn: Option<[f32; 2]>,
+    moving: bool,
+}
+
+impl LayerMotion {
+    /// Follows the cursor `target` (from [`parallax::cursor_position`]) up to `now` on a
+    /// surface of `size` pixels; returns whether the layers still move.
+    pub fn update(&mut self, plan: &LayerPlan, target: [f32; 2], size: [f32; 2], now: Instant) -> bool {
+        let dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(MAX_STEP));
+        self.last = Some(now);
+        let max = parallax::max_shift_px(&plan.parallax, &plan.layers, size);
+        self.moving = self.smoothed.step(target, dt, plan.parallax.smoothing, max);
+        self.moving
+    }
+
+    /// Where the cursor was at the last update (-1..1 per axis).
+    #[must_use]
+    pub const fn target(&self) -> [f32; 2] {
+        self.smoothed.target
+    }
+
+    /// The position to draw (-1..1 per axis).
+    #[must_use]
+    pub const fn position(&self) -> [f32; 2] {
+        self.smoothed.position
+    }
+
+    /// Whether the layers still move (smoothing not settled).
+    #[must_use]
+    pub const fn moving(&self) -> bool {
+        self.moving
+    }
+
+    /// Whether the position differs visibly from the last composited frame.
+    #[must_use]
+    pub fn changed(&self, plan: &LayerPlan, size: [f32; 2]) -> bool {
+        let max = parallax::max_shift_px(&plan.parallax, &plan.layers, size);
+        self.drawn.is_none_or(|d| !parallax::settled(d, self.smoothed.position, max))
+    }
+
+    /// A frame with the current position was composited.
+    pub const fn drawn(&mut self) {
+        self.drawn = Some(self.smoothed.position);
+    }
+
+    /// The surface paused: the next update starts a new smoothing step (no jump for the time
+    /// spent paused), and the next frame is composited.
+    pub const fn pause(&mut self) {
+        self.last = None;
+        self.drawn = None;
+    }
+}
+
+/// The inputs of one tick of a layered surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct TickInputs {
+    /// A frame must be presented (new or resized swap chain, new program, layers loaded).
+    pub needs_frame: bool,
+    /// The background texture is missing or outdated (new program, new size).
+    pub needs_background: bool,
+    /// The background changes by itself (a shader program; the fallback colour does not).
+    pub animated: bool,
+    /// The background's own frame is due.
+    pub background_due: bool,
+    /// The layers moved visibly since the last composited frame.
+    pub moved: bool,
+    /// The layers are still moving.
+    pub moving: bool,
+    /// Frame rate of the background.
+    pub background_fps: u32,
+    /// Frame rate while the layers move.
+    pub layer_fps: u32,
+}
+
+/// What a layered surface does at one tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerTick {
+    /// Render the background program into its texture.
+    pub background: bool,
+    /// Composite and present a frame.
+    pub composite: bool,
+    /// The tick rate from now on.
+    pub fps: u32,
+}
+
+/// Decides one tick: the background renders when it is due (or outdated), a frame is
+/// composited when anything visible changed, and the tick rate is the layers' rate while they
+/// move, the background's rate while it animates and [`IDLE_POLL_FPS`] otherwise.
+#[must_use]
+pub fn plan_tick(i: &TickInputs) -> LayerTick {
+    let background = i.needs_background || (i.animated && i.background_due);
+    let composite = background || i.needs_frame || i.moved;
+    let fps = if i.moving {
+        i.layer_fps.max(i.background_fps)
+    } else if i.animated {
+        i.background_fps
+    } else {
+        IDLE_POLL_FPS.min(i.layer_fps)
+    };
+    LayerTick { background, composite, fps: fps.max(1) }
+}
+
+/// The composite constants for a surface of `size` pixels: every layer whose image (of the
+/// given size) is loaded gets its texture transform and opacity; the others stay transparent.
+#[must_use]
+pub fn composite_constants(
+    plan: &LayerPlan,
+    images: &[Option<[u32; 2]>],
+    size: [u32; 2],
+    position: [f32; 2],
+) -> LayerConstants {
+    let size = [size[0].max(1) as f32, size[1].max(1) as f32];
+    let mut c = LayerConstants::default();
+    for (i, (layer, image)) in plan.layers.iter().zip(images).take(MAX_LAYERS).enumerate() {
+        let Some([w, h]) = image else { continue };
+        let rect = parallax::layer_rect(&plan.parallax, layer, [*w as f32, *h as f32], size, position);
+        c.transform[i] = parallax::uv_transform(rect, size);
+        c.opacity[i] = parallax::opacity(layer);
+    }
+    c
+}
+
+/// Premultiplies RGBA8 pixels by their alpha (in place), so that filtering and mipmaps do not
+/// bleed the colour of transparent pixels into the edges of an overlay.
+pub fn premultiply(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let a = u32::from(px[3]);
+        for c in &mut px[..3] {
+            *c = ((u32::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tessera_config::fx::{Parallax, WallpaperLayer};
+
+    use super::*;
+
+    fn plan(layers: usize) -> LayerPlan {
+        LayerPlan {
+            scene: "s".into(),
+            parallax: Parallax::default(),
+            layers: (0..layers).map(|i| WallpaperLayer::new(format!("{i}.png"))).collect(),
+            modified: Vec::new(),
+            fps: 30,
+        }
+    }
+
+    fn inputs() -> TickInputs {
+        TickInputs {
+            needs_frame: false,
+            needs_background: false,
+            animated: true,
+            background_due: false,
+            moved: false,
+            moving: false,
+            background_fps: 20,
+            layer_fps: 30,
+        }
+    }
+
+    #[test]
+    fn idle_static_backgrounds_render_nothing() {
+        let tick = plan_tick(&TickInputs { animated: false, ..inputs() });
+        assert_eq!(tick, LayerTick { background: false, composite: false, fps: IDLE_POLL_FPS });
+        // A moving cursor composites at the layer rate, without touching the background.
+        let tick = plan_tick(&TickInputs { animated: false, moved: true, moving: true, ..inputs() });
+        assert_eq!(tick, LayerTick { background: false, composite: true, fps: 30 });
+        // The last step onto the target is still drawn, then the rate drops.
+        let tick = plan_tick(&TickInputs { animated: false, moved: true, ..inputs() });
+        assert_eq!(tick, LayerTick { background: false, composite: true, fps: IDLE_POLL_FPS });
+        // A layer that finished loading needs one frame.
+        let tick = plan_tick(&TickInputs { animated: false, needs_frame: true, ..inputs() });
+        assert!(tick.composite && !tick.background);
+        // A low frame rate is not raised by the idle poll.
+        assert_eq!(plan_tick(&TickInputs { animated: false, layer_fps: 5, ..inputs() }).fps, 5);
+    }
+
+    #[test]
+    fn animated_backgrounds_render_at_their_rate() {
+        let tick = plan_tick(&inputs());
+        assert_eq!(tick, LayerTick { background: false, composite: false, fps: 20 }, "between background frames");
+        let tick = plan_tick(&TickInputs { background_due: true, ..inputs() });
+        assert_eq!(tick, LayerTick { background: true, composite: true, fps: 20 });
+        let tick = plan_tick(&TickInputs { moved: true, moving: true, ..inputs() });
+        assert_eq!(
+            tick,
+            LayerTick { background: false, composite: true, fps: 30 },
+            "layers faster than the background"
+        );
+        let tick = plan_tick(&TickInputs { needs_background: true, ..inputs() });
+        assert!(tick.background && tick.composite, "a new program or size renders the background");
+    }
+
+    #[test]
+    fn motion_settles_and_only_changes_are_drawn() {
+        let p = plan(1);
+        let size = [1920.0, 1080.0];
+        let t0 = Instant::now();
+        let mut m = LayerMotion::default();
+        assert!(!m.update(&p, [0.0, 0.0], size, t0), "at rest in the centre");
+        assert!(m.changed(&p, size), "nothing drawn yet");
+        m.drawn();
+        assert!(!m.changed(&p, size));
+        // The cursor moves to a corner: the layers follow over several frames.
+        let mut t = t0;
+        let (mut ticks, mut frames) = (0, 0);
+        loop {
+            t += Duration::from_millis(33);
+            let moving = m.update(&p, [1.0, 1.0], size, t);
+            // The last sub-pixel steps of the approach are not worth a frame.
+            if m.changed(&p, size) {
+                m.drawn();
+                frames += 1;
+            }
+            ticks += 1;
+            if !moving {
+                break;
+            }
+            assert!(ticks < 200);
+        }
+        assert_eq!(m.position(), [1.0, 1.0]);
+        assert!(frames > 10 && frames <= ticks, "smoothed over {frames} frames in {ticks} ticks");
+        // Resting cursor: nothing to draw.
+        t += Duration::from_millis(33);
+        assert!(!m.update(&p, [1.0, 1.0], size, t) && !m.changed(&p, size));
+        // A pause does not count as smoothing time, and the next frame is drawn.
+        m.pause();
+        assert!(m.update(&p, [-1.0, 1.0], size, t + Duration::from_secs(60)), "no jump after the pause");
+        assert_eq!(m.position(), [1.0, 1.0]);
+        assert!(m.changed(&p, size));
+        // A stalled thread moves at most one long step.
+        assert!(m.update(&p, [-1.0, 1.0], size, t + Duration::from_secs(70)));
+        assert!(m.position()[0] > -1.0, "{:?}", m.position());
+    }
+
+    #[test]
+    fn composite_constants_cover_loaded_layers_only() {
+        let p = plan(3);
+        let c = composite_constants(&p, &[Some([1920, 1080]), None, Some([960, 540])], [1920, 1080], [0.0, 0.0]);
+        assert_eq!(c.opacity, [1.0, 0.0, 1.0, 0.0], "the missing image and the unused slot are transparent");
+        // Centred and enlarged by the overscan (1 + 2 * 0.03).
+        let k = 1.0 / 1.06;
+        let t = c.transform[0];
+        assert!((t[0] - k).abs() < 1e-4 && (t[1] - k).abs() < 1e-4, "{t:?}");
+        assert!((t[2] - (1.0 - k) / 2.0).abs() < 1e-4, "{t:?}");
+        assert_eq!(c.transform[2], c.transform[0], "a smaller image of the same aspect is scaled up alike");
+        let many = composite_constants(&plan(6), &[Some([8, 8]); 6], [100, 100], [0.0, 0.0]);
+        assert_eq!(many.opacity, [1.0; 4], "at most four layers");
+    }
+
+    #[test]
+    fn premultiplied_alpha() {
+        let mut px = [255, 128, 0, 128, 10, 20, 30, 255, 200, 200, 200, 0];
+        premultiply(&mut px);
+        assert_eq!(px, [128, 64, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+}

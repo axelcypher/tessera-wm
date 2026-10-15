@@ -84,7 +84,7 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers: on/off, frame rate and pause conditions, the wallpaper (chosen from the installed packages), a different wallpaper per monitor, the parameters of each wallpaper (sliders, colours, switches as declared by the package) and additional package folders. |
+| **Wallpaper** | Animated wallpapers, on three tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
 | **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
 | **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -94,6 +94,28 @@ your file.
 The package lists of the Wallpaper and RGB pages come from the running wallpaper/RGB service
 (`tessera-fx`), which also knows the parameters of the built-in packages. When it does not run,
 the package folders are scanned instead; built-in packages are then listed by name only.
+
+### Scene editor
+
+The **Scenes (parallax)** tab of the Wallpaper page composes a wallpaper from a background (an
+installed wallpaper package) and up to four images on top of it that move with the mouse
+([wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax)).
+
+* **Scene**: pick a scene, or type a name and press **Add scene**. **Use as the default
+  wallpaper** sets `[wallpaper] default` to it (and enables wallpapers); **Delete scene** removes
+  it from `tessera.toml`.
+* **Preview**: point at it with the mouse and the layers move exactly like on the desktop (the
+  same parallax code as the renderer), including the smoothing. The background is a stand-in in
+  the colours of the package (the real shader only runs on the desktop); the grid shows how the
+  layers move against it.
+* **Background** and its parameters, **Parallax** (strength in percent of the screen size,
+  smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
+  opacity, size, position; reorder or remove with the buttons in front of each layer).
+* **Images**: type a path (absolute, or relative to the folder of `tessera.toml`) or drop image
+  files onto the window: each dropped file becomes a new layer.
+
+Like every page, the editor changes the configuration in memory; **Save** writes it (comments
+kept) and the wallpaper service shows the result a moment later.
 
 ### Rules
 

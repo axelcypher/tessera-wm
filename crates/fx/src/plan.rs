@@ -5,11 +5,13 @@
 //! whenever it changes. The render thread reconciles its GPU objects with the plan, so a plan
 //! that only differs in parameter values updates constant buffers without recompiling.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
 use tessera_config::RgbConfig;
+use tessera_config::fx::{Parallax, WallpaperLayer};
 use tessera_core::{MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
@@ -51,6 +53,33 @@ pub enum SurfaceKey {
     Span,
 }
 
+/// The image layers a surface draws over its program (a scene, see
+/// [`tessera_config::fx::WallpaperScene`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPlan {
+    /// Name of the scene.
+    pub scene: String,
+    /// How the layers follow the mouse.
+    pub parallax: Parallax,
+    /// The layers, back to front (at most four), with absolute image paths.
+    pub layers: Vec<WallpaperLayer>,
+    /// The modification time of each layer's image file (when the plan was made), so that a
+    /// replaced file is loaded again.
+    pub modified: Vec<Option<SystemTime>>,
+    /// Frame rate while the layers move (`[wallpaper] fps`; the background keeps its own).
+    pub fps: u32,
+}
+
+/// One version of an image file: its path and modification time.
+pub type ImageKey = (PathBuf, Option<SystemTime>);
+
+impl LayerPlan {
+    /// The image of every layer, in layer order.
+    pub fn images(&self) -> impl Iterator<Item = ImageKey> + '_ {
+        self.layers.iter().enumerate().map(|(i, l)| (l.image.clone(), self.modified.get(i).copied().flatten()))
+    }
+}
+
 /// What one surface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfacePlan {
@@ -58,8 +87,10 @@ pub struct SurfacePlan {
     pub key: SurfaceKey,
     /// `monitor_index` passed to the shader.
     pub monitor_index: u32,
-    /// The program to run.
+    /// The program to run (the background of a scene).
     pub program: Arc<Program>,
+    /// Image layers over the program (`None` = the program alone).
+    pub layers: Option<Arc<LayerPlan>>,
     /// Parameter values.
     pub params: PackedParams,
     /// Frame rate (`min(wallpaper.fps, package fps)`).
@@ -385,6 +416,8 @@ pub struct SurfaceTelemetry {
     pub gpu_ms: Option<f32>,
     /// Frames rendered since the surface was created.
     pub frames: u64,
+    /// Image layers that cannot be shown, and why.
+    pub layer_errors: Vec<String>,
 }
 
 #[cfg(test)]

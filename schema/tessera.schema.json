@@ -258,6 +258,7 @@
         "pause_on_lock": true,
         "pause_when_covered": true,
         "render_scale": 1.0,
+        "scenes": {},
         "schedule": [],
         "span": false
       }
@@ -1744,6 +1745,40 @@
       },
       "additionalProperties": false
     },
+    "Parallax": {
+      "description": "How the image layers of a scene follow the mouse (see [`crate::parallax`]).",
+      "type": "object",
+      "properties": {
+        "invert": {
+          "description": "Move the layers towards the cursor instead of away from it.",
+          "type": "boolean",
+          "default": false
+        },
+        "smoothing": {
+          "description": "Smoothing time constant in seconds: the layers cover about two thirds of the way to the\nnew position in this time (0 = follow the cursor immediately; 0.0–5.0).",
+          "type": "number",
+          "format": "float",
+          "default": 0.30000001192092896
+        },
+        "strength": {
+          "description": "Largest shift of a layer at depth 1, as a fraction of the screen size per axis\n(0.0–0.25; 0.03 = 3 %, about 58 px horizontally on a 1920 px wide monitor).",
+          "type": "number",
+          "format": "float",
+          "default": 0.029999999329447746
+        },
+        "x": {
+          "description": "Follow horizontal mouse movement.",
+          "type": "boolean",
+          "default": true
+        },
+        "y": {
+          "description": "Follow vertical mouse movement.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "ParamValue": {
       "description": "A wallpaper or effect parameter value.\n\nDeserialization is implemented by hand so that an unsupported value gets a precise message.",
       "anyOf": [
@@ -2726,6 +2761,14 @@
           "format": "float",
           "default": 1.0
         },
+        "scenes": {
+          "description": "Composed wallpapers: a background with image layers that follow the mouse.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WallpaperScene"
+          },
+          "default": {}
+        },
         "schedule": {
           "description": "Time-of-day schedules and rotating playlists (the first matching entry wins).",
           "type": "array",
@@ -2741,6 +2784,48 @@
         }
       },
       "additionalProperties": false
+    },
+    "WallpaperLayer": {
+      "description": "An image layer of a scene, drawn over the background.",
+      "type": "object",
+      "properties": {
+        "depth": {
+          "description": "How strongly the layer follows the mouse: 1 = `parallax.strength`, 0 = not at all,\nnegative = the other way round (-2.0–2.0). Layers with different depths make a 3D look.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "image": {
+          "description": "The image: a PNG (transparency is kept) or JPEG file, absolute or relative to the\ndirectory of `tessera.toml`. At most 8192 pixels per side.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Position of the image centre relative to the screen centre, as a fraction of the screen\nsize (`[x, y]`, each -1.0–1.0; `[0.0, 0.25]` is a quarter screen lower).",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "opacity": {
+          "description": "Opacity (0.0–1.0).",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "scale": {
+          "description": "Size relative to covering the screen (0.1–10.0). 1.0 covers the whole screen (keeping\nthe aspect ratio, cropping what does not fit, plus a margin for the parallax shift);\nsmaller values leave the background visible around the image.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "image"
+      ]
     },
     "WallpaperMonitor": {
       "description": "Wallpaper assignment for one monitor.",
@@ -2768,6 +2853,45 @@
       "required": [
         "monitor",
         "wallpaper"
+      ]
+    },
+    "WallpaperScene": {
+      "description": "A composed wallpaper, `[wallpaper.scenes.<name>]`: a background with image layers on top that\nmove with the mouse (parallax). The name of a scene is used like a wallpaper name (in\n`default`, `[[wallpaper.monitors]]`, schedules and playlists, `tesserac fx wallpaper`); a\nscene replaces a package of the same name.",
+      "type": "object",
+      "properties": {
+        "background": {
+          "description": "The background: the name of a wallpaper package.",
+          "type": "string"
+        },
+        "layers": {
+          "description": "Image layers over the background, back to front (at most 4).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WallpaperLayer"
+          }
+        },
+        "parallax": {
+          "description": "How the layers follow the mouse.",
+          "$ref": "#/$defs/Parallax",
+          "default": {
+            "invert": false,
+            "smoothing": 0.30000001192092896,
+            "strength": 0.029999999329447746,
+            "x": true,
+            "y": true
+          }
+        },
+        "params": {
+          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`).",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "background"
       ]
     },
     "WallpaperSchedule": {

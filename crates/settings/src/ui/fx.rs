@@ -1,5 +1,5 @@
-//! Animated wallpapers and RGB lighting: package selection (per monitor) and the parameters
-//! the packages declare.
+//! Animated wallpapers and RGB lighting: package selection (per monitor), the parameters the
+//! packages declare and the scene editor (on its own tab, see [`super::scene`]).
 
 use eframe::egui::{self, RichText, Ui};
 use toml::{Table, Value};
@@ -40,10 +40,19 @@ pub(crate) fn directories(ctx: &Ctx<'_>) -> Vec<std::path::PathBuf> {
         .unwrap_or_default()
 }
 
-/// A combo box of package names.
-fn package_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, packages: &[Package]) {
+/// A combo box of package names, with the `scenes` first.
+pub(crate) fn package_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, packages: &[Package], scenes: &[String]) {
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     egui::ComboBox::from_id_salt(path).selected_text(&current).width(200.0).show_ui(ui, |ui| {
+        for name in scenes {
+            let resp = ui.selectable_label(*name == current, format!("{name} (scene)"));
+            if resp.on_hover_text("A scene: a background with layers (Scenes tab)").clicked() && *name != current {
+                ctx.set(path, Value::String(name.clone()));
+            }
+        }
+        if !scenes.is_empty() {
+            ui.separator();
+        }
         for p in packages {
             let mut text = RichText::new(&p.name);
             if p.error.is_some() {
@@ -57,13 +66,13 @@ fn package_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, packages: &[Pac
             }
         }
     });
-    if !current.is_empty() && !packages.iter().any(|p| p.name == current) {
+    if !current.is_empty() && !packages.iter().any(|p| p.name == current) && !scenes.contains(&current) {
         ui.label(RichText::new("⚠ not installed").color(widgets::WARNING));
     }
 }
 
 /// Editors for the parameters of a package, stored in the table at `table`.
-fn params(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath, package: Option<&Package>) {
+pub(crate) fn params(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath, package: Option<&Package>) {
     let specs: Vec<ParamSpec> = package.map(|p| p.params.clone()).unwrap_or_default();
     let overrides: Vec<String> = ctx
         .doc
@@ -150,19 +159,74 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
     }
 }
 
+/// The tabs of the wallpaper page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WallpaperTab {
+    /// What is shown where, and parameters.
+    #[default]
+    Wallpaper,
+    /// The scene editor.
+    Scenes,
+    /// Frame rate, resolution, pausing, schedules, package folders.
+    Options,
+}
+
+/// The tab that shows `path` (a field of the wallpaper section), with the scene it belongs to.
+fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
+    let keys = path.without_indices();
+    match keys.get(1).copied() {
+        Some("scenes") => (WallpaperTab::Scenes, keys.get(2).map(|s| (*s).to_owned())),
+        Some("enabled" | "default" | "monitors" | "params") => (WallpaperTab::Wallpaper, None),
+        _ => (WallpaperTab::Options, None),
+    }
+}
+
 pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     widgets::heading(ui, s::PAGE_WALLPAPER, Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."));
-    request_packages(ui, ctx);
     let wp = KeyPath::parse("wallpaper");
+    // A problem picked from the list opens the tab that shows it.
+    if let Some(target) = ctx.state.highlight.clone().filter(|h| h.starts_with(&wp)) {
+        let (tab, scene) = tab_for(&target);
+        ctx.state.wallpaper_tab = tab;
+        if scene.is_some() {
+            ctx.state.scene.selected = scene;
+        }
+    }
+    ui.horizontal(|ui| {
+        for (tab, label) in [
+            (WallpaperTab::Wallpaper, "Wallpaper"),
+            (WallpaperTab::Scenes, "Scenes (parallax)"),
+            (WallpaperTab::Options, "Options"),
+        ] {
+            ui.selectable_value(&mut ctx.state.wallpaper_tab, tab, RichText::new(label).strong());
+        }
+    });
+    ui.separator();
+    request_packages(ui, ctx);
     let packages = ctx.live.packages.wallpapers.clone();
-    generic::fields(ui, ctx, &wp, &["enabled"]);
+    match ctx.state.wallpaper_tab {
+        WallpaperTab::Wallpaper => wallpaper_tab(ui, ctx, &wp, &packages),
+        WallpaperTab::Scenes => super::scene::editor(ui, ctx, &packages),
+        WallpaperTab::Options => {
+            generic::section(ui, ctx, &wp, &["enabled", "default", "monitors", "params", "scenes", "directories"]);
+            ui.separator();
+            generic::fields(ui, ctx, &wp, &["directories"]);
+        }
+    }
+}
+
+fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Package]) {
+    let scenes: Vec<String> = ctx
+        .value(&wp.key("scenes"))
+        .and_then(|v| v.as_table().map(|t| t.keys().cloned().collect()))
+        .unwrap_or_default();
+    generic::fields(ui, ctx, wp, &["enabled"]);
     widgets::grid(ui, "wallpaper-default", |ui| {
         let p = wp.key("default");
         widgets::row(ui, ctx, &p, "Wallpaper", Some("Used on monitors without an assignment below."), |ui, ctx| {
-            package_combo(ui, ctx, &p, &packages);
+            package_combo(ui, ctx, &p, packages, &scenes);
         });
     });
-    generic::section(ui, ctx, &wp, &["enabled", "default", "monitors", "params", "directories"]);
     ui.separator();
     widgets::heading(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
     let list = wp.key("monitors");
@@ -188,14 +252,19 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                     ui.label(RichText::new(name).weak());
                 }
                 ui.label("shows");
-                package_combo(ui, ctx, &p.key("wallpaper"), &packages);
+                package_combo(ui, ctx, &p.key("wallpaper"), packages, &scenes);
                 widgets::problem_icon(ui, ctx, &p);
             });
             let name = ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            // A scene's parameters belong to its background package.
+            let package = ctx
+                .value(&wp.key("scenes").key(name.clone()).key("background"))
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| name.clone());
             egui::CollapsingHeader::new(format!("Parameters on this monitor ({name})")).id_salt((&p, "params")).show(
                 ui,
                 |ui| {
-                    params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == name));
+                    params(ui, ctx, &p.key("params"), packages.iter().find(|x| x.name == package));
                 },
             );
         }
@@ -223,7 +292,8 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             shown.push(name);
         }
     }
-    for name in shown.iter().filter(|n| !n.is_empty()) {
+    // Scenes have their own parameters (Scenes tab).
+    for name in shown.iter().filter(|n| !n.is_empty() && !scenes.contains(n)) {
         let table = wp.key("params").key(name.clone());
         egui::CollapsingHeader::new(RichText::new(name).strong()).id_salt(&table).default_open(true).show(ui, |ui| {
             ui.add_enabled_ui(!ctx.locked(&table), |ui| {
@@ -231,8 +301,6 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             });
         });
     }
-    ui.separator();
-    generic::fields(ui, ctx, &wp, &["directories"]);
 }
 
 pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -248,7 +316,7 @@ pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     widgets::grid(ui, "rgb-effect", |ui| {
         let p = rgb.key("effect");
         widgets::row(ui, ctx, &p, "Effect", Some("Effect package used when the source is \"effect\"."), |ui, ctx| {
-            package_combo(ui, ctx, &p, &effects);
+            package_combo(ui, ctx, &p, &effects, &[]);
         });
     });
     let effect = ctx.value(&rgb.key("effect")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
