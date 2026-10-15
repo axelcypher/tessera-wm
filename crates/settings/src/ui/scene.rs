@@ -473,7 +473,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             }
         }
         ui.add_enabled_ui(!locked, |ui| {
-            if ui.small_button("🗑 Delete scene").clicked() {
+            if ui.button("Delete scene").clicked() {
                 ctx.reset(&path);
             }
         });
@@ -550,11 +550,11 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             let p = list.index(i);
             let file = layer.image.file_name().map_or_else(|| "(no image)".into(), |f| f.to_string_lossy().into_owned());
             ui.horizontal(|ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
-                    widgets::apply_element_op(ctx, &list, i, op);
-                }
                 ui.label(RichText::new(format!("Layer {}: {file}", i + 1)).strong());
                 widgets::problem_icon(ui, ctx, &p);
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove layer")) {
+                    widgets::apply_element_op(ctx, &list, i, op);
+                }
             });
             ui.indent((&p, "layer"), |ui| layer_editor(ui, ctx, &p, layer));
         }

@@ -1,47 +1,60 @@
 //! Hotkeys: bindings (with key capture and per-application variants), binding modes and the
 //! searchable command list.
+//!
+//! Each binding is one row: the key combination (typed, or recorded with ⏺), its command(s),
+//! its status and a "⋯" menu with the labelled actions of the row. New bindings are typed into
+//! a row of their own and added only when they are complete and valid.
 
 use eframe::egui::{self, RichText, Ui};
 use toml::{Table, Value};
 
 use crate::backend::config::parse_hotkey;
+use crate::document::{Document, Source};
 use crate::hotkeys::{self, AppEntry, BindingForm};
 use crate::keypath::KeyPath;
 use crate::strings as s;
+use crate::value;
 
 use super::generic;
-use super::widgets::{self, Capture, CaptureTarget, Ctx};
+use super::widgets::{self, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
+    widgets::page_title(
         ui,
         s::PAGE_HOTKEYS,
-        Some("Key combinations and the commands they run. Commands are checked with the same parser as the daemon."),
+        Some("Key combinations and the commands they run. Commands are checked with the same parser as Tessera."),
     );
     generic::fields(ui, ctx, &KeyPath::parse("hotkeys"), &["enabled"]);
-    widgets::hint(
+    let bindings_path = KeyPath::parse("hotkeys.bindings");
+    widgets::section_title_at(
         ui,
-        "Combinations that Tessera or another program already uses cannot be recorded while it runs (Windows delivers \
-         them to that program); type them instead, e.g. win+alt+h.",
+        Some((ctx, &bindings_path)),
+        "Bindings",
+        Some(
+            "Type a key combination or record it with ⏺. Combinations that Tessera or another program already \
+             uses cannot be recorded while it runs (Windows delivers them to that program); type them instead.",
+        ),
     );
+    new_binding_row(ui, ctx, &bindings_path);
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label("Filter:");
+        ui.label(RichText::new("Filter").weak());
         ui.add(
             egui::TextEdit::singleline(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0),
         );
     });
-    widgets::heading(ui, "Bindings", None);
-    bindings(ui, ctx, &KeyPath::parse("hotkeys.bindings"));
-    ui.separator();
-    widgets::heading(
+    bindings(ui, ctx, &bindings_path);
+    let modes_path = KeyPath::parse("hotkeys.modes");
+    widgets::section_title_at(
         ui,
+        Some((ctx, &modes_path)),
         "Modes",
         Some("Modal sets of bindings (like i3/sway modes), e.g. a resize mode entered with alt+r."),
     );
     modes(ui, ctx);
 }
 
-/// A key combination field: typed text (renamed when it loses focus) and a record button.
+/// A key combination field: typed text (stored when it loses focus) and a record button.
 fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str, buffer_key: &KeyPath) {
     let mut text = ctx.state.buffers.get(buffer_key).cloned().unwrap_or_else(|| current.to_owned());
     let parsed = parse_hotkey(&text);
@@ -64,8 +77,13 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
     if resp.lost_focus() && text != current {
         store_key(ctx, &target, &text);
     }
+    record_button(ui, ctx, target, current);
+}
+
+/// ⏺: records the key combination for `target`.
+fn record_button(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str) {
     let recording = ctx.state.capture.as_ref().is_some_and(|c| c.target == target);
-    if ui.selectable_label(recording, "⏺").on_hover_text("Record: press the key combination").clicked() {
+    if ui.selectable_label(recording, "⏺").on_hover_text(s::RECORD_HINT).clicked() {
         ctx.state.capture = if recording { None } else { Some(Capture { target, win: hotkeys::has_win(current) }) };
     }
 }
@@ -78,7 +96,9 @@ fn store_key(ctx: &mut Ctx<'_>, target: &CaptureTarget, text: &str) -> bool {
             return false;
         }
         (CaptureTarget::BindingKey(table, old), Ok(new)) => ctx.rename(table, old, &new),
-        (CaptureTarget::NewBinding(table), Ok(new)) => ctx.add_binding(table, &new),
+        (CaptureTarget::NewBinding(table), Ok(new)) => {
+            ctx.state.new_bindings.entry(table.clone()).or_default().keys = new;
+        }
         (CaptureTarget::Value(path), Ok(new)) => ctx.set(path, Value::String(new)),
     }
     true
@@ -86,8 +106,10 @@ fn store_key(ctx: &mut Ctx<'_>, target: &CaptureTarget, text: &str) -> bool {
 
 /// Stores the key combinations typed into fields that still have the focus (their text is
 /// otherwise stored when they lose it), before saving and before closing, so that Ctrl+S saves
-/// them and closing asks about them. Returns whether a typed combination is left that is not
-/// valid (it stays in its field; the error is shown).
+/// them and closing asks about them; a complete and valid new binding that was not added yet is
+/// added as well. Returns whether a typed combination is left that is not valid (it stays in its
+/// field; the error is shown). An incomplete new binding is not part of the configuration: it
+/// stays in its row.
 pub(crate) fn commit_typed_keys(ctx: &mut Ctx<'_>) -> bool {
     let mut invalid = false;
     for (key, (target, current)) in std::mem::take(&mut ctx.state.typed_keys) {
@@ -103,8 +125,104 @@ pub(crate) fn commit_typed_keys(ctx: &mut Ctx<'_>) -> bool {
             ctx.state.typed_keys.insert(key, (target, current));
         }
     }
+    let tables: Vec<KeyPath> = ctx.state.new_bindings.keys().cloned().collect();
+    for table in tables {
+        let draft = ctx.state.new_bindings.get(&table).cloned().unwrap_or_default();
+        if let Ok((combo, command)) = check_draft(ctx.doc, &table, &draft)
+            && ctx.add_binding(&table, &combo, &command)
+        {
+            ctx.state.new_bindings.remove(&table);
+        }
+    }
     ctx.doc.end_edit();
     invalid
+}
+
+/// The binding a "New binding" row would add (key combination as Tessera writes it, command), or
+/// why it cannot be added yet.
+pub(crate) fn check_draft(doc: &Document, table: &KeyPath, draft: &BindingDraft) -> Result<(String, String), String> {
+    let keys = draft.keys.trim();
+    if keys.is_empty() {
+        return Err(s::NEW_BINDING_NEEDS_KEYS.to_owned());
+    }
+    let combo = parse_hotkey(keys).map_err(|e| format!("{keys}: {e}"))?;
+    if doc.effective_value(&table.key(combo.clone())).is_some() {
+        return Err(format!("{combo} is already bound; change that binding instead."));
+    }
+    let command = draft.command.trim();
+    if command.is_empty() {
+        return Err(s::NEW_BINDING_NEEDS_COMMAND.to_owned());
+    }
+    hotkeys::check_command(command)?;
+    Ok((combo, command.to_owned()))
+}
+
+/// The "New binding" row: key combination, command and **Add binding**, which adds the binding
+/// once both are valid (also with Enter in one of the fields).
+fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
+    if ctx.locked(table) {
+        return;
+    }
+    let mut draft = ctx.state.new_bindings.get(table).cloned().unwrap_or_default();
+    let check = check_draft(ctx.doc, table, &draft);
+    let mut add = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(s::NEW_BINDING);
+            let keys_ok = draft.keys.trim().is_empty() || parse_hotkey(&draft.keys).is_ok();
+            let mut keys = egui::TextEdit::singleline(&mut draft.keys)
+                .hint_text(s::NEW_BINDING_KEYS)
+                .desired_width(175.0)
+                .font(egui::TextStyle::Monospace);
+            if !keys_ok {
+                keys = keys.text_color(widgets::ERROR);
+            }
+            let keys = ui.add(keys);
+            let current = draft.keys.clone();
+            record_button(ui, ctx, CaptureTarget::NewBinding(table.clone()), &current);
+            let command_ok = draft.command.trim().is_empty() || hotkeys::check_command(&draft.command).is_ok();
+            let mut command = egui::TextEdit::singleline(&mut draft.command)
+                .hint_text("command, e.g. focus left")
+                .desired_width(240.0)
+                .font(egui::TextStyle::Monospace);
+            if !command_ok {
+                command = command.text_color(widgets::ERROR);
+            }
+            let command = ui.add(command);
+            if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
+                ctx.state.palette = Some(PaletteTarget::NewBinding(table.clone()));
+                ctx.state.palette_query.clear();
+            }
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let submitted = enter && (keys.lost_focus() || command.lost_focus());
+            let button = ui.add_enabled(check.is_ok(), egui::Button::new(s::ADD_BINDING));
+            let button = match &check {
+                Err(reason) => button.on_disabled_hover_text(reason),
+                Ok(_) => button,
+            };
+            add = button.clicked() || (submitted && check.is_ok());
+        });
+        // Why it cannot be added yet (always one line, so that the list below does not move).
+        let line = match &check {
+            Err(_) if draft == BindingDraft::default() => s::NEW_BINDING_HINT.to_owned(),
+            Err(reason) => reason.clone(),
+            Ok((combo, command)) => format!("Adds {combo} = \"{command}\" (Enter)."),
+        };
+        ui.add(egui::Label::new(RichText::new(line).small().weak()).truncate());
+    });
+    // A recorded combination and a chosen command are stored outside of this function (before
+    // and after the pages are drawn), so the edited copy is the current draft.
+    if add
+        && let Ok((combo, command)) = check_draft(ctx.doc, table, &draft)
+        && ctx.add_binding(table, &combo, &command)
+    {
+        draft = BindingDraft::default();
+    }
+    if draft == BindingDraft::default() {
+        ctx.state.new_bindings.remove(table);
+    } else {
+        ctx.state.new_bindings.insert(table.clone(), draft);
+    }
 }
 
 fn matches_filter(filter: &str, key: &str, value: &Value) -> bool {
@@ -115,6 +233,70 @@ fn matches_filter(filter: &str, key: &str, value: &Value) -> bool {
     key.to_lowercase().contains(&f) || crate::value::to_inline(value).to_lowercase().contains(&f)
 }
 
+/// An action of the "⋯" menu of a binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingAction {
+    AddCommand,
+    PerApp,
+    SameEverywhere,
+    Remove,
+}
+
+/// The "⋯" menu of the binding at `kp` with the value `value`. Removing appears once: as
+/// "Remove binding" for a binding of the user file, as "Restore the default binding" when the
+/// user file changes a binding of the machine defaults, and not at all for a binding of the
+/// machine defaults (the file does not contain it).
+pub(crate) fn binding_items(doc: &Document, kp: &KeyPath, value: &Value) -> Vec<MenuItem<BindingAction>> {
+    let mut items = Vec::new();
+    match hotkeys::binding_form(value) {
+        Some(BindingForm::Always(commands)) => {
+            if commands.len() <= 1 {
+                items.push(MenuItem::new(BindingAction::AddCommand, s::ADD_COMMAND));
+            }
+            items.push(MenuItem::new(BindingAction::PerApp, s::PER_APP).hint(s::PER_APP_HINT));
+        }
+        Some(BindingForm::PerApp { default, .. }) => {
+            let reason = default.is_none().then_some(s::SAME_EVERYWHERE_DISABLED);
+            items.push(
+                MenuItem::new(BindingAction::SameEverywhere, s::SAME_EVERYWHERE)
+                    .hint(s::SAME_EVERYWHERE_HINT)
+                    .disabled_if(reason),
+            );
+        }
+        None => {}
+    }
+    if doc.source(kp) == Source::User {
+        let item = match doc.inherited_value(kp) {
+            None => MenuItem::new(BindingAction::Remove, s::REMOVE_BINDING),
+            Some(default) => MenuItem::new(BindingAction::Remove, s::RESTORE_BINDING)
+                .hint(format!("Use the binding of the machine defaults again: {}", value::display_short(default))),
+        };
+        items.push(if items.is_empty() { item } else { item.separated() });
+    }
+    items
+}
+
+fn apply_binding_action(ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value, action: BindingAction) {
+    match (action, hotkeys::binding_form(value)) {
+        (BindingAction::AddCommand, Some(BindingForm::Always(commands))) => {
+            // A placeholder the user replaces (it is valid, so nothing turns red).
+            let mut commands = commands;
+            commands.push("retile".into());
+            ctx.set(kp, hotkeys::actions_value(&commands));
+        }
+        (BindingAction::PerApp, Some(BindingForm::Always(commands))) => {
+            let per_app = BindingForm::PerApp { default: Some(commands), apps: Vec::new() };
+            ctx.set(kp, hotkeys::binding_value(&per_app));
+        }
+        (BindingAction::SameEverywhere, Some(BindingForm::PerApp { default: Some(commands), .. })) => {
+            ctx.set(kp, hotkeys::actions_value(&commands));
+        }
+        (BindingAction::Remove, _) => ctx.reset(kp),
+        _ => {}
+    }
+    ctx.doc.end_edit();
+}
+
 /// The bindings of a table (`hotkeys.bindings` or a mode's bindings).
 fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
     let entries: Vec<(String, Value)> = ctx
@@ -123,8 +305,11 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
         .and_then(Value::as_table)
         .map(|t| t.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+    if entries.is_empty() {
+        widgets::hint(ui, "No bindings yet.");
+        return;
+    }
     let filter = ctx.state.hotkey_filter.clone();
-    let table_locked = ctx.locked(table);
     egui::Grid::new((table, "bindings")).striped(true).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
         for (key, value) in &entries {
             if !matches_filter(&filter, key, value) {
@@ -149,59 +334,35 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 });
             });
             ui.add_enabled_ui(!locked, |ui| binding_editor(ui, ctx, &kp, value));
-            ui.add_enabled_ui(whole, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
-                        ctx.reset(&kp);
-                    }
-                    match hotkeys::binding_form(value) {
-                        Some(BindingForm::Always(commands)) => {
-                            if ui.small_button("per app").on_hover_text("Different commands per application").clicked()
-                            {
-                                let per_app = BindingForm::PerApp { default: Some(commands), apps: Vec::new() };
-                                ctx.set(&kp, hotkeys::binding_value(&per_app));
-                            }
-                        }
-                        Some(BindingForm::PerApp { default, .. }) => {
-                            let button =
-                                ui.add_enabled(default.is_some(), egui::Button::new("same everywhere").small());
-                            let button = button
-                                .on_hover_text("Drop the application specific entries")
-                                .on_disabled_hover_text("Set a command for the other applications first");
-                            if button.clicked()
-                                && let Some(commands) = default
-                            {
-                                ctx.set(&kp, hotkeys::actions_value(&commands));
-                            }
-                        }
-                        None => {}
-                    }
-                });
-            });
             ui.horizontal(|ui| {
-                widgets::status(ui, ctx, &kp);
+                widgets::status_icons(ui, ctx, &kp);
                 let nested: Vec<String> =
                     ctx.doc.problems().under(&kp).filter(|p| p.path != kp).map(|p| p.message.clone()).collect();
                 if !nested.is_empty() {
                     ui.label(RichText::new("⛔").color(widgets::ERROR)).on_hover_text(nested.join("\n"));
                 }
             });
+            ui.add_enabled_ui(whole, |ui| {
+                let items = binding_items(ctx.doc, &kp, value);
+                if let Some(action) = widgets::menu(ui, &items) {
+                    apply_binding_action(ctx, &kp, value, action);
+                }
+            });
             ui.end_row();
         }
     });
-    if table_locked {
-        return;
-    }
-    ui.horizontal(|ui| {
-        ui.label("New binding:");
-        key_field(ui, ctx, CaptureTarget::NewBinding(table.clone()), "", &table.key("#new"));
-    });
+}
+
+/// An action of the "⋯" menu of an application entry of a binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppAction {
+    Remove,
 }
 
 /// The commands of one binding.
 fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
     match hotkeys::binding_form(value) {
-        Some(BindingForm::Always(_)) => generic::actions_editor(ui, ctx, kp, Some(value)),
+        Some(BindingForm::Always(_)) => generic::actions_editor(ui, ctx, kp, Some(value), false),
         Some(BindingForm::PerApp { default, apps }) => {
             ui.vertical(|ui| {
                 let default_path = kp.key("default");
@@ -217,12 +378,12 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                             }
                         }
                     });
-                    widgets::status(ui, ctx, &default_path);
+                    widgets::status_icons(ui, ctx, &default_path);
                 });
                 if default.is_some() {
                     let current = ctx.value(&default_path);
                     ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
-                        generic::actions_editor(ui, ctx, &default_path, current.as_ref());
+                        generic::actions_editor(ui, ctx, &default_path, current.as_ref(), true);
                     });
                 }
                 let apps_path = kp.key("apps");
@@ -240,20 +401,23 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                             }
                             if let AppEntry::Run(_) = entry {
                                 let current = ctx.value(&ap);
-                                generic::actions_editor(ui, ctx, &ap, current.as_ref());
+                                generic::actions_editor(ui, ctx, &ap, current.as_ref(), true);
                             }
-                            if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
+                        });
+                        widgets::status_icons(ui, ctx, &ap);
+                        ui.add_enabled_ui(!ctx.locked(&ap), |ui| {
+                            let items = [MenuItem::new(AppAction::Remove, format!("Remove the entry of {exe}"))];
+                            if widgets::menu(ui, &items) == Some(AppAction::Remove) {
                                 ctx.reset(&ap);
                             }
                         });
-                        widgets::status(ui, ctx, &ap);
                     });
                 }
                 ui.horizontal(|ui| {
                     let name = ctx.state.new_keys.entry(apps_path.clone()).or_default();
                     ui.add(egui::TextEdit::singleline(name).hint_text("application.exe").desired_width(150.0));
                     let name = name.trim().to_owned();
-                    if ui.add_enabled(!name.is_empty(), egui::Button::new(s::ADD)).clicked() {
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new(s::ADD).small()).clicked() {
                         ctx.set(&apps_path.key(name), Value::String("pass".into()));
                         ctx.state.new_keys.remove(&apps_path);
                     }
@@ -275,7 +439,10 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     for name in &names {
         let mp = modes_path.key(name.clone());
         let locked = ctx.locked(&mp);
-        egui::CollapsingHeader::new(RichText::new(format!("Mode \"{name}\"")).strong()).id_salt(&mp).show(ui, |ui| {
+        let header = egui::CollapsingHeader::new(RichText::new(format!("Mode \"{name}\"")).strong())
+            .id_salt(&mp)
+            .open(ctx.highlight_inside(&mp).then_some(true));
+        header.show(ui, |ui| {
             ui.add_enabled_ui(!locked, |ui| {
                 egui::Grid::new((&mp, "mode")).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label("Enter with");
@@ -295,10 +462,10 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                             ui.horizontal(|ui| {
                                 let text = e.as_str().unwrap_or_default().to_owned();
                                 key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
-                                if let Some(op) = widgets::element_buttons(ui, i, len) {
+                                widgets::problem_icon(ui, ctx, &ep);
+                                if let Some(op) = widgets::element_menu(ui, i, len) {
                                     widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
                                 }
-                                widgets::problem_icon(ui, ctx, &ep);
                             });
                         }
                         if ui.small_button(s::ADD).clicked() {
@@ -309,8 +476,11 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 });
                 generic::fields(ui, ctx, &mp, &["oneshot"]);
                 ui.label(RichText::new("Bindings in this mode").strong());
-                bindings(ui, ctx, &mp.key("bindings"));
-                if ui.button(format!("🗑 Remove mode \"{name}\"")).clicked() {
+                let mode_bindings = mp.key("bindings");
+                new_binding_row(ui, ctx, &mode_bindings);
+                bindings(ui, ctx, &mode_bindings);
+                ui.add_space(4.0);
+                if ui.button(format!("Remove mode \"{name}\"")).clicked() {
                     ctx.reset(&mp);
                 }
             });
@@ -323,7 +493,7 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let name = ctx.state.new_keys.entry(modes_path.clone()).or_default();
         ui.add(egui::TextEdit::singleline(name).hint_text("new mode name").desired_width(150.0));
         let name = name.trim().to_owned();
-        if ui.add_enabled(!name.is_empty() && !names.contains(&name), egui::Button::new(s::ADD)).clicked() {
+        if ui.add_enabled(!name.is_empty() && !names.contains(&name), egui::Button::new("Add mode")).clicked() {
             let mut t = Table::new();
             t.insert("enter".into(), Value::String(String::new()));
             t.insert("exit".into(), Value::Array(vec![Value::String("escape".into()), Value::String("enter".into())]));
@@ -333,7 +503,7 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     });
 }
 
-/// Applies a recorded key combination. Returns `true` when the capture is finished.
+/// Applies a recorded key combination.
 pub(crate) fn apply_capture(ctx: &mut Ctx<'_>, capture: &Capture, combo: &str) {
     match &capture.target {
         CaptureTarget::BindingKey(table, old) => {
@@ -341,7 +511,10 @@ pub(crate) fn apply_capture(ctx: &mut Ctx<'_>, capture: &Capture, combo: &str) {
                 ctx.rename(table, old, combo);
             }
         }
-        CaptureTarget::NewBinding(table) => ctx.add_binding(table, combo),
+        // The new binding row is filled in; the binding is added with its command.
+        CaptureTarget::NewBinding(table) => {
+            ctx.state.new_bindings.entry(table.clone()).or_default().keys = combo.to_owned();
+        }
         CaptureTarget::Value(path) => ctx.set(path, Value::String(combo.to_owned())),
     }
 }
@@ -421,7 +594,13 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
         });
     });
     if let Some(text) = picked {
-        ctx.set(&target, Value::String(text));
+        match target {
+            PaletteTarget::Value(path) => {
+                ctx.set(&path, Value::String(text));
+                ctx.doc.end_edit();
+            }
+            PaletteTarget::NewBinding(table) => ctx.state.new_bindings.entry(table).or_default().command = text,
+        }
         ctx.state.palette = None;
     } else if !open {
         ctx.state.palette = None;
@@ -439,14 +618,35 @@ mod tests {
     use crate::storage::{DiskState, Fingerprint};
     use crate::ui::widgets::{Action, Live, NoticeKind, UiState};
 
-    fn doc(text: &str) -> Document {
+    fn doc_with(text: &str, layers: Layers) -> Document {
         let disk = DiskState {
             path: "tessera.toml".into(),
             text: text.to_owned(),
             bom: false,
             fingerprint: Fingerprint::of(text.as_bytes()),
         };
-        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
+        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(layers))
+    }
+
+    fn doc(text: &str) -> Document {
+        doc_with(text, Layers::builtin_only())
+    }
+
+    /// Machine layers from the text of a defaults file or a policy file.
+    fn machine(name: &str, defaults: Option<&str>, policy: Option<&str>) -> Layers {
+        let dir = std::env::temp_dir().join(format!("tessera-settings-hotkeys-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: Option<&str>| {
+            text.map(|t| {
+                let f = dir.join(name);
+                std::fs::write(&f, t).unwrap();
+                f
+            })
+        };
+        let (d, p) = (file("defaults.toml", defaults), file("policy.toml", policy));
+        let layers = crate::backend::config::layers_from(d, p, &tessera_config::LoadOptions::unverified());
+        let _ = std::fs::remove_dir_all(&dir);
+        layers
     }
 
     /// Types `text` into a focused key combination field (what `key_field` records).
@@ -456,9 +656,14 @@ mod tests {
         state.typed_keys.insert(key, (target, current.to_owned()));
     }
 
+    fn draft(keys: &str, command: &str) -> BindingDraft {
+        BindingDraft { keys: keys.into(), command: command.into() }
+    }
+
     /// P6-N19: a key combination typed into a field that still has the focus is stored before
     /// saving and closing (Ctrl+S saves it, closing asks about it); an invalid one stays in its
-    /// field and is reported.
+    /// field and is reported. A complete new binding is added; an incomplete one stays in its
+    /// row and is not part of the configuration.
     #[test]
     fn typed_key_combinations_are_stored_before_saving() {
         let file = "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n";
@@ -466,29 +671,101 @@ mod tests {
         let mut state = UiState::default();
         let live = Live::default();
         let bindings = KeyPath::parse("hotkeys.bindings");
-        typing(&mut state, "new-binding", CaptureTarget::NewBinding(bindings.clone()), "", "alt+k");
-        typing(&mut state, "key-h", CaptureTarget::BindingKey(bindings.clone(), "alt+h".into()), "alt+h", "alt+h");
+        typing(&mut state, "key-h", CaptureTarget::BindingKey(bindings.clone(), "alt+h".into()), "alt+h", "alt+j");
+        state.new_bindings.insert(bindings.clone(), draft("Alt+K", "close"));
         let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
         assert!(!commit_typed_keys(&mut ctx), "nothing invalid is left");
         assert!(d.is_dirty(), "the typed binding counts as unsaved");
-        assert!(d.user_value(&bindings.key("alt+k")).is_some());
-        assert!(d.user_value(&bindings.key("alt+h")).is_some(), "an unchanged field changes nothing");
-        assert!(!state.buffers.contains_key(&KeyPath::parse("new-binding")), "the field shows the stored value");
+        assert!(d.user_value(&bindings.key("alt+j")).is_some(), "renamed");
+        assert_eq!(d.user_value(&bindings.key("alt+k")).and_then(Value::as_str), Some("close"), "added");
+        assert!(!state.buffers.contains_key(&KeyPath::parse("key-h")), "the field shows the stored value");
+        assert!(state.new_bindings.is_empty(), "the new binding row is empty again");
         assert!(state.actions.is_empty());
         // Committing again (or the field losing the focus) does not add it twice.
         let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
         assert!(!commit_typed_keys(&mut ctx));
         assert!(state.actions.is_empty(), "no 'already bound' error");
 
+        // An invalid combination stays in its field and is reported; an incomplete new binding
+        // stays in its row.
         let mut d = doc(file);
         let mut state = UiState::default();
-        typing(&mut state, "new-binding", CaptureTarget::NewBinding(bindings), "", "alt+");
+        typing(&mut state, "key-h", CaptureTarget::BindingKey(bindings.clone(), "alt+h".into()), "alt+h", "alt+");
+        state.new_bindings.insert(bindings.clone(), draft("alt+u", ""));
         let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
         assert!(commit_typed_keys(&mut ctx), "an invalid combination is left");
-        assert_eq!(state.buffers.get(&KeyPath::parse("new-binding")).map(String::as_str), Some("alt+"));
-        assert!(state.typed_keys.contains_key(&KeyPath::parse("new-binding")));
+        assert_eq!(state.buffers.get(&KeyPath::parse("key-h")).map(String::as_str), Some("alt+"));
+        assert!(state.typed_keys.contains_key(&KeyPath::parse("key-h")));
         assert!(matches!(state.actions.as_slice(), [Action::Notice(NoticeKind::Error, _)]));
+        assert_eq!(state.new_bindings.get(&bindings), Some(&draft("alt+u", "")));
+        assert!(!d.is_dirty(), "nothing incomplete is added");
+    }
+
+    /// The "New binding" row adds a binding only when the key combination and the command are
+    /// valid, and never one with an empty command (which was an error right away).
+    #[test]
+    fn new_binding_needs_keys_and_a_valid_command() {
+        let layers = machine("draft", None, Some("[hotkeys.bindings]\n\"alt+j\" = \"focus down\"\n"));
+        let d = doc_with("[hotkeys.bindings]\n\"Alt + H\" = \"focus left\"\n", layers);
+        let table = KeyPath::parse("hotkeys.bindings");
+        let check = |keys: &str, command: &str| check_draft(&d, &table, &draft(keys, command));
+        assert_eq!(check("", "close"), Err(s::NEW_BINDING_NEEDS_KEYS.to_owned()));
+        assert!(check("alt+", "close").is_err(), "not a key combination");
+        assert!(check("alt+h", "close").is_err_and(|e| e.contains("already bound")), "in another spelling");
+        assert!(check("alt+j", "close").is_err_and(|e| e.contains("already bound")), "bound by the policy");
+        assert_eq!(check("alt+u", "  "), Err(s::NEW_BINDING_NEEDS_COMMAND.to_owned()));
+        assert!(check("alt+u", "no-such-command").is_err());
+        assert_eq!(check(" Alt+U ", " focus right "), Ok(("alt+u".to_owned(), "focus right".to_owned())));
+    }
+
+    /// Adding from the row is one undo step and clears the row; recording fills the row
+    /// instead of adding a binding without a command.
+    #[test]
+    fn adding_a_binding_from_the_row() {
+        let mut d = doc("[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let table = KeyPath::parse("hotkeys.bindings");
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        let capture = Capture { target: CaptureTarget::NewBinding(table.clone()), win: false };
+        apply_capture(&mut ctx, &capture, "alt+u");
+        assert!(!ctx.doc.is_dirty(), "recording adds nothing yet");
+        assert_eq!(ctx.state.new_bindings.get(&table).map(|d| d.keys.as_str()), Some("alt+u"));
+        ctx.state.new_bindings.entry(table.clone()).or_default().command = "close".into();
+        assert!(!commit_typed_keys(&mut ctx));
+        assert_eq!(d.user_value(&table.key("alt+u")).and_then(Value::as_str), Some("close"));
+        assert!(d.undo());
+        assert!(d.user_value(&table.key("alt+u")).is_none(), "one undo step");
         assert!(!d.is_dirty());
+    }
+
+    /// The "⋯" menu of a binding offers removing once, with a label that says what it does.
+    #[test]
+    fn binding_menus() {
+        let layers =
+            machine("menus", Some("[hotkeys.bindings]\n\"alt+j\" = \"focus down\"\n\"alt+k\" = \"focus up\"\n"), None);
+        let d = doc_with(
+            "[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n\"alt+k\" = \"close\"\n\n\
+             [hotkeys.bindings.\"alt+p\"]\ndefault = \"retile\"\napps = { \"code.exe\" = \"pass\" }\n\n\
+             [hotkeys.bindings.\"alt+q\"]\napps = { \"code.exe\" = \"close\" }\n",
+            layers,
+        );
+        let table = KeyPath::parse("hotkeys.bindings");
+        let labels = |key: &str| -> Vec<(String, bool)> {
+            let kp = table.key(key);
+            let value = d.effective_value(&kp).cloned().unwrap_or(Value::Boolean(false));
+            binding_items(&d, &kp, &value).into_iter().map(|i| (i.label, i.disabled.is_none())).collect()
+        };
+        let enabled = |l: &str| (l.to_owned(), true);
+        // Only in the user file: removing removes it.
+        assert_eq!(labels("alt+h"), [enabled(s::ADD_COMMAND), enabled(s::PER_APP), enabled(s::REMOVE_BINDING)]);
+        // Changes a binding of the machine defaults: removing restores that one.
+        assert_eq!(labels("alt+k"), [enabled(s::ADD_COMMAND), enabled(s::PER_APP), enabled(s::RESTORE_BINDING)]);
+        // Only in the machine defaults: nothing to remove from the file.
+        assert_eq!(labels("alt+j"), [enabled(s::ADD_COMMAND), enabled(s::PER_APP)]);
+        // Per application: back to one command, if there is one for the other applications.
+        assert_eq!(labels("alt+p"), [enabled(s::SAME_EVERYWHERE), enabled(s::REMOVE_BINDING)]);
+        assert_eq!(labels("alt+q"), [(s::SAME_EVERYWHERE.to_owned(), false), enabled(s::REMOVE_BINDING)]);
     }
 
     #[test]

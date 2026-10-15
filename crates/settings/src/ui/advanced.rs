@@ -9,7 +9,7 @@ use crate::strings as s;
 use super::widgets::{self, Ctx};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
-    widgets::heading(ui, s::PAGE_ADVANCED, Some(s::RAW_INTRO));
+    widgets::page_title(ui, s::PAGE_ADVANCED, Some(s::RAW_INTRO));
     raw.sync(ctx.doc);
     let check = raw.check();
     let stale = raw.is_stale(ctx.doc);

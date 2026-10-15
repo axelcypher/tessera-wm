@@ -81,8 +81,35 @@ impl Page {
         }
     }
 
+    /// The groups of the sidebar with their pages, in the order of [`Page::ALL`].
+    pub(crate) const GROUPS: [(&'static str, &'static [Self]); 4] = [
+        (s::GROUP_WINDOWS, &[Self::General, Self::Layout, Self::Monitors, Self::Rules, Self::Hotkeys]),
+        (s::GROUP_LOOK, &[Self::Appearance, Self::Bar, Self::Wallpaper, Self::Rgb]),
+        (s::GROUP_SYSTEM, &[Self::Daemon, Self::Other]),
+        (s::GROUP_FILE, &[Self::All, Self::Advanced]),
+    ];
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// More words the search finds this page by.
+    pub(crate) const fn keywords(self) -> &'static str {
+        match self {
+            Self::General => "focus mouse new windows floating hiding behaviour",
+            Self::Layout => "gaps padding layout bsp columns rows scrolling scratchpad",
+            Self::Monitors => "displays screens workspaces",
+            Self::Rules => "rules placement float tile manage ignore applications windows",
+            Self::Hotkeys => "keyboard shortcuts bindings keys commands modes",
+            Self::Appearance => "borders colours colors transparency animation stackbar tabs",
+            Self::Bar => "status bar widgets clock tray",
+            Self::Wallpaper => "animated wallpapers shaders scenes parallax layers images",
+            Self::Rgb => "keyboard mouse lighting effects openrgb",
+            Self::Daemon => "logs logging session tray icon startup notifications",
+            Self::Other => "newer settings",
+            Self::All => "every key schema",
+            Self::Advanced => "text editor toml file raw",
+        }
     }
 
     /// The top level sections edited on this page.
@@ -133,44 +160,106 @@ pub(crate) fn all_sections(ctx: &Ctx<'_>) -> Vec<String> {
     ctx.doc.field_order(&KeyPath::root(), &names)
 }
 
+/// A group of settings of the General page: title, explanation and keys of `[general]`.
+pub(crate) struct Group {
+    pub title: &'static str,
+    pub intro: Option<&'static str>,
+    pub keys: &'static [&'static str],
+}
+
+/// The General page in groups. Keys of `[general]` that no group lists (newer settings) are shown
+/// under "More options".
+pub(crate) const GENERAL_GROUPS: [Group; 4] = [
+    Group {
+        title: "Focus and mouse",
+        intro: None,
+        keys: &["focus_follows_mouse", "mouse_follows_focus", "follow_activation", "workspace_back_and_forth"],
+    },
+    Group {
+        title: "New windows",
+        intro: Some("Where windows go that no rule places."),
+        keys: &["new_window", "new_window_position", "new_window_monitor"],
+    },
+    Group { title: "Floating windows", intro: None, keys: &["float_non_resizable", "float_override"] },
+    Group {
+        title: "Moving, resizing and hiding",
+        intro: None,
+        keys: &["cross_monitor_move", "resize_delta", "window_hiding"],
+    },
+];
+
+/// Keys of `[general]` edited on another page.
+const GENERAL_ELSEWHERE: [&str; 1] = ["default_workspaces"];
+
 pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
-        ui,
-        s::PAGE_GENERAL,
-        Some("How windows are hidden, focused and placed. Hover a setting for its description."),
-    );
-    generic::section(ui, ctx, &KeyPath::parse("general"), &["default_workspaces"]);
-    widgets::hint(ui, "The default workspace names are edited on the Monitors & workspaces page.");
+    widgets::page_title(ui, s::PAGE_GENERAL, Some("How Tessera focuses, places, floats and hides windows."));
+    let general = KeyPath::parse("general");
+    for group in &GENERAL_GROUPS {
+        widgets::section_title(ui, group.title, group.intro);
+        generic::fields(ui, ctx, &general, group.keys);
+    }
+    // Everything else, folded: rarely changed options and settings newer than this page.
+    let mut skip: Vec<&str> = GENERAL_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+    skip.extend(GENERAL_ELSEWHERE);
+    let rest: Vec<KeyPath> = generic::section_keys(ctx, &general, &skip).into_iter().map(|k| general.key(k)).collect();
+    ui.add_space(10.0);
+    let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
+    eframe::egui::CollapsingHeader::new(RichText::new(s::MORE_OPTIONS).strong().size(widgets::SECTION_SIZE))
+        .id_salt("general-more")
+        .open(open)
+        .show(ui, |ui| {
+            widgets::hint(ui, "Rarely changed options.");
+            generic::section(ui, ctx, &general, &skip);
+        });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        widgets::hint(ui, "The default workspace names are edited on the");
+        if ui.link(s::PAGE_MONITORS).clicked() {
+            ctx.act(Action::Open(Page::Monitors, Some(general.key("default_workspaces"))));
+        }
+        widgets::hint(ui, "page.");
+    });
 }
 
 pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(ui, "Layout & gaps", Some("The default layout, the gaps between windows and the layout cycle."));
+    widgets::page_title(ui, s::PAGE_LAYOUT, Some("The default layout, the gaps between windows and the layout cycle."));
     generic::section(ui, ctx, &KeyPath::parse("layout"), &[]);
-    widgets::heading(
+    let layouts = KeyPath::parse("layouts");
+    widgets::section_title_at(
         ui,
+        Some((ctx, &layouts)),
         "Custom layouts",
         Some("Column layouts referenced as custom:<name> (komorebi compatible). Add one by name below."),
     );
-    generic::section(ui, ctx, &KeyPath::parse("layouts"), &[]);
-    widgets::heading(ui, "Scratchpad", Some("Size of the scratchpad window."));
-    generic::section(ui, ctx, &KeyPath::parse("scratchpad"), &[]);
+    generic::section(ui, ctx, &layouts, &[]);
+    let scratchpad = KeyPath::parse("scratchpad");
+    widgets::section_title_at(ui, Some((ctx, &scratchpad)), "Scratchpad", Some("Size of the scratchpad window."));
+    generic::section(ui, ctx, &scratchpad, &[]);
 }
 
+/// The sections of the Borders & effects page: key, title and explanation.
+pub(crate) const APPEARANCE_SECTIONS: [(&str, &str, &str); 4] = [
+    ("border", "Borders", "Focus borders around windows (system colours on Windows 11 or an overlay)."),
+    ("transparency", "Transparency", "Make unfocused windows translucent."),
+    ("animation", "Animation", "Animate window movements."),
+    ("stackbar", "Stackbar", "Tabs above stacked containers."),
+];
+
 pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    for (section, title, intro) in [
-        ("border", "Borders", "Focus borders around windows (system colours on Windows 11 or an overlay)."),
-        ("transparency", "Transparency", "Make unfocused windows translucent."),
-        ("animation", "Animation", "Animate window movements."),
-        ("stackbar", "Stackbar", "Tabs above stacked containers."),
-    ] {
-        widgets::heading(ui, title, Some(intro));
-        generic::section(ui, ctx, &KeyPath::root().key(section), &[]);
-        ui.separator();
+    widgets::page_title(ui, s::PAGE_APPEARANCE, None);
+    for (section, title, intro) in APPEARANCE_SECTIONS {
+        let path = KeyPath::root().key(section);
+        widgets::section_title_at(ui, Some((ctx, &path)), title, Some(intro));
+        generic::section(ui, ctx, &path, &[]);
     }
 }
 
 pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::path::Path>) {
-    widgets::heading(ui, s::PAGE_DAEMON, Some("Process settings of tessera.exe: logging, session, tray, companions."));
+    widgets::page_title(
+        ui,
+        s::PAGE_DAEMON,
+        Some("Process settings of tessera.exe: logging, session, tray, companions."),
+    );
     ui.group(|ui| {
         ui.horizontal(|ui| {
             super::status_badge(ui, ctx.live);
@@ -190,7 +279,7 @@ pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::pa
     generic::section(ui, ctx, &KeyPath::parse("daemon"), &[]);
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
-        widgets::heading(ui, "Machine configuration", None);
+        widgets::section_title(ui, "Machine configuration", None);
         if let Some(p) = &layers.defaults_file {
             ui.label(format!("{} Machine defaults: {}", s::MACHINE, p.display()));
         }
@@ -204,7 +293,7 @@ pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::pa
 }
 
 pub(crate) fn other(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(ui, s::PAGE_OTHER, Some("Settings without a dedicated page."));
+    widgets::page_title(ui, s::PAGE_OTHER, Some("Settings without a dedicated page."));
     let sections = uncovered_sections(ctx);
     if sections.is_empty() {
         widgets::hint(ui, "Every setting has a dedicated page.");
@@ -213,7 +302,7 @@ pub(crate) fn other(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 }
 
 pub(crate) fn all(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
+    widgets::page_title(
         ui,
         s::PAGE_ALL,
         Some(

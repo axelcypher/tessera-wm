@@ -182,7 +182,11 @@ fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
 }
 
 pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(ui, s::PAGE_WALLPAPER, Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."));
+    widgets::page_title(
+        ui,
+        s::PAGE_WALLPAPER,
+        Some("Animated shader wallpapers (tessera-fx). See docs/wallpapers.md."),
+    );
     let wp = KeyPath::parse("wallpaper");
     // A problem picked from the list opens the tab that shows it.
     if let Some(target) = ctx.state.highlight.clone().filter(|h| h.starts_with(&wp)) {
@@ -227,8 +231,7 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             package_combo(ui, ctx, &p, packages, &scenes);
         });
     });
-    ui.separator();
-    widgets::heading(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
+    widgets::section_title(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
     let list = wp.key("monitors");
     let own = ctx.doc.own_items(&list);
     let len = own.len();
@@ -242,9 +245,6 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
         for i in 0..len {
             let p = list.index(i);
             ui.horizontal(|ui| {
-                if let Some(op) = widgets::element_buttons(ui, i, len) {
-                    widgets::apply_element_op(ctx, &list, i, op);
-                }
                 ui.label("Monitor");
                 let m = ctx.value(&p.key("monitor")).and_then(|v| v.as_integer()).unwrap_or(0);
                 widgets::edit_int(ui, ctx, &p.key("monitor"), m, Some(0), Some(31));
@@ -254,6 +254,9 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
                 ui.label("shows");
                 package_combo(ui, ctx, &p.key("wallpaper"), packages, &scenes);
                 widgets::problem_icon(ui, ctx, &p);
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this assignment")) {
+                    widgets::apply_element_op(ctx, &list, i, op);
+                }
             });
             let name = ctx.value(&p.key("wallpaper")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             // A scene's parameters belong to its background package.
@@ -276,8 +279,11 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
             ctx.insert(&list, len, Value::Table(t));
         }
     });
-    ui.separator();
-    widgets::heading(ui, "Parameters", Some("Parameter overrides per wallpaper, for every monitor that shows it."));
+    widgets::section_title(
+        ui,
+        "Parameters",
+        Some("Parameter overrides per wallpaper, for every monitor that shows it."),
+    );
     let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let mut shown: Vec<String> = vec![default];
     for v in &own {
@@ -304,7 +310,7 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
 }
 
 pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
-    widgets::heading(
+    widgets::page_title(
         ui,
         s::PAGE_RGB,
         Some("RGB devices (OpenRGB, WLED, Razer Chroma) and their effect. See docs/rgb.md."),

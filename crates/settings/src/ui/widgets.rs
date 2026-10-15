@@ -1,5 +1,6 @@
 //! Building blocks of the pages: the shared page context, labelled field rows with their status
-//! icons (policy lock, machine default, reset, problems) and editors for single values.
+//! (policy lock, machine default, reset, problems), the "⋯" menus of rows and list elements,
+//! page and section titles, and editors for single values.
 
 use std::collections::HashMap;
 
@@ -24,11 +25,12 @@ pub(crate) const WARNING: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x20);
 /// Colour of success messages.
 pub(crate) const OK: Color32 = Color32::from_rgb(0x3f, 0xa3, 0x5b);
 
-/// Kind of a notice shown above the page.
+/// Kind of a notice shown over the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
     Info,
     Success,
+    Warning,
     Error,
 }
 
@@ -43,6 +45,8 @@ pub(crate) enum Action {
     OpenImport,
     /// Open a folder or file.
     OpenPath(std::path::PathBuf),
+    /// Show a page, scrolled to a setting.
+    Open(super::pages::Page, Option<KeyPath>),
 }
 
 /// What is known about the running system.
@@ -78,10 +82,28 @@ pub(crate) struct Capture {
 pub(crate) enum CaptureTarget {
     /// Rename the key `old` of the binding table at the path.
     BindingKey(KeyPath, String),
-    /// Add a new binding to the table at the path.
+    /// The key combination of the new binding of the table at the path (its draft, see
+    /// [`BindingDraft`]).
     NewBinding(KeyPath),
     /// Set a string value (a mode's `enter` or an `exit` entry).
     Value(KeyPath),
+}
+
+/// Where a command chosen from the command list goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PaletteTarget {
+    /// The command field of this value.
+    Value(KeyPath),
+    /// The command of the new binding of the binding table at the path.
+    NewBinding(KeyPath),
+}
+
+/// A binding being typed into the "New binding" row of a binding table; it becomes part of the
+/// configuration only when it is complete and added.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BindingDraft {
+    pub keys: String,
+    pub command: String,
 }
 
 /// Temporary state of the widgets (not part of the configuration).
@@ -95,14 +117,22 @@ pub(crate) struct UiState {
     pub typed_keys: HashMap<KeyPath, (CaptureTarget, String)>,
     /// Names typed for new map entries.
     pub new_keys: HashMap<KeyPath, String>,
+    /// The "New binding" rows, per binding table.
+    pub new_bindings: HashMap<KeyPath, BindingDraft>,
     /// Hotkey capture in progress.
     pub capture: Option<Capture>,
     /// The command field the command list inserts into.
-    pub palette: Option<KeyPath>,
+    pub palette: Option<PaletteTarget>,
     pub palette_query: String,
     pub hotkey_filter: String,
-    /// Field to scroll to (from the problems list).
+    /// Field or section to scroll to (from the problems list or the search).
     pub highlight: Option<KeyPath>,
+    /// Frames the highlight has waited for its field (it is dropped when the field is not shown).
+    pub highlight_frames: u8,
+    /// The text of the search box of the sidebar.
+    pub search: String,
+    /// Give the search box the keyboard focus (Ctrl+F).
+    pub focus_search: bool,
     /// Selected open window of the rule builder (window id).
     pub rule_window: Option<u64>,
     pub rule_draft: Option<crate::rules::RuleDraft>,
@@ -171,12 +201,37 @@ impl Ctx<'_> {
         }
     }
 
-    /// Adds a binding without a command; an existing combination is never replaced.
-    pub(crate) fn add_binding(&mut self, table: &KeyPath, combo: &str) {
-        match self.doc.add_binding(table, combo) {
-            Ok(()) => {}
-            Err(EditError::Exists(_)) => self.error(format!("{combo} is already bound; change that binding instead")),
-            Err(e) => self.error(e.to_string()),
+    /// Adds a binding (one undo step); an existing combination is never replaced. Returns
+    /// whether it was added.
+    pub(crate) fn add_binding(&mut self, table: &KeyPath, combo: &str, command: &str) -> bool {
+        self.doc.end_edit();
+        let result = self.doc.add_binding(table, combo, Value::String(command.to_owned()));
+        self.doc.end_edit();
+        match result {
+            Ok(()) => true,
+            Err(EditError::Exists(_)) => {
+                self.error(format!("{combo} is already bound; change that binding instead"));
+                false
+            }
+            Err(e) => {
+                self.error(e.to_string());
+                false
+            }
+        }
+    }
+
+    /// Whether the highlight (a jump from the problems list or the search) is at or inside
+    /// `path`: sections that contain it open.
+    pub(crate) fn highlight_inside(&self, path: &KeyPath) -> bool {
+        self.state.highlight.as_ref().is_some_and(|h| h.starts_with(path))
+    }
+
+    /// Scrolls to `resp` and marks it if the highlight is exactly `path`.
+    pub(crate) fn take_highlight(&mut self, path: &KeyPath, resp: &egui::Response) {
+        if self.state.highlight.as_ref() == Some(path) {
+            resp.scroll_to_me(Some(egui::Align::Center));
+            resp.clone().highlight();
+            self.state.highlight = None;
         }
     }
 
@@ -190,8 +245,21 @@ impl Ctx<'_> {
     }
 }
 
-/// The label of a field, coloured by its worst finding, with the documentation as tooltip.
+/// The label of a field, coloured by its worst finding, with the documentation and the key in
+/// the file as tooltip.
 pub(crate) fn label(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, text: &str, description: Option<&str>) {
+    label_with_help(ui, ctx, path, text, None, description);
+}
+
+/// [`label`] with a short help line below it.
+pub(crate) fn label_with_help(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    help: Option<&str>,
+    description: Option<&str>,
+) {
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
     let mut rich = RichText::new(text);
     match worst {
@@ -199,7 +267,19 @@ pub(crate) fn label(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, text: &str, 
         Some(Severity::Warning) => rich = rich.color(WARNING),
         None => {}
     }
-    let resp = ui.label(rich);
+    let resp = match help {
+        Some(help) => {
+            ui.vertical(|ui| {
+                // The same width in every group of a page, so that the editors line up.
+                ui.set_width(HELP_WIDTH);
+                let resp = ui.label(rich);
+                ui.label(RichText::new(help).small().weak());
+                resp
+            })
+            .inner
+        }
+        None => ui.label(rich),
+    };
     let resp = resp.on_hover_ui(|ui| {
         ui.set_max_width(420.0);
         if let Some(d) = description {
@@ -208,15 +288,26 @@ pub(crate) fn label(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, text: &str, 
         }
         ui.label(RichText::new(path.to_string()).monospace().weak());
     });
-    if ctx.state.highlight.as_ref() == Some(path) {
-        resp.scroll_to_me(Some(egui::Align::Center));
-        resp.highlight();
-        ctx.state.highlight = None;
-    }
+    ctx.take_highlight(path, &resp);
 }
 
-/// The icons after a field: policy lock, machine default, reset and problems.
+/// Width of a label with a help line below it.
+const HELP_WIDTH: f32 = 300.0;
+
+/// Smallest width of the editor of a field row.
+const EDITOR_WIDTH: f32 = 240.0;
+
+/// The status after a field: policy lock, machine default, **Reset** and problems.
 pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
+    status_with(ui, ctx, path, true);
+}
+
+/// [`status`] without **Reset**, for rows whose "⋯" menu removes or restores the value.
+pub(crate) fn status_icons(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
+    status_with(ui, ctx, path, false);
+}
+
+fn status_with(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, reset: bool) {
     ui.horizontal(|ui| {
         match ctx.doc.source(path) {
             Source::Policy => {
@@ -240,12 +331,13 @@ pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
             ui.label(RichText::new(format!("{} {}", s::LOCKED, s::PARTLY_LOCKED_LABEL)).color(WARNING))
                 .on_hover_text(s::PARTLY_LOCKED_HINT);
         }
-        if ctx.doc.source(path) == Source::User && !ctx.locked(path) && !partly_locked {
+        if reset && ctx.doc.source(path) == Source::User && !ctx.locked(path) && !partly_locked {
             let inherited = ctx
                 .doc
                 .inherited_value(path)
                 .map_or_else(|| s::NOT_SET.to_owned(), |v| format!("default: {}", value::display_short(v)));
-            if ui.small_button(s::RESET).on_hover_text(format!("{} ({inherited})", s::RESET_HINT)).clicked() {
+            let button = egui::Button::new(RichText::new(s::RESET).small()).small();
+            if ui.add(button).on_hover_text(format!("{} ({inherited})", s::RESET_HINT)).clicked() {
                 ctx.reset(path);
             }
         }
@@ -273,27 +365,67 @@ pub(crate) fn row(
     description: Option<&str>,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
-    label(ui, ctx, path, text, description);
+    row_with_help(ui, ctx, path, text, None, description, editor);
+}
+
+/// [`row`] with a short help line below the label.
+pub(crate) fn row_with_help(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    text: &str,
+    help: Option<&str>,
+    description: Option<&str>,
+    editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) {
+    label_with_help(ui, ctx, path, text, help, description);
     let locked = ctx.locked(path);
-    ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
+    ui.add_enabled_ui(!locked, |ui| {
+        // Narrow editors (a checkbox) take the room of a wide one (a choice), so that the status
+        // after them lines up in every grid of a page.
+        ui.set_min_width(EDITOR_WIDTH);
+        editor(ui, ctx);
+    });
     status(ui, ctx, path);
     ui.end_row();
 }
 
 /// A grid for field rows.
 pub(crate) fn grid(ui: &mut Ui, id: impl std::hash::Hash, body: impl FnOnce(&mut Ui)) {
-    egui::Grid::new(id).num_columns(3).spacing([14.0, 6.0]).min_col_width(170.0).show(ui, body);
+    egui::Grid::new(id).num_columns(3).spacing([14.0, 8.0]).min_col_width(170.0).show(ui, body);
 }
 
-/// A section heading with an optional explanation.
-pub(crate) fn heading(ui: &mut Ui, title: &str, intro: Option<&str>) {
-    ui.add_space(6.0);
+/// The title of a page with an optional explanation.
+pub(crate) fn page_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
+    ui.add_space(4.0);
     ui.heading(title);
+    if let Some(t) = intro {
+        ui.label(RichText::new(t).weak());
+    }
+    ui.add_space(6.0);
+}
+
+/// The title of a section of a page with an optional explanation. Every section of every page
+/// starts like this (the same space above, the same size).
+pub(crate) fn section_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
+    section_title_at(ui, None, title, intro);
+}
+
+/// [`section_title`] of the section that edits `path`: a jump to `path` (search) scrolls to it.
+pub(crate) fn section_title_at(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, title: &str, intro: Option<&str>) {
+    ui.add_space(14.0);
+    let resp = ui.label(RichText::new(title).strong().size(SECTION_SIZE));
+    if let Some((ctx, path)) = at {
+        ctx.take_highlight(path, &resp);
+    }
     if let Some(t) = intro {
         ui.label(RichText::new(t).weak());
     }
     ui.add_space(4.0);
 }
+
+/// Text size of section titles (between the body text and the page title).
+pub(crate) const SECTION_SIZE: f32 = 16.0;
 
 /// Text that is shown as a hint/explanation.
 pub(crate) fn hint(ui: &mut Ui, text: &str) {
@@ -490,8 +622,8 @@ pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curre
     if resp.lost_focus() {
         ctx.doc.end_edit();
     }
-    if ui.small_button("…").on_hover_text("Choose a command").clicked() {
-        ctx.state.palette = Some(path.clone());
+    if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
+        ctx.state.palette = Some(PaletteTarget::Value(path.clone()));
         ctx.state.palette_query.clear();
     }
 }
@@ -504,19 +636,89 @@ pub(crate) fn edit_inline_toml(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, c
         .on_hover_text("Edited as a TOML value, e.g. \"text\", 42, [1, 2] or { a = 1 }");
 }
 
-/// Up/down/remove buttons of a list element; returns what was clicked.
-pub(crate) fn element_buttons(ui: &mut Ui, index: usize, len: usize) -> Option<ElementOp> {
-    let mut op = None;
-    if ui.add_enabled(index > 0, egui::Button::new("⬆").small()).on_hover_text(s::MOVE_UP_HINT).clicked() {
-        op = Some(ElementOp::Up);
+/// One labelled action of a "⋯" menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MenuItem<A> {
+    pub action: A,
+    pub label: String,
+    /// Why the action is not available (it is then shown greyed out with this tooltip).
+    pub disabled: Option<String>,
+    pub hint: Option<String>,
+    /// A line above the item (it starts another group of actions).
+    pub separator: bool,
+}
+
+impl<A> MenuItem<A> {
+    pub(crate) fn new(action: A, label: impl Into<String>) -> Self {
+        Self { action, label: label.into(), disabled: None, hint: None, separator: false }
     }
-    if ui.add_enabled(index + 1 < len, egui::Button::new("⬇").small()).on_hover_text(s::MOVE_DOWN_HINT).clicked() {
-        op = Some(ElementOp::Down);
+
+    #[must_use]
+    pub(crate) fn disabled_if(mut self, reason: Option<&str>) -> Self {
+        self.disabled = reason.map(str::to_owned);
+        self
     }
-    if ui.small_button("🗑").on_hover_text(s::REMOVE_HINT).clicked() {
-        op = Some(ElementOp::Remove);
+
+    #[must_use]
+    pub(crate) fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
     }
-    op
+
+    #[must_use]
+    pub(crate) fn separated(mut self) -> Self {
+        self.separator = true;
+        self
+    }
+}
+
+/// The "⋯" button of a row or list element with its menu of labelled actions; returns the chosen
+/// action. Nothing is shown without items.
+pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
+    if items.is_empty() {
+        return None;
+    }
+    // The default proportional font has no "⋯"; the monospace one has.
+    let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
+    let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        ui.set_min_width(160.0);
+        let mut chosen = None;
+        for item in items {
+            if item.separator {
+                ui.separator();
+            }
+            let resp = ui.add_enabled(item.disabled.is_none(), egui::Button::new(&item.label));
+            let resp = match (&item.disabled, &item.hint) {
+                (Some(reason), _) => resp.on_disabled_hover_text(reason),
+                (None, Some(hint)) => resp.on_hover_text(hint),
+                (None, None) => resp,
+            };
+            if resp.clicked() {
+                chosen = Some(item.action.clone());
+                ui.close();
+            }
+        }
+        chosen
+    });
+    resp.on_hover_text(s::ROW_MENU_HINT);
+    inner.and_then(|i| i.inner)
+}
+
+/// The actions of the element `index` of a list of `len` elements; `remove` is the label of
+/// removing it.
+pub(crate) fn element_items(index: usize, len: usize, remove: &str) -> Vec<MenuItem<ElementOp>> {
+    let first = (index == 0).then_some("It is the first one.");
+    let last = (index + 1 >= len).then_some("It is the last one.");
+    vec![
+        MenuItem::new(ElementOp::Up, s::MOVE_UP).disabled_if(first),
+        MenuItem::new(ElementOp::Down, s::MOVE_DOWN).disabled_if(last),
+        MenuItem::new(ElementOp::Remove, remove).separated(),
+    ]
+}
+
+/// The "⋯" menu of a list element: move up, move down, remove.
+pub(crate) fn element_menu(ui: &mut Ui, index: usize, len: usize) -> Option<ElementOp> {
+    menu(ui, &element_items(index, len, s::REMOVE))
 }
 
 /// An operation on a list element.

@@ -443,13 +443,13 @@ fn new_binding_with_a_bound_combination_is_refused() {
     let mut doc = doc_with("[hotkeys.bindings]\n\"alt+h\" = \"focus left\"\n\"Alt + K\" = \"close\"\n", layers);
     let table = p("hotkeys.bindings");
     for combo in ["alt+h", "alt+j", "alt+k"] {
-        assert!(matches!(doc.add_binding(&table, combo), Err(EditError::Exists(_))), "{combo}");
+        assert!(matches!(doc.add_binding(&table, combo, "close".into()), Err(EditError::Exists(_))), "{combo}");
     }
     assert_eq!(doc.user_value(&p("hotkeys.bindings.\"alt+h\"")).and_then(Value::as_str), Some("focus left"));
     // Renaming onto a bound combination is refused as well.
     assert!(matches!(doc.rename_key(&table, "alt+h", "alt+j"), Err(EditError::Exists(_))));
-    doc.add_binding(&table, "alt+l").unwrap();
-    assert_eq!(doc.user_value(&p("hotkeys.bindings.\"alt+l\"")).and_then(Value::as_str), Some(""));
+    doc.add_binding(&table, "alt+l", "retile".into()).unwrap();
+    assert_eq!(doc.user_value(&p("hotkeys.bindings.\"alt+l\"")).and_then(Value::as_str), Some("retile"));
 }
 
 // ---------------------------------------------------------------------------------------------
