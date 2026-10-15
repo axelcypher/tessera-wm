@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use tessera_config::RgbConfig;
-use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
+use tessera_config::fx::{Fusion2Zone, RazerDevice, RgbBackend, RgbDevice};
 
 use crate::color::Calibration;
 use crate::hid::Selector;
@@ -109,6 +109,10 @@ pub(crate) enum WorkerKey {
     /// One Corsair cooler: Hydro Platinum / Pro XT / Elite RGB, or a CoolIT-made one (`match`
     /// text, or the first one).
     CorsairHydro { select: Selector },
+    /// One Gigabyte RGB Fusion 2 controller (`match` text, or the first one) with the zones and
+    /// LED counts of its devices, in device order: changing them reconnects, so the controller
+    /// is handed back and taken over again with the new zones.
+    GigabyteFusion2 { select: Selector, zones: Vec<(Option<Fusion2Zone>, Option<u32>)> },
 }
 
 impl WorkerKey {
@@ -122,6 +126,7 @@ impl WorkerKey {
             Self::Qmk { .. } => RgbBackend::Qmk,
             Self::Roccat { .. } => RgbBackend::Roccat,
             Self::CorsairHydro { .. } => RgbBackend::CorsairHydro,
+            Self::GigabyteFusion2 { .. } => RgbBackend::GigabyteFusion2,
         }
     }
 
@@ -133,7 +138,10 @@ impl WorkerKey {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
             (Self::Qmk { select: s1, .. }, Self::Qmk { select: s2, .. })
             | (Self::Roccat { select: s1 }, Self::Roccat { select: s2 })
-            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 }) => s1.matcher == s2.matcher,
+            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 })
+            | (Self::GigabyteFusion2 { select: s1, .. }, Self::GigabyteFusion2 { select: s2, .. }) => {
+                s1.matcher == s2.matcher
+            }
             (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
                 h1 == h2 && p1 == p2
             }
@@ -152,6 +160,7 @@ impl WorkerKey {
             Self::Qmk { .. } => "rgb-qmk".into(),
             Self::Roccat { .. } => "rgb-roccat".into(),
             Self::CorsairHydro { .. } => "rgb-corsair".into(),
+            Self::GigabyteFusion2 { .. } => "rgb-fusion2".into(),
         }
     }
 
@@ -166,6 +175,7 @@ impl WorkerKey {
             Self::Qmk { select, .. } => labelled("QMK keyboard", select),
             Self::Roccat { select } => labelled("Roccat mouse", select),
             Self::CorsairHydro { select } => labelled("Corsair cooler", select),
+            Self::GigabyteFusion2 { select, .. } => labelled("Gigabyte Fusion 2 controller", select),
         }
     }
 }
@@ -349,6 +359,40 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 }
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
+            RgbBackend::GigabyteFusion2 => {
+                // One worker per controller; each of its devices drives other zones.
+                let zone = match crate::fusion2::zone_of(&spec) {
+                    Ok(zone) => zone,
+                    Err(message) => {
+                        plan.statuses.push((index, failed(d, message)));
+                        continue;
+                    }
+                };
+                let select = Selector { matcher: spec.hid_match.clone(), exclude: Vec::new() };
+                let worker = single.iter_mut().find(
+                    |w| matches!(&w.key, WorkerKey::GigabyteFusion2 { select: s, .. } if s.matcher == select.matcher),
+                );
+                let Some(worker) = worker else {
+                    let key = WorkerKey::GigabyteFusion2 { select, zones: vec![(zone, spec.led_count)] };
+                    single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+                    continue;
+                };
+                if let Some(other) = worker.specs.iter().find(|s| crate::fusion2::zone_of(s) == Ok(zone)) {
+                    let (what, verb) =
+                        zone.map_or(("the fixed zones".to_owned(), "are"), |z| (format!("zone {z}"), "is"));
+                    let message = format!(
+                        "{what} of the {} {verb} already driven by device '{}'",
+                        worker.key.label(),
+                        other.name
+                    );
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                if let WorkerKey::GigabyteFusion2 { zones, .. } = &mut worker.key {
+                    zones.push((zone, spec.led_count));
+                }
+                worker.specs.push(spec);
+            }
         }
     }
 
@@ -366,9 +410,10 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
 /// The `select` of a USB worker, mutably.
 fn selector(key: &mut WorkerKey) -> Option<&mut Selector> {
     match key {
-        WorkerKey::Qmk { select, .. } | WorkerKey::Roccat { select } | WorkerKey::CorsairHydro { select } => {
-            Some(select)
-        }
+        WorkerKey::Qmk { select, .. }
+        | WorkerKey::Roccat { select }
+        | WorkerKey::CorsairHydro { select }
+        | WorkerKey::GigabyteFusion2 { select, .. } => Some(select),
         _ => None,
     }
 }
@@ -559,6 +604,42 @@ mod tests {
         assert_eq!(select(1), Selector { matcher: Some("1e7d:2e2c".into()), exclude: Vec::new() });
         assert_eq!(select(2), Selector::default());
         assert!(plan.workers[0].key.same_peer(&WorkerKey::Roccat { select: Selector::default() }));
+    }
+
+    #[test]
+    fn fusion2_plans() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "Board", "backend": "gigabyte-fusion2" },
+                { "name": "Front", "backend": "gigabyte-fusion2", "zone": "D_LED1", "led_count": 30 },
+                { "name": "Again", "backend": "gigabyte-fusion2", "zone": "d_led1", "led_count": 12 },
+                { "name": "Bad", "backend": "gigabyte-fusion2", "zone": "ARGB" },
+                { "name": "Rest", "backend": "gigabyte-fusion2" },
+                { "name": "Other", "backend": "gigabyte-fusion2", "match": "048D:5711", "zone": "LED2" }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["Gigabyte Fusion 2 controller", "Gigabyte Fusion 2 controller '048d:5711'"]);
+        let names: Vec<&str> = plan.workers[0].specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Board", "Front"], "one worker per controller");
+        assert_eq!(plan.workers[0].key.thread_name(), "rgb-fusion2");
+        let WorkerKey::GigabyteFusion2 { select, zones } = &plan.workers[0].key else { panic!("{plan:?}") };
+        assert_eq!(zones, &[(None, None), (Some(Fusion2Zone::Strip(0)), Some(30))]);
+        assert_eq!(select.exclude, ["048d:5711"], "the controller without match leaves the other one alone");
+        let errors: Vec<(usize, String)> =
+            plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert_eq!(
+            errors[0],
+            (2, "zone D_LED1 of the Gigabyte Fusion 2 controller is already driven by device 'Front'".into())
+        );
+        assert!(errors[1].1.starts_with("unknown zone 'ARGB'"), "{errors:?}");
+        assert_eq!(
+            errors[2],
+            (4, "the fixed zones of the Gigabyte Fusion 2 controller are already driven by device 'Board'".into())
+        );
+        // Other zones or LED counts are another connection to the same controller.
+        let other = WorkerKey::GigabyteFusion2 { select: select.clone(), zones: vec![(None, None)] };
+        assert!(plan.workers[0].key.same_peer(&other) && plan.workers[0].key != other);
     }
 
     #[test]

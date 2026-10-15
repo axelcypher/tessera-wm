@@ -604,6 +604,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
                 );
             }
         }
+        if d.backend == RgbBackend::GigabyteFusion2 {
+            fusion2_device(c, &base, d);
+        }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
         }
@@ -639,6 +642,40 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
         RgbBackend::Qmk => "QMK",
         RgbBackend::Roccat => "Roccat",
         RgbBackend::CorsairHydro => "Corsair Hydro",
+        RgbBackend::GigabyteFusion2 => "Gigabyte Fusion 2",
+    }
+}
+
+/// `zone` and `led_count` of a Gigabyte RGB Fusion 2 device.
+fn fusion2_device(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    use crate::fx::{FUSION2_MAX_LEDS, Fusion2Zone};
+    for (key, set) in [("host", d.host.is_some()), ("port", d.port.is_some())] {
+        if set {
+            c.warn(format!("{base}.{key}"), format!("{key} is not used by Gigabyte Fusion 2 devices (USB)"));
+        }
+    }
+    let zone = d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty());
+    match zone.map(|z| (z, Fusion2Zone::parse(z))) {
+        Some((z, None)) => c.error(
+            format!("{base}.zone"),
+            format!("unknown zone '{z}': D_LED1–D_LED4 (addressable headers) or LED1–LED8 (fixed zones)"),
+        ),
+        Some((_, Some(Fusion2Zone::Strip(_)))) => match d.led_count {
+            Some(n) if n > FUSION2_MAX_LEDS => c.error(
+                format!("{base}.led_count"),
+                format!("a D_LED header drives at most {FUSION2_MAX_LEDS} LEDs (is {n})"),
+            ),
+            Some(_) => {}
+            None => c.warn(
+                format!("{base}.led_count"),
+                "set led_count to the number of LEDs on the strip (only some boards' layouts know it)",
+            ),
+        },
+        _ if d.led_count.is_some() => c.warn(
+            format!("{base}.led_count"),
+            "led_count is only used by D_LED zones; the fixed zones of a board have one colour each",
+        ),
+        _ => {}
     }
 }
 
@@ -1099,6 +1136,27 @@ mod tests {
         assert!(w[0].contains("only used by QMK"), "{w:?}");
         let unknown = parse_str("[[rgb.devices]]\nname = \"m\"\nbackend = \"roccat-kone\"\n", "test");
         assert!(unknown.is_err(), "unknown backends are refused");
+    }
+
+    #[test]
+    fn fusion2_rgb_devices() {
+        let device = |extra: &str| format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"gigabyte-fusion2\"\n{extra}");
+        for ok in
+            ["", "zone = \"LED4\"\n", "zone = \"D_LED1\"\nled_count = 30\n", "zone = \"d_led4\"\nled_count = 1024\n"]
+        {
+            let text = device(ok);
+            assert!(errors(&text).is_empty() && warnings(&text).is_empty(), "{text}");
+        }
+        let e = errors(&device("zone = \"ARGB_1\"\n"));
+        assert!(e[0].contains(".zone") && e[0].contains("unknown zone 'ARGB_1'"), "{e:?}");
+        let e = errors(&device("zone = \"D_LED2\"\nled_count = 1025\n"));
+        assert!(e[0].contains("at most 1024 LEDs"), "{e:?}");
+        let w = warnings(&device("zone = \"D_LED2\"\n"));
+        assert!(w[0].contains(".led_count") && w[0].contains("number of LEDs on the strip"), "{w:?}");
+        let w = warnings(&device("zone = \"LED1\"\nled_count = 3\nport = 1\n"));
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains(".port") && w[1].contains("only used by D_LED zones"), "{w:?}");
+        assert!(warnings(&device("led_count = 3\n"))[0].contains("only used by D_LED zones"));
     }
 
     #[test]

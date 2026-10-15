@@ -1,5 +1,6 @@
 //! USB HID access shared by the backends that talk to devices directly (QMK keyboards, Roccat
-//! mice, Corsair coolers), and the device listing behind `tesserac fx usb-devices`.
+//! mice, Corsair coolers, Gigabyte RGB Fusion 2 controllers), and the device listing behind
+//! `tesserac fx usb-devices`.
 //!
 //! A device is found by its HID interfaces (top-level collections): vendor and product id,
 //! usage page and usage, USB interface number and report lengths. A backend asks the [`HidBus`]
@@ -121,7 +122,9 @@ pub struct Known {
 
 /// The model of a USB device by its vendor and product id, if Tessera recognises it.
 pub fn identify(vid: u16, pid: u16) -> Option<Known> {
-    crate::roccat::identify(vid, pid).or_else(|| crate::corsair::identify(vid, pid))
+    crate::roccat::identify(vid, pid)
+        .or_else(|| crate::corsair::identify(vid, pid))
+        .or_else(|| crate::fusion2::identify(vid, pid))
 }
 
 /// Every HID interface present, with its strings (Windows only).
@@ -215,6 +218,11 @@ pub(crate) trait HidBus: Send + Sync {
     }
     /// Opens one HID interface.
     fn open(&self, device: &HidDevice) -> io::Result<Box<dyn HidLink>>;
+    /// The mainboard's product name from the firmware tables (e.g. `X570 AORUS ELITE`), for
+    /// controllers whose zones depend on the board; `None` if unknown.
+    fn mainboard(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The HID bus the workers use (the system's; tests substitute simulated devices).
@@ -275,6 +283,17 @@ impl HidBus for SystemBus {
         {
             let _ = device;
             Err(unsupported())
+        }
+    }
+
+    fn mainboard(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            crate::hid_windows::mainboard()
+        }
+        #[cfg(not(windows))]
+        {
+            None
         }
     }
 }

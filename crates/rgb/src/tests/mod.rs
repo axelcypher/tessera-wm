@@ -6,6 +6,7 @@
 
 mod coolit;
 mod corsair;
+mod fusion2;
 mod govee;
 mod manager;
 mod nanoleaf;

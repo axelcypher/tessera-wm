@@ -1112,7 +1112,7 @@ opacity has not been tried on Windows yet: if the icons look wrong below 100 %, 
 ## [rgb]
 
 RGB device control (OpenRGB, WLED, QMK keyboards, Roccat Kone Aimo mice, Corsair Hydro Platinum
-and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+and CoolIT-made coolers, Gigabyte RGB Fusion 2 mainboards, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
@@ -1142,14 +1142,14 @@ and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"gigabyte-fusion2"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
 | `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). |
 | `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
 | `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
-| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
+| `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
 | `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo or the first cooler. |
@@ -1163,7 +1163,7 @@ and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 | `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). |
 | `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). |
 | `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). |
-| `zone` | string |  | OpenRGB: restrict to one zone of the controller. |
+| `zone` | string |  | OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [rgb.md](rgb.md#a-gigabyte-mainboard-rgb-fusion-2)). |
 
 ## Value types
 

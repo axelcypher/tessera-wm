@@ -9,7 +9,8 @@
 //! Supported backends: the [OpenRGB](https://openrgb.org) SDK server (binary protocol,
 //! versions 0–3), [WLED](https://kno.wled.ge) (realtime UDP: DRGB/DNRGB), the Razer Chroma
 //! SDK REST API, Nanoleaf and Govee, and USB HID devices on Windows (QMK keyboards, Roccat Kone
-//! Aimo mice, Corsair Hydro Platinum and CoolIT-made coolers; [`hid_devices`] and
+//! Aimo mice, Corsair Hydro Platinum and CoolIT-made coolers, the RGB Fusion 2 controllers of
+//! Gigabyte mainboards; [`hid_devices`] and
 //! [`usb_devices`] list the devices for `tesserac fx usb-devices`). All networking is plain
 //! `std`; there is no async runtime.
 //!
@@ -95,6 +96,7 @@
 mod color;
 mod coolit;
 mod corsair;
+mod fusion2;
 mod govee;
 mod hid;
 #[cfg(windows)]
