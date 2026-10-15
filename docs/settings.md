@@ -277,8 +277,9 @@ backups. Otherwise:
    files are fixed.
 4. If the file was changed by another program since it was loaded, nothing is written; you
    choose to **merge**, **reload** (drop your changes) or **overwrite**. A merge applies the
-   values you changed (compared with the file as it was loaded, or with the default
-   configuration if there was no file yet) to the new version and keeps everything else of it;
+   values you changed (compared with the version of the file you edited: the file as it was
+   loaded or saved, or the default configuration if there was no file yet; after Undo past a
+   reload, the version before that reload) to the new version and keeps everything else of it;
    values changed on both sides keep your value and are listed. If the other program turned a
    table that holds a value of yours into a single value (for example a binding with
    application entries into a plain command), your whole table is kept and listed.

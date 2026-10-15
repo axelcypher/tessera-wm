@@ -159,9 +159,11 @@ fn saving_a_version_from_before_an_automatic_reload_is_a_conflict() {
     let Err(StorageError::Conflict(current)) = save(&mut d) else { panic!("saving must be a conflict") };
     assert_eq!(current.text, theirs);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs, "the other version is kept");
-    // Merging (the conflict dialog) puts the user's version on top of theirs; then it saves.
+    // Merging (the conflict dialog) compares with the version from before the reload: their
+    // change stays (nothing of the user's is newer), and saving keeps it.
     d.rebase(*current).unwrap();
     save(&mut d).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs, "the merge keeps their change");
     // Redo after a reload, without undoing past it: saving is no conflict.
     let mut d = Document::open(storage::read(&path).unwrap(), schema(), Arc::new(Layers::builtin_only()));
     std::fs::write(&path, lf_file()).unwrap();
