@@ -23,7 +23,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 
-## Offene Punkte (Stand 14.10.2026)
+## Offene Punkte (Stand 15.10.2026)
 
 - **Phase 1:** Die Korrekturen für Versuch 5 sind umgesetzt (alle 19 Tests des Reviewers aus
   Versuch 4 sind grün); der Review von Versuch 5 steht aus. Der erweiterte Property-Test des
@@ -33,11 +33,10 @@ abgelegt und begründet die vergebene Note.
 - **Phase 2:** Mit 8.4 vorläufig angenommen. Offen aus Versuch 3: M1 (Policy-Sperren über
   Workspace-Einstellungen der Benutzerdatei umgehbar), M2 (nicht lesbare Policy wird ignoriert)
   und die niedrigen Befunde N1–N10.
-- **Phase 3:** Review Versuch 2 angehalten (wird fortgesetzt).
-- **Phase 4:** Review Versuch 3 angehalten (wird fortgesetzt). Migrationsbefunde (yasb,
-  komorebi-bar) sind laut Auftraggeber nachrangig und zählen höchstens als „Niedrig“.
-- **Phase 6:** Korrekturen für Versuch 3 angehalten (der Agent war fast fertig; wird
-  fortgesetzt), danach Review.
+- **Phase 3:** Review Versuch 2 läuft.
+- **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
+  zur Migration) sowie die `--stats`-Messung unter Windows.
+- **Phase 6:** Korrekturen für Versuch 3 umgesetzt (alle Befunde aus Versuch 2); Review steht aus.
 - **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
   Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
   Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
