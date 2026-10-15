@@ -1,13 +1,15 @@
 //! Spectrum analysis of the captured audio: a Hann windowed 2048-point FFT every 1024 samples,
 //! folded into 16 logarithmically spaced bands (40 Hz – 16 kHz), mapped to a 60 dB range,
 //! normalized by a slowly releasing peak (auto gain) and smoothed with a fast attack and a
-//! slower decay.
+//! slower decay. Beats (onsets) are detected on the band levels before the auto gain
+//! ([`super::onset`]).
 
 use std::time::Duration;
 
 use serde::Serialize;
 
 use super::fft::Fft;
+use super::onset::OnsetDetector;
 
 /// FFT size (2048 points: 23 Hz resolution at 48 kHz, enough to separate the bass bands).
 pub const FFT_SIZE: usize = 2048;
@@ -52,6 +54,13 @@ pub struct AudioFrame {
     pub treble: f32,
     /// The 16 bands from low to high.
     pub bands: [f32; BANDS],
+    /// Momentary loudness of the last ~21 ms without auto gain or smoothing (`0..=1` over
+    /// -60..0 dBFS), for silence detection.
+    pub raw_level: f32,
+    /// Number of beats (onsets) detected so far, wrapping; a change means a new beat.
+    pub beats: u32,
+    /// Strength of the latest beat (`0..=1`, relative to the strongest of the last seconds).
+    pub beat: f32,
 }
 
 impl AudioFrame {
@@ -92,6 +101,9 @@ pub struct Analyzer {
     level: f32,
     peak: f32,
     level_peak: f32,
+    onset: OnsetDetector,
+    beats: u32,
+    beat: f32,
     frame: AudioFrame,
 }
 
@@ -133,6 +145,9 @@ impl Analyzer {
             level: 0.0,
             peak: MIN_PEAK,
             level_peak: MIN_PEAK,
+            onset: OnsetDetector::default(),
+            beats: 0,
+            beat: 0.0,
             frame: AudioFrame::default(),
         }
     }
@@ -178,11 +193,12 @@ impl Analyzer {
     }
 
     fn analyze(&mut self) {
+        let dt = HOP as f32 / self.sample_rate;
         // Fully decayed and nothing but zeros in the window: the result cannot change.
         if self.since_nonzero >= FFT_SIZE && self.frame.is_silent() {
+            self.onset.silence(dt);
             return;
         }
-        let dt = HOP as f32 / self.sample_rate;
         for i in 0..FFT_SIZE {
             let s = self.history[(self.pos + i) % FFT_SIZE];
             self.re[i] = s * self.window[i];
@@ -204,6 +220,10 @@ impl Analyzer {
             (sum / HOP as f32).sqrt() * std::f32::consts::SQRT_2
         };
         let level_raw = to_unit(rms);
+        if let Some(strength) = self.onset.push(&raw, dt) {
+            self.beats = self.beats.wrapping_add(1);
+            self.beat = strength;
+        }
 
         let release = (-dt / PEAK_RELEASE_SECONDS).exp();
         let loudest = raw.iter().copied().fold(0.0f32, f32::max);
@@ -232,6 +252,9 @@ impl Analyzer {
             mid: mean(MID),
             treble: mean(TREBLE),
             bands: self.smoothed,
+            raw_level: level_raw,
+            beats: self.beats,
+            beat: self.beat,
         };
     }
 }
@@ -309,7 +332,8 @@ mod tests {
             a.push_silence(Duration::from_millis(100));
         }
         assert!(a.frame().is_silent(), "{:?}", a.frame());
-        assert_eq!(a.frame(), AudioFrame::default());
+        // Everything but the beat counter (the start of the tone was a beat) is back at zero.
+        assert_eq!(AudioFrame { beats: 0, beat: 0.0, ..a.frame() }, AudioFrame::default());
         // Pure silence from the start never produces anything.
         let mut b = Analyzer::new(48_000);
         b.push(&vec![0.0; 48_000]);

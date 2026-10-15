@@ -1,0 +1,796 @@
+//! The widgets tab of the wallpaper page (`[[wallpaper.widgets]]`): the list of widgets with
+//! their "⋯" menus, the "New widget" row and the editor of the selected widget with a live
+//! preview. The preview runs the same simulation as the renderer (`tessera_config::trace`),
+//! driven by a made-up beat ([`tessera_config::trace::simulated_input`]).
+
+use std::fmt;
+use std::time::Duration;
+
+use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use serde::de::DeserializeOwned;
+use tessera_config::bar::BarMonitor;
+use tessera_config::trace::{Trace, TraceSettings, TraceState, simulated_input};
+use tessera_config::widget::{
+    AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, SILENCE_TIMEOUT_RANGE, THICKNESS_RANGE,
+    TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
+};
+use toml::{Table, Value};
+
+use crate::keypath::{KeyPath, Seg};
+
+use super::widgets::{self, Ctx, ElementOp, MenuItem};
+
+/// Width of the preview in points (at most).
+const PREVIEW_WIDTH: f32 = 640.0;
+/// Frame interval of the preview animation.
+const PREVIEW_FRAME: Duration = Duration::from_millis(33);
+/// The monitor the preview stands for when the window manager does not report one.
+const PREVIEW_MONITOR: [f32; 2] = [1920.0, 1080.0];
+
+/// The preview of one widget.
+struct Preview {
+    /// The widget shown (its position in the list).
+    index: usize,
+    trace: Trace,
+    /// Simulated time in seconds.
+    time: f64,
+}
+
+/// State of the widgets tab (not part of the configuration).
+#[derive(Default)]
+pub(crate) struct WidgetEditor {
+    /// The widget being edited.
+    pub selected: Option<usize>,
+    /// The kind chosen in the "New widget" row.
+    new_kind: WidgetKind,
+    /// The monitor chosen in the "New widget" row (`None` = every monitor).
+    new_monitor: Option<usize>,
+    preview: Option<Preview>,
+}
+
+impl fmt::Debug for WidgetEditor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WidgetEditor")
+            .field("selected", &self.selected)
+            .field("new_kind", &self.new_kind)
+            .field("new_monitor", &self.new_monitor)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A field of a widget table, `None` when it is missing or unusable.
+fn field<T: DeserializeOwned>(table: &Value, key: &str) -> Option<T> {
+    table.get(key).and_then(|v| v.clone().try_into().ok())
+}
+
+/// The widget of a `[[wallpaper.widgets]]` table, with defaults for missing or unusable values.
+pub(crate) fn widget_of(table: &Value) -> WallpaperWidget {
+    let d = WallpaperWidget::default();
+    WallpaperWidget {
+        kind: field(table, "kind").unwrap_or(d.kind),
+        name: field(table, "name").unwrap_or(d.name),
+        enabled: field(table, "enabled").unwrap_or(d.enabled),
+        monitors: field(table, "monitors").unwrap_or(d.monitors),
+        position: field(table, "position").unwrap_or(d.position),
+        direction: field(table, "direction").unwrap_or(d.direction),
+        speed: field(table, "speed").unwrap_or(d.speed),
+        amplitude: field(table, "amplitude").unwrap_or(d.amplitude),
+        mode: field(table, "mode").unwrap_or(d.mode),
+        sensitivity: field(table, "sensitivity").unwrap_or(d.sensitivity),
+        jitter: field(table, "jitter").unwrap_or(d.jitter),
+        silence_threshold: field(table, "silence_threshold").unwrap_or(d.silence_threshold),
+        silence_timeout: field(table, "silence_timeout").unwrap_or(d.silence_timeout),
+        color: field(table, "color").unwrap_or(d.color),
+        thickness: field(table, "thickness").unwrap_or(d.thickness),
+        glow: field(table, "glow").unwrap_or(d.glow),
+        dot_size: field(table, "dot_size").unwrap_or(d.dot_size),
+        dot_after_silence: field(table, "dot_after_silence").unwrap_or(d.dot_after_silence),
+        opacity: field(table, "opacity").unwrap_or(d.opacity),
+    }
+}
+
+/// The table a new widget starts with: its kind and, when chosen, its monitor.
+pub(crate) fn new_widget_table(kind: WidgetKind, monitor: Option<usize>) -> Value {
+    let mut t = Table::new();
+    t.insert("kind".into(), Value::String(kind.as_str().into()));
+    if let Some(m) = monitor {
+        t.insert("monitors".into(), Value::Array(vec![Value::Integer(i64::try_from(m).unwrap_or(0))]));
+    }
+    Value::Table(t)
+}
+
+/// A name for the kind in the user interface.
+const fn kind_label(kind: WidgetKind) -> &'static str {
+    match kind {
+        WidgetKind::AudioTrace => "Audio trace (heart monitor)",
+    }
+}
+
+/// The monitors as a short text: "all monitors", "monitor 1", "monitors 0, primary".
+fn monitors_text(monitors: &[BarMonitor]) -> String {
+    let one = |m: &BarMonitor| match m {
+        BarMonitor::Index(i) => i.to_string(),
+        BarMonitor::Primary => "primary".to_owned(),
+        BarMonitor::Name(n) => format!("\"{n}\""),
+    };
+    match monitors {
+        [] => "all monitors".to_owned(),
+        [m] => format!("monitor {}", one(m)),
+        many => format!("monitors {}", many.iter().map(one).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// A slider value as written to the file: rounded to `decimals`.
+fn rounded(v: f32, decimals: i32) -> Value {
+    let k = 10f64.powi(decimals);
+    Value::Float((f64::from(v) * k).round() / k)
+}
+
+/// A slider that stores its value at `path` (one undo step per drag).
+fn slider(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
+    let mut v = current;
+    let resp = ui.add(egui::Slider::new(&mut v, range).max_decimals(2).suffix(suffix));
+    if resp.changed() {
+        ctx.set(path, rounded(v, 3));
+    }
+    if resp.drag_stopped() || resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+}
+
+/// A combo box of fixed choices stored as text.
+fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
+    let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
+    egui::ComboBox::from_id_salt(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+        for (value, label) in options {
+            if ui.selectable_label(*value == current, *label).clicked() && *value != current {
+                ctx.set(path, Value::String((*value).to_owned()));
+            }
+        }
+    });
+}
+
+/// The monitors the window manager reports: index and name.
+fn known_monitors(ctx: &Ctx<'_>) -> Vec<(usize, String)> {
+    ctx.live
+        .snapshot
+        .as_ref()
+        .map(|s| s.monitors.iter().map(|m| (m.index, m.alias.clone().unwrap_or_else(|| m.name.clone()))).collect())
+        .unwrap_or_default()
+}
+
+/// The size of a monitor in pixels (the first one when `index` is not reported).
+fn monitor_size(ctx: &Ctx<'_>, index: Option<usize>) -> [f32; 2] {
+    let snapshot = ctx.live.snapshot.as_ref();
+    let monitors = snapshot.map(|s| s.monitors.as_slice()).unwrap_or_default();
+    index
+        .and_then(|i| monitors.iter().find(|m| m.index == i))
+        .or_else(|| monitors.first())
+        .filter(|m| m.rect.width > 0 && m.rect.height > 0)
+        .map_or(PREVIEW_MONITOR, |m| [m.rect.width as f32, m.rect.height as f32])
+}
+
+/// What a "⋯" menu of a widget does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WidgetOp {
+    Duplicate,
+    Element(ElementOp),
+}
+
+fn widget_menu(ui: &mut Ui, index: usize, len: usize) -> Option<WidgetOp> {
+    let full = (len >= MAX_WIDGETS).then_some("There are already as many widgets as possible.");
+    let mut items = vec![MenuItem::new(WidgetOp::Duplicate, "Duplicate").disabled_if(full)];
+    items.extend(widgets::element_items(index, len, "Remove widget").into_iter().map(|i| MenuItem {
+        action: WidgetOp::Element(i.action),
+        label: i.label,
+        disabled: i.disabled,
+        hint: i.hint,
+        separator: i.separator,
+    }));
+    widgets::menu(ui, &items)
+}
+
+/// The widgets tab (a tab of the wallpaper page).
+pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let mut editor = std::mem::take(&mut ctx.state.widget_editor);
+    editor_body(ui, ctx, &mut editor);
+    ctx.state.widget_editor = editor;
+}
+
+fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
+    let wp = KeyPath::parse("wallpaper");
+    let list = wp.key("widgets");
+    widgets::hint(
+        ui,
+        "Widgets are drawn over the wallpaper on the monitors you choose. The audio trace is a dot that draws a \
+         line with the music, like a heart monitor: it jumps with the beat, goes flat in silence and stops after a \
+         few seconds.",
+    );
+    let items: Vec<Value> = ctx.value(&list).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    let len = items.len();
+    let locked = ctx.locked(&list);
+    // A problem picked from the list selects its widget.
+    if let Some(target) = ctx.state.highlight.as_ref().filter(|h| h.starts_with(&list))
+        && let Some(Seg::Index(i)) = target.segments().get(2)
+    {
+        editor.selected = Some(*i);
+    }
+    if editor.selected.is_none_or(|i| i >= len) {
+        editor.selected = (len > 0).then_some(0);
+    }
+
+    ui.add_enabled_ui(!locked, |ui| {
+        for (i, item) in items.iter().enumerate() {
+            let p = list.index(i);
+            let w = widget_of(item);
+            ui.horizontal(|ui| {
+                let mut text = format!("{}. {} — {}", i + 1, w.label(i), monitors_text(&w.monitors));
+                if !w.enabled {
+                    text.push_str(" (off)");
+                }
+                if ui.selectable_label(editor.selected == Some(i), RichText::new(text).strong()).clicked() {
+                    editor.selected = Some(i);
+                }
+                widgets::problem_icon(ui, ctx, &p);
+                match widget_menu(ui, i, len) {
+                    Some(WidgetOp::Duplicate) => {
+                        ctx.insert(&list, i + 1, item.clone());
+                        editor.selected = Some(i + 1);
+                    }
+                    Some(WidgetOp::Element(op)) => {
+                        widgets::apply_element_op(ctx, &list, i, op);
+                        editor.selected = match op {
+                            ElementOp::Up => Some(i - 1),
+                            ElementOp::Down => Some(i + 1),
+                            ElementOp::Remove => i.checked_sub(1).or((len > 1).then_some(0)),
+                        };
+                        editor.preview = None;
+                    }
+                    None => {}
+                }
+            });
+        }
+        new_widget_row(ui, ctx, editor, &list, len);
+    });
+    widgets::appended_note(ui, ctx, &list, |v| {
+        let w = widget_of(v);
+        format!("{} — {}", w.label(0), monitors_text(&w.monitors))
+    });
+
+    let Some(index) = editor.selected.filter(|i| *i < len) else {
+        editor.preview = None;
+        return;
+    };
+    let path = list.index(index);
+    let widget = widget_of(&items[index]);
+    ui.separator();
+    if !ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false) {
+        ui.label(
+            RichText::new(
+                "Wallpapers are off ([wallpaper] enabled = false): widgets are drawn over them, so they do not show.",
+            )
+            .color(widgets::WARNING),
+        );
+    }
+    let size = monitor_size(
+        ctx,
+        widget.monitors.iter().find_map(|m| match m {
+            BarMonitor::Index(i) => Some(*i),
+            _ => None,
+        }),
+    );
+    preview(ui, ctx, editor, index, &widget, &path, size);
+    ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
+}
+
+/// The "New widget" row: a kind, a monitor and **Add widget**.
+fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, list: &KeyPath, len: usize) {
+    let monitors = known_monitors(ctx);
+    let mut add = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("New widget:");
+            egui::ComboBox::from_id_salt("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(
+                ui,
+                |ui| {
+                    for kind in WidgetKind::ALL {
+                        ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
+                    }
+                },
+            );
+            ui.label("on");
+            let shown = match editor.new_monitor {
+                None => "all monitors".to_owned(),
+                Some(i) => monitors
+                    .iter()
+                    .find(|(m, _)| *m == i)
+                    .map_or_else(|| format!("monitor {i}"), |(m, name)| format!("monitor {m}: {name}")),
+            };
+            egui::ComboBox::from_id_salt("new-widget-monitor").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut editor.new_monitor, None, "all monitors");
+                let choices: Vec<(usize, String)> =
+                    if monitors.is_empty() { (0..3).map(|i| (i, String::new())).collect() } else { monitors.clone() };
+                for (i, name) in choices {
+                    let label = if name.is_empty() { format!("monitor {i}") } else { format!("monitor {i}: {name}") };
+                    ui.selectable_value(&mut editor.new_monitor, Some(i), label);
+                }
+            });
+            let full = len >= MAX_WIDGETS;
+            let button = ui.add_enabled(!full, egui::Button::new("Add widget"));
+            let button = if full {
+                button.on_disabled_hover_text(format!("At most {MAX_WIDGETS} widgets."))
+            } else {
+                button.on_hover_text("Adds the widget with default settings; change them below. Save to apply.")
+            };
+            add = button.clicked();
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new("Choose what to show and where, then Add widget. Its settings appear below.").weak(),
+            )
+            .truncate(),
+        );
+    });
+    if add {
+        ctx.insert(list, len, new_widget_table(editor.new_kind, editor.new_monitor));
+        editor.selected = Some(len);
+        editor.preview = None;
+    }
+}
+
+fn color32(c: [f32; 4], alpha: f32) -> Color32 {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3] * alpha))
+}
+
+/// The polylines of a trace: segments that continue each other form one line.
+pub(crate) fn polylines(segments: &[[f32; 4]]) -> Vec<Vec<[f32; 2]>> {
+    let mut lines: Vec<Vec<[f32; 2]>> = Vec::new();
+    for s in segments {
+        let (a, b) = ([s[0], s[1]], [s[2], s[3]]);
+        match lines.last_mut() {
+            Some(line) if line.last() == Some(&a) => line.push(b),
+            _ => lines.push(vec![a, b]),
+        }
+    }
+    lines
+}
+
+/// The live preview: a stand-in monitor with the widget, driven by a made-up beat. A click or a
+/// drag on it moves the dot.
+fn preview(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    editor: &mut WidgetEditor,
+    index: usize,
+    widget: &WallpaperWidget,
+    path: &KeyPath,
+    monitor: [f32; 2],
+) {
+    let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, width * monitor[1] / monitor[0]), Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    let mut mesh = Mesh::default();
+    let (top, bottom) = (Color32::from_rgb(0x1b, 0x23, 0x3a), Color32::from_rgb(0x0b, 0x0d, 0x14));
+    for (pos, color) in
+        [(rect.left_top(), top), (rect.right_top(), top), (rect.right_bottom(), bottom), (rect.left_bottom(), bottom)]
+    {
+        mesh.colored_vertex(pos, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+
+    let settings = TraceSettings::from_widget(widget);
+    let preview = match editor.preview.take() {
+        Some(p) if p.index == index => p,
+        _ => Preview { index, trace: Trace::new(settings), time: 0.0 },
+    };
+    let mut preview = preview;
+    preview.trace.set_settings(settings);
+    // It animates while it is on screen and the window has the focus (the settings app has no
+    // animation loop otherwise).
+    let running = ui.is_rect_visible(rect) && ui.input(|i| i.focused);
+    let dt = if running { ui.input(|i| i.stable_dt).clamp(0.0, 0.1) } else { 0.0 };
+    preview.time += f64::from(dt);
+    preview.trace.step(dt, &simulated_input(preview.time), monitor);
+
+    // Geometry in monitor pixels, scaled into the preview.
+    let k = rect.width() / monitor[0];
+    let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
+    let color = widget.color.to_f32();
+    let opacity = widget.opacity.clamp(0.0, 1.0);
+    let half = (widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * k / 2.0).max(0.5);
+    let glow = widget.glow.clamp(0.0, 1.0);
+    let glow_radius = (8.0 + widget.thickness) * k;
+    if widget.enabled && opacity > 0.0 {
+        let mut segments = Vec::new();
+        preview.trace.segments(monitor, &mut segments);
+        let lines = polylines(&segments);
+        for line in &lines {
+            let points: Vec<Pos2> = line.iter().map(|p| at(*p)).collect();
+            if glow > 0.0 {
+                for (extra, alpha) in [(glow_radius, 0.12), (glow_radius * 0.5, 0.22)] {
+                    let stroke = Stroke::new(2.0 * (half + extra), color32(color, alpha * glow * opacity));
+                    painter.add(Shape::line(points.clone(), stroke));
+                }
+            }
+            painter.add(Shape::line(points, Stroke::new(2.0 * half, color32(color, opacity))));
+        }
+        let dot = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * k / 2.0;
+        if dot > 0.0
+            && let Some((p, alpha)) = preview.trace.dot(monitor)
+        {
+            if glow > 0.0 {
+                painter.circle_filled(at(p), dot + glow_radius * 0.5, color32(color, 0.2 * glow * alpha * opacity));
+            }
+            painter.circle_filled(at(p), dot.max(1.0), color32(color, alpha * opacity));
+        }
+    }
+    let state = preview.trace.state();
+    let text = match state {
+        TraceState::Drawing => "drawing (music plays)",
+        TraceState::Silent => "silent: the line goes flat",
+        TraceState::Stopped => "stopped: the rest runs out",
+        TraceState::Idle => "idle: nothing to draw",
+    };
+    painter.text(
+        rect.left_top() + Vec2::new(8.0, 6.0),
+        Align2::LEFT_TOP,
+        text,
+        FontId::proportional(12.0),
+        Color32::from_white_alpha(200),
+    );
+    painter.text(
+        rect.left_bottom() + Vec2::new(8.0, -6.0),
+        Align2::LEFT_BOTTOM,
+        "Preview with a made-up beat: 9 s of music, then 9 s of silence. Click to place the dot.",
+        FontId::proportional(12.0),
+        Color32::from_white_alpha(170),
+    );
+    // Placing the dot.
+    if !ctx.locked(&path.key("position"))
+        && (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let x = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let y = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        ctx.set(&path.key("position"), Value::Array(vec![rounded(x, 3), rounded(y, 3)]));
+    }
+    if response.drag_stopped() {
+        ctx.doc.end_edit();
+    }
+    editor.preview = Some(preview);
+    if running {
+        ui.ctx().request_repaint_after(PREVIEW_FRAME);
+    }
+}
+
+/// The editor of the monitors a widget is shown on.
+fn monitors_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &[BarMonitor]) {
+    let known = known_monitors(ctx);
+    let indices: Vec<(usize, String)> =
+        if known.is_empty() { (0..3).map(|i| (i, String::new())).collect() } else { known };
+    let store = |ctx: &mut Ctx<'_>, list: &[BarMonitor]| {
+        if list.is_empty() {
+            ctx.reset(path);
+        } else {
+            let values = list
+                .iter()
+                .map(|m| match m {
+                    BarMonitor::Index(i) => Value::Integer(i64::try_from(*i).unwrap_or(0)),
+                    BarMonitor::Primary => Value::String("primary".into()),
+                    BarMonitor::Name(n) => Value::String(n.clone()),
+                })
+                .collect();
+            ctx.set(path, Value::Array(values));
+        }
+    };
+    ui.vertical(|ui| {
+        let mut all = current.is_empty();
+        if ui.checkbox(&mut all, "every monitor").changed() {
+            if all {
+                store(ctx, &[]);
+            } else {
+                store(ctx, &[BarMonitor::Index(indices.first().map_or(0, |(i, _)| *i))]);
+            }
+        }
+        if !all {
+            ui.horizontal_wrapped(|ui| {
+                for (i, name) in &indices {
+                    let mut on = current.contains(&BarMonitor::Index(*i));
+                    let label = if name.is_empty() { format!("{i}") } else { format!("{i}: {name}") };
+                    if ui.checkbox(&mut on, label).changed() {
+                        let mut list: Vec<BarMonitor> =
+                            current.iter().filter(|m| **m != BarMonitor::Index(*i)).cloned().collect();
+                        if on {
+                            list.push(BarMonitor::Index(*i));
+                        }
+                        // The last monitor stays (an empty list would mean every monitor).
+                        if !list.is_empty() {
+                            store(ctx, &list);
+                        }
+                    }
+                }
+            });
+            let named: Vec<&BarMonitor> = current.iter().filter(|m| !matches!(m, BarMonitor::Index(_))).collect();
+            if !named.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "Also by name: {}",
+                        named.iter().map(|m| monitors_text(std::slice::from_ref(*m))).collect::<Vec<_>>().join(", ")
+                    ))
+                    .weak(),
+                );
+            }
+        }
+    });
+}
+
+/// The settings of a widget.
+#[allow(clippy::too_many_lines)]
+fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
+    ui.add_space(4.0);
+    widgets::grid(ui, (path, "widget"), |ui| {
+        let p = path.key("name");
+        widgets::row(
+            ui,
+            ctx,
+            &p,
+            "Name",
+            Some("Shown in the list and in `tesserac fx status` (optional)."),
+            |ui, ctx| {
+                widgets::edit_string(ui, ctx, &p, &w.name, "e.g. Pulse");
+            },
+        );
+        let p = path.key("enabled");
+        widgets::row(ui, ctx, &p, "Show", None, |ui, ctx| widgets::edit_bool(ui, ctx, &p, w.enabled));
+        let p = path.key("monitors");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Monitors",
+            Some("Where the widget is drawn."),
+            Some("Monitor indices as in `tesserac state`; the file also takes \"primary\" and monitor names."),
+            |ui, ctx| monitors_editor(ui, ctx, &p, &w.monitors),
+        );
+    });
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("Line").strong());
+    widgets::grid(ui, (path, "line"), |ui| {
+        let p = path.key("position");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Dot position",
+            Some("Where the dot sits; click the preview to place it."),
+            Some("Fractions of the monitor: x from the left, y from the top."),
+            |ui, ctx| {
+                let mut pos = w.position;
+                let mut changed = false;
+                let mut stopped = false;
+                ui.horizontal(|ui| {
+                    for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
+                        let resp = ui.add(
+                            egui::DragValue::new(v)
+                                .range(0.0..=1.0)
+                                .speed(0.005)
+                                .max_decimals(3)
+                                .prefix(format!("{axis} ")),
+                        );
+                        changed |= resp.changed();
+                        stopped |= resp.drag_stopped() || resp.lost_focus();
+                    }
+                });
+                if changed {
+                    ctx.set(&p, Value::Array(pos.iter().map(|v| rounded(*v, 3)).collect()));
+                }
+                if stopped {
+                    ctx.doc.end_edit();
+                }
+            },
+        );
+        let p = path.key("direction");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Direction",
+            Some("Where the line travels; it leaves the screen on that side."),
+            Some("An angle counts counterclockwise from right: 0 = right, 90 = up, 180 = left."),
+            |ui, ctx| {
+                let named = w.direction.name();
+                let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
+                egui::ComboBox::from_id_salt((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
+                    for name in ["left", "right", "up", "down"] {
+                        if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
+                            ctx.set(&p, Value::String(name.to_owned()));
+                        }
+                    }
+                    if ui.selectable_label(named.is_none(), "angle").clicked() && named.is_some() {
+                        ctx.set(&p, Value::Float(f64::from(w.direction.degrees())));
+                    }
+                });
+                if let TraceDirection::Degrees(_) = w.direction {
+                    let mut deg = w.direction.degrees();
+                    let resp = ui.add(egui::DragValue::new(&mut deg).range(0.0..=359.0).speed(1.0).suffix("°"));
+                    if resp.changed() {
+                        ctx.set(&p, rounded(deg, 1));
+                    }
+                    if resp.drag_stopped() || resp.lost_focus() {
+                        ctx.doc.end_edit();
+                    }
+                }
+            },
+        );
+        let p = path.key("speed");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Speed",
+            Some("Monitor widths per second: 0.2 crosses the screen in 5 seconds."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.speed, 0.02..=1.0, " widths/s"),
+        );
+        let p = path.key("amplitude");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Height",
+            Some("How far the dot jumps at most, as a fraction of the monitor height."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE.0..=AMPLITUDE_RANGE.1, ""),
+        );
+        let p = path.key("color");
+        let current = ctx.value(&p).or_else(|| Some(Value::String(w.color.to_hex())));
+        widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
+        let p = path.key("thickness");
+        widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
+            slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE.0..=10.0, " px");
+        });
+        let p = path.key("glow");
+        widgets::row(ui, ctx, &p, "Glow", Some("0 = no glow."), |ui, ctx| slider(ui, ctx, &p, w.glow, 0.0..=1.0, ""));
+        let p = path.key("dot_size");
+        widgets::row(ui, ctx, &p, "Dot size", Some("Diameter in pixels at 100 % scaling; 0 = no dot."), |ui, ctx| {
+            slider(ui, ctx, &p, w.dot_size, DOT_SIZE_RANGE.0..=24.0, " px");
+        });
+        let p = path.key("opacity");
+        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, 0.0..=1.0, ""));
+    });
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("Music").strong());
+    widgets::grid(ui, (path, "music"), |ui| {
+        let p = path.key("mode");
+        let mode = match w.mode {
+            TraceMode::Beat => "beat",
+            TraceMode::Level => "level",
+        };
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Reacts to",
+            Some("Beat: a heart beat pulse per beat. Level: the dot follows the loudness."),
+            None,
+            |ui, ctx| choice(ui, ctx, &p, mode, &[("beat", "the beat (heart beats)"), ("level", "the loudness")]),
+        );
+        let p = path.key("sensitivity");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Sensitivity",
+            Some("Higher: weaker beats count and the pulses get taller."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.sensitivity, 0.0..=1.0, ""),
+        );
+        let p = path.key("jitter");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Jitter",
+            Some("A little unrest of the line with the loudness between beats; 0 = flat."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.jitter, 0.0..=1.0, ""),
+        );
+        let p = path.key("silence_threshold");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Silence below",
+            Some("Loudness under which it counts as silence (0.08 ≈ -55 dB)."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.silence_threshold, 0.0..=0.5, ""),
+        );
+        let p = path.key("silence_timeout");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Stop after",
+            Some("Seconds of silence until no new line is drawn; the rest runs out. 3–5 s look best."),
+            None,
+            |ui, ctx| slider(ui, ctx, &p, w.silence_timeout, SILENCE_TIMEOUT_RANGE.0..=10.0, " s"),
+        );
+        let p = path.key("dot_after_silence");
+        let dot = match w.dot_after_silence {
+            DotAfterSilence::Keep => "keep",
+            DotAfterSilence::Fade => "fade",
+            DotAfterSilence::Hide => "hide",
+        };
+        widgets::row(ui, ctx, &p, "Dot after silence", Some("What the dot does once the line stopped."), |ui, ctx| {
+            choice(ui, ctx, &p, dot, &[("keep", "stays"), ("fade", "fades out"), ("hide", "disappears")]);
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_tables_are_read_with_defaults() {
+        let table: Value = toml::from_str::<Table>(
+            "kind = \"audio-trace\"\nname = \"Pulse\"\nmonitors = [1, \"primary\"]\ndirection = 30\nspeed = 1\n\
+             color = \"#ff0000\"\nglow = \"bright\"\ndot_after_silence = \"fade\"\n",
+        )
+        .map(Value::Table)
+        .unwrap();
+        let w = widget_of(&table);
+        assert_eq!(w.name, "Pulse");
+        assert_eq!(w.monitors, [BarMonitor::Index(1), BarMonitor::Primary]);
+        assert_eq!((w.direction, w.speed), (TraceDirection::Degrees(30.0), 1.0), "integers are read as numbers");
+        assert_eq!(w.color, tessera_core::Color::rgb(255, 0, 0));
+        assert_eq!(w.glow, WallpaperWidget::default().glow, "unusable values fall back to the default");
+        assert_eq!(w.dot_after_silence, DotAfterSilence::Fade);
+        assert_eq!(widget_of(&Value::Table(Table::new())), WallpaperWidget::default());
+        assert_eq!(monitors_text(&w.monitors), "monitors 1, primary");
+        assert_eq!(monitors_text(&[]), "all monitors");
+    }
+
+    #[test]
+    fn new_widgets() {
+        let t = new_widget_table(WidgetKind::AudioTrace, Some(2));
+        assert_eq!(toml::to_string(&t).unwrap(), "kind = \"audio-trace\"\nmonitors = [2]\n");
+        let t = new_widget_table(WidgetKind::AudioTrace, None);
+        assert_eq!(widget_of(&t), WallpaperWidget::default());
+    }
+
+    #[test]
+    fn segments_form_polylines() {
+        let segments = [[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 2.0, 1.0], [5.0, 5.0, 6.0, 5.0]];
+        assert_eq!(polylines(&segments), [vec![[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]], vec![[5.0, 5.0], [6.0, 5.0]]]);
+        assert!(polylines(&[]).is_empty());
+    }
+
+    /// The preview runs the renderer's simulation: with the made-up beat it draws a line.
+    #[test]
+    fn the_preview_draws_with_the_simulated_beat() {
+        let mut trace = Trace::new(TraceSettings::default());
+        let mut t = 0.0;
+        for _ in 0..90 {
+            t += 1.0 / 30.0;
+            trace.step(1.0 / 30.0, &simulated_input(t), PREVIEW_MONITOR);
+        }
+        let mut segments = Vec::new();
+        trace.segments(PREVIEW_MONITOR, &mut segments);
+        assert_eq!(trace.state(), TraceState::Drawing);
+        assert_eq!(polylines(&segments).len(), 1, "one connected line");
+    }
+}

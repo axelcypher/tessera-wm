@@ -28,7 +28,9 @@ use tessera_config::parallax;
 use tessera_core::Rect;
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
-use windows::Win32::Graphics::Direct3D11::{ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Buffer, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView,
+};
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -57,6 +59,7 @@ use crate::schedule::{
 };
 use crate::service::Input;
 use crate::shader::{FrameConstants, MAX_LAYERS};
+use crate::widgets::{Capsule, WidgetDraw, Widgets, overlay_layers};
 
 /// Shown by a wallpaper whose program cannot run (a calm dark grey, close to most themes).
 const WALLPAPER_FALLBACK: [f32; 4] = [0.059, 0.063, 0.078, 1.0];
@@ -299,6 +302,17 @@ impl SurfaceLayers {
     }
 }
 
+/// The GPU objects of a surface's widgets, kept while they draw anything.
+#[derive(Debug)]
+struct WidgetTargets {
+    /// Coverage of line and glow (at least as large as the largest widget area).
+    coverage: RenderTexture,
+    /// The capsules of a frame.
+    instances: ID3D11Buffer,
+    /// Capsules `instances` holds at most.
+    capacity: usize,
+}
+
 /// Inputs every frame of this loop iteration shares.
 struct FrameInputs<'a> {
     now: Instant,
@@ -323,6 +337,14 @@ struct Surface {
     paused: bool,
     /// Image layers drawn over the program (a scene).
     layers: Option<SurfaceLayers>,
+    /// Widgets drawn over the wallpaper.
+    widgets: Widgets,
+    widget_targets: Option<WidgetTargets>,
+    /// The draw list of the current frame (kept for its allocations).
+    capsules: Vec<Capsule>,
+    draws: Vec<WidgetDraw>,
+    /// The last error drawing the widgets (logged once).
+    widget_error: Option<String>,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
     /// We hold a frame slot of the latency waitable object (waited but not yet presented).
@@ -345,6 +367,11 @@ impl Surface {
             timer: None,
             paused: false,
             layers: None,
+            widgets: Widgets::default(),
+            widget_targets: None,
+            capsules: Vec::new(),
+            draws: Vec::new(),
+            widget_error: None,
             needs_frame: true,
             token: false,
             not_ready_since: None,
@@ -507,6 +534,52 @@ impl Surface {
         Ok(())
     }
 
+    /// Draws the widgets over the finished frame in `backbuffer`. Their GPU objects are created
+    /// when they draw anything and released when they draw nothing.
+    fn draw_widgets(&mut self, gpu: &Gpu, backbuffer: &ID3D11RenderTargetView) -> Result<(), GpuError> {
+        self.capsules.clear();
+        self.draws.clear();
+        if gpu.can_draw_widgets() {
+            self.widgets.draw(&mut self.capsules, &mut self.draws);
+        }
+        if self.draws.is_empty() {
+            self.widget_targets = None;
+            return Ok(());
+        }
+        let side = |i: usize| self.draws.iter().map(|d| d.area[i].ceil().max(1.0) as u32).max().unwrap_or(1);
+        let (width, height) = (side(2), side(3));
+        let needed = self.capsules.len();
+        let old = self.widget_targets.take();
+        let (coverage, instances) = match old {
+            Some(t) => (Some(t.coverage), Some((t.instances, t.capacity))),
+            None => (None, None),
+        };
+        let coverage = match coverage {
+            Some(c) if c.width >= width && c.height >= height => c,
+            _ => gpu.coverage_texture(width, height)?,
+        };
+        let (instances, capacity) = match instances {
+            Some((buffer, capacity)) if capacity >= needed => (buffer, capacity),
+            _ => {
+                let capacity = needed.next_power_of_two().max(1024);
+                (gpu.instance_buffer(capacity)?, capacity)
+            }
+        };
+        gpu.draw_widgets(backbuffer, &coverage, &instances, &self.capsules, &self.draws)?;
+        self.widget_targets = Some(WidgetTargets { coverage, instances, capacity });
+        self.widget_error = None;
+        Ok(())
+    }
+
+    /// Drawing the widgets failed: the frame is shown without them (warned once per error).
+    fn widgets_failed(&mut self, error: &str) {
+        if self.widget_error.as_deref() != Some(error) {
+            tracing::warn!(key = ?self.window.key, "cannot draw the wallpaper widgets: {error}");
+            self.widget_error = Some(error.to_owned());
+        }
+        self.widget_targets = None;
+    }
+
     fn drop_swap_chain(&mut self) {
         self.swap = None;
         self.offscreen = None;
@@ -522,6 +595,7 @@ impl Surface {
         self.swap_retry.succeeded();
         self.shown = None;
         self.timer = None;
+        self.widget_targets = None;
         if let Some(layers) = self.layers.as_mut() {
             layers.release();
         }
@@ -1563,8 +1637,13 @@ impl Renderer {
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
 
         // Image layers appear, change or go (without the composite shader, scenes show their
-        // background alone).
-        let wanted_layers = sp.layers.as_ref().filter(|_| gpu.can_composite());
+        // background alone). Widgets without a scene composite like a scene without image
+        // layers, so that they animate at their own rate over a background with a lower one.
+        let overlay = (sp.layers.is_none() && !sp.widgets.is_empty()).then(|| match surface.layers.as_ref() {
+            Some(l) if *l.plan == overlay_layers(sp.widget_fps) => Arc::clone(&l.plan),
+            _ => Arc::new(overlay_layers(sp.widget_fps)),
+        });
+        let wanted_layers = sp.layers.as_ref().or(overlay.as_ref()).filter(|_| gpu.can_composite());
         match (wanted_layers, surface.layers.as_mut()) {
             (None, Some(_)) => {
                 surface.layers = None;
@@ -1588,6 +1667,7 @@ impl Renderer {
             if sp.paused {
                 surface.clock.pause();
                 surface.stats.idle();
+                surface.widgets.pause();
                 if let Some(layers) = surface.layers.as_mut() {
                     layers.motion.pause();
                 }
@@ -1632,8 +1712,14 @@ impl Renderer {
             Show::Keep => {}
         }
 
+        surface.widgets.sync(&sp.widgets);
+
         if !surface.frame(sp.paused).due(now) {
             return Ok(());
+        }
+        // Widgets advance once per tick, with the latest audio analysis.
+        if !surface.widgets.is_empty() {
+            surface.widgets.update(now, &audio.get());
         }
         let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
 
@@ -1657,6 +1743,10 @@ impl Renderer {
             // by a little when the tick rate changes.
             let half = layers.background_pacer.interval() / 2;
             let (layer_fps, _) = gpu_guard::wallpaper_limits(gpu.software, layers.plan.fps, plan.max_render_height);
+            // Widgets that stopped moving need one more frame without what they drew last.
+            if surface.widgets.settled() {
+                layers.dirty = true;
+            }
             let tick = plan_tick(&TickInputs {
                 needs_frame: surface.needs_frame || layers.dirty,
                 needs_background: surface.needs_frame
@@ -1668,6 +1758,8 @@ impl Renderer {
                 background_fps: fps,
                 layer_fps,
                 can_move,
+                overlay_animating: surface.widgets.animating(),
+                overlay_listening: surface.widgets.listening(),
             });
             if tick.fps != layers.tick_fps {
                 layers.tick_fps = tick.fps;
@@ -1755,6 +1847,13 @@ impl Renderer {
         } else {
             surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs)
         };
+        let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer) {
+            Err(GpuError::Failed(e)) => {
+                surface.widgets_failed(&e);
+                Ok(())
+            }
+            other => other,
+        });
         if let (Some(timer), Some(m)) = (surface.timer.as_mut(), measurement) {
             timer.end(gpu, m);
         }
@@ -2144,6 +2243,7 @@ impl Renderer {
                     gpu_ms: s.stats.gpu_ms,
                     frames: s.stats.frames,
                     layer_errors,
+                    widgets: s.widgets.telemetry(),
                 }
             })
             .collect();

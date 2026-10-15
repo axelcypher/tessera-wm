@@ -338,8 +338,11 @@ pub struct WallpaperConfig {
     pub pause_when_covered: bool,
     /// Pause while the session is locked.
     pub pause_on_lock: bool,
-    /// Capture system audio for audio reactive wallpapers.
+    /// Capture system audio for audio reactive wallpapers (and audio widgets).
     pub audio: bool,
+    /// Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace that jumps with
+    /// the music like a heart monitor.
+    pub widgets: Vec<crate::widget::WallpaperWidget>,
 }
 
 impl Default for WallpaperConfig {
@@ -361,6 +364,7 @@ impl Default for WallpaperConfig {
             pause_when_covered: true,
             pause_on_lock: true,
             audio: true,
+            widgets: Vec::new(),
         }
     }
 }

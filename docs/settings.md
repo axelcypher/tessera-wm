@@ -112,7 +112,7 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers, on three tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
+| **Wallpaper** | Animated wallpapers, on three tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
 | **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
 | **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
@@ -147,6 +147,28 @@ installed wallpaper package) and up to four images on top of it that move with t
 
 Like every page, the editor changes the configuration in memory; **Save** writes it (comments
 kept) and the wallpaper service shows the result a moment later.
+
+### Widgets
+
+The **Widgets** tab of the Wallpaper page edits `[[wallpaper.widgets]]`: widgets drawn over the
+wallpaper on chosen monitors, for now the audio trace that jumps with the music like a heart
+monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor)).
+
+* **List**: one line per widget (its name, or kind and number, and its monitors). Click a line to
+  edit the widget below; its **⋯** menu duplicates it, moves it up or down or removes it.
+* **New widget** row: choose the kind and the monitor (or all monitors), then **Add widget**.
+  The widget starts with the default settings and is selected.
+* **Preview**: a stand-in monitor (the size of the first monitor the widget is on, or 1920×1080)
+  with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
+  seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
+  same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
+  Click or drag in it to place the dot. It animates while it is visible and the window has the
+  focus.
+* **Settings** with sliders and short explanations: name, show, monitors (every monitor, or
+  check single monitors; names and `"primary"` from the file are kept), dot position, direction
+  (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
+  opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
+  the timeout and what the dot does after it.
 
 ### Rules
 

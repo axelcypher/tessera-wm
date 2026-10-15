@@ -23,15 +23,24 @@ commands, and able to migrate a komorebi setup in one step.
   weather, keyboard layout, uptime, notification area, custom commands, text and separators;
   mouse actions, popups and different bars per monitor.
 * **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, span
-  mode across monitors, and *scenes*: up to four image layers over a wallpaper that move with
-  the mouse (parallax).
+  mode across monitors, *scenes*: up to four image layers over a wallpaper that move with
+  the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
+  the music like a heart monitor:
+
+  ```toml
+  [[wallpaper.widgets]]
+  kind = "audio-trace"   # a dot draws a line that jumps with the beat
+  monitors = [0]
+  direction = "left"     # the line travels left and out over the edge
+  silence_timeout = 4.0  # flat in silence, stops after 4 s
+  ```
 * **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
   native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
   SignalRGB's), **Roccat Kone Aimo** mice and **Corsair Hydro** Platinum / Pro XT / Elite RGB
   coolers, everything **OpenRGB** supports (e.g. mainboards and RAM), and Razer Chroma, Nanoleaf
   and Govee.
 * **Settings application** (`tessera-settings`): every setting with a search over all pages
-  (Ctrl+F), editors for rules, hotkeys and scenes, import from komorebi and yasb, and a text
+  (Ctrl+F), editors for rules, hotkeys, scenes and wallpaper widgets (with live previews), import from komorebi and yasb, and a text
   editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine
   policy locks.
 * **komorebi compatible:** `tesserac` accepts komorebic's commands, and `tesserac migrate`
@@ -85,7 +94,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | [docs/migration.md](docs/migration.md) | Migrating from komorebi: what is converted, approximated or skipped |
 | [docs/ipc.md](docs/ipc.md) | The IPC protocol for scripts and integrations |
 | [docs/bar.md](docs/bar.md) | The status bar and its widgets |
-| [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax |
+| [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax, widgets |
 | [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
 

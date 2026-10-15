@@ -610,7 +610,10 @@ mod tests {
     use super::*;
     use crate::package::Package;
     use crate::package::builtin::{EFFECTS, WALLPAPERS};
-    use crate::shader::{BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, VERTEX_TARGET};
+    use crate::shader::{
+        BLIT_PS, CAPTURE_PS, COMPOSITE_PS, DOWNSAMPLE_PS, FULLSCREEN_VS, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS,
+        VERTEX_TARGET,
+    };
 
     /// Every built-in package and internal shader compiles with `D3DCompile` for shader model 5
     /// (the targets used at runtime); DXC (shader model 6) is checked outside the test suite
@@ -629,6 +632,9 @@ mod tests {
             ("downsample", DOWNSAMPLE_PS, PIXEL_TARGET),
             ("capture", CAPTURE_PS, PIXEL_TARGET),
             ("composite", COMPOSITE_PS, PIXEL_TARGET),
+            ("trace-vs", TRACE_VS, VERTEX_TARGET),
+            ("trace", TRACE_PS, PIXEL_TARGET),
+            ("trace-composite", TRACE_COMPOSITE_PS, PIXEL_TARGET),
         ] {
             let bytecode = d3d_compile(source, target, None);
             assert!(bytecode.as_ref().is_ok_and(|b| !b.is_empty()), "{name}: {bytecode:?}");

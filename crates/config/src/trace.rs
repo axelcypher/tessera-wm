@@ -1,0 +1,826 @@
+//! The audio trace widget ("heart monitor") as a pure simulation, shared by the renderer
+//! (`tessera-fx`) and the live preview of the settings app, so that both draw the same line.
+//!
+//! A dot sits at its anchor (`position`). While audio plays it emits *samples* of its
+//! displacement at a fixed rate; a sample's age gives its distance from the dot along the travel
+//! direction (`age × speed`), so the trail scrolls away and leaves the monitor, where it is
+//! dropped. The displacement is perpendicular to the travel direction ([`normal`]): in
+//! [`TraceMode::Beat`] every beat starts a heart beat [`pulse`] (dip, spike, overshoot, back to
+//! the baseline) scaled by its strength, with a little loudness jitter in between; in
+//! [`TraceMode::Level`] the dot follows the loudness.
+//!
+//! Silence (loudness below `silence_threshold`) brings the dot back to the baseline, so the line
+//! goes flat. After `silence_timeout` seconds of silence no samples are added any more and the
+//! rest of the line travels out ([`TraceState`]: drawing → silent → stopped → idle). When audio
+//! returns, a new line starts at the dot.
+//!
+//! Everything is a function of the time passed to [`Trace::step`], which makes the behaviour
+//! testable with an injected clock.
+
+use std::collections::VecDeque;
+use std::f32::consts::PI;
+
+use serde::Serialize;
+
+use crate::widget::{
+    AMPLITUDE_RANGE, DotAfterSilence, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE, TraceMode, WallpaperWidget,
+};
+
+/// Duration of one heart beat pulse in seconds.
+pub const PULSE_SECONDS: f32 = 0.36;
+/// The longest step [`Trace::step`] simulates (a stalled or paused renderer does not make the
+/// trail jump).
+pub const MAX_STEP: f32 = 0.25;
+/// How long the dot fades with [`DotAfterSilence::Fade`], in seconds.
+pub const FADE_SECONDS: f32 = 1.0;
+/// Distance between two samples in monitor widths (about 2 px on a 1920 px wide monitor).
+const SAMPLE_SPACING: f32 = 0.001;
+/// Shortest and longest time between two samples in seconds.
+const SAMPLE_INTERVAL: (f32, f32) = (1.0 / 480.0, 1.0 / 100.0);
+/// The most samples kept (the oldest go first).
+pub const MAX_SAMPLES: usize = 8192;
+/// Time constants of the gate that brings the dot to the baseline in silence and back.
+const GATE_OPEN_SECONDS: f32 = 0.03;
+const GATE_CLOSE_SECONDS: f32 = 0.12;
+/// Displacement of the jitter at full loudness and `jitter = 1`, relative to the amplitude.
+const JITTER_SCALE: f32 = 0.15;
+/// Pulses that may overlap at most.
+const MAX_PULSES: usize = 8;
+
+fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if v.is_finite() { v.clamp(lo, hi) } else { default }
+}
+
+/// The heart beat shape over one pulse, `p` = 0..1 (0 outside): a small dip, a tall spike to 1,
+/// an overshoot below the baseline, back to the baseline and a low, round T wave.
+#[must_use]
+pub fn pulse(p: f32) -> f32 {
+    const KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
+    if !(0.0..1.0).contains(&p) {
+        return 0.0;
+    }
+    if p < KEYS[KEYS.len() - 1].0 {
+        for w in KEYS.windows(2) {
+            let ((p0, v0), (p1, v1)) = (w[0], w[1]);
+            if p < p1 {
+                return v0 + (v1 - v0) * (p - p0) / (p1 - p0);
+            }
+        }
+    }
+    if (0.45..0.85).contains(&p) { 0.18 * (PI * (p - 0.45) / 0.4).sin() } else { 0.0 }
+}
+
+/// A smooth, deterministic unrest in -1..1 (three incommensurate sines).
+fn noise(t: f64) -> f32 {
+    let t = (t % 1000.0) as f32;
+    ((2.0 * PI * 7.3 * t).sin() + (2.0 * PI * 11.9 * t + 1.3).sin() + (2.0 * PI * 17.7 * t + 2.1).sin()) / 3.0
+}
+
+/// The direction of a positive displacement for travel direction `u` (a unit vector in screen
+/// coordinates, `y` down): perpendicular to it and pointing up, or left on a vertical line.
+#[must_use]
+pub fn normal(u: [f32; 2]) -> [f32; 2] {
+    let n = [u[1], -u[0]];
+    if n[1] > 1e-6 {
+        [-n[0], -n[1]]
+    } else if n[1].abs() <= 1e-6 {
+        [-1.0, 0.0]
+    } else {
+        n
+    }
+}
+
+/// The settings of a trace, clamped to their ranges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraceSettings {
+    /// Anchor of the dot, fractions of the monitor.
+    pub position: [f32; 2],
+    /// Travel direction (unit vector, screen coordinates).
+    pub direction: [f32; 2],
+    /// Monitor widths per second.
+    pub speed: f32,
+    /// Largest displacement, fraction of the monitor height.
+    pub amplitude: f32,
+    /// What moves the dot.
+    pub mode: TraceMode,
+    /// 0..1.
+    pub sensitivity: f32,
+    /// 0..1.
+    pub jitter: f32,
+    /// Loudness (0..1) below which it counts as silence.
+    pub silence_threshold: f32,
+    /// Seconds of silence until the line stops.
+    pub silence_timeout: f32,
+    /// What the dot does after the timeout.
+    pub dot_after_silence: DotAfterSilence,
+}
+
+impl Default for TraceSettings {
+    fn default() -> Self {
+        Self::from_widget(&WallpaperWidget::default())
+    }
+}
+
+impl TraceSettings {
+    /// The trace settings of a widget, clamped to their ranges (non-finite values use the
+    /// defaults).
+    #[must_use]
+    pub fn from_widget(w: &WallpaperWidget) -> Self {
+        let d = WallpaperWidget::default();
+        let pos = |i: usize| finite_clamp(w.position[i], POSITION_RANGE.0, POSITION_RANGE.1, d.position[i]);
+        Self {
+            position: [pos(0), pos(1)],
+            direction: w.direction.vector(),
+            speed: finite_clamp(w.speed, SPEED_RANGE.0, SPEED_RANGE.1, d.speed),
+            amplitude: finite_clamp(w.amplitude, AMPLITUDE_RANGE.0, AMPLITUDE_RANGE.1, d.amplitude),
+            mode: w.mode,
+            sensitivity: finite_clamp(w.sensitivity, 0.0, 1.0, d.sensitivity),
+            jitter: finite_clamp(w.jitter, 0.0, 1.0, d.jitter),
+            silence_threshold: finite_clamp(w.silence_threshold, 0.0, 1.0, d.silence_threshold),
+            silence_timeout: finite_clamp(
+                w.silence_timeout,
+                SILENCE_TIMEOUT_RANGE.0,
+                SILENCE_TIMEOUT_RANGE.1,
+                d.silence_timeout,
+            ),
+            dot_after_silence: w.dot_after_silence,
+        }
+    }
+
+    /// Time between two samples.
+    fn interval(&self) -> f32 {
+        (SAMPLE_SPACING / self.speed.max(SPEED_RANGE.0)).clamp(SAMPLE_INTERVAL.0, SAMPLE_INTERVAL.1)
+    }
+
+    /// The weakest beat (strength 0..1) that makes a pulse.
+    fn min_beat(&self) -> f32 {
+        0.5 * (1.0 - self.sensitivity)
+    }
+
+    /// The height of the pulse of a beat of `strength` (0..1), relative to the amplitude.
+    fn pulse_height(&self, strength: f32) -> f32 {
+        ((0.3 + 0.7 * strength.clamp(0.0, 1.0)) * (0.5 + self.sensitivity)).min(1.0)
+    }
+}
+
+/// What the trace gets from the audio analysis once per frame.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AudioInput {
+    /// Smoothed, normalized loudness (0..1), for the level mode and the jitter.
+    pub level: f32,
+    /// Momentary loudness without normalization (0..1 over -60..0 dBFS), for the silence
+    /// detection.
+    pub raw_level: f32,
+    /// Number of beats detected so far (a change means a new beat).
+    pub beats: u32,
+    /// Strength of the latest beat (0..1).
+    pub beat: f32,
+}
+
+/// The phase of a trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TraceState {
+    /// Audio plays: the dot draws.
+    Drawing,
+    /// Silence for less than `silence_timeout`: the dot rests on the baseline and draws a flat
+    /// line.
+    Silent,
+    /// Silence for longer: no new line; the rest travels out.
+    Stopped,
+    /// Nothing left on the screen (only the dot with `dot_after_silence = "keep"`).
+    Idle,
+}
+
+impl TraceState {
+    /// The name shown in the status.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Drawing => "drawing",
+            Self::Silent => "silent",
+            Self::Stopped => "stopped",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sample {
+    /// Emission time.
+    t: f64,
+    /// Displacement (-1..1, relative to the amplitude).
+    d: f32,
+    /// The line starts anew here: no segment to the older sample.
+    gap: bool,
+}
+
+/// The state of one trace on one monitor.
+#[derive(Debug, Clone)]
+pub struct Trace {
+    settings: TraceSettings,
+    time: f64,
+    samples: VecDeque<Sample>,
+    next_sample: f64,
+    pulses: Vec<(f64, f32)>,
+    last_beats: Option<u32>,
+    level: f32,
+    gate: f32,
+    silent_for: f32,
+    emitting: bool,
+    displacement: f32,
+}
+
+impl Trace {
+    /// A trace that has seen no audio yet (idle).
+    #[must_use]
+    pub fn new(settings: TraceSettings) -> Self {
+        Self {
+            settings,
+            time: 0.0,
+            samples: VecDeque::new(),
+            next_sample: 0.0,
+            pulses: Vec::new(),
+            last_beats: None,
+            level: 0.0,
+            gate: 0.0,
+            silent_for: settings.silence_timeout + FADE_SECONDS,
+            emitting: false,
+            displacement: 0.0,
+        }
+    }
+
+    /// The settings.
+    #[must_use]
+    pub const fn settings(&self) -> &TraceSettings {
+        &self.settings
+    }
+
+    /// Changes the settings and keeps the line.
+    pub fn set_settings(&mut self, settings: TraceSettings) {
+        self.settings = settings;
+    }
+
+    /// The simulated time in seconds.
+    #[must_use]
+    pub const fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Number of samples of the line.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// Whether no line is left.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Seconds of silence so far (0 while audio plays).
+    #[must_use]
+    pub const fn silent_for(&self) -> f32 {
+        self.silent_for
+    }
+
+    /// The current displacement of the dot (-1..1, relative to the amplitude).
+    #[must_use]
+    pub const fn displacement(&self) -> f32 {
+        self.displacement
+    }
+
+    /// The phase.
+    #[must_use]
+    pub fn state(&self) -> TraceState {
+        if self.silent_for <= 0.0 {
+            TraceState::Drawing
+        } else if self.emitting {
+            TraceState::Silent
+        } else if !self.samples.is_empty() {
+            TraceState::Stopped
+        } else {
+            TraceState::Idle
+        }
+    }
+
+    /// The opacity of the dot (0..1).
+    #[must_use]
+    pub fn dot_alpha(&self) -> f32 {
+        if self.emitting {
+            return 1.0;
+        }
+        match self.settings.dot_after_silence {
+            DotAfterSilence::Keep => 1.0,
+            DotAfterSilence::Hide => 0.0,
+            DotAfterSilence::Fade => {
+                1.0 - ((self.silent_for - self.settings.silence_timeout) / FADE_SECONDS).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    /// Whether the picture changes from frame to frame (the line moves or the dot fades): the
+    /// widget then needs frames at the wallpaper rate. An idle trace is still.
+    #[must_use]
+    pub fn animating(&self) -> bool {
+        self.emitting || !self.samples.is_empty() || (self.dot_alpha() > 0.0 && self.dot_alpha() < 1.0)
+    }
+
+    /// Advances the simulation by `dt` seconds (at most [`MAX_STEP`]) with the audio of this
+    /// frame, on a monitor of `size` pixels.
+    pub fn step(&mut self, dt: f32, input: &AudioInput, size: [f32; 2]) {
+        let s = self.settings;
+        let dt = finite_clamp(dt, 0.0, MAX_STEP, 0.0);
+        let t0 = self.time;
+        let t1 = t0 + f64::from(dt);
+        let raw = finite_clamp(input.raw_level, 0.0, 1.0, 0.0);
+        let loud = raw > 0.0 && raw >= s.silence_threshold;
+        self.silent_for = if loud { 0.0 } else { (self.silent_for + dt).min(1.0e6) };
+
+        // A new beat starts a pulse (only while audio plays).
+        let new_beat = self.last_beats.is_some_and(|b| b != input.beats);
+        self.last_beats = Some(input.beats);
+        let strength = finite_clamp(input.beat, 0.0, 1.0, 0.0);
+        if s.mode == TraceMode::Beat && loud && new_beat && strength >= s.min_beat() {
+            if self.pulses.len() >= MAX_PULSES {
+                self.pulses.remove(0);
+            }
+            self.pulses.push((t0, s.pulse_height(strength)));
+        }
+        self.pulses.retain(|(start, _)| t0 - start < f64::from(PULSE_SECONDS));
+
+        // The gate eases the dot to the baseline in silence and back when audio returns.
+        let (level0, level1) = (self.level, finite_clamp(input.level, 0.0, 1.0, 0.0));
+        let tau = if loud { GATE_OPEN_SECONDS } else { GATE_CLOSE_SECONDS };
+        let gate0 = self.gate;
+        let gate1 = gate0 + (f32::from(u8::from(loud)) - gate0) * (1.0 - (-dt / tau).exp());
+        let at = |t: f64| {
+            let k = if dt > 0.0 { ((t - t0) / f64::from(dt)).clamp(0.0, 1.0) as f32 } else { 1.0 };
+            (level0 + (level1 - level0) * k, gate0 + (gate1 - gate0) * k)
+        };
+
+        let emitting = self.silent_for < s.silence_timeout;
+        if emitting {
+            let interval = f64::from(s.interval());
+            let mut gap = false;
+            if !self.emitting {
+                // A new line starts at the dot.
+                self.next_sample = t0;
+                gap = true;
+            }
+            while self.next_sample <= t1 {
+                let t = self.next_sample;
+                let (level, gate) = at(t);
+                let d = self.displacement_at(t, level, gate);
+                if self.samples.len() >= MAX_SAMPLES {
+                    self.samples.pop_front();
+                }
+                self.samples.push_back(Sample { t, d, gap });
+                gap = false;
+                self.next_sample += interval;
+            }
+        }
+        self.emitting = emitting;
+        self.time = t1;
+        self.level = level1;
+        self.gate = gate1;
+        self.displacement = if emitting { self.displacement_at(t1, level1, gate1) } else { 0.0 };
+        self.cull(size);
+    }
+
+    fn displacement_at(&self, t: f64, level: f32, gate: f32) -> f32 {
+        let s = &self.settings;
+        let jitter = s.jitter * level * JITTER_SCALE * noise(t);
+        let d = match s.mode {
+            TraceMode::Beat => {
+                let pulses: f32 =
+                    self.pulses.iter().map(|(start, h)| h * pulse(((t - start) as f32) / PULSE_SECONDS)).sum();
+                pulses + jitter
+            }
+            TraceMode::Level => level * (0.5 + s.sensitivity) + jitter,
+        };
+        (d * gate).clamp(-1.0, 1.0)
+    }
+
+    /// The age in seconds after which a sample is off the monitor whatever its displacement.
+    fn max_age(&self, size: [f32; 2]) -> f64 {
+        let s = &self.settings;
+        let (w, h) = (size[0].max(1.0), size[1].max(1.0));
+        let margin = 0.05 * w.max(h) + 4.0;
+        let anchor = [s.position[0] * w, s.position[1] * h];
+        let u = s.direction;
+        // The farthest any point of the (enlarged) monitor reaches along the direction.
+        let reach = [[-margin, -margin], [w + margin, -margin], [-margin, h + margin], [w + margin, h + margin]]
+            .iter()
+            .map(|c| (c[0] - anchor[0]) * u[0] + (c[1] - anchor[1]) * u[1])
+            .fold(f32::MIN, f32::max);
+        f64::from(reach.max(0.0) / (s.speed * w))
+    }
+
+    /// Drops the samples that left the monitor (the oldest one stays while its younger
+    /// neighbour is visible, so that the line runs out over the edge).
+    fn cull(&mut self, size: [f32; 2]) {
+        let max_age = self.max_age(size);
+        let gone = |s: &Sample| self.time - s.t > max_age;
+        while let Some(front) = self.samples.front() {
+            let next_gone = self.samples.get(1).is_none_or(|n| gone(n) || n.gap);
+            if gone(front) && next_gone {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn point(&self, age: f64, d: f32, size: [f32; 2]) -> [f32; 2] {
+        let s = &self.settings;
+        let n = normal(s.direction);
+        let along = age as f32 * s.speed * size[0];
+        let across = d * s.amplitude * size[1];
+        [
+            s.position[0] * size[0] + s.direction[0] * along + n[0] * across,
+            s.position[1] * size[1] + s.direction[1] * along + n[1] * across,
+        ]
+    }
+
+    /// The dot: its position in pixels on a monitor of `size` pixels and its opacity; `None`
+    /// when it is not shown.
+    #[must_use]
+    pub fn dot(&self, size: [f32; 2]) -> Option<([f32; 2], f32)> {
+        let alpha = self.dot_alpha();
+        (alpha > 0.0).then(|| (self.point(0.0, self.displacement, size), alpha))
+    }
+
+    /// The segments of the line in pixels on a monitor of `size` pixels, newest first, as
+    /// `[x0, y0, x1, y1]` appended to `out`.
+    pub fn segments(&self, size: [f32; 2], out: &mut Vec<[f32; 4]>) {
+        let mut younger: Option<([f32; 2], bool)> =
+            self.emitting.then(|| (self.point(0.0, self.displacement, size), false));
+        for s in self.samples.iter().rev() {
+            let p = self.point(self.time - s.t, s.d, size);
+            if let Some((q, gap)) = younger
+                && !gap
+            {
+                out.push([q[0], q[1], p[0], p[1]]);
+            }
+            younger = Some((p, s.gap));
+        }
+    }
+}
+
+/// A made-up audio signal for previews: 112 beats per minute of varying strength for 9 seconds,
+/// then 9 seconds of silence (which stops the line), and again.
+#[must_use]
+pub fn simulated_input(t: f64) -> AudioInput {
+    const PERIOD: f64 = 18.0;
+    const MUSIC: f64 = 9.0;
+    const BEAT: f64 = 60.0 / 112.0;
+    let t = t.max(0.0);
+    let cycle = (t / PERIOD).floor();
+    let local = t - cycle * PERIOD;
+    if local >= MUSIC {
+        return AudioInput { beats: ((cycle + 1.0) * (MUSIC / BEAT).ceil()) as u32, ..AudioInput::default() };
+    }
+    let n = (local / BEAT).floor();
+    let beats = (cycle * (MUSIC / BEAT).ceil() + n) as u32 + 1;
+    // Accents on the first of four beats, a weaker off beat now and then.
+    let strength = match n as u32 % 4 {
+        0 => 1.0,
+        2 => 0.7,
+        _ => 0.45,
+    };
+    let level = 0.55 + 0.25 * (2.0 * std::f64::consts::PI * local / 4.0).sin() as f32;
+    AudioInput { level, raw_level: 0.6, beats, beat: strength }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::TraceDirection;
+
+    const SIZE: [f32; 2] = [1920.0, 1080.0];
+    const FRAME: f32 = 1.0 / 60.0;
+
+    fn music(beats: u32) -> AudioInput {
+        AudioInput { level: 0.7, raw_level: 0.6, beats, beat: 1.0 }
+    }
+
+    fn silence(beats: u32) -> AudioInput {
+        AudioInput { beats, ..AudioInput::default() }
+    }
+
+    fn settings(f: impl FnOnce(&mut WallpaperWidget)) -> TraceSettings {
+        let mut w = WallpaperWidget::default();
+        f(&mut w);
+        TraceSettings::from_widget(&w)
+    }
+
+    /// Runs `seconds` of frames with `input`; returns the states seen with their first time.
+    fn run(trace: &mut Trace, seconds: f32, input: AudioInput) -> Vec<(TraceState, f64)> {
+        let mut seen: Vec<(TraceState, f64)> = Vec::new();
+        for _ in 0..(seconds / FRAME).round() as usize {
+            trace.step(FRAME, &input, SIZE);
+            if seen.last().is_none_or(|(s, _)| *s != trace.state()) {
+                seen.push((trace.state(), trace.time()));
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn pulse_shape() {
+        assert_eq!(pulse(0.0), 0.0);
+        assert!(pulse(0.06) < -0.1, "a small dip first");
+        assert_eq!(pulse(0.14), 1.0, "then the tall spike");
+        assert!(pulse(0.22) < -0.25, "an overshoot below the baseline");
+        assert_eq!(pulse(0.30), 0.0, "back to the baseline");
+        assert!(pulse(0.65) > 0.15 && pulse(0.65) < 0.2, "a low T wave");
+        assert_eq!(pulse(0.9), 0.0);
+        assert_eq!(pulse(1.0), 0.0);
+        assert_eq!(pulse(-0.1), 0.0);
+        let peak = (0..1000).map(|i| pulse(i as f32 / 1000.0)).fold(f32::MIN, f32::max);
+        assert!((peak - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn displacement_is_perpendicular_to_the_direction() {
+        let cases: [(TraceDirection, [f32; 2]); 6] = [
+            (TraceDirection::Left, [0.0, -1.0]),
+            (TraceDirection::Right, [0.0, -1.0]),
+            (TraceDirection::Up, [-1.0, 0.0]),
+            (TraceDirection::Down, [-1.0, 0.0]),
+            (TraceDirection::Degrees(45.0), [-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2]),
+            (TraceDirection::Degrees(210.0), [-0.5, -0.866_025_4]),
+        ];
+        for (direction, expected) in cases {
+            let u = direction.vector();
+            let n = normal(u);
+            assert!((n[0] * u[0] + n[1] * u[1]).abs() < 1e-6, "{direction:?}: perpendicular");
+            assert!((n[0] - expected[0]).abs() < 1e-5 && (n[1] - expected[1]).abs() < 1e-5, "{direction:?}: {n:?}");
+
+            // A beat moves the dot along the normal only; its position along the line stays.
+            let s = settings(|w| {
+                w.direction = direction;
+                w.position = [0.5, 0.5];
+            });
+            let mut trace = Trace::new(s);
+            run(&mut trace, 0.3, music(0));
+            trace.step(FRAME, &music(1), SIZE);
+            let mut highest = 0.0f32;
+            for _ in 0..20 {
+                trace.step(0.005, &music(1), SIZE);
+                let (dot, _) = trace.dot(SIZE).unwrap();
+                let rel = [dot[0] - 960.0, dot[1] - 540.0];
+                let along = rel[0] * u[0] + rel[1] * u[1];
+                let across = rel[0] * n[0] + rel[1] * n[1];
+                assert!(along.abs() < 1e-3, "{direction:?}: the dot stays on its anchor line ({along})");
+                highest = highest.max(across);
+            }
+            let amplitude_px = 0.12 * 1080.0;
+            assert!(highest > 0.9 * amplitude_px, "{direction:?}: the spike reaches the amplitude ({highest})");
+        }
+    }
+
+    #[test]
+    fn beats_draw_heart_beats_and_the_trail_scrolls_in_the_direction() {
+        let mut trace = Trace::new(TraceSettings::default());
+        assert_eq!(trace.state(), TraceState::Idle, "nothing before audio");
+        let mut beats = 0;
+        for frame in 0..180 {
+            if frame % 40 == 5 {
+                beats += 1;
+            }
+            trace.step(FRAME, &music(beats), SIZE);
+        }
+        assert_eq!(trace.state(), TraceState::Drawing);
+        let mut segments = Vec::new();
+        trace.segments(SIZE, &mut segments);
+        assert!(segments.len() > 300, "{}", segments.len());
+        // Newest first: the line starts at the dot and runs to the left.
+        let (dot, _) = trace.dot(SIZE).unwrap();
+        assert_eq!([segments[0][0], segments[0][1]], dot);
+        assert!(segments.windows(2).all(|w| w[1][0] <= w[0][0] + 1e-3), "x decreases along the line");
+        let left_end = segments.last().map(|s| s[2]).unwrap();
+        // 3 s at 0.2 widths per second: 0.6 × 1920 px left of the dot at x = 1440.
+        assert!((left_end - (1440.0 - 1152.0)).abs() < 5.0, "{left_end}");
+        // Five spikes reached at least 75 % of the amplitude above the baseline (y = 540).
+        let peaks = segments.iter().filter(|s| s[1] < 540.0 - 0.75 * 0.12 * 1080.0).count();
+        assert!(peaks >= 5, "{peaks}");
+        // Between the beats the line is nearly flat (jitter only).
+        let quiet = segments.iter().filter(|s| (s[1] - 540.0).abs() < 3.0).count();
+        assert!(quiet > segments.len() / 3, "{quiet} of {}", segments.len());
+    }
+
+    #[test]
+    fn weak_beats_need_sensitivity() {
+        let weak = |sensitivity: f32| {
+            let mut trace = Trace::new(settings(|w| w.sensitivity = sensitivity));
+            trace.step(FRAME, &music(0), SIZE);
+            let input = AudioInput { beat: 0.2, ..music(1) };
+            let mut highest = 0.0f32;
+            for _ in 0..30 {
+                trace.step(0.01, &input, SIZE);
+                highest = highest.max(trace.displacement());
+            }
+            highest
+        };
+        assert!(weak(0.2) < 0.05, "a weak beat is ignored at low sensitivity");
+        assert!(weak(0.9) > 0.4, "and drawn at high sensitivity");
+    }
+
+    #[test]
+    fn level_mode_follows_the_loudness() {
+        let mut trace = Trace::new(settings(|w| {
+            w.mode = TraceMode::Level;
+            w.jitter = 0.0;
+        }));
+        for level in [0.2, 0.8] {
+            let input = AudioInput { level, raw_level: 0.5, beats: 0, beat: 0.0 };
+            run(&mut trace, 0.5, input);
+            assert!((trace.displacement() - level).abs() < 1e-3, "{level}: {}", trace.displacement());
+        }
+    }
+
+    /// The silence state machine: drawing, silent (flat) for `silence_timeout`, stopped while
+    /// the rest of the line travels out, then idle.
+    #[test]
+    fn silence_stops_the_line_after_the_timeout() {
+        for timeout in [3.0, 4.0, 5.0] {
+            let mut trace = Trace::new(settings(|w| w.silence_timeout = timeout));
+            run(&mut trace, 2.0, music(0));
+            let start = trace.time();
+            let seen = run(&mut trace, 12.0, silence(0));
+            let states: Vec<TraceState> = seen.iter().map(|(s, _)| *s).collect();
+            assert_eq!(states, [TraceState::Silent, TraceState::Stopped, TraceState::Idle], "{timeout}");
+            let stopped = seen[1].1 - start;
+            assert!(
+                (stopped - f64::from(timeout)).abs() <= f64::from(FRAME) * 1.5,
+                "{timeout}: stopped after {stopped}"
+            );
+            // The rest leaves within the time it takes to cross the monitor: 0.75 widths at 0.2
+            // widths per second plus the margin.
+            let idle = seen[2].1 - seen[1].1;
+            assert!(idle > 3.5 && idle < 4.5, "{timeout}: idle {idle} s after stopping");
+            assert!(trace.is_empty() && !trace.animating());
+        }
+    }
+
+    #[test]
+    fn silent_lines_are_flat_and_the_dot_rests_on_the_baseline() {
+        let mut trace = Trace::new(TraceSettings::default());
+        trace.step(FRAME, &music(0), SIZE);
+        trace.step(FRAME, &music(1), SIZE);
+        run(&mut trace, 0.03, music(1));
+        assert!(trace.displacement() > 0.3, "mid pulse");
+        run(&mut trace, 1.0, silence(1));
+        assert_eq!(trace.state(), TraceState::Silent);
+        assert!(trace.displacement().abs() < 1e-3);
+        // Beats during silence do not move the dot.
+        run(&mut trace, 0.5, silence(2));
+        let mut segments = Vec::new();
+        trace.segments(SIZE, &mut segments);
+        let recent = &segments[..((1.0 / 0.005) as usize)];
+        assert!(recent.iter().all(|s| (s[1] - 540.0).abs() < 0.5 && (s[3] - 540.0).abs() < 0.5), "flat");
+    }
+
+    #[test]
+    fn the_trail_leaves_the_screen_and_the_buffer_empties() {
+        for direction in
+            [TraceDirection::Left, TraceDirection::Right, TraceDirection::Up, TraceDirection::Degrees(30.0)]
+        {
+            let mut trace = Trace::new(settings(|w| {
+                w.direction = direction;
+                w.silence_timeout = 1.0;
+            }));
+            run(&mut trace, 3.0, music(0));
+            let most = trace.len();
+            assert!(most > 0);
+            run(&mut trace, 30.0, silence(0));
+            assert_eq!(trace.state(), TraceState::Idle, "{direction:?}");
+            assert!(trace.is_empty(), "{direction:?}");
+            // While drawing, the number of samples is bounded by the time to cross the screen.
+            let mut long = Trace::new(settings(|w| w.direction = direction));
+            run(&mut long, 60.0, music(0));
+            let lifetime = 1.6 / 0.2; // at most the diagonal of a 16:9 monitor plus margins
+            assert!(long.len() < (lifetime / 0.005) as usize, "{direction:?}: {}", long.len());
+            if direction.name().is_some() {
+                let mut segments = Vec::new();
+                long.segments(SIZE, &mut segments);
+                // Every segment but the last one touches the (enlarged) monitor.
+                let margin = 0.05 * 1920.0 + 4.0 + 1.0;
+                let inside = |x: f32, y: f32| x > -margin && x < 1920.0 + margin && y > -margin && y < 1080.0 + margin;
+                for s in &segments[..segments.len() - 1] {
+                    assert!(inside(s[0], s[1]) || inside(s[2], s[3]), "{direction:?}: {s:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_drawn_when_idle() {
+        for (dot, shown) in
+            [(DotAfterSilence::Hide, false), (DotAfterSilence::Fade, false), (DotAfterSilence::Keep, true)]
+        {
+            let mut trace = Trace::new(settings(|w| {
+                w.dot_after_silence = dot;
+                w.silence_timeout = 1.0;
+            }));
+            run(&mut trace, 1.0, music(0));
+            assert!(trace.dot(SIZE).is_some());
+            run(&mut trace, 10.0, silence(0));
+            assert_eq!(trace.state(), TraceState::Idle);
+            let mut segments = Vec::new();
+            trace.segments(SIZE, &mut segments);
+            assert!(segments.is_empty(), "{dot:?}");
+            assert_eq!(trace.dot(SIZE).is_some(), shown, "{dot:?}");
+            assert!(!trace.animating(), "{dot:?}: an idle trace needs no frames");
+            // A fresh trace is idle as well.
+            let fresh = Trace::new(*trace.settings());
+            assert_eq!((fresh.state(), fresh.animating(), fresh.dot(SIZE).is_some()), (TraceState::Idle, false, shown));
+        }
+    }
+
+    #[test]
+    fn the_dot_fades_after_the_timeout() {
+        let mut trace = Trace::new(settings(|w| {
+            w.dot_after_silence = DotAfterSilence::Fade;
+            w.silence_timeout = 3.0;
+        }));
+        run(&mut trace, 1.0, music(0));
+        run(&mut trace, 3.5, silence(0));
+        let alpha = trace.dot_alpha();
+        assert!(alpha > 0.3 && alpha < 0.7, "half way: {alpha}");
+        assert!(trace.animating());
+        run(&mut trace, 1.0, silence(0));
+        assert_eq!(trace.dot_alpha(), 0.0);
+    }
+
+    #[test]
+    fn returning_audio_starts_a_new_line_at_the_dot() {
+        let mut trace = Trace::new(settings(|w| w.silence_timeout = 1.0));
+        run(&mut trace, 1.0, music(0));
+        run(&mut trace, 1.5, silence(0));
+        assert_eq!(trace.state(), TraceState::Stopped);
+        let mut before = Vec::new();
+        trace.segments(SIZE, &mut before);
+        run(&mut trace, 0.5, music(0));
+        assert_eq!(trace.state(), TraceState::Drawing);
+        let mut after = Vec::new();
+        trace.segments(SIZE, &mut after);
+        // The new line and the old rest are not connected across the gap.
+        let (dot, _) = trace.dot(SIZE).unwrap();
+        assert_eq!([after[0][0], after[0][1]], dot);
+        let longest = after.iter().map(|s| (s[2] - s[0]).hypot(s[3] - s[1])).fold(0.0, f32::max);
+        assert!(longest < 5.0, "no segment bridges the gap ({longest} px)");
+        assert!(after.len() > before.len());
+    }
+
+    #[test]
+    fn steps_are_bounded() {
+        let mut trace = Trace::new(TraceSettings::default());
+        trace.step(10.0, &music(0), SIZE);
+        assert!((trace.time() - f64::from(MAX_STEP)).abs() < 1e-9);
+        trace.step(f32::NAN, &music(0), SIZE);
+        trace.step(-1.0, &music(0), SIZE);
+        assert!((trace.time() - f64::from(MAX_STEP)).abs() < 1e-9);
+        let garbage = AudioInput { level: f32::NAN, raw_level: f32::INFINITY, beats: 3, beat: f32::NAN };
+        trace.step(FRAME, &garbage, [0.0, 0.0]);
+        assert!(trace.displacement().is_finite());
+        let wild = settings(|w| {
+            w.speed = f32::NAN;
+            w.amplitude = 9.0;
+            w.silence_timeout = 0.0;
+            w.position = [f32::INFINITY, -7.0];
+        });
+        assert_eq!((wild.speed, wild.amplitude, wild.silence_timeout, wild.position), (0.2, 0.5, 1.0, [0.75, -0.5]));
+    }
+
+    #[test]
+    fn the_simulated_signal_has_beats_and_pauses() {
+        let mut beats = std::collections::BTreeSet::new();
+        for i in 0..1800 {
+            let t = f64::from(i) * 0.01;
+            let input = simulated_input(t);
+            assert_eq!(input.raw_level > 0.0, t < 9.0, "{t}");
+            beats.insert(input.beats);
+        }
+        assert_eq!(beats.len(), 17, "112 beats per minute for 9 s: {beats:?}");
+        assert_eq!(simulated_input(10.0).raw_level, 0.0, "then silence");
+        assert!(simulated_input(18.5).raw_level > 0.0, "and music again");
+        assert!(simulated_input(18.5).beats > simulated_input(10.0).beats);
+        // Driving a trace with it goes through every state.
+        let mut trace = Trace::new(TraceSettings::default());
+        let mut states = Vec::new();
+        for i in 0..(20.0 / FRAME) as usize {
+            trace.step(FRAME, &simulated_input(f64::from(i as u32) * f64::from(FRAME)), SIZE);
+            if states.last() != Some(&trace.state()) {
+                states.push(trace.state());
+            }
+        }
+        assert_eq!(
+            states,
+            [TraceState::Drawing, TraceState::Silent, TraceState::Stopped, TraceState::Idle, TraceState::Drawing]
+        );
+    }
+}

@@ -254,6 +254,11 @@ audio = true
 # playlist = ["starfield", "nebula"]
 # interval_minutes = 60
 
+# [[wallpaper.widgets]]         # a line that jumps with the music, like a heart monitor
+# kind = "audio-trace"
+# monitors = [0]
+# direction = "left"
+
 [rgb]
 enabled = false               # RGB device control (see docs/rgb.md)
 fps = 30

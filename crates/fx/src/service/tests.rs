@@ -489,6 +489,7 @@ fn lists_status_and_devices() {
                 gpu_ms: Some(1.25),
                 frames: 100,
                 layer_errors: vec!["layers[0]: cannot decode".into()],
+                widgets: Vec::new(),
             }],
             ..Telemetry::default()
         },
@@ -822,4 +823,97 @@ fn scenes_render_their_background_with_image_layers() {
     assert_eq!(layers.layers[0].opacity, 0.5);
     assert!(layers.modified[0].is_some(), "the file exists");
     assert!(f.plan().surfaces[0].layers.as_ref().unwrap().images().all(|(p, m)| p == image && m.is_some()));
+}
+
+#[test]
+fn widgets_are_planned_on_their_monitors() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"plasma\"\n\
+         [[wallpaper.widgets]]\nkind = \"audio-trace\"\nname = \"Pulse\"\n\
+         [[wallpaper.widgets]]\nkind = \"audio-trace\"\nmonitors = [\"monitor b\"]\ncolor = \"#ff0000\"\n\
+         [[wallpaper.widgets]]\nkind = \"audio-trace\"\nenabled = false\n",
+    );
+    let plan = f.plan().clone();
+    let on = |i: usize| plan.surfaces[i].widgets.iter().map(|w| w.index).collect::<Vec<_>>();
+    assert_eq!(on(0), [0], "monitor A: the widget for every monitor");
+    assert_eq!(on(1), [0, 1], "monitor B (matched by name) also shows the second; the disabled one nowhere");
+    let w = &plan.surfaces[1].widgets[1];
+    assert_eq!((w.monitor, w.area, w.scale), (1, [0.0, 0.0, 1920.0, 1080.0], 1.0));
+    assert_eq!(plan.surfaces[0].widget_fps, 30);
+    assert_eq!(f.service.emitted.audio, Some(true), "plasma is not audio reactive, the trace is");
+
+    // The status lists them per monitor (the render thread reports their state).
+    let status = f.status();
+    let widgets = &status["wallpaper"]["monitors"][1]["widgets"];
+    assert_eq!(widgets[0]["name"], "Pulse");
+    assert_eq!(widgets[1]["name"], "audio-trace #2");
+    assert_eq!(widgets[1]["kind"], "audio-trace");
+    assert_eq!(widgets[1]["state"], Value::Null, "not rendered yet");
+    let info = RuntimeInfo {
+        telemetry: Telemetry {
+            surfaces: vec![SurfaceTelemetry {
+                key: SurfaceKey::Monitor("B".into()),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+                frame_ms: 0.4,
+                gpu_ms: None,
+                frames: 10,
+                layer_errors: Vec::new(),
+                widgets: vec![crate::widgets::WidgetTelemetry {
+                    index: 1,
+                    monitor: 1,
+                    state: tessera_config::trace::TraceState::Drawing,
+                    samples: 400,
+                }],
+            }],
+            ..Telemetry::default()
+        },
+        ..RuntimeInfo::default()
+    };
+    let status = f.service.status(&info);
+    let widget = &status["wallpaper"]["monitors"][1]["widgets"][1];
+    assert_eq!((&widget["state"], &widget["points"]), (&json!("drawing"), &json!(400)));
+    let _ = f.input(Input::Audio(AudioStatus::Error { message: "no render device".into() }));
+    let status = f.service.status(&info);
+    assert_eq!(status["wallpaper"]["monitors"][1]["widgets"][1]["audio_problem"], "no audio: no render device");
+
+    // A paused wallpaper pauses its widgets (and audio capture).
+    let out = f.ok(FxRequest::SetPaused { paused: true });
+    assert_eq!(out.audio, Some(false));
+    assert_eq!(f.status()["wallpaper"]["monitors"][0]["widgets"][0]["state"], "paused");
+}
+
+#[test]
+fn spanned_wallpapers_draw_widgets_in_each_monitor_area() {
+    let f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = true\n\
+         [[wallpaper.widgets]]\nkind = \"audio-trace\"\n\
+         [[wallpaper.widgets]]\nkind = \"audio-trace\"\nmonitors = [\"primary\"]\n",
+    );
+    let surface = &f.plan().surfaces[0];
+    assert_eq!(surface.key, SurfaceKey::Span);
+    let placed: Vec<(usize, usize, [f32; 4])> = surface.widgets.iter().map(|w| (w.index, w.monitor, w.area)).collect();
+    assert_eq!(
+        placed,
+        [(0, 0, [0.0, 0.0, 1920.0, 1080.0]), (1, 0, [0.0, 0.0, 1920.0, 1080.0]), (0, 1, [1920.0, 0.0, 1920.0, 1080.0])]
+    );
+}
+
+#[test]
+fn widgets_follow_configuration_changes() {
+    let mut f = Fixture::new(ENABLED);
+    assert!(f.plan().surfaces.iter().all(|s| s.widgets.is_empty()));
+    assert_eq!(f.service.emitted.audio, Some(false), "aurora does not listen");
+    let out = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\nmonitors = [1]\nspeed = 0.5\n",
+    )))));
+    let plan = out.plan.expect("a new plan");
+    assert!(plan.surfaces[0].widgets.is_empty());
+    assert_eq!(plan.surfaces[1].widgets[0].widget.speed, 0.5);
+    assert_eq!(out.audio, Some(true));
+    let out = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n",
+    )))));
+    assert_eq!(out.audio, Some(false), "audio = false turns capture off for widgets as well");
 }

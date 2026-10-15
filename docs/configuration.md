@@ -831,7 +831,7 @@ packages and their parameters.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `audio` | bool | `true` | Capture system audio for audio reactive wallpapers. |
+| `audio` | bool | `true` | Capture system audio for audio reactive wallpapers (and audio widgets). |
 | `default` | string | `"aurora"` | Wallpaper used for monitors without an explicit assignment. |
 | `directories` | list of string | `[]` | Additional directories searched for wallpaper packages. |
 | `enabled` | bool | `false` | Show animated wallpapers. |
@@ -847,6 +847,7 @@ packages and their parameters.
 | `scenes` | table of WallpaperScene | `{}` | Composed wallpapers: a background with image layers that follow the mouse (see below). |
 | `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
 | `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
+| `widgets` | list of WallpaperWidget | `[]` | Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace like a heart monitor (see below). |
 
 ### [[wallpaper.monitors]]
 
@@ -881,6 +882,44 @@ Each `[[wallpaper.scenes.<name>.layers]]` entry:
 | `opacity` | number | `1.0` | Opacity (0–1). |
 | `scale` | number | `1.0` | Size relative to covering the screen (0.1–10); 1 covers it, keeping the aspect ratio. |
 | `offset` | `[x, y]` | `[0, 0]` | Position of the image centre relative to the screen centre, as a fraction of the screen size (each −1–1). |
+
+### [[wallpaper.widgets]]
+
+Widgets drawn over the wallpaper (at most 16). `kind` says what a widget shows; the keys marked
+*audio-trace* belong to that kind. See
+[wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monitor) for how the trace
+behaves.
+
+```toml
+[[wallpaper.widgets]]
+kind = "audio-trace"
+monitors = ["primary"]
+position = [0.75, 0.5]
+direction = "left"
+silence_timeout = 4.0
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `kind` | `"audio-trace"` | `"audio-trace"` | What the widget shows: `audio-trace`, a dot that draws a line jumping with the music. |
+| `name` | string | `""` | A name for the status and the settings app. |
+| `enabled` | bool | `true` | Show the widget. |
+| `monitors` | list of index, `"primary"` or name | `[]` | The monitors that show it, matched like `bar.monitors`; empty = every monitor. |
+| `position` | `[x, y]` | `[0.75, 0.5]` | *audio-trace*: where the dot sits, as fractions of the monitor (each −0.5–1.5). |
+| `direction` | `"left"`, `"right"`, `"up"`, `"down"` or number | `"left"` | *audio-trace*: where the line travels; a number is an angle in degrees, counterclockwise from right. |
+| `speed` | number | `0.2` | *audio-trace*: monitor widths per second (0.01–2). |
+| `amplitude` | number | `0.12` | *audio-trace*: the largest displacement of the dot, as a fraction of the monitor height (0–0.5). |
+| `mode` | `"beat"` or `"level"` | `"beat"` | *audio-trace*: a heart beat pulse per beat, or the dot follows the loudness. |
+| `sensitivity` | number | `0.5` | *audio-trace*: 0–1; higher reacts to weaker beats and draws taller pulses. |
+| `jitter` | number | `0.1` | *audio-trace*: 0–1; unrest of the line with the loudness between beats. |
+| `silence_threshold` | number | `0.08` | *audio-trace*: loudness below which it counts as silence (0–1 over −60–0 dBFS). |
+| `silence_timeout` | number | `4.0` | *audio-trace*: seconds of silence until no new line is drawn (1–30; 3–5 look best). |
+| `color` | colour | `"#3dff8b"` | *audio-trace*: colour of the line and the dot (with alpha). |
+| `thickness` | number | `2.5` | *audio-trace*: line width in pixels at 100 % scaling (0.5–20). |
+| `glow` | number | `0.6` | *audio-trace*: strength of the glow (0–1). |
+| `dot_size` | number | `8.0` | *audio-trace*: diameter of the dot in pixels at 100 % scaling (0–40, 0 = no dot). |
+| `dot_after_silence` | `"keep"`, `"fade"` or `"hide"` | `"keep"` | *audio-trace*: what the dot does after `silence_timeout`. |
+| `opacity` | number | `1.0` | Opacity of the whole widget (0–1). |
 
 ### [[wallpaper.schedule]]
 

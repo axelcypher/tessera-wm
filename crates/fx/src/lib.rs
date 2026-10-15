@@ -25,8 +25,12 @@
 //!   coverage geometry; [`host`] — choosing the desktop window that hosts the wallpaper.
 //! * [`layers`] — scenes: when a surface with image layers renders its background, composites
 //!   and looks at the cursor (the parallax math itself is `tessera_config::parallax`).
-//! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain); [`canvas`] — bilinear
-//!   sampling of the RGB canvas and the workspace flash; [`schedule`] — frame pacing and clocks.
+//! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain, beat detection);
+//!   [`canvas`] — bilinear sampling of the RGB canvas and the workspace flash; [`schedule`] —
+//!   frame pacing and clocks.
+//! * [`widgets`] — widgets over the wallpaper (`[[wallpaper.widgets]]`): their placement per
+//!   monitor, their simulation per frame and their draw lists (the audio trace itself is
+//!   `tessera_config::trace`).
 //! * [`control`] — the controller thread, IPC routing and the daemon subscription.
 //!
 //! The Windows layer (`win`, only compiled on Windows) executes the plan.
@@ -63,7 +67,7 @@
 //! consumer is paused the render thread sleeps without a timer. Without wallpapers and RGB no
 //! GPU device exists. Frames are paced by a high resolution waitable timer at
 //! `min(config fps, package fps)` with at most one queued frame, and audio capture only runs
-//! while an audio reactive package is visible.
+//! while an audio reactive package or an audio widget is visible.
 
 #![warn(missing_docs)]
 
@@ -84,6 +88,7 @@ pub mod schedule;
 pub mod service;
 pub mod shader;
 pub mod watch;
+pub mod widgets;
 
 #[cfg(any(windows, test))]
 mod rgb_ext;

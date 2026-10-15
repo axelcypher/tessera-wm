@@ -15,6 +15,7 @@ mod pages;
 mod rules_page;
 mod scene;
 mod search;
+mod widget_editor;
 mod widgets;
 
 use std::path::PathBuf;

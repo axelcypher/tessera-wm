@@ -16,9 +16,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tessera_config::bar::MonitorFacts;
 use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene};
+use tessera_config::widget::WallpaperWidget;
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
-use tessera_core::{MonitorInfo, StateSnapshot};
+use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
@@ -34,6 +36,7 @@ use crate::plan::{
     ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
+use crate::widgets::WidgetPlan;
 
 /// Shortest wait for the next schedule change (guards against a clock that reports a change
 /// as due right away, e.g. around daylight saving changes).
@@ -159,6 +162,8 @@ struct Assignment {
     workspace: WorkspaceInputs,
     /// Size of the surface in pixels.
     size: [u32; 2],
+    /// The widgets drawn over the wallpaper.
+    widgets: Vec<WidgetPlan>,
 }
 
 /// Where a monitor's wallpaper comes from (highest precedence first).
@@ -171,6 +176,8 @@ struct Choice {
 /// The state machine. See the module documentation.
 pub struct Service {
     wallpaper: WallpaperConfig,
+    /// `wallpaper.widgets`, shared with the render plans.
+    widgets: Vec<Arc<WallpaperWidget>>,
     rgb: Arc<RgbConfig>,
     config_path: PathBuf,
     config_error: Option<String>,
@@ -270,6 +277,7 @@ impl Service {
     pub fn new(config: &Config, config_path: PathBuf, config_error: Option<String>, search: SearchFn) -> Self {
         let mut service = Self {
             wallpaper: config.wallpaper.clone(),
+            widgets: config.wallpaper.widgets.iter().cloned().map(Arc::new).collect(),
             rgb: Arc::new(config.rgb.clone()),
             config_path,
             config_error,
@@ -438,6 +446,9 @@ impl Service {
         }
         if self.rgb.effect != config.rgb.effect {
             self.overrides.effect = None;
+        }
+        if self.wallpaper.widgets != config.wallpaper.widgets {
+            self.widgets = config.wallpaper.widgets.iter().cloned().map(Arc::new).collect();
         }
         self.wallpaper = config.wallpaper;
         if *self.rgb != config.rgb {
@@ -640,9 +651,11 @@ impl Service {
                 })
                 .collect()
         };
+        let span_box = self.wallpaper.span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
         targets
             .into_iter()
             .map(|(index, key, monitor, pause, workspace, size)| {
+                let widgets = self.widget_plans(monitor.as_ref(), span_box);
                 let (choice, scene, package, layers) = self.wallpaper_for(index);
                 let image_layers = scene.and_then(|s| self.layer_plan(&choice.name, s));
                 let resolved = self.resolve_params(PackageKind::Wallpaper, &package, &layers);
@@ -661,9 +674,43 @@ impl Service {
                     schedule: choice.schedule,
                     workspace,
                     size,
+                    widgets,
                 }
             })
             .collect()
+    }
+
+    /// The widgets of a surface: those of `monitor`, or of every monitor in its area of the
+    /// spanned surface `span` (the bounding box of all monitors).
+    fn widget_plans(&self, monitor: Option<&OrderedMonitor>, span: Option<Rect>) -> Vec<WidgetPlan> {
+        if self.widgets.is_empty() {
+            return Vec::new();
+        }
+        let monitors: Vec<&OrderedMonitor> = match (monitor, span) {
+            (Some(m), _) => vec![m],
+            (None, Some(_)) => self.monitors.iter().collect(),
+            (None, None) => Vec::new(),
+        };
+        let mut out = Vec::new();
+        for m in monitors {
+            let alias = self
+                .daemon
+                .as_ref()
+                .and_then(|d| d.monitors.iter().find(|s| s.id == m.info.id))
+                .and_then(|s| s.alias.as_deref());
+            let facts =
+                MonitorFacts { index: m.index, primary: m.info.primary, model: &m.info.name, alias, id: &m.info.id };
+            let r = m.info.rect;
+            let origin = span.map_or((0, 0), |b| (r.x - b.x, r.y - b.y));
+            let area = [origin.0 as f32, origin.1 as f32, r.width.max(0) as f32, r.height.max(0) as f32];
+            let scale = if m.info.dpi > 0 { m.info.dpi as f32 / 96.0 } else { 1.0 };
+            for (index, w) in self.widgets.iter().enumerate() {
+                if w.enabled && w.shown_on(&facts) {
+                    out.push(WidgetPlan { index, monitor: m.index, area, scale, widget: Arc::clone(w) });
+                }
+            }
+        }
+        out
     }
 
     /// The monitor sampled by `source = "wallpaper"`: `rgb.sample_monitor`, or the first monitor
@@ -781,6 +828,8 @@ impl Service {
                 paused: a.pause.is_some(),
                 rgb_sample: sample.as_ref() == Some(&a.key),
                 workspace: a.workspace,
+                widgets: a.widgets.clone(),
+                widget_fps: self.wallpaper.fps.max(1),
             })
             .collect();
         let rgb = self.rgb.enabled.then(|| RgbPlan {
@@ -814,8 +863,12 @@ impl Service {
             Some(CanvasSource::Proxy(proxy)) => proxy.program.audio,
             _ => false,
         };
-        let audio =
-            self.wallpaper.audio && (plan.surfaces.iter().any(|s| !s.paused && s.program.audio) || canvas_audio);
+        let audio = self.wallpaper.audio
+            && (plan
+                .surfaces
+                .iter()
+                .any(|s| !s.paused && (s.program.audio || s.widgets.iter().any(|w| w.widget.uses_audio())))
+                || canvas_audio);
 
         let watch = self.watch_dirs.clone();
 
@@ -1042,6 +1095,36 @@ impl Service {
         Response::Ok { message: Some(message) }
     }
 
+    /// The widgets of a surface for the status: what they are and what they do (`drawing`,
+    /// `silent`, `stopped`, `idle`, or `paused` with the wallpaper).
+    fn widget_status(&self, a: &Assignment, t: Option<&crate::plan::SurfaceTelemetry>) -> Vec<Value> {
+        let audio_problem = match (&self.audio_status, self.wallpaper.audio) {
+            (_, false) => Some("audio capture is off ([wallpaper] audio = false)".to_owned()),
+            (AudioStatus::Error { message }, true) => Some(format!("no audio: {message}")),
+            _ => None,
+        };
+        a.widgets
+            .iter()
+            .map(|w| {
+                let running = t.and_then(|t| t.widgets.iter().find(|x| (x.index, x.monitor) == (w.index, w.monitor)));
+                let state = match (a.pause, running) {
+                    (Some(_), _) => json!("paused"),
+                    (None, Some(r)) => json!(r.state),
+                    (None, None) => Value::Null,
+                };
+                json!({
+                    "index": w.index,
+                    "name": w.widget.label(w.index),
+                    "kind": w.widget.kind.as_str(),
+                    "monitor": w.monitor,
+                    "state": state,
+                    "points": running.map(|r| r.samples),
+                    "audio_problem": if w.widget.uses_audio() { audio_problem.clone() } else { None },
+                })
+            })
+            .collect()
+    }
+
     fn program_error(&self, program: &Program) -> Option<String> {
         program
             .error()
@@ -1081,6 +1164,7 @@ impl Service {
                     "error": self.program_error(&a.program),
                     "layer_errors": t.map(|t| t.layer_errors.clone()).unwrap_or_default(),
                     "param_warnings": a.warnings,
+                    "widgets": self.widget_status(a, t),
                 })
             })
             .collect();

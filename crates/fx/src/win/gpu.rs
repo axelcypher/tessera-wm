@@ -8,6 +8,7 @@ use windows::Win32::Foundation::{HMODULE, HWND, S_FALSE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
@@ -21,9 +22,15 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11Query, ID3D11RenderTargetView, ID3D11Resource,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
+    D3D11_BLEND_OP, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CULL_NONE,
+    D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState, ID3D11InputLayout, ID3D11RasterizerState,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
-    DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
@@ -34,7 +41,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIFactory1, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1, IDXGISwapChain2,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::core::{HRESULT, Interface};
+use windows::core::{HRESULT, Interface, s};
 
 use super::compile::{CompileError, ShaderCache};
 use super::util::{OwnedHandle, from_wide};
@@ -42,8 +49,9 @@ use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
-    MAX_LAYERS, PIXEL_TARGET, VERTEX_TARGET,
+    MAX_LAYERS, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants, VERTEX_TARGET,
 };
+use crate::widgets::{Capsule, WidgetDraw};
 
 /// A GPU error: the device is gone (recreate everything) or a single operation failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +306,8 @@ pub(crate) struct Gpu {
     /// `None` if it could not be created: scenes then show their background alone (the
     /// wallpapers themselves must not depend on it).
     composite_ps: Option<ID3D11PixelShader>,
+    /// `None` if it could not be created: no widgets then.
+    trace: Option<TracePipeline>,
     wrap: ID3D11SamplerState,
     clamp: ID3D11SamplerState,
     frame_cb: ID3D11Buffer,
@@ -307,6 +317,106 @@ pub(crate) struct Gpu {
 
 /// The textures of a composite: the background frame and the scene layers.
 pub(crate) type CompositeTextures = [Option<ID3D11ShaderResourceView>; 1 + MAX_LAYERS];
+
+/// The objects that draw widgets ([`crate::widgets`]): capsules into a coverage target with
+/// `max` blending, then the coloured coverage over the frame.
+#[derive(Debug)]
+struct TracePipeline {
+    vs: ID3D11VertexShader,
+    layout: ID3D11InputLayout,
+    ps: ID3D11PixelShader,
+    composite_ps: ID3D11PixelShader,
+    max_blend: ID3D11BlendState,
+    over_blend: ID3D11BlendState,
+    raster: ID3D11RasterizerState,
+    constants: ID3D11Buffer,
+}
+
+fn create_input_layout(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11InputLayout, GpuError> {
+    let element = |index: u32, format, offset: u32| D3D11_INPUT_ELEMENT_DESC {
+        SemanticName: s!("TEXCOORD"),
+        SemanticIndex: index,
+        Format: format,
+        InputSlot: 0,
+        AlignedByteOffset: offset,
+        InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
+        InstanceDataStepRate: 1,
+    };
+    // One capsule per instance: both ends (float4), then radius and opacity (float2).
+    let elements = [element(0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0), element(1, DXGI_FORMAT_R32G32_FLOAT, 16)];
+    let mut layout = None;
+    // SAFETY: the descriptions use a static semantic name; the bytecode is the vertex shader
+    // whose input signature they describe; `layout` receives the result.
+    unsafe { device.CreateInputLayout(&elements, bytecode, Some(&raw mut layout)) }
+        .map_err(|e| gpu_error("CreateInputLayout", &e))?;
+    layout.ok_or_else(|| GpuError::Failed("CreateInputLayout returned nothing".into()))
+}
+
+fn blend_state(
+    device: &ID3D11Device,
+    op: D3D11_BLEND_OP,
+    src: D3D11_BLEND,
+    dest: D3D11_BLEND,
+) -> Result<ID3D11BlendState, GpuError> {
+    let target = D3D11_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        SrcBlend: src,
+        DestBlend: dest,
+        BlendOp: op,
+        SrcBlendAlpha: src,
+        DestBlendAlpha: dest,
+        BlendOpAlpha: op,
+        RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+    };
+    let desc = D3D11_BLEND_DESC {
+        AlphaToCoverageEnable: false.into(),
+        IndependentBlendEnable: false.into(),
+        RenderTarget: [target; 8],
+    };
+    let mut state = None;
+    // SAFETY: `desc` is fully initialized; `state` receives the result.
+    unsafe { device.CreateBlendState(&raw const desc, Some(&raw mut state)) }
+        .map_err(|e| gpu_error("CreateBlendState", &e))?;
+    state.ok_or_else(|| GpuError::Failed("CreateBlendState returned nothing".into()))
+}
+
+fn rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState, GpuError> {
+    let desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: D3D11_CULL_NONE,
+        FrontCounterClockwise: false.into(),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: true.into(),
+        ScissorEnable: false.into(),
+        MultisampleEnable: false.into(),
+        AntialiasedLineEnable: false.into(),
+    };
+    let mut state = None;
+    // SAFETY: `desc` is fully initialized; `state` receives the result.
+    unsafe { device.CreateRasterizerState(&raw const desc, Some(&raw mut state)) }
+        .map_err(|e| gpu_error("CreateRasterizerState", &e))?;
+    state.ok_or_else(|| GpuError::Failed("CreateRasterizerState returned nothing".into()))
+}
+
+impl TracePipeline {
+    fn new(cache: &ShaderCache, device: &ID3D11Device) -> Result<Self, GpuError> {
+        let (vs, layout) = internal_shader(cache, TRACE_VS, VERTEX_TARGET, |b| {
+            Ok((create_vertex_shader(device, b)?, create_input_layout(device, b)?))
+        })?;
+        Ok(Self {
+            vs,
+            layout,
+            ps: internal_shader(cache, TRACE_PS, PIXEL_TARGET, |b| create_pixel_shader(device, b))?,
+            composite_ps: internal_shader(cache, TRACE_COMPOSITE_PS, PIXEL_TARGET, |b| create_pixel_shader(device, b))?,
+            max_blend: blend_state(device, D3D11_BLEND_OP_MAX, D3D11_BLEND_ONE, D3D11_BLEND_ONE)?,
+            over_blend: blend_state(device, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
+            raster: rasterizer_state(device)?,
+            constants: constant_buffer(device, std::mem::size_of::<TraceConstants>())?,
+        })
+    }
+}
 
 fn create_device(
     adapter: Option<&IDXGIAdapter>,
@@ -464,6 +574,14 @@ impl Gpu {
             }
             Err(lost) => return Err(lost),
         };
+        let trace = match TracePipeline::new(cache, &device) {
+            Ok(pipeline) => Some(pipeline),
+            Err(GpuError::Failed(e)) => {
+                tracing::error!("wallpaper widgets are unavailable: {e}");
+                None
+            }
+            Err(lost) => return Err(lost),
+        };
         let gpu = Self {
             wrap: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
             clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
@@ -480,6 +598,7 @@ impl Gpu {
             blit_ps,
             downsample_ps,
             composite_ps,
+            trace,
         };
         tracing::info!(adapter = %gpu.adapter, software = gpu.software, "Direct3D 11 device created");
         Ok(gpu)
@@ -884,6 +1003,153 @@ impl Gpu {
             &self.clamp,
             &textures,
         );
+        Ok(())
+    }
+
+    /// Whether widgets can be drawn ([`Self::draw_widgets`]).
+    pub(crate) const fn can_draw_widgets(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// The coverage target of widgets (`R8G8_UNORM`: line and glow).
+    pub(crate) fn coverage_texture(&self, width: u32, height: u32) -> Result<RenderTexture, GpuError> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let texture = self.texture(&desc)?;
+        let (rtv, srv) = self.views(&texture)?;
+        Ok(RenderTexture { texture, rtv, srv, width: desc.Width, height: desc.Height })
+    }
+
+    /// A dynamic vertex buffer for `capacity` capsules (one per instance).
+    pub(crate) fn instance_buffer(&self, capacity: usize) -> Result<ID3D11Buffer, GpuError> {
+        let bytes = capacity.max(1).saturating_mul(std::mem::size_of::<Capsule>());
+        let desc = D3D11_BUFFER_DESC {
+            ByteWidth: u32::try_from(bytes).map_err(|_| GpuError::Failed("too many widget segments".into()))?,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let mut buffer = None;
+        // SAFETY: `desc` is fully initialized; no initial data.
+        unsafe { self.device.CreateBuffer(&raw const desc, None, Some(&raw mut buffer)) }
+            .map_err(|e| gpu_error("CreateBuffer (instances)", &e))?;
+        buffer.ok_or_else(|| GpuError::Failed("CreateBuffer returned nothing".into()))
+    }
+
+    /// Draws widgets over `target` (the finished frame): `capsules` go into `instances` (created
+    /// for at least `capsules.len()` capsules), then for every draw the coverage of its
+    /// capsules is drawn into `coverage` (at least as large as the draw's area) and blended over
+    /// the frame in colour, only inside the draw's bounds.
+    pub(crate) fn draw_widgets(
+        &self,
+        target: &ID3D11RenderTargetView,
+        coverage: &RenderTexture,
+        instances: &ID3D11Buffer,
+        capsules: &[Capsule],
+        draws: &[WidgetDraw],
+    ) -> Result<(), GpuError> {
+        let Some(t) = self.trace.as_ref() else {
+            return Err(GpuError::Failed("wallpaper widgets are unavailable".into()));
+        };
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: dynamic buffer of this device mapped for writing.
+        unsafe { self.context.Map(instances, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&raw mut mapped)) }
+            .map_err(|e| gpu_error("Map (instances)", &e))?;
+        if mapped.pData.is_null() {
+            // SAFETY: balances the successful Map.
+            unsafe { self.context.Unmap(instances, 0) };
+            return Err(GpuError::Failed("Map returned no data".into()));
+        }
+        // SAFETY: the caller created the buffer for at least `capsules.len()` capsules;
+        // `Capsule` is a `#[repr(C)]` struct of floats.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                capsules.as_ptr().cast::<u8>(),
+                mapped.pData.cast::<u8>(),
+                std::mem::size_of_val(capsules),
+            );
+            self.context.Unmap(instances, 0);
+        }
+        let viewport = |x: f32, y: f32, w: f32, h: f32| D3D11_VIEWPORT {
+            TopLeftX: x,
+            TopLeftY: y,
+            Width: w.max(1.0),
+            Height: h.max(1.0),
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let unbind: [Option<ID3D11ShaderResourceView>; 1] = [None];
+        let stride = [std::mem::size_of::<Capsule>() as u32];
+        let offset = [0u32];
+        let buffers = [Some(instances.clone())];
+        let constants = [Some(t.constants.clone())];
+        for d in draws {
+            let (Ok(first), Ok(count)) = (u32::try_from(d.capsules.start), u32::try_from(d.capsules.len())) else {
+                continue;
+            };
+            if count == 0 || d.capsules.end > capsules.len() {
+                continue;
+            }
+            self.upload(
+                &t.constants,
+                &TraceConstants {
+                    target: [d.area[2].max(1.0), d.area[3].max(1.0)],
+                    glow_radius: d.glow_radius,
+                    glow: d.glow,
+                    color: d.color,
+                    origin: [d.area[0], d.area[1]],
+                    _pad: [0.0; 2],
+                },
+            )?;
+            let b = [d.bounds[0].floor(), d.bounds[1].floor(), d.bounds[2].ceil(), d.bounds[3].ceil()];
+            // SAFETY: all objects belong to this device and are used on the render thread; the
+            // coverage target is unbound as a shader input before it becomes a render target
+            // again, and the buffer arrays outlive the calls.
+            unsafe {
+                let ctx = &self.context;
+                ctx.ClearRenderTargetView(&coverage.rtv, &[0.0; 4]);
+                ctx.OMSetRenderTargets(Some(&[Some(coverage.rtv.clone())]), None::<&ID3D11DepthStencilView>);
+                ctx.OMSetBlendState(&t.max_blend, None, u32::MAX);
+                ctx.RSSetState(&t.raster);
+                ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, d.area[2], d.area[3])]));
+                ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                ctx.IASetInputLayout(&t.layout);
+                ctx.IASetVertexBuffers(0, 1, Some(buffers.as_ptr()), Some(stride.as_ptr()), Some(offset.as_ptr()));
+                ctx.VSSetShader(&t.vs, None);
+                ctx.VSSetConstantBuffers(0, Some(&constants));
+                ctx.PSSetShader(&t.ps, None);
+                ctx.PSSetConstantBuffers(0, Some(&constants));
+                ctx.DrawInstanced(4, count, 0, first);
+
+                ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None::<&ID3D11DepthStencilView>);
+                ctx.OMSetBlendState(&t.over_blend, None, u32::MAX);
+                ctx.RSSetViewports(Some(&[viewport(b[0], b[1], b[2] - b[0], b[3] - b[1])]));
+                ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx.IASetInputLayout(None);
+                ctx.VSSetShader(&self.vs, None);
+                ctx.PSSetShader(&t.composite_ps, None);
+                ctx.PSSetShaderResources(0, Some(&[Some(coverage.srv.clone())]));
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&unbind));
+            }
+        }
+        // SAFETY: restores the default states the other draws of this context expect.
+        unsafe {
+            self.context.OMSetBlendState(None, None, u32::MAX);
+            self.context.RSSetState(None);
+        }
         Ok(())
     }
 

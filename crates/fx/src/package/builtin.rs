@@ -135,6 +135,9 @@ mod tests {
         std::fs::write(dir.join("internal-blit-ps.hlsl"), crate::shader::BLIT_PS).unwrap();
         std::fs::write(dir.join("internal-downsample-ps.hlsl"), crate::shader::DOWNSAMPLE_PS).unwrap();
         std::fs::write(dir.join("internal-capture-ps.hlsl"), crate::shader::CAPTURE_PS).unwrap();
+        std::fs::write(dir.join("internal-trace-vs.hlsl"), crate::shader::TRACE_VS).unwrap();
+        std::fs::write(dir.join("internal-trace-ps.hlsl"), crate::shader::TRACE_PS).unwrap();
+        std::fs::write(dir.join("internal-trace-composite-ps.hlsl"), crate::shader::TRACE_COMPOSITE_PS).unwrap();
     }
 
     #[test]

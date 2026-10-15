@@ -648,6 +648,89 @@ pub struct LayerConstants {
     pub opacity: [f32; MAX_LAYERS],
 }
 
+/// The constant buffer shared by the widget shaders ([`TRACE_VS`], [`TRACE_PS`],
+/// [`TRACE_COMPOSITE_PS`]); see [`TraceConstants`].
+#[cfg(test)]
+const TRACE_CBUFFER: &str = "cbuffer Trace : register(b0) { float2 target; float glow_radius; float glow; float4 color; float2 origin; float2 _pad; };";
+
+/// Widgets, first pass: draws line segments with round ends (capsules, one instance each:
+/// `TEXCOORD0` = both ends in surface pixels, `TEXCOORD1` = radius and opacity) as quads large
+/// enough for the line and its glow, in the coverage target of the widget's area (which starts
+/// at `origin` on the surface).
+pub const TRACE_VS: &str = r"
+cbuffer Trace : register(b0) { float2 target; float glow_radius; float glow; float4 color; float2 origin; float2 _pad; };
+struct VsIn { float4 ends : TEXCOORD0; float2 shape : TEXCOORD1; uint id : SV_VertexID; };
+struct VsOut { float4 pos : SV_Position; nointerpolation float4 ends : TEXCOORD0; nointerpolation float2 shape : TEXCOORD1; };
+VsOut main(VsIn i)
+{
+    // Surface pixels to pixels of the coverage target (the widget's area).
+    float2 a = i.ends.xy - origin;
+    float2 b = i.ends.zw - origin;
+    float2 d = b - a;
+    float len = length(d);
+    float2 dir = len > 0.0001 ? d / len : float2(1.0, 0.0);
+    float2 perp = float2(-dir.y, dir.x);
+    float e = i.shape.x + glow_radius + 1.0;
+    float2 p = ((i.id & 1) != 0 ? b + dir * e : a - dir * e) + perp * ((i.id & 2) != 0 ? e : -e);
+    VsOut o;
+    o.pos = float4(p.x / target.x * 2.0 - 1.0, 1.0 - p.y / target.y * 2.0, 0.0, 1.0);
+    o.ends = float4(a, b);
+    o.shape = i.shape;
+    return o;
+}
+";
+
+/// Widgets, first pass: the coverage of the line (`r`) and of its glow (`g`) at each pixel,
+/// combined with `max` blending into a two channel target, so overlapping segments do not add
+/// up.
+pub const TRACE_PS: &str = r"
+cbuffer Trace : register(b0) { float2 target; float glow_radius; float glow; float4 color; float2 origin; float2 _pad; };
+struct VsOut { float4 pos : SV_Position; nointerpolation float4 ends : TEXCOORD0; nointerpolation float2 shape : TEXCOORD1; };
+float4 main(VsOut i) : SV_Target
+{
+    float2 a = i.ends.xy;
+    float2 ab = i.ends.zw - a;
+    float t = saturate(dot(i.pos.xy - a, ab) / max(dot(ab, ab), 0.000001));
+    float d = length(i.pos.xy - (a + ab * t));
+    float core = saturate(i.shape.x + 0.5 - d);
+    float x = max(d - i.shape.x, 0.0) / max(glow_radius, 0.001);
+    float g = glow_radius > 0.0 ? exp(-2.5 * x * x) : 0.0;
+    return float4(core, g, 0.0, 0.0) * i.shape.y;
+}
+";
+
+/// Widgets, second pass: colours the coverage of the first pass (`t0`, read at the pixel minus
+/// `origin`) and blends it over the wallpaper (premultiplied alpha). Drawn with the fullscreen
+/// triangle in a viewport around what the widget covers.
+pub const TRACE_COMPOSITE_PS: &str = r"
+cbuffer Trace : register(b0) { float2 target; float glow_radius; float glow; float4 color; float2 origin; float2 _pad; };
+Texture2D coverage : register(t0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 c = coverage.Load(int3(int2(pos.xy - origin), 0)).rg;
+    float a = saturate(c.x + (1.0 - c.x) * c.y * glow * 0.7) * color.a;
+    return float4(color.rgb * a, a);
+}
+";
+
+/// Constants of the widget shaders (`cbuffer Trace`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TraceConstants {
+    /// Size of the coverage target (the widget's area) in pixels.
+    pub target: [f32; 2],
+    /// How far the glow reaches beyond the line, in pixels.
+    pub glow_radius: f32,
+    /// Strength of the glow (0..1).
+    pub glow: f32,
+    /// Straight RGB and opacity.
+    pub color: [f32; 4],
+    /// Where the widget's area starts on the surface, in pixels.
+    pub origin: [f32; 2],
+    /// Padding to a full register.
+    pub _pad: [f32; 2],
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::{offset_of, size_of};
@@ -850,6 +933,30 @@ mod tests {
         assert_eq!(offset_of!(LayerConstants, opacity), 64);
         let (offsets, size) = hlsl_offsets(&[("float4", 4), ("float4", 0)]);
         assert_eq!((offsets, size), (vec![0, 64], 80));
+    }
+
+    #[test]
+    fn trace_constants() {
+        assert_eq!(size_of::<TraceConstants>(), 48);
+        let (offsets, size) =
+            hlsl_offsets(&[("float2", 0), ("float", 0), ("float", 0), ("float4", 0), ("float2", 0), ("float2", 0)]);
+        assert_eq!(size, 48);
+        let rust = [
+            offset_of!(TraceConstants, target),
+            offset_of!(TraceConstants, glow_radius),
+            offset_of!(TraceConstants, glow),
+            offset_of!(TraceConstants, color),
+            offset_of!(TraceConstants, origin),
+            offset_of!(TraceConstants, _pad),
+        ];
+        assert_eq!(offsets, rust);
+        // The three widget shaders declare the same constant buffer.
+        for source in [TRACE_VS, TRACE_PS, TRACE_COMPOSITE_PS] {
+            assert!(source.contains(TRACE_CBUFFER), "{source}");
+        }
+        // The capsule layout matches the input layout (`TEXCOORD0` float4, `TEXCOORD1` float2).
+        assert_eq!(size_of::<crate::widgets::Capsule>(), 24);
+        assert_eq!(offset_of!(crate::widgets::Capsule, radius), 16);
     }
 
     #[test]

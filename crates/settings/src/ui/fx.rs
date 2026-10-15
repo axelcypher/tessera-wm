@@ -167,6 +167,8 @@ pub(crate) enum WallpaperTab {
     Wallpaper,
     /// The scene editor.
     Scenes,
+    /// Widgets over the wallpaper.
+    Widgets,
     /// Frame rate, resolution, pausing, schedules, package folders.
     Options,
 }
@@ -176,6 +178,7 @@ fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
     let keys = path.without_indices();
     match keys.get(1).copied() {
         Some("scenes") => (WallpaperTab::Scenes, keys.get(2).map(|s| (*s).to_owned())),
+        Some("widgets") => (WallpaperTab::Widgets, None),
         Some("enabled" | "default" | "monitors" | "params") => (WallpaperTab::Wallpaper, None),
         _ => (WallpaperTab::Options, None),
     }
@@ -200,6 +203,7 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         for (tab, label) in [
             (WallpaperTab::Wallpaper, "Wallpaper"),
             (WallpaperTab::Scenes, "Scenes (parallax)"),
+            (WallpaperTab::Widgets, "Widgets"),
             (WallpaperTab::Options, "Options"),
         ] {
             ui.selectable_value(&mut ctx.state.wallpaper_tab, tab, RichText::new(label).strong());
@@ -211,8 +215,14 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     match ctx.state.wallpaper_tab {
         WallpaperTab::Wallpaper => wallpaper_tab(ui, ctx, &wp, &packages),
         WallpaperTab::Scenes => super::scene::editor(ui, ctx, &packages),
+        WallpaperTab::Widgets => super::widget_editor::editor(ui, ctx),
         WallpaperTab::Options => {
-            generic::section(ui, ctx, &wp, &["enabled", "default", "monitors", "params", "scenes", "directories"]);
+            generic::section(
+                ui,
+                ctx,
+                &wp,
+                &["enabled", "default", "monitors", "params", "scenes", "widgets", "directories"],
+            );
             ui.separator();
             generic::fields(ui, ctx, &wp, &["directories"]);
         }

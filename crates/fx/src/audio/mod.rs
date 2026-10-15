@@ -5,6 +5,7 @@
 pub mod analysis;
 pub mod fft;
 pub mod format;
+pub mod onset;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,7 +14,7 @@ use serde::Serialize;
 pub use analysis::{Analyzer, AudioFrame};
 
 /// The latest analysis, written by the capture thread and read by the render thread once per
-/// frame. A mutex is fine: both sides hold it for a copy of 20 floats.
+/// frame. A mutex is fine: both sides hold it for a copy of 23 numbers.
 #[derive(Debug, Clone, Default)]
 pub struct SharedAudio(Arc<Mutex<AudioFrame>>);
 

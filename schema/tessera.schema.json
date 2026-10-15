@@ -260,7 +260,8 @@
         "render_scale": 1.0,
         "scenes": {},
         "schedule": [],
-        "span": false
+        "span": false,
+        "widgets": []
       }
     }
   },
@@ -1065,6 +1066,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "DotAfterSilence": {
+      "description": "What the dot of an audio trace does after `silence_timeout`.",
+      "oneOf": [
+        {
+          "description": "It stays where it is.",
+          "type": "string",
+          "const": "keep"
+        },
+        {
+          "description": "It fades out within a second.",
+          "type": "string",
+          "const": "fade"
+        },
+        {
+          "description": "It disappears at once.",
+          "type": "string",
+          "const": "hide"
+        }
+      ]
     },
     "Easing": {
       "description": "Easing curve of window animations.",
@@ -2640,6 +2661,46 @@
       "type": "string",
       "pattern": "^\\s*([01]?[0-9]|2[0-3]):[0-5][0-9]\\s*$|^\\s*24:00\\s*$"
     },
+    "TraceDirection": {
+      "description": "Where the line travels: \"left\", \"right\", \"up\", \"down\" or an angle in degrees (counterclockwise from right: 0 = right, 90 = up)",
+      "anyOf": [
+        {
+          "description": "To the left.",
+          "const": "left"
+        },
+        {
+          "description": "To the right.",
+          "const": "right"
+        },
+        {
+          "description": "Upwards.",
+          "const": "up"
+        },
+        {
+          "description": "Downwards.",
+          "const": "down"
+        },
+        {
+          "description": "An angle in degrees, counterclockwise from right.",
+          "type": "number"
+        }
+      ]
+    },
+    "TraceMode": {
+      "description": "What moves the dot of an audio trace.",
+      "oneOf": [
+        {
+          "description": "Every beat (detected onset) makes a heart beat pulse: a small dip, a tall spike, an\novershoot and back; louder beats make taller spikes.",
+          "type": "string",
+          "const": "beat"
+        },
+        {
+          "description": "The dot follows the smoothed loudness.",
+          "type": "string",
+          "const": "level"
+        }
+      ]
+    },
     "TransparencySettings": {
       "description": "Transparency of unfocused windows.",
       "type": "object",
@@ -2680,7 +2741,7 @@
       "type": "object",
       "properties": {
         "audio": {
-          "description": "Capture system audio for audio reactive wallpapers.",
+          "description": "Capture system audio for audio reactive wallpapers (and audio widgets).",
           "type": "boolean",
           "default": true
         },
@@ -2781,6 +2842,14 @@
           "description": "Render one wallpaper spanning all monitors instead of one per monitor.",
           "type": "boolean",
           "default": false
+        },
+        "widgets": {
+          "description": "Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace that jumps with\nthe music like a heart monitor.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WallpaperWidget"
+          }
         }
       },
       "additionalProperties": false
@@ -2955,6 +3024,128 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WallpaperWidget": {
+      "description": "One widget on the wallpaper, `[[wallpaper.widgets]]`.\n\nWidgets are drawn over the wallpaper (over the image layers of a scene) at the monitor's full\nresolution. They pause with the wallpaper and never keep it from pausing.",
+      "type": "object",
+      "properties": {
+        "amplitude": {
+          "description": "`audio-trace`: the largest displacement of the dot, as a fraction of the monitor height\n(0.0–0.5).",
+          "type": "number",
+          "format": "float",
+          "default": 0.11999999731779099
+        },
+        "color": {
+          "description": "`audio-trace`: colour of the line and the dot (with alpha).",
+          "$ref": "#/$defs/Color",
+          "default": "#3dff8b"
+        },
+        "direction": {
+          "description": "`audio-trace`: where the line travels: `\"left\"`, `\"right\"`, `\"up\"`, `\"down\"` or an angle in\ndegrees (counterclockwise from right).",
+          "$ref": "#/$defs/TraceDirection",
+          "default": "left"
+        },
+        "dot_after_silence": {
+          "description": "`audio-trace`: what the dot does after `silence_timeout`: `\"keep\"`, `\"fade\"` or `\"hide\"`.",
+          "$ref": "#/$defs/DotAfterSilence",
+          "default": "keep"
+        },
+        "dot_size": {
+          "description": "`audio-trace`: diameter of the dot in pixels at 100 % scaling (0–40; 0 = no dot).",
+          "type": "number",
+          "format": "float",
+          "default": 8.0
+        },
+        "enabled": {
+          "description": "Show the widget.",
+          "type": "boolean",
+          "default": true
+        },
+        "glow": {
+          "description": "`audio-trace`: strength of the glow around the line (0.0–1.0; 0 = none).",
+          "type": "number",
+          "format": "float",
+          "default": 0.6000000238418579
+        },
+        "jitter": {
+          "description": "`audio-trace`: a small unrest of the line with the loudness between beats (0.0–1.0; 0 =\nperfectly flat between beats).",
+          "type": "number",
+          "format": "float",
+          "default": 0.10000000149011612
+        },
+        "kind": {
+          "description": "What the widget shows.",
+          "$ref": "#/$defs/WidgetKind2",
+          "default": "audio-trace"
+        },
+        "mode": {
+          "description": "`audio-trace`: what moves the dot: `\"beat\"` (a heart beat pulse per beat) or `\"level\"`\n(the loudness).",
+          "$ref": "#/$defs/TraceMode",
+          "default": "beat"
+        },
+        "monitors": {
+          "description": "The monitors that show the widget: indices, `\"primary\"` or names (like `bar.monitors`);\nempty = every monitor. In span mode it is drawn in the area of each listed monitor.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BarMonitor"
+          }
+        },
+        "name": {
+          "description": "A name for the status and the settings app (optional).",
+          "type": "string"
+        },
+        "opacity": {
+          "description": "Opacity of the whole widget (0.0–1.0).",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "position": {
+          "description": "`audio-trace`: where the dot sits, `[x, y]` as fractions of the monitor (`[0.5, 0.5]` is\nthe centre, `[0.75, 0.5]` right of it).",
+          "type": "array",
+          "default": [
+            0.75,
+            0.5
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "sensitivity": {
+          "description": "`audio-trace`: 0.0–1.0. Higher values react to weaker beats and make the pulses (or the\nlevel) taller.",
+          "type": "number",
+          "format": "float",
+          "default": 0.5
+        },
+        "silence_threshold": {
+          "description": "`audio-trace`: loudness below which it counts as silence (0.0–1.0 over -60–0 dBFS; 0.08\nis about -55 dBFS).",
+          "type": "number",
+          "format": "float",
+          "default": 0.07999999821186066
+        },
+        "silence_timeout": {
+          "description": "`audio-trace`: seconds of silence after which no new line is drawn; the rest of the line\ntravels out (1–30; 3–5 look best).",
+          "type": "number",
+          "format": "float",
+          "default": 4.0
+        },
+        "speed": {
+          "description": "`audio-trace`: how fast the line travels, in monitor widths per second (0.01–2.0; 0.2\ncrosses the whole width in 5 seconds).",
+          "type": "number",
+          "format": "float",
+          "default": 0.20000000298023224
+        },
+        "thickness": {
+          "description": "`audio-trace`: width of the line in pixels at 100 % scaling (0.5–20).",
+          "type": "number",
+          "format": "float",
+          "default": 2.5
         }
       },
       "additionalProperties": false
@@ -3546,6 +3737,16 @@
           "description": "A button that shows the hidden notification area icons.",
           "type": "string",
           "const": "tray"
+        }
+      ]
+    },
+    "WidgetKind2": {
+      "description": "What a widget shows.",
+      "oneOf": [
+        {
+          "description": "A heart monitor trace driven by the system audio: a dot draws a line that jumps with the\nbeat and travels away in `direction`; it goes flat in silence and stops after\n`silence_timeout`.",
+          "type": "string",
+          "const": "audio-trace"
         }
       ]
     },

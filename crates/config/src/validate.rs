@@ -521,6 +521,7 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     wallpaper_schedule(c, w);
     wallpaper_scenes(c, w, &crate::paths::config_dir());
+    wallpaper_widgets(c, w);
     let r = &cfg.rgb;
     c.range_i("rgb.fps", i64::from(r.fps), 1, 120);
     c.range_f("rgb.brightness", f64::from(r.brightness), 0.0, 1.0);
@@ -608,6 +609,54 @@ fn valid_scene_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// `[[wallpaper.widgets]]`.
+fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
+    use crate::widget::{
+        AMPLITUDE_RANGE, DOT_SIZE_RANGE, MAX_WIDGETS, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE,
+        THICKNESS_RANGE,
+    };
+    if w.widgets.len() > MAX_WIDGETS {
+        c.error("wallpaper.widgets", format!("at most {MAX_WIDGETS} widgets (there are {})", w.widgets.len()));
+    }
+    let shown = w.widgets.iter().filter(|x| x.enabled).collect::<Vec<_>>();
+    if !shown.is_empty() && !w.enabled {
+        c.warn("wallpaper.widgets", "widgets are drawn over the animated wallpaper; set [wallpaper] enabled = true");
+    }
+    if shown.iter().any(|x| x.uses_audio()) && !w.audio {
+        c.warn("wallpaper.audio", "audio = false: audio widgets get no sound and stay flat");
+    }
+    for (i, x) in w.widgets.iter().enumerate() {
+        let base = format!("wallpaper.widgets[{i}]");
+        let f = |v: f32| f64::from(v);
+        for (axis, v) in x.position.iter().enumerate() {
+            c.range_f(&format!("{base}.position[{axis}]"), f(*v), f(POSITION_RANGE.0), f(POSITION_RANGE.1));
+        }
+        c.range_f(&format!("{base}.speed"), f(x.speed), f(SPEED_RANGE.0), f(SPEED_RANGE.1));
+        c.range_f(&format!("{base}.amplitude"), f(x.amplitude), f(AMPLITUDE_RANGE.0), f(AMPLITUDE_RANGE.1));
+        let timeout = (f(SILENCE_TIMEOUT_RANGE.0), f(SILENCE_TIMEOUT_RANGE.1));
+        c.range_f(&format!("{base}.silence_timeout"), f(x.silence_timeout), timeout.0, timeout.1);
+        c.range_f(&format!("{base}.thickness"), f(x.thickness), f(THICKNESS_RANGE.0), f(THICKNESS_RANGE.1));
+        c.range_f(&format!("{base}.dot_size"), f(x.dot_size), f(DOT_SIZE_RANGE.0), f(DOT_SIZE_RANGE.1));
+        for (key, v) in [
+            ("sensitivity", x.sensitivity),
+            ("jitter", x.jitter),
+            ("silence_threshold", x.silence_threshold),
+            ("glow", x.glow),
+            ("opacity", x.opacity),
+        ] {
+            c.range_f(&format!("{base}.{key}"), f(v), 0.0, 1.0);
+        }
+        for (j, m) in x.monitors.iter().enumerate() {
+            if x.monitors[..j].contains(m) {
+                c.warn(format!("{base}.monitors[{j}]"), "listed twice");
+            }
+        }
+        if x.enabled && (x.opacity <= 0.0 || x.color.a == 0) {
+            c.warn(format!("{base}.opacity"), "the widget is invisible (opacity or colour alpha is 0)");
+        }
+    }
 }
 
 /// `[wallpaper.scenes.*]`; relative image paths are relative to `config_dir`.
@@ -994,6 +1043,43 @@ mod tests {
         let w = warnings(&format!("{device}layout = \"circle\"\nleds = [[0.5, 0.5]]"));
         assert!(w[0].contains("only used with layout = \"custom\""), "{w:?}");
         assert!(errors(&format!("{device}layout = \"circle\"\nrotation = -90")).is_empty());
+    }
+
+    #[test]
+    fn wallpaper_widgets_are_validated() {
+        let ok = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\nmonitors = [0, \"primary\"]\n\
+                  position = [0.8, 0.3]\ndirection = \"right\"\nspeed = 0.5\nsilence_timeout = 3\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let bad = "[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nposition = [2, 0.5]\nspeed = 0\namplitude = 0.9\n\
+                   silence_timeout = 0.5\nthickness = 50\ndot_size = -1\nsensitivity = 1.5\nglow = 2\nopacity = -1\n\
+                   monitors = [1, 1]\n";
+        let e = errors(bad);
+        for key in [
+            "position[0]",
+            "speed",
+            "amplitude",
+            "silence_timeout",
+            "thickness",
+            "dot_size",
+            "sensitivity",
+            "glow",
+            "opacity",
+        ] {
+            assert!(
+                e.iter().any(|x| x.contains(&format!("wallpaper.widgets[0].{key}: must be between"))),
+                "{key}: {e:?}"
+            );
+        }
+        assert_eq!(e.len(), 9, "{e:?}");
+        let w = warnings(bad);
+        assert!(w.iter().any(|x| x.contains("monitors[1]: listed twice")), "{w:?}");
+        assert!(w.iter().any(|x| x.contains("invisible")), "{w:?}");
+        let w = warnings("[wallpaper]\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n");
+        assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.widgets: ")), "{w:?}");
+        assert!(w.iter().any(|x| x.starts_with("warning: wallpaper.audio: ")), "{w:?}");
+        let many = "[[wallpaper.widgets]]\nenabled = false\n".repeat(17);
+        assert!(errors(&many).iter().any(|x| x.contains("at most 16 widgets")));
+        assert!(warnings(&many).is_empty(), "disabled widgets need nothing");
     }
 
     #[test]

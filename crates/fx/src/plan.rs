@@ -19,6 +19,7 @@ use crate::package::params::PackedParams;
 use crate::package::{PackageKind, Program};
 use crate::pause::{NotificationState, PauseReason};
 use crate::shader::WORKSPACE_CHANGED_NEVER;
+use crate::widgets::{WidgetPlan, WidgetTelemetry};
 
 /// The workspace inputs of a shader (`workspace_index`, `workspace_count`,
 /// `workspace_changed`).
@@ -101,6 +102,10 @@ pub struct SurfacePlan {
     pub rgb_sample: bool,
     /// Workspace inputs of the shader.
     pub workspace: WorkspaceInputs,
+    /// Widgets drawn over the wallpaper.
+    pub widgets: Vec<WidgetPlan>,
+    /// Frame rate while a widget animates (`[wallpaper] fps`).
+    pub widget_fps: u32,
 }
 
 /// A wallpaper program rendered straight into the RGB canvas (at a few thousand pixels),
@@ -418,6 +423,8 @@ pub struct SurfaceTelemetry {
     pub frames: u64,
     /// Image layers that cannot be shown, and why.
     pub layer_errors: Vec<String>,
+    /// The widgets drawn on the surface.
+    pub widgets: Vec<WidgetTelemetry>,
 }
 
 #[cfg(test)]

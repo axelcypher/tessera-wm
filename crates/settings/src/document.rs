@@ -1134,6 +1134,54 @@ workspace = "chat"
         assert!(tessera_config::parse_str(&removed, "test").unwrap().wallpaper.scenes.is_empty());
     }
 
+    /// The edits of the widgets tab (wallpaper page) keep comments and produce a configuration
+    /// that tessera-fx reads back.
+    #[test]
+    fn widget_editor_roundtrip() {
+        use tessera_config::widget::{DotAfterSilence, TraceDirection};
+        let before = "# my wallpapers\n[wallpaper]\nenabled = true   # on\n\n[[wallpaper.widgets]]\n# the first one\n\
+                      kind = \"audio-trace\"\nname = \"Pulse\"\n";
+        let mut d = doc(before);
+        // The "New widget" row: a widget on monitor 1.
+        let mut table = Table::new();
+        table.insert("kind".into(), Value::String("audio-trace".into()));
+        table.insert("monitors".into(), Value::Array(vec![Value::Integer(1)]));
+        d.insert_element(&p("wallpaper.widgets"), 1, Value::Table(table)).unwrap();
+        // Sliders, the colour, the direction and a click into the preview.
+        d.set(&p("wallpaper.widgets[1].speed"), Value::Float(0.35)).unwrap();
+        d.set(&p("wallpaper.widgets[1].silence_timeout"), Value::Float(3.0)).unwrap();
+        d.set(&p("wallpaper.widgets[1].color"), Value::String("#ff3355".into())).unwrap();
+        d.set(&p("wallpaper.widgets[1].direction"), Value::String("up".into())).unwrap();
+        d.set(&p("wallpaper.widgets[1].dot_after_silence"), Value::String("fade".into())).unwrap();
+        d.set(&p("wallpaper.widgets[1].position"), Value::Array(vec![Value::Float(0.5), Value::Float(0.8)])).unwrap();
+        d.set(&p("wallpaper.widgets[0].glow"), Value::Float(0.25)).unwrap();
+        let out = d.render().unwrap();
+        for line in ["# my wallpapers", "enabled = true   # on", "# the first one", "name = \"Pulse\""] {
+            assert!(out.contains(line), "{line} missing in\n{out}");
+        }
+        assert!(d.problems().all().iter().all(|x| x.severity != Severity::Error), "{:?}", d.problems());
+        let cfg = tessera_config::parse_str(&out, "test").unwrap();
+        assert!(tessera_config::validate(&cfg).is_empty(), "{:?}", tessera_config::validate(&cfg));
+        let [first, second] = cfg.wallpaper.widgets.as_slice() else { panic!("{out}") };
+        assert_eq!((first.name.as_str(), first.glow), ("Pulse", 0.25));
+        assert_eq!(second.monitors, [tessera_config::bar::BarMonitor::Index(1)]);
+        assert_eq!((second.speed, second.silence_timeout, second.position), (0.35, 3.0, [0.5, 0.8]));
+        assert_eq!((second.direction, second.dot_after_silence), (TraceDirection::Up, DotAfterSilence::Fade));
+        assert_eq!(second.color, tessera_core::Color::rgb(0xff, 0x33, 0x55));
+
+        // Duplicating, moving and removing (the "⋯" menu) change only the list.
+        let mut again = doc(&out);
+        let copy = again.effective_value(&p("wallpaper.widgets[0]")).cloned().unwrap();
+        again.insert_element(&p("wallpaper.widgets"), 1, copy).unwrap();
+        again.move_element(&p("wallpaper.widgets"), 2, 0).unwrap();
+        again.remove_element(&p("wallpaper.widgets"), 2).unwrap();
+        let edited = again.render().unwrap();
+        let cfg = tessera_config::parse_str(&edited, "test").unwrap();
+        let names: Vec<(&str, f32)> = cfg.wallpaper.widgets.iter().map(|w| (w.name.as_str(), w.speed)).collect();
+        assert_eq!(names, [("", 0.35), ("Pulse", 0.2)], "{edited}");
+        assert!(edited.starts_with("# my wallpapers\n[wallpaper]\nenabled = true   # on\n"), "{edited}");
+    }
+
     /// The example of docs/settings.md ("Saving").
     #[test]
     fn documented_example() {

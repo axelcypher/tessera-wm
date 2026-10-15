@@ -328,8 +328,9 @@ return float4(lerp(float3(0, 0.2, 0.4), float3(1, 0.3, 0.6), step(1.0 - uv.y, ba
 
 * The service captures what your speakers play (WASAPI loopback of the default output device)
   and follows device changes. Nothing is recorded or stored.
-* Capture only runs while a visible, unpaused package has `audio = true` and
-  `[wallpaper] audio = true` (the default). Otherwise all audio inputs are 0.
+* Capture only runs while a visible, unpaused package has `audio = true` (or a monitor shows an
+  [audio widget](#widgets-an-audio-trace-like-a-heart-monitor)) and `[wallpaper] audio = true`
+  (the default). Otherwise all audio inputs are 0.
 * The values are normalized (automatic gain with a slow release, so quiet and loud music both
   use the full range), rise quickly and fall smoothly, and decay to exactly 0 in silence.
 
@@ -649,6 +650,98 @@ background alone.
 
 The background is a wallpaper package for now; image and video backgrounds are planned.
 
+## Widgets: an audio trace like a heart monitor
+
+*Widgets* are drawn over the wallpaper (over the layers of a scene as well) on the monitors you
+choose, at the monitor's full resolution. The first kind is the **audio trace**: a dot that
+draws a line while music plays, like a heart monitor: the line jumps with the beat, travels
+away from the dot and out over the edge of the screen, goes flat in silence and stops a few
+seconds later. More kinds (a clock, a spectrum) can follow; every `[[wallpaper.widgets]]` entry
+names its `kind`.
+
+```toml
+[wallpaper]
+enabled = true
+
+[[wallpaper.widgets]]
+kind = "audio-trace"
+name = "Pulse"                    # for the status and the settings app (optional)
+monitors = [0]                    # indices, "primary" or names, like bar.monitors; omitted = all
+position = [0.75, 0.5]            # the dot, as fractions of the monitor (right of the centre)
+direction = "left"                # where the line travels: left, right, up, down or an angle
+speed = 0.2                       # monitor widths per second: crosses the screen in 5 s
+amplitude = 0.12                  # the tallest spike: 12 % of the monitor height
+mode = "beat"                     # "beat": a heart beat per beat; "level": the loudness
+sensitivity = 0.5                 # 0-1: higher reacts to weaker beats and draws taller pulses
+jitter = 0.1                      # 0-1: unrest of the line with the loudness between beats
+silence_threshold = 0.08          # below this loudness it is silence (0.08 ≈ -55 dBFS)
+silence_timeout = 4.0             # seconds of silence until the line stops (1-30; 3-5 look best)
+color = "#3dff8b"
+thickness = 2.5                   # pixels at 100 % scaling (scaled with the monitor's DPI)
+glow = 0.6                        # 0-1, 0 = no glow
+dot_size = 8.0                    # diameter in pixels at 100 % scaling, 0 = no dot
+dot_after_silence = "keep"        # after the timeout the dot stays ("keep"), "fade"s or "hide"s
+opacity = 1.0
+```
+
+Apart from `name` and `monitors`, these are the defaults: `[[wallpaper.widgets]]` with
+`kind = "audio-trace"` alone is a complete trace on every monitor. `enabled = false` hides a
+widget without removing it. The **Widgets** tab of the settings application edits them with a
+live preview ([settings.md](settings.md#widgets)).
+
+**How the trace behaves.**
+
+* The dot sits at `position`. While audio plays it records its displacement 1000 times per
+  monitor width; these points scroll away from the dot in `direction` at `speed` and are dropped
+  once they are past the edge of the monitor. `direction` is `"left"` (the default), `"right"`,
+  `"up"`, `"down"` or an angle in degrees, counterclockwise from right (`30` rises to the right).
+* The dot moves at a right angle to the direction: up for a line that travels left or right (or
+  at an angle), to the left for a line that travels up or down.
+* `mode = "beat"`: every beat starts a heart beat pulse of 0.36 s: a small dip, a tall spike, an
+  overshoot below the line, back to the baseline and a low, round wave. The spike reaches
+  `amplitude × (0.3 + 0.7 × strength) × (0.5 + sensitivity)`, at most `amplitude`, where the
+  strength of a beat compares it with the strongest beats of the last seconds (0–1); beats
+  weaker than `(1 − sensitivity) / 2` make no pulse. Between beats the line is flat but for a
+  little unrest that grows with the loudness (`jitter`).
+* `mode = "level"`: the dot follows the smoothed loudness: `loudness × (0.5 + sensitivity)`
+  times `amplitude` above the baseline.
+* **Silence**: as soon as the momentary loudness falls below `silence_threshold`, the dot glides
+  back to the baseline (within about a tenth of a second) and stays there; the line it draws is
+  flat.
+* **Stopping**: after `silence_timeout` seconds of silence (4 s by default) no new line is drawn.
+  The rest that is still visible travels out in its direction: with the defaults it is gone
+  about 4 seconds later (0.75 monitor widths at 0.2 widths per second). The dot stays, fades out
+  within a second or disappears at once (`dot_after_silence`).
+* When audio returns, a new line starts at the dot (it is not joined to the old rest).
+
+Beats are found in the system audio: an onset is a moment in which many frequency bands (the
+bass counting more) get louder at once, compared with how much they rise otherwise, at most one
+every 0.15 seconds. Steady sounds (noise, a held chord) make none. The analysis runs once per
+21 ms of audio; a beat appears on the screen about one to two frames later.
+
+**Resource use.**
+
+* The line segments are drawn on the GPU with round ends, anti-aliased, with the glow, into a
+  small coverage texture, which is then coloured and blended over the frame, only in the area the
+  line covers.
+* While the line moves (audio plays, or the rest is still running out), the monitor is drawn at
+  `[wallpaper] fps`, even if its wallpaper package renders less often: the background keeps its
+  own rate, like under the layers of a scene. Once the line is gone, nothing is drawn for the
+  widget (with `dot_after_silence = "keep"` only the dot) and the monitor returns to the rate of
+  its background; a monitor that would otherwise not be drawn at all looks 15 times a second
+  whether audio plays again (no GPU work).
+* Widgets pause with their wallpaper (fullscreen, lock screen, battery, covered, `tesserac fx
+  pause`) and never keep it from pausing; after a pause the line continues where it was. Audio
+  capture runs while an unpaused monitor shows an audio widget and `[wallpaper] audio = true`.
+* In span mode a widget is drawn in the area of every monitor it applies to.
+* `[rgb] source = "wallpaper"` samples the wallpaper without its widgets.
+
+**Problems.** Without an audio device (or with `[wallpaper] audio = false`) the line stays flat,
+runs out and the widget waits. `tesserac fx status` lists the widgets of every monitor
+(`widgets`: `name`, `kind`, `state` = `drawing`, `silent`, `stopped`, `idle` or `paused`, the
+number of `points`, and `audio_problem` when there is no sound to react to). After a device loss
+or a monitor change the widgets are drawn again like the layers of a scene.
+
 ## Commands and configuration
 
 ```text
@@ -676,12 +769,13 @@ max_render_height = 1080     # 240-4320, or 0 for no limit (see Performance tips
 span = false
 default = "aurora"
 directories = []             # extra package folders (highest priority)
-# [[wallpaper.monitors]], [[wallpaper.schedule]] and [wallpaper.scenes.<name>]: see above
+# [[wallpaper.monitors]], [[wallpaper.schedule]], [wallpaper.scenes.<name>] and
+# [[wallpaper.widgets]]: see above
 pause_on_fullscreen = true
 pause_on_battery = true
 pause_when_covered = true
 pause_on_lock = true
-audio = true                 # allow audio capture for audio reactive packages
+audio = true                 # allow audio capture for audio reactive packages and widgets
 ```
 
 Configuration changes are applied live; an invalid configuration is reported and the previous

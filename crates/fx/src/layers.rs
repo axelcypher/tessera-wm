@@ -110,6 +110,12 @@ pub struct TickInputs {
     pub layer_fps: u32,
     /// The layers can move at all (otherwise the cursor does not matter).
     pub can_move: bool,
+    /// Widgets over the wallpaper change from frame to frame (see [`crate::widgets`]): every
+    /// tick composites, at the layer rate.
+    pub overlay_animating: bool,
+    /// A widget waits for audio: while nothing else ticks, the surface ticks at
+    /// [`IDLE_POLL_FPS`] to notice it.
+    pub overlay_listening: bool,
 }
 
 /// What a layered surface does at one tick.
@@ -125,17 +131,17 @@ pub struct LayerTick {
 
 /// Decides one tick: the background renders when it is due (or outdated), a frame is
 /// composited when anything visible changed, and the tick rate is the layers' rate while they
-/// move, the background's rate while it animates, [`IDLE_POLL_FPS`] while the layers rest and
-/// [`STILL_FPS`] if they cannot move.
+/// (or widgets) move, the background's rate while it animates, [`IDLE_POLL_FPS`] while the
+/// layers rest (or widgets wait for audio) and [`STILL_FPS`] otherwise.
 #[must_use]
 pub fn plan_tick(i: &TickInputs) -> LayerTick {
     let background = i.needs_background || (i.animated && i.background_due);
-    let composite = background || i.needs_frame || i.moved;
-    let fps = if i.moving {
+    let composite = background || i.needs_frame || i.moved || i.overlay_animating;
+    let fps = if i.moving || i.overlay_animating {
         i.layer_fps.max(i.background_fps)
     } else if i.animated {
         i.background_fps
-    } else if i.can_move {
+    } else if i.can_move || i.overlay_listening {
         IDLE_POLL_FPS.min(i.layer_fps)
     } else {
         STILL_FPS
@@ -203,7 +209,23 @@ mod tests {
             background_fps: 20,
             layer_fps: 30,
             can_move: true,
+            overlay_animating: false,
+            overlay_listening: false,
         }
+    }
+
+    /// Widgets that animate composite every tick at the layer rate; idle ones that wait for
+    /// audio keep a slow tick; nothing else changes.
+    #[test]
+    fn widgets_tick_at_the_layer_rate_while_they_animate() {
+        let still = TickInputs { animated: false, can_move: false, ..inputs() };
+        let tick = plan_tick(&TickInputs { overlay_animating: true, ..still });
+        assert_eq!(tick, LayerTick { background: false, composite: true, fps: 30 });
+        let tick = plan_tick(&TickInputs { overlay_animating: true, ..inputs() });
+        assert_eq!(tick, LayerTick { background: false, composite: true, fps: 30 }, "faster than the background");
+        let tick = plan_tick(&TickInputs { overlay_listening: true, ..still });
+        assert_eq!(tick, LayerTick { background: false, composite: false, fps: IDLE_POLL_FPS }, "idle: nothing drawn");
+        assert_eq!(plan_tick(&TickInputs { overlay_listening: true, ..inputs() }).fps, 20, "the background's rate");
     }
 
     #[test]

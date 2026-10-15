@@ -21,10 +21,12 @@ pub mod migrate;
 pub mod parallax;
 pub mod paths;
 pub mod policy;
+pub mod trace;
 pub mod trust;
 mod validate;
 #[cfg(feature = "watch")]
 pub mod watch;
+pub mod widget;
 
 use std::collections::BTreeMap;
 
