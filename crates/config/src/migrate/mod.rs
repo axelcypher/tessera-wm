@@ -226,6 +226,22 @@ fn template_hotkeys() -> crate::HotkeySettings {
     crate::parse_str(DEFAULT_CONFIG_TEMPLATE, "template").map(|c| c.hotkeys).unwrap_or_default()
 }
 
+/// Converts komorebi's `applications.json` into rules (named after their application) and the
+/// report of what could not be converted (used for the community rules, see
+/// [`crate::community`]).
+pub(crate) fn applications_rules(text: &str) -> (Vec<tessera_core::rules::Rule>, MigrationReport) {
+    let mut cfg = Config::default();
+    let mut report = MigrationReport::default();
+    applications::migrate(text, &mut cfg, &mut report);
+    (cfg.rules, report)
+}
+
+/// Short human readable description of the conditions of a rule, e.g.
+/// `exe = "steam.exe" and class starts or ends with "Chrome"`.
+pub(crate) fn describe_conditions(rule: &tessera_core::rules::Rule) -> String {
+    rules::describe(rule)
+}
+
 /// Converts komorebi configuration into a Tessera configuration.
 #[must_use]
 pub fn migrate(input: &MigrationInput) -> (Config, MigrationReport) {

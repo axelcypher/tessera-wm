@@ -202,13 +202,18 @@ fn validate_settings(settings: &WmSettings) -> Result<RuleSet, SettingsError> {
     Ok(RuleSet::compile(&settings.rules)?)
 }
 
-/// Compiles the configured rules followed by the runtime rules.
-fn compile_rules(configured: &[crate::rules::Rule], runtime: &[crate::rules::Rule]) -> Result<RuleSet, SettingsError> {
+/// Compiles the community rules (the base layer), then the configured rules followed by the
+/// runtime rules.
+fn compile_rules(
+    community: &[crate::rules::Rule],
+    configured: &[crate::rules::Rule],
+    runtime: &[crate::rules::Rule],
+) -> Result<RuleSet, SettingsError> {
     if runtime.is_empty() {
-        return Ok(RuleSet::compile(configured)?);
+        return Ok(RuleSet::compile_layered(community, configured)?);
     }
     let all: Vec<crate::rules::Rule> = configured.iter().chain(runtime).cloned().collect();
-    Ok(RuleSet::compile(&all)?)
+    Ok(RuleSet::compile_layered(community, &all)?)
 }
 
 /// The tiled containers of a workspace: their windows in stack order and the window in front.
@@ -300,6 +305,9 @@ pub struct WindowManager {
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
+    /// The community rules: the base layer below the configured rules (see
+    /// [`Self::set_community_rules`]).
+    community_rules: Vec<crate::rules::Rule>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
     /// ago), with the hiding behaviour it used (it can change at runtime): a hide notification
     /// of a window hidden with `SW_HIDE` is never the application's doing.
@@ -367,6 +375,7 @@ impl WindowManager {
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
             runtime_rules: Vec::new(),
+            community_rules: Vec::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -496,7 +505,7 @@ impl WindowManager {
     /// Replaces the settings (configuration hot reload). On error the old settings stay active.
     pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
         validate_settings(&settings)?;
-        let rules = compile_rules(&settings.rules, &self.runtime_rules)?;
+        let rules = compile_rules(&self.community_rules, &settings.rules, &self.runtime_rules)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
@@ -518,6 +527,27 @@ impl WindowManager {
         self.dirty = true;
         self.changed("settings");
         Ok(())
+    }
+
+    /// Replaces the community rules, the layer below the configured rules (an action of a
+    /// configured rule always wins over theirs, `ignore` included). The rules of the managed
+    /// windows are evaluated again, as after a configuration reload. On error the old rules stay
+    /// active.
+    pub fn set_community_rules(&mut self, rules: Vec<crate::rules::Rule>) -> Result<(), SettingsError> {
+        self.rules = compile_rules(&rules, &self.settings.rules, &self.runtime_rules)?;
+        self.community_rules = rules;
+        for m in self.windows.values_mut() {
+            m.rule = self.rules.evaluate(&m.info);
+        }
+        self.dirty = true;
+        self.changed("settings");
+        Ok(())
+    }
+
+    /// The community rules in use (see [`Self::set_community_rules`]).
+    #[must_use]
+    pub fn community_rules(&self) -> &[crate::rules::Rule] {
+        &self.community_rules
     }
 
     /// Feeds an event. `now_ms` is a monotonic timestamp in milliseconds.

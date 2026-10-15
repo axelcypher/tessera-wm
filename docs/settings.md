@@ -108,7 +108,7 @@ your file.
 | **General** | `[general]` in groups: *Focus and mouse* (focus follows mouse, mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; folded under *More options*: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors & workspaces** (a link leads there). |
 | **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
 | **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
-| **App rules** | The fixed places of applications, see [Rules](#rules). |
+| **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
@@ -192,6 +192,17 @@ window list first). Conditions that combine several matchers are edited as TOML 
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.
+
+**Community rules** (below the list): komorebi's community application rules, which Tessera
+downloads regularly and applies below your rules (see
+[configuration.md](configuration.md#community_rules)). The switch turns them on and off; the
+status line shows how many rules are in use, when they were downloaded and when the next check
+is due, and **Update now** checks at once (Tessera must be running; a failed check is shown in
+red, the last good version stays in use). *Download settings and exclusions* holds the interval,
+the address and the `exclude` list. The list of community entries is read-only and searchable
+(application name, conditions or action); the **⋯** menu of an entry excludes it or includes it
+again (it edits `community_rules.exclude`; save to apply). Excluded entries and rules are struck
+through. While the machine policy sets these keys, they are shown as locked.
 
 ### Hotkeys
 

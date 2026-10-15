@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
+use tessera_config::community::CommunityStatus;
 use tessera_config::migrate::{
     MigrationInput, ReportLevel, applications_paths, discover, discover_near, migrate, read_custom_layouts,
 };
@@ -198,6 +199,11 @@ enum Sub {
         #[command(subcommand)]
         action: FxAction,
     },
+    /// Window rules: the status and update of komorebi's community application rules.
+    Rules {
+        #[command(subcommand)]
+        action: RulesAction,
+    },
     /// Print configuration and data paths.
     Paths,
     #[command(external_subcommand)]
@@ -250,6 +256,20 @@ enum AutostartAction {
     Disable,
     /// Show whether Tessera starts at login.
     Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum RulesAction {
+    /// Show the status of the community application rules: whether they are enabled, the last
+    /// and the next check, the number of applications and rules, entries that could not be
+    /// converted and the last error.
+    Community {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check for a new version of the community application rules now and wait for the result.
+    Update,
 }
 
 #[derive(Debug, Subcommand)]
@@ -366,6 +386,63 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
         outln!("{}", serde_json::to_string_pretty(&value)?);
     }
     Ok(())
+}
+
+/// The daemon's status of the community rules.
+fn community_status() -> Result<CommunityStatus> {
+    match send(&Request::CommunityRules)? {
+        Response::Json { value } => Ok(serde_json::from_value(value)?),
+        other => {
+            expect_ok(other)?;
+            bail!("unexpected answer from Tessera")
+        }
+    }
+}
+
+fn cmd_rules_community(json: bool) -> Result<()> {
+    let status = community_status()?;
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&status)?);
+    } else {
+        out!("{}", format::community_status(&status, unix_now()));
+    }
+    Ok(())
+}
+
+/// How long `tesserac rules update` waits for the check (WinHTTP's timeouts are 30 seconds per
+/// step).
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(150);
+
+fn cmd_rules_update() -> Result<()> {
+    let before = community_status()?.checks;
+    if let Some(message) = expect_ok(send(&Request::UpdateCommunityRules)?)? {
+        errln!("{message}");
+    }
+    let deadline = std::time::Instant::now() + UPDATE_TIMEOUT;
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let status = community_status()?;
+        if status.checks > before && !status.checking {
+            if let Some(e) = &status.last_error {
+                bail!("the check failed: {e} (the last good version stays in use)");
+            }
+            let when = status.downloaded_at.map(|t| format!(", downloaded {}", format::time(t, unix_now())));
+            outln!(
+                "community rules: {} rules from {} applications{}",
+                status.rules,
+                status.entries,
+                when.unwrap_or_default()
+            );
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("the check has not finished yet; see `tesserac rules community` later");
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn cmd_usb_devices(json: bool) -> Result<()> {
@@ -984,6 +1061,10 @@ fn run(cli: Cli) -> Result<()> {
             print_opt(send_fx(&request)?)?;
             Ok(())
         }
+        Sub::Rules { action } => match action {
+            RulesAction::Community { json } => cmd_rules_community(json),
+            RulesAction::Update => cmd_rules_update(),
+        },
         Sub::Paths => {
             outln!("config:   {}", paths::config_file().display());
             outln!("data:     {}", paths::data_dir().display());

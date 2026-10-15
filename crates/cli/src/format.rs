@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -87,6 +88,50 @@ pub fn command_table(commands: &[CommandSpec]) -> String {
     out
 }
 
+/// A time as `2026-10-15 08:30 (3 h ago)`.
+#[must_use]
+pub fn time(t: u64, now: u64) -> String {
+    format!("{} ({})", format_time(t), relative_time(t, now))
+}
+
+/// `tesserac rules community`.
+#[must_use]
+pub fn community_status(s: &CommunityStatus, now: u64) -> String {
+    let mut out = String::new();
+    let state = match (s.enabled, s.locked) {
+        (true, _) => "enabled",
+        (false, true) => "disabled by the machine policy",
+        (false, false) => "disabled ([community_rules] enabled = false)",
+    };
+    let _ = writeln!(out, "community rules: {state}");
+    let _ = writeln!(out, "source:          {}", s.url);
+    let excluded = if s.excluded > 0 { format!(", {} excluded", s.excluded) } else { String::new() };
+    let _ = writeln!(out, "rules:           {} from {} applications{excluded}", s.rules, s.entries);
+    let never = || "never".to_owned();
+    let _ = writeln!(out, "downloaded:      {}", s.downloaded_at.map_or_else(never, |t| time(t, now)));
+    let _ = writeln!(out, "last check:      {}", s.last_check.map_or_else(never, |t| time(t, now)));
+    let next = if s.checking {
+        "running".to_owned()
+    } else if !s.enabled {
+        "none".to_owned()
+    } else {
+        s.next_check.map_or_else(|| "unknown (the updater is not running)".to_owned(), |t| time(t.max(now), now))
+    };
+    let _ = writeln!(out, "next check:      {next} (every {} h)", s.interval_hours);
+    if let Some(e) = &s.last_error {
+        let at = s.last_error_at.map(|t| format!(" ({})", time(t, now))).unwrap_or_default();
+        let _ = writeln!(out, "last error:      {e}{at}");
+    }
+    let _ = writeln!(out, "cache:           {}", s.cache_file);
+    if !s.skipped.is_empty() {
+        let _ = writeln!(out, "not converted:   {}", s.skipped.len());
+        for line in &s.skipped {
+            let _ = writeln!(out, "  - {line}");
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +142,35 @@ mod tests {
         let table = command_table(tessera_core::command::COMMANDS);
         assert!(table.contains("focus <left|right|up|down>"));
         assert!(table.contains("Workspace:"));
+    }
+
+    #[test]
+    fn renders_the_community_status() {
+        let now = 1_700_000_000;
+        let s = CommunityStatus {
+            enabled: true,
+            url: "https://example.com/applications.json".into(),
+            interval_hours: 24,
+            last_check: Some(now - 3600 * 3),
+            downloaded_at: Some(now - 86_400 * 2),
+            next_check: Some(now + 3600 * 21),
+            entries: 226,
+            rules: 360,
+            excluded: 8,
+            skipped: vec!["Odd.weird: unknown category".into()],
+            last_error: Some("timed out".into()),
+            last_error_at: Some(now - 60),
+            ..CommunityStatus::default()
+        };
+        let text = community_status(&s, now);
+        assert!(text.starts_with("community rules: enabled\n"), "{text}");
+        assert!(text.contains("rules:           360 from 226 applications, 8 excluded"), "{text}");
+        assert!(text.contains("(3 h ago)") && text.contains("(2 days ago)") && text.contains("(in 21 h) (every 24 h)"));
+        assert!(text.contains("last error:      timed out"), "{text}");
+        assert!(text.contains("  - Odd.weird: unknown category"), "{text}");
+        let off = CommunityStatus { enabled: false, locked: true, ..CommunityStatus::default() };
+        let text = community_status(&off, now);
+        assert!(text.contains("disabled by the machine policy") && text.contains("next check:      none"), "{text}");
+        assert!(text.contains("downloaded:      never"), "{text}");
     }
 }

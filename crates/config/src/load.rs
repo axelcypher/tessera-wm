@@ -1456,6 +1456,26 @@ mod tests {
     }
 
     #[test]
+    fn policy_can_disable_the_community_rules() {
+        let dir = tmp("community");
+        let user = dir.join("user.toml");
+        let policy = dir.join("policy.toml");
+        let defaults = dir.join("defaults.toml");
+        fs::write(&user, "[community_rules]\nenabled = true\nexclude = [\"Steam\"]\n").unwrap();
+        fs::write(&policy, "[community_rules]\nenabled = false\n").unwrap();
+        let loaded =
+            unverified(&Sources { machine_defaults: None, user: user.clone(), policy: Some(policy.clone()) }).unwrap();
+        assert!(!loaded.config.community_rules.enabled, "the policy wins");
+        assert_eq!(loaded.config.community_rules.exclude, vec!["Steam"], "other keys stay the user's");
+        assert_eq!(loaded.locked_keys, vec!["community_rules.enabled"]);
+        // Machine defaults can switch them off as a default the user may change.
+        fs::write(&defaults, "[community_rules]\nenabled = false\n").unwrap();
+        let loaded = unverified(&Sources { machine_defaults: Some(defaults), user, policy: None }).unwrap();
+        assert!(loaded.config.community_rules.enabled);
+        assert!(loaded.locked_keys.is_empty());
+    }
+
+    #[test]
     fn invalid_policy_meta_is_an_error() {
         let dir = tmp("meta");
         let policy = dir.join("policy.toml");

@@ -200,6 +200,7 @@ operating system; it does not poll.
 | `%LOCALAPPDATA%\Tessera\session.json` | Window arrangement of the last run. |
 | `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera (crash recovery). |
 | `%LOCALAPPDATA%\Tessera\quicksave.json` | `quick-save` / `quick-load`. |
+| `%LOCALAPPDATA%\Tessera\community-rules.json` | The last good download of komorebi's community application rules, with the time of the download and of the last check, the server's `ETag` and the source address (see `[community_rules]` in the configuration documentation). Deleting it makes Tessera download the file again. |
 | `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
 
 `TESSERA_DATA_HOME` moves everything under `%LOCALAPPDATA%\Tessera`. `tesserac paths` prints the
@@ -211,11 +212,29 @@ thread, so a slow or busy disk never delays window management. A write that fail
 every second until it succeeds (or a newer version replaces it). The session file is flushed to
 the disk; the recovery list only matters until the next reboot and is not.
 
+## Network
+
+Tessera itself makes one kind of outbound connection: the download of komorebi's community
+application rules (`[community_rules]`, see the
+[configuration documentation](configuration.md#community_rules)). A background thread sends an
+HTTPS GET request to `raw.githubusercontent.com` (or the configured `url`) shortly after the
+start when the cached copy is older than `interval_hours` (default 24), then every
+`interval_hours`, and when `tesserac rules update` or the settings application's *Update now*
+asks for it. The request uses WinHTTP, part of Windows: the system's proxy configuration
+(including WPAD and PAC scripts) and the Windows certificate store apply, and no TLS library is
+bundled. Requests are conditional (`If-None-Match`), limited to 4 MiB and time out after
+30 seconds per step; failures are retried after 2 minutes, doubling up to 6 hours, and never
+affect window management. `[community_rules] enabled = false` — also from the machine policy —
+switches the download off. The bar's weather widget makes its own requests (see
+[bar.md](bar.md)); the wallpaper/RGB service talks to devices on the local network.
+
 ## Resource use
 
 Tessera does nothing while nothing happens on the desktop: it sleeps until a desktop
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
-windows that vanished without a notification. Location change notifications are only
+windows that vanished without a notification (and the community rules thread, which looks at
+the clock every 15 minutes and downloads at most once per `interval_hours`, see
+[Network](#network)). Location change notifications are only
 subscribed for processes that own managed windows. Hide, minimize and move notifications of
 windows Tessera does not manage (other than the foreground window) are dropped without asking
 Windows anything. A window that is shown, restored from the minimized state, gets the focus or

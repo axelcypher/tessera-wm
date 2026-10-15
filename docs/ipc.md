@@ -85,6 +85,8 @@ Requests are objects with a `type`:
 | `{"type":"state"}` | `state` |
 | `{"type":"subscribe"}` | `ok`, then notifications |
 | `{"type":"ping"}` | `pong` |
+| `{"type":"community-rules"}` | `json`: the status of the community rules (below) |
+| `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
@@ -95,6 +97,22 @@ change a setting locked by the machine policy are refused with an `error` (see
 `focused-workspace-layout`, `focused-container-index`, `focused-window-index`,
 `focused-window-title`, `focused-window-exe`, `monitor-count`, `workspace-count`,
 `managed-window-count`, `paused` (`tesserac query list`).
+
+`community-rules` describes komorebi's community application rules (`[community_rules]` in
+[configuration.md](configuration.md#community_rules); `tesserac rules community` prints it).
+Times are Unix times in seconds, `null` when unknown:
+
+```json
+{"status":"json","value":{"enabled":true,"locked":false,
+ "url":"https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json",
+ "interval_hours":24,"cache_file":"C:\\Users\\me\\AppData\\Local\\Tessera\\community-rules.json",
+ "checking":false,"checks":1,"last_check":1760509200,"downloaded_at":1760422800,"next_check":1760595600,
+ "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null}}
+```
+
+`checks` counts the checks finished since Tessera started: after `update-community-rules`, a
+client waits until it grows and `checking` is `false`, then reads `last_error` (`null` when the
+check succeeded).
 
 Examples:
 

@@ -3,7 +3,7 @@
 //! | What | Default (Windows) | Override |
 //! |------|-------------------|----------|
 //! | User configuration | `%USERPROFILE%\.config\tessera\tessera.toml` | `TESSERA_CONFIG_HOME` |
-//! | Logs, session, state | `%LOCALAPPDATA%\Tessera` | `TESSERA_DATA_HOME` |
+//! | Logs, session, state, community rules cache | `%LOCALAPPDATA%\Tessera` | `TESSERA_DATA_HOME` |
 //! | Machine defaults / policy | `C:\ProgramData\Tessera\{defaults,policy}.toml` | none in release builds |
 //!
 //! The machine directory is resolved with `SHGetKnownFolderPath(FOLDERID_ProgramData)` and never
@@ -72,6 +72,12 @@ pub fn log_dir() -> PathBuf {
 #[must_use]
 pub fn session_file() -> PathBuf {
     data_dir().join("session.json")
+}
+
+/// The cache of the community application rules (the last good download).
+#[must_use]
+pub fn community_rules_cache() -> PathBuf {
+    data_dir().join("community-rules.json")
 }
 
 /// File used by `quick-save` / `quick-load`.

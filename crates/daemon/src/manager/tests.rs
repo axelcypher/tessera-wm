@@ -246,6 +246,8 @@ impl Env {
             companions: false,
             hidden_mirror: Arc::default(),
             stop: StopSignal::default(),
+            community_cache: self.dir.join("community-rules.json"),
+            community_updates: false,
         }
     }
 
@@ -1761,4 +1763,125 @@ fn sim_stale_cloak_notification_is_not_the_echo_of_tesseras_hide() {
     assert!(m.wm().is_managed(a), "a is hidden by Tessera but no longer managed");
     assert!(m.wm().hidden_windows().any(|w| w == a));
     assert_eq!(m.wm().monitors()[0].focused_workspace, 1);
+}
+
+const COMMUNITY: &str = r#"{
+    "Calculator": {"floating": [{"kind": "Exe", "id": "calc.exe", "matching_strategy": "Equals"}]},
+    "Ghost": {"ignore": [{"kind": "Exe", "id": "ghost.exe", "matching_strategy": "Equals"}]},
+    "Mine": {"ignore": [{"kind": "Exe", "id": "mine.exe", "matching_strategy": "Equals"}]}
+}"#;
+
+fn community_cache(text: &str) -> tessera_config::community::Cache {
+    tessera_config::community::Cache {
+        version: tessera_config::community::CACHE_VERSION,
+        source: tessera_config::community::DEFAULT_URL.into(),
+        fetched_at: 1_700_000_000,
+        checked_at: 1_700_000_000,
+        etag: None,
+        last_modified: None,
+        entries: tessera_config::community::count_entries(text),
+        text: text.into(),
+    }
+}
+
+fn write_community_cache(env: &Env, text: &str) {
+    std::fs::write(env.dir.join("community-rules.json"), serde_json::to_vec(&community_cache(text)).unwrap()).unwrap();
+}
+
+fn community_status(m: &mut Manager<Desktop>) -> tessera_config::community::CommunityStatus {
+    let Response::Json { value } = ipc(m, Request::CommunityRules) else { panic!("expected json") };
+    serde_json::from_value(value).unwrap()
+}
+
+/// The cached community rules apply from the start, below the configured rules (a user rule
+/// wins over a community `ignore`); `exclude` and `enabled` take effect on reload.
+#[test]
+fn community_rules_apply_below_the_configured_rules() {
+    let env = Env::new("community");
+    let user_rule = "[[rules]]\nexe = \"mine.exe\"\naction = \"manage\"\n";
+    env.write_config(&format!("{BASE_CONFIG}{user_rule}"));
+    write_community_cache(&env, COMMUNITY);
+    let mut d = Desktop::with_monitors(1);
+    let calc = d.add(1, "calc.exe");
+    let ghost = d.add(2, "ghost.exe");
+    let mine = d.add(3, "mine.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert_eq!(m.wm().community_rules().len(), 3);
+    assert!(matches!(m.wm().locate(calc), Some(tessera_core::wm::Location::Floating { .. })), "community float");
+    assert!(!m.wm().is_managed(ghost), "community ignore");
+    assert!(m.wm().is_managed(mine), "the user's manage rule wins over the community ignore");
+    let status = community_status(&mut m);
+    assert!(status.enabled && !status.locked);
+    assert_eq!((status.entries, status.rules, status.excluded), (3, 3, 0));
+    assert_eq!(status.last_check, Some(1_700_000_000));
+
+    // Excluding an entry removes its rules (existing windows are evaluated again).
+    env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nexclude = [\"Calculator\"]\n"));
+    m.handle(Msg::ConfigChanged);
+    assert_eq!(m.wm().community_rules().len(), 2);
+    let status = community_status(&mut m);
+    assert_eq!((status.rules, status.excluded), (2, 1));
+
+    // A new download (from the updater thread) replaces the rules.
+    let v2 = COMMUNITY
+        .replace("\"Ghost\"", "\"Zoom\": {\"floating\": [{\"kind\": \"Exe\", \"id\": \"zoom.exe\"}]},\n\"Ghost\"");
+    m.handle(Msg::CommunityRules(Box::new(community_cache(&v2))));
+    assert_eq!(m.wm().community_rules().len(), 3, "Calculator stays excluded");
+
+    // Disabled: no community rules, and `rules update` is refused.
+    env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nenabled = false\n"));
+    m.handle(Msg::ConfigChanged);
+    assert!(m.wm().community_rules().is_empty());
+    let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
+    assert!(message.contains("disabled ([community_rules] enabled = false)"), "{message}");
+    let status = community_status(&mut m);
+    assert!(!status.enabled && status.next_check.is_none());
+    // Enabled again: the cache in memory applies at once.
+    env.write_config(&format!("{BASE_CONFIG}{user_rule}"));
+    m.handle(Msg::ConfigChanged);
+    assert_eq!(m.wm().community_rules().len(), 4);
+}
+
+/// Without a cache Tessera runs without community rules; a configuration that cannot be loaded
+/// keeps them.
+#[test]
+fn community_rules_without_cache_or_with_broken_configuration() {
+    let env = Env::new("community-none");
+    env.write_config(BASE_CONFIG);
+    std::fs::write(env.dir.join("community-rules.json"), b"{ broken").unwrap();
+    let mut d = Desktop::with_monitors(1);
+    let ghost = d.add(1, "ghost.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(m.wm().community_rules().is_empty());
+    assert!(m.wm().is_managed(ghost));
+    let status = community_status(&mut m);
+    assert_eq!((status.rules, status.last_check), (0, None));
+    let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
+    assert!(message.contains("not running"), "{message}");
+    m.handle(Msg::CommunityRules(Box::new(community_cache(COMMUNITY))));
+    assert_eq!(m.wm().community_rules().len(), 3);
+    env.write_config("[community_rules]\ninterval_hours = 0\n");
+    m.handle(Msg::ConfigChanged);
+    assert_eq!(m.wm().community_rules().len(), 3, "an invalid configuration changes nothing");
+}
+
+/// The machine policy can switch the community rules off; the user file cannot switch them on.
+#[test]
+fn community_rules_can_be_disabled_by_policy() {
+    let env = Env::new("community-policy");
+    env.write_config(&format!("{BASE_CONFIG}[community_rules]\nenabled = true\n"));
+    write_community_cache(&env, COMMUNITY);
+    let mut loaded = env.loaded();
+    loaded.config.community_rules.enabled = false;
+    loaded.locked_keys = vec!["community_rules.enabled".into()];
+    let (tx, _) = broadcast::channel(16);
+    let mut m = Manager::new(Desktop::with_monitors(1), loaded, env.options(), tx, None).unwrap();
+    m.start();
+    assert!(m.wm().community_rules().is_empty());
+    let status = community_status(&mut m);
+    assert!(!status.enabled && status.locked);
+    let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
+    assert!(message.contains("disabled by the machine policy"), "{message}");
 }

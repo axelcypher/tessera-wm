@@ -14,6 +14,7 @@
 #![warn(missing_docs)]
 
 pub mod bar;
+pub mod community;
 pub mod fx;
 pub mod hotkey;
 mod load;
@@ -40,6 +41,7 @@ use tessera_core::settings::{
 };
 
 pub use bar::BarConfig;
+pub use community::CommunityRulesConfig;
 pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
 pub use load::{
@@ -147,6 +149,9 @@ pub struct Config {
     pub monitors: Vec<MonitorSettings>,
     /// `[[rules]]`: window rules.
     pub rules: Vec<Rule>,
+    /// `[community_rules]`: komorebi's community application rules, downloaded regularly and
+    /// applied below `[[rules]]`.
+    pub community_rules: CommunityRulesConfig,
     /// `[hotkeys]`: built-in hotkeys and binding modes.
     pub hotkeys: HotkeySettings,
     /// `[bar]`: the built-in status bar.

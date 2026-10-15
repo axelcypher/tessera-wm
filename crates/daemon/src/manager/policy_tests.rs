@@ -89,6 +89,8 @@ fn options(dir: &Path) -> Options {
         companions: false,
         hidden_mirror: std::sync::Arc::default(),
         stop: crate::msg::StopSignal::default(),
+        community_cache: dir.join("community-rules.json"),
+        community_updates: false,
     }
 }
 

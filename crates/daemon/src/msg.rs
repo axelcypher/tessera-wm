@@ -109,6 +109,8 @@ pub enum Msg {
     CompanionExited,
     /// The title bar of a window was given back (see [`crate::platform::Platform::confirms_titlebars`]).
     TitlebarRestored(WindowId),
+    /// A new version of the community rules was downloaded (and cached).
+    CommunityRules(Box<tessera_config::community::Cache>),
     /// Stop the daemon (logoff, shutdown, console close).
     Shutdown(&'static str),
 }

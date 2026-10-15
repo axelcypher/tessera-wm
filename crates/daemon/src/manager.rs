@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_config::community::{Cache, CommunityStatus};
 use tessera_config::hotkey::FocusedApp;
 use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
@@ -28,6 +29,7 @@ use tessera_core::{Command, Effect, Event, MonitorInfo, WindowId, WindowManager}
 use tessera_ipc::{Notification, Peer, Request, Response};
 use tokio::sync::broadcast;
 
+use crate::community;
 use crate::hotkeys::HotkeyEngine;
 use crate::msg::{IpcCall, Msg, RawEvent, RawKind, StopSignal, TrayCommand};
 use crate::platform::{Platform, TrayStatus};
@@ -87,6 +89,10 @@ pub struct Options {
     pub hidden_mirror: Arc<Mutex<BTreeMap<WindowId, HidingBehaviour>>>,
     /// Stop requests that overtake queued messages (session end).
     pub stop: StopSignal,
+    /// Cache of the community rules (the last good download).
+    pub community_cache: PathBuf,
+    /// Download the community rules in the background (needs the message channel).
+    pub community_updates: bool,
 }
 
 impl Options {
@@ -103,6 +109,8 @@ impl Options {
             companions: true,
             hidden_mirror: Arc::default(),
             stop: StopSignal::default(),
+            community_cache: tessera_config::paths::community_rules_cache(),
+            community_updates: true,
         }
     }
 }
@@ -176,6 +184,12 @@ pub struct Manager<P: Platform> {
     tray: TrayStatus,
     panics: Vec<u64>,
     stopping: Option<Exit>,
+    /// The last good download of the community rules.
+    community_cache: Option<Cache>,
+    /// What the conversion of the community rules found (entries, exclusions, skipped).
+    community_info: CommunityStatus,
+    /// The updater thread of the community rules.
+    community: Option<community::Handle>,
 }
 
 impl<P: Platform> std::fmt::Debug for Manager<P> {
@@ -205,7 +219,12 @@ impl<P: Platform> Manager<P> {
         for e in errors {
             tracing::warn!("{e}");
         }
-        Ok(Self {
+        // Read before the first window is managed, so that the community rules apply to it.
+        let community_cache = tessera_config::community::load_cache(&options.community_cache).unwrap_or_else(|e| {
+            tracing::warn!("community rules: {e}");
+            None
+        });
+        let mut manager = Self {
             platform,
             wm,
             config: loaded.config,
@@ -234,7 +253,12 @@ impl<P: Platform> Manager<P> {
             tray: TrayStatus::default(),
             panics: Vec::new(),
             stopping: None,
-        })
+            community_cache,
+            community_info: CommunityStatus::default(),
+            community: None,
+        };
+        manager.apply_community_rules("cache");
+        Ok(manager)
     }
 
     /// The window manager (for tests and diagnostics).
@@ -273,6 +297,7 @@ impl<P: Platform> Manager<P> {
     /// hotkeys and starts the companions.
     pub fn start(&mut self) {
         self.take_over(true);
+        self.start_community_updates();
     }
 
     /// See [`Self::start`]. `inherit`: read what a previous instance left behind (the state
@@ -712,6 +737,10 @@ impl<P: Platform> Manager<P> {
             }
             Msg::CompanionExited => self.poll_companions(),
             Msg::TitlebarRestored(w) => self.titlebar_confirmed(w),
+            Msg::CommunityRules(cache) => {
+                self.community_cache = Some(*cache);
+                self.apply_community_rules("download");
+            }
             Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
         }
     }
@@ -1071,6 +1100,14 @@ impl<P: Platform> Manager<P> {
                 },
                 Err(e) => Response::error(e.to_string()),
             },
+            Request::CommunityRules => match serde_json::to_value(self.community_status()) {
+                Ok(value) => Response::Json { value },
+                Err(e) => Response::error(e.to_string()),
+            },
+            Request::UpdateCommunityRules => match self.update_community_rules() {
+                Ok(message) => Response::Ok { message: Some(message) },
+                Err(e) => Response::error(e),
+            },
             Request::Subscribe => Response::error("subscriptions are handled by the IPC server"),
         };
         // Apply the effects before answering so that scripts observe the new state.
@@ -1293,6 +1330,7 @@ impl<P: Platform> Manager<P> {
 
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
         self.wm.update_settings(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
+        let community_changed = loaded.config.community_rules != self.config.community_rules;
         self.platform.configure(self.wm.settings());
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
         for e in errors {
@@ -1314,10 +1352,101 @@ impl<P: Platform> Manager<P> {
         if rewatch {
             self.watch_config();
         }
+        if community_changed {
+            self.apply_community_rules("configuration");
+            if let Some(updater) = &self.community {
+                updater.configure(self.config.community_rules.clone());
+            }
+        }
         self.sync_runtime_state();
         self.update_companions();
         tracing::info!("configuration applied");
         Ok(())
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Community rules
+    // ----------------------------------------------------------------------------------------
+
+    /// Starts the updater thread of the community rules (once).
+    fn start_community_updates(&mut self) {
+        if !self.options.community_updates || self.community.is_some() {
+            return;
+        }
+        let Some(tx) = self.msg_tx.clone() else { return };
+        match community::spawn(
+            community::system_http(),
+            self.options.community_cache.clone(),
+            self.config.community_rules.clone(),
+            tx,
+        ) {
+            Ok(handle) => self.community = Some(handle),
+            Err(e) => tracing::warn!(error = %e, "cannot start the community rules updater"),
+        }
+    }
+
+    /// Converts the cached community rules with the current configuration and applies them as
+    /// the layer below the configured rules, if they changed. `why`: what triggered it (logged).
+    fn apply_community_rules(&mut self, why: &'static str) {
+        let (rules, info) = community::rules_from(self.community_cache.as_ref(), &self.config.community_rules);
+        self.community_info = info;
+        let (added, removed) = community::diff(self.wm.community_rules(), &rules);
+        if added == 0 && removed == 0 {
+            return;
+        }
+        let total = rules.len();
+        match self.wm.set_community_rules(rules) {
+            Ok(()) => tracing::info!(added, removed, total, source = why, "community rules applied"),
+            Err(e) => tracing::warn!("community rules not applied: {e}"),
+        }
+    }
+
+    /// Whether the machine policy sets `[community_rules] enabled`.
+    fn community_locked(&self) -> bool {
+        self.locked_keys.iter().any(|k| {
+            k == tessera_config::policy::ALL_SETTINGS || k == "community_rules" || k == "community_rules.enabled"
+        })
+    }
+
+    /// The status of the community rules (`tesserac rules community`).
+    fn community_status(&self) -> CommunityStatus {
+        let config = &self.config.community_rules;
+        let mut s = self.community.as_ref().map(community::Handle::status).unwrap_or_else(|| {
+            let cache = self.community_cache.as_ref().filter(|c| c.is_from(&config.url));
+            CommunityStatus {
+                last_check: cache.map(|c| c.checked_at),
+                downloaded_at: cache.map(|c| c.fetched_at),
+                ..CommunityStatus::default()
+            }
+        });
+        s.enabled = config.enabled;
+        s.locked = self.community_locked();
+        s.url.clone_from(&config.url);
+        s.interval_hours = config.interval_hours;
+        s.cache_file = self.options.community_cache.display().to_string();
+        s.entries = self.community_info.entries;
+        s.excluded = self.community_info.excluded;
+        s.skipped.clone_from(&self.community_info.skipped);
+        s.rules = self.wm.community_rules().len();
+        if !config.enabled {
+            s.next_check = None;
+            s.checking = false;
+        }
+        s
+    }
+
+    /// `tesserac rules update`: starts a check for a new version.
+    fn update_community_rules(&self) -> Result<String, String> {
+        if !self.config.community_rules.enabled {
+            return Err(if self.community_locked() {
+                "the community rules are disabled by the machine policy".to_owned()
+            } else {
+                "the community rules are disabled ([community_rules] enabled = false)".to_owned()
+            });
+        }
+        let updater = self.community.as_ref().ok_or("the community rules updater is not running")?;
+        updater.check_now();
+        Ok("checking for a new version of the community rules".to_owned())
     }
 
     fn watch_config(&mut self) {
@@ -1588,6 +1717,7 @@ impl<P: Platform> Manager<P> {
             Ok(wm) => {
                 // Keep the windows that were alive; the arrangement starts from scratch.
                 self.wm = wm;
+                self.apply_community_rules("restart");
                 self.moving = None;
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;

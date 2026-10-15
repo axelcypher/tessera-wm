@@ -1,6 +1,7 @@
 //! Windows platform layer: process setup, the platform thread and the effect executor.
 
 mod border;
+pub mod http;
 pub mod info;
 mod mover;
 pub mod platform;

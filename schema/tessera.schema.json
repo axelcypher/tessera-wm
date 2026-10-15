@@ -85,6 +85,16 @@
         "width": 3
       }
     },
+    "community_rules": {
+      "description": "`[community_rules]`: komorebi's community application rules, downloaded regularly and\napplied below `[[rules]]`.",
+      "$ref": "#/$defs/CommunityRulesConfig",
+      "default": {
+        "enabled": true,
+        "exclude": [],
+        "interval_hours": 24,
+        "url": "https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json"
+      }
+    },
     "daemon": {
       "description": "`[daemon]`: process level behaviour (logging, companions, hot reload).",
       "$ref": "#/$defs/DaemonSettings",
@@ -944,6 +954,38 @@
       "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
       "type": "string",
       "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load)(\\s.*)?$"
+    },
+    "CommunityRulesConfig": {
+      "description": "The `[community_rules]` section.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Download komorebi's community application rules regularly and apply them below your own\nrules (your rules always win). Makes an HTTPS request to `url` every `interval_hours`.",
+          "type": "boolean",
+          "default": true
+        },
+        "exclude": {
+          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`, which skips the rules for that\nexecutable). Case-insensitive.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "interval_hours": {
+          "description": "Hours between checks for a new version (1 to 720).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 24,
+          "minimum": 0
+        },
+        "url": {
+          "description": "HTTPS address of the community `applications.json`.",
+          "type": "string",
+          "default": "https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json"
+        }
+      },
+      "additionalProperties": false
     },
     "CrossMonitorMove": {
       "description": "What happens when a container is moved past the edge of a monitor.",

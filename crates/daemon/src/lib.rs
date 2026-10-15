@@ -21,12 +21,15 @@
 //!   applications' windows (transparency, title bars, placement); a window whose application
 //!   does not respond only holds up its own changes ([`style_queue`]).
 //! * **Writer thread** ([`store::Writer`]): writes the state files.
+//! * **Community rules thread** ([`community`]): downloads komorebi's community application
+//!   rules periodically (HTTPS) and hands new versions to the manager.
 //!
 //! Everything except the platform glue in `win` is portable and covered by tests that run the
 //! manager against a simulated desktop.
 
 #![warn(missing_docs)]
 
+pub mod community;
 pub mod descriptions;
 pub mod hotkeys;
 pub mod icon;

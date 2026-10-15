@@ -40,7 +40,9 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
                         text: format!("{:?}|{:?}|{:?}", peer.pid, peer.elevated.is_some(), peer.integrity.is_some()),
                     }),
                     Request::Command { command } => Reply::Response(Response::Text { text: command }),
-                    Request::Query { .. } => Reply::Response(Response::error("unsupported")),
+                    Request::Query { .. } | Request::CommunityRules | Request::UpdateCommunityRules => {
+                        Reply::Response(Response::error("unsupported"))
+                    }
                 }
             },
             notifications,
