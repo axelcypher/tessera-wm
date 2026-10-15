@@ -7,6 +7,7 @@ use tessera_config::RgbConfig;
 use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
 
 use crate::color::Calibration;
+use crate::hid::Selector;
 use crate::mapping::Placement;
 use crate::{ConnectionState, DeviceStatus};
 
@@ -102,11 +103,12 @@ pub(crate) enum WorkerKey {
     Govee { host: String, port: u16 },
     /// One QMK keyboard (`match` text, or the first keyboard with a module); the layout file is
     /// part of the key, so changing it reconnects.
-    Qmk { matcher: Option<String>, layout_file: Option<String> },
+    Qmk { select: Selector, layout_file: Option<String> },
     /// One Roccat Kone Aimo mouse (`match` text, or the first one found).
-    Roccat { matcher: Option<String> },
-    /// One Corsair Hydro Platinum / Pro XT / Elite RGB cooler (`match` text, or the first one).
-    CorsairHydro { matcher: Option<String> },
+    Roccat { select: Selector },
+    /// One Corsair cooler: Hydro Platinum / Pro XT / Elite RGB, or a CoolIT-made one (`match`
+    /// text, or the first one).
+    CorsairHydro { select: Selector },
 }
 
 impl WorkerKey {
@@ -124,11 +126,14 @@ impl WorkerKey {
     }
 
     /// Whether two workers talk to the same peer, so a new one must wait until the old one has
-    /// let go of the devices. All Razer workers share the local Chroma SDK.
+    /// let go of the devices. All Razer workers share the local Chroma SDK; USB workers are told
+    /// apart by their `match` text.
     pub(crate) fn same_peer(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
-            (Self::Qmk { matcher: m1, .. }, Self::Qmk { matcher: m2, .. }) => m1 == m2,
+            (Self::Qmk { select: s1, .. }, Self::Qmk { select: s2, .. })
+            | (Self::Roccat { select: s1 }, Self::Roccat { select: s2 })
+            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 }) => s1.matcher == s2.matcher,
             (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
                 h1 == h2 && p1 == p2
             }
@@ -158,14 +163,16 @@ impl WorkerKey {
             Self::Razer { .. } => "Razer Chroma SDK".into(),
             Self::Nanoleaf { host, port, .. } => format!("Nanoleaf {}", crate::net::peer(host, *port)),
             Self::Govee { host, port } => format!("Govee light {}", crate::net::peer(host, *port)),
-            Self::Qmk { matcher: Some(m), .. } => format!("QMK keyboard '{m}'"),
-            Self::Qmk { matcher: None, .. } => "QMK keyboard".into(),
-            Self::Roccat { matcher: Some(m) } => format!("Roccat mouse '{m}'"),
-            Self::Roccat { matcher: None } => "Roccat mouse".into(),
-            Self::CorsairHydro { matcher: Some(m) } => format!("Corsair cooler '{m}'"),
-            Self::CorsairHydro { matcher: None } => "Corsair cooler".into(),
+            Self::Qmk { select, .. } => labelled("QMK keyboard", select),
+            Self::Roccat { select } => labelled("Roccat mouse", select),
+            Self::CorsairHydro { select } => labelled("Corsair cooler", select),
         }
     }
+}
+
+/// "What 'match'", or just "What".
+fn labelled(what: &str, select: &Selector) -> String {
+    select.matcher.as_deref().map_or_else(|| what.to_owned(), |m| format!("{what} '{m}'"))
 }
 
 /// One worker to run.
@@ -329,11 +336,11 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
             RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro => {
-                let matcher = spec.hid_match.clone();
+                let select = Selector { matcher: spec.hid_match.clone(), exclude: Vec::new() };
                 let key = match d.backend {
-                    RgbBackend::Qmk => WorkerKey::Qmk { matcher, layout_file: spec.layout_file.clone() },
-                    RgbBackend::Roccat => WorkerKey::Roccat { matcher },
-                    _ => WorkerKey::CorsairHydro { matcher },
+                    RgbBackend::Qmk => WorkerKey::Qmk { select, layout_file: spec.layout_file.clone() },
+                    RgbBackend::Roccat => WorkerKey::Roccat { select },
+                    _ => WorkerKey::CorsairHydro { select },
                 };
                 if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
                     let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
@@ -345,6 +352,7 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         }
     }
 
+    reserve_matched_devices(&mut single);
     plan.workers.extend(openrgb);
     plan.workers.extend(wled);
     plan.workers.extend(single);
@@ -353,6 +361,36 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         plan.workers.push(WorkerPlan { key: WorkerKey::Razer { devices }, specs: razer, settings: settings(false) });
     }
     plan
+}
+
+/// The `select` of a USB worker, mutably.
+fn selector(key: &mut WorkerKey) -> Option<&mut Selector> {
+    match key {
+        WorkerKey::Qmk { select, .. } | WorkerKey::Roccat { select } | WorkerKey::CorsairHydro { select } => {
+            Some(select)
+        }
+        _ => None,
+    }
+}
+
+/// A USB worker without `match` leaves the devices alone that another configured device of its
+/// backend selects with its `match` (it takes the first other device found).
+fn reserve_matched_devices(workers: &mut [WorkerPlan]) {
+    let matched: Vec<(RgbBackend, String)> = workers
+        .iter_mut()
+        .filter_map(|w| {
+            let backend = w.key.backend();
+            selector(&mut w.key).and_then(|s| s.matcher.clone()).map(|m| (backend, m))
+        })
+        .collect();
+    for w in workers.iter_mut() {
+        let backend = w.key.backend();
+        if let Some(select) = selector(&mut w.key)
+            && select.matcher.is_none()
+        {
+            select.exclude = matched.iter().filter(|(b, _)| *b == backend).map(|(_, m)| m.clone()).collect();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -511,6 +549,16 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(errors[0], (1, "Roccat mouse is already driven by device 'Mouse'".into()));
         assert_eq!(errors[1], (4, "Corsair cooler is already driven by device 'AIO'".into()));
+        // The mouse without `match` leaves the Remastered to its device; the cooler has no
+        // matched sibling.
+        let select = |i: usize| match &plan.workers[i].key {
+            WorkerKey::Roccat { select } | WorkerKey::CorsairHydro { select } => select.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(select(0), Selector { matcher: None, exclude: vec!["1e7d:2e2c".into()] });
+        assert_eq!(select(1), Selector { matcher: Some("1e7d:2e2c".into()), exclude: Vec::new() });
+        assert_eq!(select(2), Selector::default());
+        assert!(plan.workers[0].key.same_peer(&WorkerKey::Roccat { select: Selector::default() }));
     }
 
     #[test]

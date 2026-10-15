@@ -14,14 +14,15 @@
 //! After the first `E2` the firmware shows the received colours instead of its own effect. It
 //! returns to its own effect on `E3` and on its own after a short time without frames
 //! (`TESSERA_RGB_TIMEOUT`, 2.5 s by default), so a crashed or stopped Tessera never leaves the
-//! keyboard frozen. Tessera repeats the frame every [`KEEPALIVE`] while nothing changes.
+//! keyboard frozen. Tessera repeats the frame [`KEEPALIVE`] after the last report it sent, also
+//! while the frames it gets do not change.
 //!
 //! Keyboards with SignalRGB's QMK module (SRGBmods/QMK_Community_Module, protocol 1.0.x) work
 //! too, so they need no new firmware: `22` (protocol version, reply `22 1 0 x`), `27` (LED count,
 //! reply `27 n`), `25`/`26` (SignalRGB mode on/off: off reloads the keyboard's saved effect) and
 //! `24 index n (r g b)×n` (at most nine LEDs, no reply). That module reports no LED positions
 //! (they come from the keyboard's `keyboard.json`, see `layout_file`) and has no timeout, so
-//! Tessera always switches the mode off when it stops.
+//! Tessera sends it no keepalive and always switches the mode off when it stops.
 
 use std::fmt;
 use std::io;
@@ -33,7 +34,7 @@ use tracing::debug;
 
 use crate::DeviceStatus;
 use crate::color::Rgb;
-use crate::hid::{HidBus, HidDevice, HidFilter, HidLink};
+use crate::hid::{Claim, Claims, HidBus, HidDevice, HidFilter, HidLink, Selector, skipped_message};
 use crate::mapping::AutoGeometry;
 use crate::spec::DeviceSpec;
 use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
@@ -305,6 +306,8 @@ pub(crate) struct Session {
     /// Colours last sent per LED (`None` until the first frame).
     sent: Option<Vec<Rgb>>,
     last_send: Option<Instant>,
+    /// No other worker drives the keyboard while the session lasts.
+    _claim: Claim,
 }
 
 impl fmt::Debug for Session {
@@ -316,12 +319,12 @@ impl fmt::Debug for Session {
 /// The worker of one configured keyboard.
 #[derive(Debug)]
 pub(crate) struct Qmk {
-    matcher: Option<String>,
+    select: Selector,
 }
 
 impl Qmk {
-    pub(crate) fn new(matcher: Option<String>) -> Self {
-        Self { matcher }
+    pub(crate) fn new(select: Selector) -> Self {
+        Self { select }
     }
 
     /// Opens the first matching keyboard that answers the handshake. `layout`: LED positions from
@@ -329,31 +332,41 @@ impl Qmk {
     fn connect(
         &self,
         bus: &dyn HidBus,
+        claims: &Claims,
+        owner: &str,
         layout: Option<&[[f32; 2]]>,
-    ) -> Result<(Box<dyn HidLink>, Keyboard), WorkerError> {
+    ) -> Result<(Box<dyn HidLink>, Keyboard, Claim), WorkerError> {
         let all = bus
             .devices(&HidFilter { usage_page: Some(USAGE_PAGE), usage: Some(USAGE), ..HidFilter::default() })
             .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
-        let candidates: Vec<&HidDevice> =
-            all.iter().filter(|d| self.matcher.as_deref().is_none_or(|m| d.matches(m))).collect();
         let mut problems = Vec::new();
-        for device in &candidates {
+        let mut skipped = Vec::new();
+        for device in all.iter().filter(|d| self.select.wants(d)) {
+            let claim = match self.select.claim(claims, device, owner) {
+                Ok(claim) => claim,
+                Err(why) => {
+                    skipped.push((device.label(), why));
+                    continue;
+                }
+            };
             match handshake(bus, device, layout) {
-                Ok(found) => return Ok(found),
+                Ok((link, keyboard)) => return Ok((link, keyboard, claim)),
                 Err(e) => {
                     debug!("QMK keyboard {}: {e}", device.label());
                     problems.push(format!("{}: {e}", device.label()));
                 }
             }
         }
-        let wanted = self.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
-        Err(WorkerError::Failed(if problems.is_empty() {
+        let wanted = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
+        Err(WorkerError::Failed(if !problems.is_empty() {
+            format!("no QMK keyboard{wanted} answered: {}", problems.join("; "))
+        } else if let Some(skipped) = skipped_message(&skipped) {
+            format!("no other QMK keyboard{wanted} found: {skipped}")
+        } else {
             format!(
                 "no QMK keyboard{wanted} with raw HID found – is it connected, and is Tessera's (or SignalRGB's) RGB \
                  module in its firmware (see docs/rgb.md)?"
             )
-        } else {
-            format!("no QMK keyboard{wanted} answered: {}", problems.join("; "))
         }))
     }
 
@@ -366,6 +379,7 @@ impl Qmk {
             session.mode_on = true;
         }
         let previous = session.sent.as_deref().filter(|p| p.len() == colors.len());
+        let mut sent_any = false;
         for (chunk, part) in colors.chunks(PER_PACKET).enumerate() {
             let start = chunk * PER_PACKET;
             let unchanged = previous.is_some_and(|p| p[start..start + part.len()] == *part);
@@ -381,9 +395,14 @@ impl Qmk {
                 }
             };
             send_report(session.link.as_mut(), &report).map_err(failed)?;
+            sent_any = true;
         }
         session.sent = Some(colors.to_vec());
-        session.last_send = Some(Instant::now());
+        // Only a report that went out restarts the keepalive: an unchanged frame sends nothing,
+        // and the firmware's timeout keeps running.
+        if sent_any {
+            session.last_send = Some(Instant::now());
+        }
         Ok(())
     }
 }
@@ -522,10 +541,12 @@ impl Backend for Qmk {
             Some(path) => Some(read_layout_file(&path)?),
             None => None,
         };
-        let (link, keyboard) = self.connect(bus.0.as_ref(), layout.as_deref())?;
+        let owner = ctx.specs().first().map(|s| s.name.clone()).unwrap_or_default();
+        let (link, keyboard, claim) =
+            self.connect(bus.0.as_ref(), &ctx.timing.hid_claims, &owner, layout.as_deref())?;
         let (label, protocol) = (keyboard.label.clone(), keyboard.protocol);
         ctx.set_discovered(Discovered::Qmk(Arc::new(keyboard)));
-        Ok(Session { link, label, protocol, mode_on: false, sent: None, last_send: None })
+        Ok(Session { link, label, protocol, mode_on: false, sent: None, last_send: None, _claim: claim })
     }
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
@@ -544,14 +565,19 @@ impl Backend for Qmk {
     }
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
-        let due = session.last_send.is_some_and(|t| t.elapsed() >= KEEPALIVE);
-        if due && let Some(colors) = session.sent.clone() {
+        if self.next_tick(session).is_some_and(|at| Instant::now() >= at)
+            && let Some(colors) = session.sent.clone()
+        {
             Self::send_colors(session, &colors, true)?;
         }
         Ok(())
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {
+        // Only Tessera's module has a timeout; SignalRGB's keeps the colours on its own.
+        if session.protocol != Protocol::Tessera {
+            return None;
+        }
         session.sent.as_ref().and(session.last_send).map(|t| t + KEEPALIVE)
     }
 

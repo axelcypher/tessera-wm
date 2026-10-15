@@ -77,6 +77,8 @@ pub(crate) struct Timing {
     pub nanoleaf_stream_port: u16,
     /// QMK, Roccat, Corsair: the HID devices (the system's; tests use simulated devices).
     pub hid_bus: crate::hid::BusHandle,
+    /// QMK, Roccat, Corsair: which worker drives which HID device (one set per manager).
+    pub hid_claims: crate::hid::Claims,
 }
 
 impl Default for Timing {
@@ -99,6 +101,7 @@ impl Default for Timing {
             wled_http_port: 80,
             nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
             hid_bus: crate::hid::BusHandle::system(),
+            hid_claims: crate::hid::Claims::default(),
         }
     }
 }
@@ -956,9 +959,9 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
         WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
         WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
-        WorkerKey::Qmk { matcher, .. } => run(crate::qmk::Qmk::new(matcher), ctx),
-        WorkerKey::Roccat { matcher } => run(crate::roccat::Roccat::new(matcher), ctx),
-        WorkerKey::CorsairHydro { matcher } => run(crate::corsair::CorsairHydro::new(matcher), ctx),
+        WorkerKey::Qmk { select, .. } => run(crate::qmk::Qmk::new(select), ctx),
+        WorkerKey::Roccat { select } => run(crate::roccat::Roccat::new(select), ctx),
+        WorkerKey::CorsairHydro { select } => run(crate::corsair::CorsairHydro::new(select), ctx),
     }
 }
 

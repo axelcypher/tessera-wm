@@ -1,6 +1,11 @@
 //! HID access on Windows for [`crate::hid`]: enumeration through SetupAPI, overlapped reads
-//! and writes with timeouts (a device that stops answering never blocks the worker), feature
-//! reports, and the list of all USB devices for the diagnostic.
+//! and writes with timeouts (a device that stops answering input or output reports does not
+//! block the worker), feature reports, and the list of all USB devices for the diagnostic.
+//!
+//! Feature reports (`HidD_SetFeature`, `HidD_GetFeature`, used for the Roccat mice) are
+//! synchronous and have no timeout of their own: a device that hangs in one blocks its worker
+//! until the system gives up. Shutting down is bounded all the same, since the manager joins
+//! the workers with a deadline.
 
 use std::io;
 use std::time::Duration;

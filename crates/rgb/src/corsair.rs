@@ -24,11 +24,14 @@
 //! The cooler keeps the colours it was sent, so there is no keepalive; on exit it is set to
 //! black (it has no effect of its own to return to).
 //!
-//! **Older Corsair coolers** are recognised by their product id and reported as unsupported:
-//! the Asetek-made ones (H80i GT, H100i GTX, H110i GTX, H80i v2, H100i v2, H115i and the Pro
-//! series) talk over USB bulk transfers, which need a WinUSB/libusb driver; the CoolIT-made ones
-//! (H80i, H100i, H110i, H110i GT: product id `0c04`, shared with other Corsair Link devices) use
-//! another HID protocol whose lighting commands are not publicly documented.
+//! **The CoolIT-made coolers** (H80i, H100i, H100i GT, H110i, H110i GT: product id `0c04`,
+//! shared with other Corsair Link devices) speak the Corsair Link protocol: one colour for the
+//! pump LED, see [`crate::coolit`]. The same `backend = "corsair-hydro"` drives them; the
+//! family follows from the product id.
+//!
+//! **The Asetek-made coolers** (H80i GT, H100i GTX, H110i GTX, H80i v2, H100i v2, H115i and the
+//! Pro series) are recognised by their product id and reported as unsupported: they talk over
+//! USB bulk transfers, which need a WinUSB/libusb driver.
 
 use std::fmt;
 use std::io;
@@ -39,7 +42,10 @@ use tessera_config::fx::RgbBackend;
 use tracing::debug;
 
 use crate::color::Rgb;
-use crate::hid::{Found, HidBus, HidDevice, HidFilter, HidLink, Known, circle};
+use crate::coolit;
+use crate::hid::{
+    Claim, Claims, Found, HidBus, HidDevice, HidFilter, HidLink, Known, Selector, circle, skipped_message,
+};
 use crate::worker::{Backend, Ctx, Discovered, Frame, WorkerError};
 
 /// Corsair's USB vendor id.
@@ -72,7 +78,7 @@ pub(crate) enum Family {
     Platinum { fans: u8, fan_leds: u8 },
     /// Made by Asetek: USB bulk transfers (not supported).
     Asetek,
-    /// Made by CoolIT, Corsair Link over HID (not supported).
+    /// Made by CoolIT, Corsair Link over HID: the pump LED ([`crate::coolit`]).
     CoolIt,
 }
 
@@ -80,14 +86,10 @@ impl Family {
     /// Why a cooler of this family cannot be driven (`None`: it can).
     fn unsupported(self) -> Option<&'static str> {
         match self {
-            Self::Platinum { .. } => None,
+            Self::Platinum { .. } | Self::CoolIt => None,
             Self::Asetek => Some(
                 "it is made by Asetek and talks over USB bulk transfers, not HID, which would need a WinUSB/libusb \
                  driver",
-            ),
-            Self::CoolIt => Some(
-                "it is made by CoolIT (Corsair Link) and uses another HID protocol whose lighting commands are not \
-                 publicly documented",
             ),
         }
     }
@@ -110,16 +112,15 @@ impl Model {
         }
     }
 
-    /// LED positions in millimetres (y down): the pump head as a ring, then each fan's LEDs on
-    /// a circle, the fans side by side to the right of the pump.
+    /// LED positions in millimetres (y down, Platinum family): the pump head as a ring, then
+    /// each fan's LEDs on a circle, the fans side by side to the right of the pump.
     pub(crate) fn points(&self) -> Vec<[f32; 2]> {
+        let Family::Platinum { fans, fan_leds } = self.family else { return Vec::new() };
         let mut points: Vec<[f32; 2]> = circle([0.0, 0.0], 25.0, PUMP_LEDS).collect();
-        if let Family::Platinum { fans, fan_leds } = self.family {
-            let radius = if fan_leds > 4 { 50.0 } else { 15.0 };
-            for fan in 0..fans {
-                let centre = [110.0 + 140.0 * f32::from(fan), 0.0];
-                points.extend(circle(centre, radius, usize::from(fan_leds)));
-            }
+        let radius = if fan_leds > 4 { 50.0 } else { 15.0 };
+        for fan in 0..fans {
+            let centre = [110.0 + 140.0 * f32::from(fan), 0.0];
+            points.extend(circle(centre, radius, usize::from(fan_leds)));
         }
         points
     }
@@ -158,7 +159,7 @@ pub(crate) const MODELS: [Model; 24] = [
     other(0x0C14, "Corsair Hydro H110i Pro", Family::Asetek),
     other(0x0C15, "Corsair Hydro H100i Pro", Family::Asetek),
     other(0x0C16, "Corsair Hydro H80i Pro", Family::Asetek),
-    other(0x0C04, "Corsair Link device (CoolIT cooler: H80i, H100i, H110i, H110i GT)", Family::CoolIt),
+    other(coolit::PID, "Corsair Link device (CoolIT cooler: H80i, H100i, H100i GT, H110i, H110i GT)", Family::CoolIt),
 ];
 
 /// The model of a Corsair cooler.
@@ -171,10 +172,13 @@ pub(crate) fn identify(vid: u16, pid: u16) -> Option<Known> {
     model(vid, pid).map(|m| Known {
         model: m.name.into(),
         backend: m.family.unsupported().is_none().then_some(RgbBackend::CorsairHydro),
-        note: m
-            .family
-            .unsupported()
-            .map_or_else(|| "backend = \"corsair-hydro\"".into(), |why| format!("not supported: {why}")),
+        note: match (m.family, m.family.unsupported()) {
+            (_, Some(why)) => format!("not supported: {why}"),
+            (Family::CoolIt, None) => "backend = \"corsair-hydro\" (one colour for the pump LED; Tessera reads \
+                                       which model it is when it connects)"
+                .into(),
+            (_, None) => "backend = \"corsair-hydro\"".into(),
+        },
     })
 }
 
@@ -311,8 +315,8 @@ impl Channel {
     }
 }
 
-/// An open cooler.
-pub(crate) struct Session {
+/// An open Hydro Platinum cooler.
+pub(crate) struct Platinum {
     channel: Channel,
     label: String,
     led_count: usize,
@@ -322,13 +326,52 @@ pub(crate) struct Session {
     missed: u8,
 }
 
-impl fmt::Debug for Session {
+impl fmt::Debug for Platinum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session").field("label", &self.label).field("led_count", &self.led_count).finish()
+        f.debug_struct("Platinum").field("label", &self.label).field("led_count", &self.led_count).finish()
     }
 }
 
+/// An open cooler of either family.
+#[derive(Debug)]
+pub(crate) enum Kind {
+    Platinum(Platinum),
+    CoolIt(coolit::Session),
+}
+
+/// An open cooler.
+#[derive(Debug)]
+pub(crate) struct Session {
+    kind: Kind,
+    /// No other worker drives the cooler while the session lasts.
+    claim: Claim,
+}
+
 impl Session {
+    fn label(&self) -> &str {
+        match &self.kind {
+            Kind::Platinum(p) => &p.label,
+            Kind::CoolIt(c) => &c.label,
+        }
+    }
+
+    fn led_count(&self) -> usize {
+        match &self.kind {
+            Kind::Platinum(p) => p.led_count,
+            Kind::CoolIt(c) => c.led_count(),
+        }
+    }
+
+    /// Shows `colors` (all LEDs) unless they are shown already.
+    fn show(&mut self, colors: &[Rgb]) -> Result<(), String> {
+        match &mut self.kind {
+            Kind::Platinum(p) => p.send_colors(colors),
+            Kind::CoolIt(c) => c.show(colors),
+        }
+    }
+}
+
+impl Platinum {
     /// Sends one command; a missing reply is tolerated a few times in a row.
     fn command(&mut self, command: u8, data: &[u8]) -> Result<(), String> {
         match self.channel.exchange(command, None, data) {
@@ -366,7 +409,9 @@ impl Session {
 /// The worker of one configured cooler.
 #[derive(Debug)]
 pub(crate) struct CorsairHydro {
-    matcher: Option<String>,
+    select: Selector,
+    /// CoolIT coolers: the LED state from before Tessera took over, kept across reconnects.
+    coolit_saved: coolit::Saved,
 }
 
 /// "Model (vid:pid)".
@@ -375,30 +420,48 @@ fn label(device: &HidDevice, model: &Model) -> String {
 }
 
 impl CorsairHydro {
-    pub(crate) fn new(matcher: Option<String>) -> Self {
-        Self { matcher }
+    pub(crate) fn new(select: Selector) -> Self {
+        Self { select, coolit_saved: coolit::Saved::new() }
     }
 
-    /// Opens the first matching Platinum-family cooler that answers; reports recognised but
-    /// unsupported coolers otherwise.
-    fn connect(&self, bus: &dyn HidBus) -> Result<(Session, &'static Model), WorkerError> {
+    /// Opens the first matching supported cooler that answers (with its LED positions);
+    /// reports recognised but unsupported coolers otherwise.
+    fn connect(
+        &mut self,
+        bus: &dyn HidBus,
+        claims: &Claims,
+        owner: &str,
+    ) -> Result<(Session, Vec<[f32; 2]>), WorkerError> {
         let all = bus
             .devices(&HidFilter { vid: Some(VID), ..HidFilter::default() })
             .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
         let min = u16::try_from(REPORT_LEN + 1).unwrap_or(u16::MAX);
         let mut problems = Vec::new();
+        let mut skipped = Vec::new();
         for device in &all {
             let Some(model) = model(device.vid, device.pid).filter(|m| m.family.unsupported().is_none()) else {
                 continue;
             };
-            if self.matcher.as_deref().is_some_and(|m| !device.matches(m))
-                || device.input_len < min
-                || device.output_len < min
-            {
+            if !self.select.wants(device) || device.input_len < min || device.output_len < min {
                 continue;
             }
-            match handshake(bus, device, model) {
-                Ok(session) => return Ok((session, model)),
+            let claim = match self.select.claim(claims, device, owner) {
+                Ok(claim) => claim,
+                Err(why) => {
+                    skipped.push((label(device, model), why));
+                    continue;
+                }
+            };
+            let opened = if model.family == Family::CoolIt {
+                coolit::handshake(bus, device, &mut self.coolit_saved).map(|c| {
+                    let points = c.points();
+                    (Kind::CoolIt(c), points)
+                })
+            } else {
+                handshake(bus, device, model).map(|p| (Kind::Platinum(p), model.points()))
+            };
+            match opened {
+                Ok((kind, points)) => return Ok((Session { kind, claim }, points)),
                 Err(e) => {
                     debug!("Corsair cooler {}: {e}", device.path);
                     problems.push(format!("{}: {e}", label(device, model)));
@@ -407,6 +470,10 @@ impl CorsairHydro {
         }
         if !problems.is_empty() {
             return Err(WorkerError::Failed(problems.join("; ")));
+        }
+        let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
+        if let Some(skipped) = skipped_message(&skipped) {
+            return Err(WorkerError::Failed(format!("no other Corsair cooler{matching} found: {skipped}")));
         }
         // Not HID: the Asetek-made coolers only show up in the USB device list.
         let usb = bus.usb_devices().unwrap_or_default();
@@ -423,23 +490,22 @@ impl CorsairHydro {
         if !unsupported.is_empty() {
             return Err(WorkerError::Failed(unsupported.join("; ")));
         }
-        let matching = self.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
         Err(WorkerError::Failed(format!(
-            "no Corsair Hydro Platinum, Pro XT or Elite RGB cooler{matching} found – is its USB cable connected to \
-             a motherboard header? `tesserac fx usb-devices` lists the USB devices"
+            "no Corsair Hydro Platinum, Pro XT, Elite RGB or CoolIT-made cooler{matching} found – is its USB cable \
+             connected to a motherboard header? `tesserac fx usb-devices` lists the USB devices"
         )))
     }
 }
 
 /// Opens `device`, reads its status and sets up its LEDs.
-fn handshake(bus: &dyn HidBus, device: &HidDevice, model: &Model) -> Result<Session, String> {
+fn handshake(bus: &dyn HidBus, device: &HidDevice, model: &Model) -> Result<Platinum, String> {
     let link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
     let mut channel = Channel::new(link);
     let status = channel.status()?;
     let label = label(device, model);
     let (major, minor, patch) = status.firmware;
     debug!("{label}: firmware {major}.{minor}.{patch}, liquid {:.1} °C", status.liquid);
-    let mut session = Session { channel, label, led_count: model.led_count(), sent: None, missed: 0 };
+    let mut session = Platinum { channel, label, led_count: model.led_count(), sent: None, missed: 0 };
     for (command, table) in (CMD_LED_SETUP..).zip(led_setup()) {
         session.command(command, &table)?;
     }
@@ -451,8 +517,9 @@ impl Backend for CorsairHydro {
 
     fn open(&mut self, ctx: &mut Ctx) -> Result<Session, WorkerError> {
         let bus = ctx.timing.hid_bus.clone();
-        let (session, model) = self.connect(bus.0.as_ref())?;
-        ctx.set_discovered(Discovered::Hid(Arc::new(Found { label: session.label.clone(), points: model.points() })));
+        let owner = ctx.specs().first().map(|s| s.name.clone()).unwrap_or_default();
+        let (session, points) = self.connect(bus.0.as_ref(), &ctx.timing.hid_claims, &owner)?;
+        ctx.set_discovered(Discovered::Hid(Arc::new(Found { label: session.label().to_owned(), points })));
         Ok(session)
     }
 
@@ -462,29 +529,42 @@ impl Backend for CorsairHydro {
             return Ok(());
         }
         let result = match frame {
-            Some(f) if f.topo_gen == generation && f.colors.len() == session.led_count => {
-                session.send_colors(&f.colors)
-            }
+            Some(f) if f.topo_gen == generation && f.colors.len() == session.led_count() => session.show(&f.colors),
             Some(_) => Ok(()),
-            None => session.send_colors(&vec![[0; 3]; session.led_count]),
+            None => session.show(&vec![[0; 3]; session.led_count()]),
         };
         result.map_err(WorkerError::Failed)
     }
 
-    fn tick(&mut self, _session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
-        Ok(())
-    }
-
-    fn next_tick(&self, _session: &Session) -> Option<Instant> {
-        None
-    }
-
-    fn close(&mut self, mut session: Session, _ctx: &mut Ctx) {
-        // The cooler has no effect of its own to return to: leave it dark.
-        let black = vec![[0; 3]; session.led_count];
-        if let Err(e) = session.send_colors(&black) {
-            debug!("{}: cannot turn the LEDs off: {e}", session.label);
+    fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
+        match &mut session.kind {
+            Kind::Platinum(_) => Ok(()),
+            Kind::CoolIt(c) => c.tick().map_err(WorkerError::Failed),
         }
+    }
+
+    fn next_tick(&self, session: &Session) -> Option<Instant> {
+        match &session.kind {
+            Kind::Platinum(_) => None,
+            Kind::CoolIt(c) => c.next_tick(),
+        }
+    }
+
+    fn close(&mut self, session: Session, _ctx: &mut Ctx) {
+        let Session { kind, claim } = session;
+        match kind {
+            Kind::Platinum(mut p) => {
+                // The cooler has no effect of its own to return to: leave it dark.
+                let black = vec![[0; 3]; p.led_count];
+                if let Err(e) = p.send_colors(&black) {
+                    debug!("{}: cannot turn the LEDs off: {e}", p.label);
+                }
+            }
+            // Its mode and colours from before Tessera took over.
+            Kind::CoolIt(mut c) => c.restore(),
+        }
+        // Released only after the last request.
+        drop(claim);
     }
 }
 
@@ -565,16 +645,16 @@ mod tests {
         assert_eq!(model(VID, 0x0C19).unwrap().led_count(), 48);
         assert_eq!(model(VID, 0x0C22).unwrap().led_count(), 16);
         for m in &MODELS {
-            if m.family.unsupported().is_none() {
-                assert_eq!(m.points().len(), m.led_count(), "{}", m.name);
-            }
+            assert_eq!(m.points().len(), m.led_count(), "{}", m.name);
             assert_eq!(MODELS.iter().filter(|o| o.pid == m.pid).count(), 1, "{:04x} twice", m.pid);
         }
         assert_eq!(model(0x1E7D, 0x0C18), None);
         let gtx = identify(VID, 0x0C07).unwrap();
         assert_eq!((gtx.model.as_str(), gtx.backend), ("Corsair Hydro H110i GTX", None));
         assert!(gtx.note.contains("Asetek"));
-        assert!(identify(VID, 0x0C04).unwrap().note.contains("CoolIT"));
+        let coolit = identify(VID, 0x0C04).unwrap();
+        assert!(coolit.model.contains("CoolIT") && coolit.note.contains("pump LED"), "{coolit:?}");
+        assert_eq!(coolit.backend, Some(RgbBackend::CorsairHydro));
         assert_eq!(identify(VID, 0x0C21).unwrap().backend, Some(RgbBackend::CorsairHydro));
     }
 }

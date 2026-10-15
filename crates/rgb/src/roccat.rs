@@ -8,7 +8,11 @@
 //! |---|---|---|
 //! | control | `0E 06 01 m 00 FF` | `m = 1`: the LEDs show what the host sends; `m = 0`: the mouse's own effect |
 //! | LEDs | `0D 2E` + `(r g b 00)` × 11 | the colours of the eleven LEDs (46 bytes) |
+//! | status (read) | `04 s 00` | `s = 1`: ready, `3`: busy; Roccat's software reads it before taking control and after every LED report |
 //!
+//! Like OpenRGB (which follows Roccat Swarm here), Tessera reads the status report before it
+//! takes the LEDs over and after every LED report; the answer only goes to the debug log, and a
+//! mouse that does not answer it is driven all the same (the reads stop for the session).
 //! LED order: scroll wheel, left strip (four LEDs), right strip (four), lower left, lower right.
 //! Tessera takes the LEDs over when it connects, repeats the frame every [`KEEPALIVE`] while
 //! nothing changes and gives them back to the mouse's own effect (`m = 0`) when it stops or
@@ -24,7 +28,7 @@ use tessera_config::fx::RgbBackend;
 use tracing::debug;
 
 use crate::color::Rgb;
-use crate::hid::{Found, HidBus, HidDevice, HidFilter, HidLink, Known};
+use crate::hid::{Claim, Claims, Found, HidBus, HidDevice, HidFilter, HidLink, Known, Selector, skipped_message};
 use crate::worker::{Backend, Ctx, Discovered, Frame, WorkerError};
 
 /// Roccat's (Turtle Beach's) USB vendor id.
@@ -38,6 +42,12 @@ const INTERFACE: u8 = 0;
 const CONTROL: u8 = 0x0E;
 const CONTROL_LEN: u8 = 6;
 const LEDS: u8 = 0x0D;
+/// The status report.
+const STATUS: u8 = 0x04;
+/// Status: ready for the next report.
+const STATUS_READY: u8 = 1;
+/// Status: still busy with the last report.
+const STATUS_BUSY: u8 = 3;
 /// Length of the LED report, report id included.
 pub(crate) const LEDS_LEN: usize = 46;
 /// Number of LEDs.
@@ -98,6 +108,19 @@ fn label(device: &HidDevice) -> String {
         .map_or_else(|| device.label(), |m| format!("{m} ({:04x}:{:04x})", device.vid, device.pid))
 }
 
+/// The status from a status report (`04 s 00`), `None` for another report.
+pub(crate) fn parse_status(report: &[u8]) -> Option<u8> {
+    match report {
+        [STATUS, status, ..] => Some(*status),
+        _ => None,
+    }
+}
+
+/// Reads the status report: `Ok(None)` if the answer is no status report.
+fn read_status(link: &mut dyn HidLink) -> io::Result<Option<u8>> {
+    link.get_feature(STATUS).map(|r| parse_status(&r))
+}
+
 /// An open mouse.
 pub(crate) struct Session {
     link: Box<dyn HidLink>,
@@ -105,6 +128,10 @@ pub(crate) struct Session {
     /// Colours last sent (`None` until the first frame).
     sent: Option<Vec<Rgb>>,
     last_send: Option<Instant>,
+    /// The mouse answers the status report (the reads stop at the first failure).
+    status_reads: bool,
+    /// No other worker drives the mouse while the session lasts.
+    _claim: Claim,
 }
 
 impl fmt::Debug for Session {
@@ -114,6 +141,23 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
+    /// Reads the status after a report, as Roccat's software does; only logged.
+    fn check_status(&mut self) {
+        if !self.status_reads {
+            return;
+        }
+        match read_status(self.link.as_mut()) {
+            Ok(Some(STATUS_READY)) => {}
+            Ok(Some(STATUS_BUSY)) => debug!("{}: the mouse is busy", self.label),
+            Ok(Some(status)) => debug!("{}: status {status} after a report", self.label),
+            Ok(None) => debug!("{}: the status report has another layout", self.label),
+            Err(e) => {
+                debug!("{}: no status report ({e}); not read again", self.label);
+                self.status_reads = false;
+            }
+        }
+    }
+
     /// Gives the LEDs back to the mouse's own effect.
     fn release(&mut self) {
         if let Err(e) = self.link.set_feature(&control(false)) {
@@ -125,38 +169,69 @@ impl Session {
 /// The worker of one configured mouse.
 #[derive(Debug)]
 pub(crate) struct Roccat {
-    matcher: Option<String>,
+    select: Selector,
 }
 
+/// An opened mouse: its lighting collection, label, claim and whether it answers the status.
+type Opened = (Box<dyn HidLink>, String, Claim, bool);
+
 impl Roccat {
-    pub(crate) fn new(matcher: Option<String>) -> Self {
-        Self { matcher }
+    pub(crate) fn new(select: Selector) -> Self {
+        Self { select }
     }
 
     /// Opens the first matching mouse whose lighting collection accepts host control.
-    fn connect(&self, bus: &dyn HidBus) -> Result<(Box<dyn HidLink>, String), WorkerError> {
+    fn connect(&self, bus: &dyn HidBus, claims: &Claims, owner: &str) -> Result<Opened, WorkerError> {
         let all = bus
             .devices(&HidFilter { vid: Some(VID), ..HidFilter::default() })
             .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
-        let wanted =
-            |d: &&HidDevice| model(d.vid, d.pid).is_some() && self.matcher.as_deref().is_none_or(|m| d.matches(m));
+        let wanted = |d: &&HidDevice| model(d.vid, d.pid).is_some() && self.select.wants(d);
         // The lighting collection: feature reports long enough for the LED report, the vendor
         // usage page and interface 0 first.
         let mut candidates: Vec<&HidDevice> =
             all.iter().filter(wanted).filter(|d| usize::from(d.feature_len) >= LEDS_LEN).collect();
+        let preferred = |d: &HidDevice| d.usage_page == USAGE_PAGE && d.interface.is_none_or(|i| i == INTERFACE);
+        // Other collections only for a model whose lighting collection did not show up (they are
+        // other interfaces of the same mouse, which may be another worker's).
+        let models_found: Vec<(u16, u16)> =
+            candidates.iter().filter(|d| preferred(d)).map(|d| (d.vid, d.pid)).collect();
+        candidates.retain(|d| preferred(d) || !models_found.contains(&(d.vid, d.pid)));
         candidates.sort_by_key(|d| (d.usage_page != USAGE_PAGE, d.interface.is_some_and(|i| i != INTERFACE)));
         let mut problems = Vec::new();
+        let mut skipped = Vec::new();
         for device in candidates {
-            let opened = bus.open(device).and_then(|mut link| link.set_feature(&control(true)).map(|()| link));
+            let claim = match self.select.claim(claims, device, owner) {
+                Ok(claim) => claim,
+                Err(why) => {
+                    skipped.push((label(device), why));
+                    continue;
+                }
+            };
+            let opened = bus.open(device).and_then(|mut link| {
+                // Read before taking control, as Roccat's software does; a mouse without the
+                // report is driven all the same.
+                let status = read_status(link.as_mut());
+                if let Ok(Some(s)) = status
+                    && s != STATUS_READY
+                {
+                    debug!("{}: status {s} before taking control", label(device));
+                }
+                link.set_feature(&control(true)).map(|()| (link, status.is_ok()))
+            });
             match opened {
-                Ok(link) => return Ok((link, label(device))),
+                Ok((link, status_reads)) => return Ok((link, label(device), claim, status_reads)),
                 Err(e) => {
                     debug!("Roccat interface {} ({:04x}:{:04x}): {e}", device.path, device.usage_page, device.usage);
                     problems.push(format!("{}: {e}", label(device)));
                 }
             }
         }
-        let matching = self.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
+        let matching = self.select.matcher.as_deref().map(|m| format!(" matching '{m}'")).unwrap_or_default();
+        if let Some(skipped) = skipped_message(&skipped)
+            && problems.is_empty()
+        {
+            return Err(WorkerError::Failed(format!("no other Roccat Kone Aimo{matching} found: {skipped}")));
+        }
         if !problems.is_empty() {
             return Err(WorkerError::Failed(format!(
                 "the Roccat Kone Aimo{matching} did not accept host control of its LEDs (is another program like \
@@ -189,6 +264,7 @@ impl Roccat {
             .map_err(|e: io::Error| WorkerError::Failed(format!("cannot send to {}: {e}", session.label)))?;
         session.sent = Some(colors.to_vec());
         session.last_send = Some(Instant::now());
+        session.check_status();
         Ok(())
     }
 }
@@ -198,9 +274,10 @@ impl Backend for Roccat {
 
     fn open(&mut self, ctx: &mut Ctx) -> Result<Session, WorkerError> {
         let bus = ctx.timing.hid_bus.clone();
-        let (link, label) = self.connect(bus.0.as_ref())?;
+        let owner = ctx.specs().first().map(|s| s.name.clone()).unwrap_or_default();
+        let (link, label, claim, status_reads) = self.connect(bus.0.as_ref(), &ctx.timing.hid_claims, &owner)?;
         ctx.set_discovered(Discovered::Hid(Arc::new(Found { label: label.clone(), points: POINTS.to_vec() })));
-        Ok(Session { link, label, sent: None, last_send: None })
+        Ok(Session { link, label, sent: None, last_send: None, status_reads, _claim: claim })
     }
 
     fn send(&mut self, session: &mut Session, ctx: &mut Ctx, frame: Option<&Frame>) -> Result<(), WorkerError> {
@@ -253,6 +330,9 @@ mod tests {
         assert_eq!(&r[2..10], &[0, 100, 200, 0, 1, 101, 201, 0]);
         assert_eq!(&r[42..46], &[10, 110, 210, 0], "the twelfth colour is dropped");
         assert_eq!(leds(&[[9, 9, 9]])[6..], [0; 40], "missing LEDs are black");
+        assert_eq!(parse_status(&[0x04, 0x01, 0x00]), Some(1));
+        assert_eq!(parse_status(&[0x0D, 0x01, 0x00]), None);
+        assert_eq!(parse_status(&[]), None);
     }
 
     #[test]

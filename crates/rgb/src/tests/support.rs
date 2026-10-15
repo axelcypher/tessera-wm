@@ -36,6 +36,7 @@ pub(crate) fn fast_timing() -> Timing {
         wled_http_port: 80,
         nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
         hid_bus: crate::hid::BusHandle::system(),
+        hid_claims: crate::hid::Claims::default(),
     }
 }
 
@@ -546,6 +547,11 @@ pub(crate) trait SimDevice: Send {
         let _ = data;
         Err(io::Error::other("no feature reports"))
     }
+    /// Reads feature report `id` (report id first).
+    fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
+        let _ = id;
+        Err(io::Error::other("no such feature report"))
+    }
     /// Drops waiting input reports.
     fn flush(&mut self) {}
 }
@@ -592,6 +598,10 @@ impl HidLink for SimLink {
 
     fn set_feature(&mut self, data: &[u8]) -> io::Result<()> {
         self.0.lock().unwrap().set_feature(data)
+    }
+
+    fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
+        self.0.lock().unwrap().get_feature(id)
     }
 
     fn flush_input(&mut self) -> io::Result<()> {

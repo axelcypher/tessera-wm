@@ -30,6 +30,10 @@ struct Mouse {
     reject: bool,
     /// The next LED reports that fail (a transient error).
     fail_leds: usize,
+    /// Status reports read (`04 01 00`, ready).
+    status_reads: usize,
+    /// The status was read before the first control report.
+    status_before_control: bool,
 }
 
 impl SimDevice for Mouse {
@@ -63,6 +67,17 @@ impl SimDevice for Mouse {
             id => panic!("unexpected feature report {id:#04x}"),
         }
         Ok(())
+    }
+
+    fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
+        assert_eq!(id, 0x04, "only the status report is read");
+        self.status_reads += 1;
+        if self.controls.is_empty() {
+            self.status_before_control = true;
+        }
+        let mut report = vec![0; 47];
+        report[..3].copy_from_slice(&[0x04, 0x01, 0x00]);
+        Ok(report)
     }
 }
 
@@ -132,6 +147,10 @@ fn the_mouse_shows_the_colours_at_its_led_positions() {
     assert_eq!(mouse.controls.first(), Some(&true));
     assert_eq!(mouse.controls.last(), Some(&false), "the LEDs were not given back");
     assert_eq!(mouse.ignored, 0);
+    // The status is read like Roccat's software does: before taking control and after every
+    // LED report.
+    assert!(mouse.status_before_control);
+    assert!(mouse.status_reads > mouse.led_reports, "{} reads, {} reports", mouse.status_reads, mouse.led_reports);
 }
 
 #[test]
@@ -215,4 +234,69 @@ fn other_roccat_devices_are_named() {
     assert!(error.contains("ROCCAT Kone Pure (1e7d:2dbe)") && error.contains("usb-devices"), "{error}");
     let none = hid_manager(SimBus::default(), "roccat", json!({ "match": "aimo" }));
     assert!(wait_failure(&none, "Device").starts_with("no Roccat Kone Aimo matching 'aimo' found – is it connected?"));
+}
+
+/// A manager for the configured mice `Mouse` and `Remastered` with these `match` texts.
+fn two_mice(bus: &SimBus, first: Option<&str>, second: Option<&str>) -> crate::DeviceManager {
+    let device = |name: &str, x: f32, matcher: Option<&str>| {
+        let mut d = json!({ "name": name, "backend": "roccat", "x": x, "y": 0.0, "width": 0.5, "height": 1.0 });
+        if let Some(m) = matcher {
+            d["match"] = json!(m);
+        }
+        d
+    };
+    let cfg = config(json!({
+        "enabled": true, "fps": 120, "openrgb": { "enabled": false },
+        "devices": [device("Mouse", 0.0, first), device("Remastered", 0.5, second)]
+    }));
+    let mut timing = fast_timing();
+    timing.hid_bus = crate::hid::BusHandle(Arc::new(SimBus { hid: bus.hid.clone(), usb: Vec::new() }));
+    crate::DeviceManager::with_timing(&cfg, timing)
+}
+
+#[test]
+fn a_device_without_match_takes_another_mouse_than_the_matched_one() {
+    let mut bus = SimBus::default();
+    let (remastered, _) = mouse_on(&mut bus, 0x2E2C);
+    let (aimo, _) = mouse_on(&mut bus, 0x2E27);
+    // The Remastered is listed first: the device without `match` leaves it alone all the same.
+    let mut m = two_mice(&bus, None, Some("1e7d:2e2c"));
+    show_frames(&mut m, &aimo);
+    show_frames(&mut m, &remastered);
+    assert_eq!(status(&m, "Mouse").state, ConnectionState::Connected);
+    assert_eq!(status(&m, "Remastered").state, ConnectionState::Connected);
+    m.shutdown();
+    assert_eq!(aimo.lock().unwrap().controls.iter().filter(|c| **c).count(), 1);
+    assert_eq!(remastered.lock().unwrap().controls.iter().filter(|c| **c).count(), 1);
+}
+
+#[test]
+fn a_mouse_is_driven_by_one_device_only() {
+    // Only the Remastered: the device without `match` says why it does not take it.
+    let mut bus = SimBus::default();
+    let (remastered, _) = mouse_on(&mut bus, 0x2E2C);
+    let mut m = two_mice(&bus, None, Some("1e7d:2e2c"));
+    show_frames(&mut m, &remastered);
+    let error = wait_failure(&m, "Mouse");
+    assert!(
+        error.starts_with(
+            "no other Roccat Kone Aimo found: Roccat Kone Aimo Remastered (1e7d:2e2c) is left to the device with \
+             match = \"1e7d:2e2c\""
+        ),
+        "{error}"
+    );
+    m.shutdown();
+
+    // Two `match` texts that select the same mouse: whichever device comes second names the
+    // first.
+    let mut m = two_mice(&bus, Some("aimo"), Some("16k"));
+    show_frames(&mut m, &remastered);
+    let failed = wait_for("one failure", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+        ["Mouse", "Remastered"].into_iter().map(|n| status(&m, n)).find(|s| s.state == ConnectionState::Failed)
+    });
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("is already driven by device '"), "{error}");
+    m.shutdown();
 }

@@ -212,6 +212,9 @@ pub struct WallpaperMonitor {
 /// The most image layers a scene can have.
 pub const MAX_SCENE_LAYERS: usize = 4;
 
+/// The wallpaper packages built into `tessera-fx` (a scene of the same name would hide one).
+pub const BUILTIN_WALLPAPERS: &[&str] = &["aurora", "gradient", "nebula", "plasma", "spectrum", "starfield", "waves"];
+
 /// How the image layers of a scene follow the mouse (see [`crate::parallax`]).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -398,8 +401,10 @@ pub enum RgbBackend {
     /// A Roccat Kone Aimo or Kone Aimo Remastered mouse (USB HID, see docs/rgb.md); its eleven
     /// LEDs (scroll wheel, side strips, rear corners) at their positions on the mouse.
     Roccat,
-    /// A Corsair Hydro Platinum, Pro XT or iCUE Elite RGB liquid cooler (USB HID, see
-    /// docs/rgb.md); the LEDs of the pump head (and of the fans of the Platinum models).
+    /// A Corsair liquid cooler (USB HID, see docs/rgb.md): a Hydro Platinum, Pro XT or iCUE Elite
+    /// RGB (the LEDs of the pump head, and of the fans of the Platinum models), or a CoolIT-made
+    /// H80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the
+    /// product id.
     CorsairHydro,
 }
 

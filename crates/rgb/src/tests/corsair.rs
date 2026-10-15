@@ -282,18 +282,12 @@ fn older_coolers_are_recognised_but_not_driven() {
         "{error}"
     );
     assert!(error.contains("USB bulk transfers"), "{error}");
-
-    // A CoolIT-made one is HID, but speaks another protocol: nothing is sent to it.
-    let coolit = Cooler::new(1);
-    let bus = SimBus { hid: vec![(hid(0x0C04), coolit.clone())], usb: vec![usb(0x0C04)] };
-    let m = hid_manager(bus, "corsair-hydro", json!({}));
+    // Listed once, although it shows up twice.
+    let m = hid_manager(SimBus { hid: Vec::new(), usb: vec![usb(0x0C07), usb(0x0C07)] }, "corsair-hydro", json!({}));
     let error = wait_failure(&m, "Device");
-    assert_eq!(error.matches("is recognised").count(), 1, "listed once: {error}");
-    assert!(error.contains("(1b1c:0c04)") && error.contains("CoolIT"), "{error}");
-    drop(m);
-    assert_eq!(coolit.lock().unwrap().requests, 0);
+    assert_eq!(error.matches("is recognised").count(), 1, "{error}");
 
     let m = hid_manager(SimBus::default(), "corsair-hydro", json!({}));
     let error = wait_failure(&m, "Device");
-    assert!(error.starts_with("no Corsair Hydro Platinum, Pro XT or Elite RGB cooler found"), "{error}");
+    assert!(error.starts_with("no Corsair Hydro Platinum, Pro XT, Elite RGB or CoolIT-made cooler found"), "{error}");
 }

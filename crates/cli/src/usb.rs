@@ -124,6 +124,15 @@ mod tests {
                 ..HidDevice::default()
             },
             HidDevice { vid: 0x046D, pid: 0xC52B, usage_page: 0xFF00, usage: 1, input_len: 20, ..HidDevice::default() },
+            HidDevice {
+                vid: 0x1B1C,
+                pid: 0x0C04,
+                usage_page: 0xFF00,
+                usage: 1,
+                input_len: 65,
+                output_len: 65,
+                ..HidDevice::default()
+            },
         ];
         let usb = vec![
             UsbDevice {
@@ -150,11 +159,17 @@ mod tests {
         let text = report(&hid, &usb);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "Recognised RGB devices:");
-        assert!(
-            lines[1].starts_with("  1b1c:0c07 Corsair Hydro H110i GTX: not supported: it is made by Asetek"),
+        assert_eq!(
+            lines[1],
+            "  1b1c:0c04 Corsair Link device (CoolIT cooler: H80i, H100i, H100i GT, H110i, H110i GT): backend = \
+             \"corsair-hydro\" (one colour for the pump LED; Tessera reads which model it is when it connects)",
             "{text}"
         );
-        assert_eq!(lines[2], "  1e7d:2e27 Roccat Kone Aimo: backend = \"roccat\"", "listed once: {text}");
+        assert!(
+            lines[2].starts_with("  1b1c:0c07 Corsair Hydro H110i GTX: not supported: it is made by Asetek"),
+            "{text}"
+        );
+        assert_eq!(lines[3], "  1e7d:2e27 Roccat Kone Aimo: backend = \"roccat\"", "listed once: {text}");
         assert!(text.contains("  046d:c52b  ff00:0001   -      20      0       0  -\n"), "{text}");
         assert!(
             text.contains("  1e7d:2e27  000b:0000   0       0      0      47  ROCCAT ROCCAT Kone AIMO\n"),
@@ -170,14 +185,15 @@ mod tests {
         let (hid, usb) = sample();
         let value = json(&hid, &usb);
         assert_eq!(
-            value["recognised"][1],
+            value["recognised"][2],
             json!({
                 "id": "1e7d:2e27", "model": "Roccat Kone Aimo", "backend": "roccat", "note": "backend = \"roccat\""
             })
         );
-        assert_eq!(value["recognised"][0]["backend"], Value::Null);
+        assert_eq!(value["recognised"][0]["backend"], "corsair-hydro");
+        assert_eq!(value["recognised"][1]["backend"], Value::Null);
         assert_eq!(value["hid"][0]["vid"], 0x046D);
-        assert_eq!(value["hid"][2]["usage_page"], 0x0B);
+        assert_eq!(value["hid"][3]["usage_page"], 0x0B);
         assert_eq!(value["usb"][0]["driver"], "WinUSB");
     }
 }

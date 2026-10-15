@@ -10,15 +10,15 @@ shared, animated picture. Eight backends are supported:
 | `wled`     | [WLED](https://kno.wled.ge) LED controllers                     | realtime UDP + JSON API     |
 | `qmk`      | QMK keyboards with Tessera's firmware module (or SignalRGB's); every key individually, at its real position | raw HID (USB) |
 | `roccat`   | Roccat Kone Aimo and Kone Aimo Remastered mice; every LED individually, at its place on the mouse | USB HID feature reports |
-| `corsair-hydro` | Corsair Hydro Platinum, Pro XT and iCUE Elite RGB liquid coolers (pump head, and the fans of the Platinum models) | USB HID |
+| `corsair-hydro` | Corsair Hydro Platinum, Pro XT and iCUE Elite RGB liquid coolers (pump head, and the fans of the Platinum models); the pump LED of the CoolIT-made H80i, H100i, H100i GT, H110i and H110i GT | USB HID |
 | `razer`    | Razer devices through Synapse's Chroma SDK                     | Chroma SDK REST API (HTTP)  |
 | `nanoleaf` | Nanoleaf Light Panels, Canvas, Shapes, Elements and Lines; every panel is one LED | Nanoleaf OpenAPI (HTTP) + UDP streaming |
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
 
 Philips Hue (Entertainment API, DTLS) and the vendors' own SDKs (Corsair iCUE, Logitech G HUB)
-are not supported directly; use OpenRGB for other Corsair and Logitech devices (older Corsair
-coolers, every H110i among them, are recognised but not supported: see [A Corsair liquid
-cooler](#a-corsair-liquid-cooler)). Unlike SignalRGB
+are not supported directly; use OpenRGB for other Corsair and Logitech devices (the
+Asetek-made Corsair coolers, the H110i GTX among them, are recognised but not supported: see [A
+Corsair liquid cooler](#a-corsair-liquid-cooler)). Unlike SignalRGB
 there is no graphical layout editor: devices are placed with coordinates in `tessera.toml`,
 and `tesserac fx devices --leds` shows the result as a text drawing
 ([Checking the layout](#checking-the-layout)).
@@ -142,13 +142,14 @@ Each connection – one per OpenRGB server, WLED controller, Nanoleaf controller
 USB device (QMK keyboard, Roccat mouse, Corsair cooler), one for the Razer Chroma SDK – runs in
 the background and reconnects automatically (after 1 s, doubling up to 30 s). A slow or
 unreachable device never slows down rendering: only the newest frame is ever waiting to be sent,
-and frames are sent at most `[rgb] fps` times per second (Govee lights: at most ten colours per
-second). Colours that did not change are not sent again; only WLED, QMK keyboards and Roccat
-mice get the last frame repeated every second as a keepalive while they show colours, and the
-Razer session a heartbeat every five seconds. While the LEDs are off and the black was sent, the
-connections send nothing and do not wake up (except for the Razer heartbeat and the
-once-a-second black frame for QMK keyboards and Roccat mice, which would otherwise return to
-their own effect).
+and frames are sent at most `[rgb] fps` times per second (Govee lights and CoolIT-made Corsair
+coolers: at most ten colours per second). Colours that did not change are not sent again; only
+WLED, QMK keyboards with Tessera's module and Roccat mice get the last frame repeated a second
+after the last report as a keepalive while they show colours (also while the same frame keeps
+coming), and the Razer session a heartbeat every five seconds. While the LEDs are off and the
+black was sent, the connections send nothing and do not wake up (except for the Razer heartbeat
+and the once-a-second black frame for QMK keyboards with Tessera's module and Roccat mice, which
+would otherwise return to their own effect).
 
 `tesserac fx devices` lists every configured device (and every automatically added OpenRGB
 controller) with its state – `disabled`, `connecting`, `connected` or `failed` – its LED count
@@ -162,15 +163,17 @@ next frame. Removed devices are turned off before their connection closes.
 When the session locks, the displays sleep or the PC suspends (with `off_when_idle = true`), the
 LEDs are set to black and stay black with little or no further traffic: WLED gets black with the
 realtime timeout 255 ("stay in realtime mode until the next packet", sent three times because
-UDP may lose a packet), Nanoleaf panels, OpenRGB devices and Corsair coolers keep the black
-frame, QMK keyboards and Roccat mice get it repeated once a second, Govee lights are switched
+UDP may lose a packet), Nanoleaf panels, OpenRGB devices, Corsair coolers and QMK keyboards with
+SignalRGB's module keep the black frame, QMK keyboards with Tessera's module and Roccat mice get
+it repeated once a second, Govee lights are switched
 off (the command is sent three times as well, 0.1 s apart), and the Razer session keeps showing
 black. Before the PC suspends, the service waits up to 0.4 s until the black was sent.
 
 When Tessera exits or RGB is disabled, every device is handed back: OpenRGB devices are set to
 black, WLED strips get a final black frame and return to their own effect after one second, the
 Razer session is ended (Synapse takes over again), QMK keyboards and Roccat mice return to
-their own effect, Corsair coolers are set to black, Nanoleaf panels get the effect they showed
+their own effect, Hydro Platinum coolers are set to black, CoolIT-made coolers get back the LED
+mode and colours they had before Tessera took over, Nanoleaf panels get the effect they showed
 before Tessera took over (or black, if that was a solid colour or a temporary effect from the
 app), and Govee lights are switched off. The Nanoleaf effect is remembered across reconnects
 (a Wi-Fi drop, the PC waking up); an effect picked in the Nanoleaf app meanwhile replaces it.
@@ -260,7 +263,10 @@ Rules per backend:
 * **QMK, Roccat, Corsair Hydro.** USB devices, found by their vendor and product id (and, for
   QMK, the raw HID interface); each can be used by one device. `host`, `port` and `led_count`
   do not apply: the LED count and positions come from the device. These backends work on
-  Windows only.
+  Windows only. A physical device is driven by one configured device at a time: a device without
+  `match` leaves the devices alone that another device of its backend selects with `match` and
+  takes the next one found, and a device that is already driven is reported (`… is already
+  driven by device '…'`) instead of being opened twice.
 * **Govee.** Each light (`host` and `port`) can be used by one device. Enable *LAN Control*
   for the light in the Govee Home app (Settings of the device). A light shows one colour at a
   time, the average of its sample points; Tessera switches it on and sets its own brightness to
@@ -415,7 +421,13 @@ frame (`#define TESSERA_RGB_TIMEOUT 2500` in `config.h` changes that). The RGB m
 if you switch it off on the keyboard, or `RGB_MATRIX_TIMEOUT` turns it off while you are away,
 Tessera's colours are not shown either. Brightness and gamma are applied by Tessera
 (`brightness`, `gamma` of the device); the keyboard's own brightness setting does not apply to
-them. Unchanged keys are not resent; the whole frame is repeated once a second.
+them. Tessera's module scales the colours to the keyboard's `RGB_MATRIX_MAXIMUM_BRIGHTNESS`, the
+limit many keyboards set in their firmware so that all LEDs at full white stay within the USB
+power budget; SignalRGB's module ignores it, so keep `brightness` low on such a keyboard with
+that module. Unchanged keys are not resent; the whole frame is repeated a second after the last
+report, also while the same frame keeps coming (a still screen, a paused or static source), so
+the module's timeout never runs out while Tessera runs. SignalRGB's module has no timeout and
+gets no repeats.
 
 ### A Roccat Kone Aimo mouse
 
@@ -445,9 +457,13 @@ height = 0.25
 ```
 
 When Tessera connects, it switches the mouse to host control of its LEDs; while nothing
-changes it repeats the frame once a second. When Tessera stops (or a report fails) the mouse
-gets its own effect back – the one stored on the mouse. Close Roccat Swarm (Turtle Beach Swarm
-II), SignalRGB and OpenRGB first: only one program can drive the LEDs.
+changes it repeats the frame once a second. Like Roccat's software (and OpenRGB) it reads the
+mouse's status report before taking control and after every colour report; the answer goes to
+the debug log only, and a mouse that does not answer it is driven all the same. When Tessera
+stops (or a report fails) the mouse gets its own effect back – the one stored on the mouse.
+After a crash of `tessera-fx` nothing hands the LEDs back: the mouse probably keeps the last
+colours until it is unplugged or Tessera runs again. Close Roccat Swarm (Turtle Beach Swarm II),
+SignalRGB and OpenRGB first: only one program can drive the LEDs.
 
 **Needs hardware verification.** The backend follows the public protocol knowledge (OpenRGB's
 Roccat controllers) and was tested against simulated mice only. Not verified yet:
@@ -458,6 +474,10 @@ Roccat controllers) and was tested against simulated mice only. Not verified yet
 * the order of the LEDs within the side strips (front to back) and their exact positions –
   `reverse` or `layout = "custom"` fix a wrong order;
 * whether the mouse needs the keepalive, or drops host control after a while on its own;
+* the status report (feature report `04`, `04 s 00` with `s = 1` ready and `3` busy, as Roccat's
+  mice use it): whether the Kone Aimo has it, and whether quick colour changes need to wait for
+  "ready" (Tessera does not wait) – if fast effects stutter or lose frames, lower `[rgb] fps`;
+* what the mouse shows after a crash of `tessera-fx` (presumably the last colours);
 * the Remastered's product id (`2e2c`, listed by OpenRGB as "Kone Aimo 16K").
 
 If the mouse is not found or does not react, send the output of `tesserac fx usb-devices` and
@@ -466,23 +486,24 @@ the log (`TESSERA_LOG=tessera_rgb=debug,info`).
 ### A Corsair liquid cooler
 
 Corsair's coolers come from different makers and speak different protocols. Tessera drives the
-**Hydro Platinum family** directly over USB HID – no iCUE – and recognises the older coolers.
-`tesserac fx usb-devices` shows which one you have ([Which USB device is
-it?](#which-usb-device-is-it)):
+**Hydro Platinum family** and the **CoolIT-made coolers** directly over USB HID – no iCUE, no
+Corsair Link – and recognises the Asetek-made ones. `tesserac fx usb-devices` shows which one
+you have ([Which USB device is it?](#which-usb-device-is-it)); `backend = "corsair-hydro"` picks
+the protocol from the product id:
 
 | coolers | product ids (`1b1c:…`) | protocol | Tessera |
 |---------|------------------------|----------|---------|
 | Hydro H100i Platinum, H115i Platinum, H100i Platinum SE, H60i/H100i/H115i/H150i Pro XT, iCUE H100i/H115i/H150i Elite RGB (also white) | `0c17`–`0c19`, `0c20`–`0c22`, `0c29`, `0c35`–`0c37`, `0c40`, `0c41` | Hydro Platinum, HID | `backend = "corsair-hydro"` |
 | Hydro H80i GT, H100i GTX, H110i GTX, H80i v2, H100i v2, H115i, H80i/H100i/H110i/H115i/H150i Pro (made by Asetek) | `0c02`, `0c03`, `0c07`–`0c0a`, `0c12`–`0c16` | USB bulk transfers, not HID | recognised, not supported |
-| Hydro H80i, H100i, H110i, H110i GT (made by CoolIT; other Corsair Link devices share the id) | `0c04` | Corsair Link, HID | recognised, not supported |
+| Hydro H80i, H100i, H100i GT, H110i, H110i GT, also the older H80 and H100 (made by CoolIT; other Corsair Link devices share the id) | `0c04` | Corsair Link, HID | `backend = "corsair-hydro"`: one colour for the pump LED |
 
 **The H110i.** No H110i belongs to the Platinum family (its successor there is the H115i
 Platinum): the H110i and H110i GT are CoolIT coolers (`0c04`), the H110i GTX and H110i Pro are
-Asetek coolers (`0c07`, `0c14`). The Asetek ones would need a WinUSB/libusb driver, as they do
-not use HID; the lighting commands of the CoolIT ones are not publicly documented. A configured
-`corsair-hydro` device names such a cooler in `tesserac fx devices` (`… is recognised, but not
-supported: …`) instead of just failing. The ids come from liquidctl and OpenCorsairLink; which
-H110i you have, `tesserac fx usb-devices` tells.
+Asetek coolers (`0c07`, `0c14`). The CoolIT ones work with `backend = "corsair-hydro"` (one
+colour for the pump LED, below). The Asetek ones would need a WinUSB/libusb driver, as they do
+not use HID; a configured `corsair-hydro` device names such a cooler in `tesserac fx devices`
+(`… is recognised, but not supported: …`) instead of just failing. The ids come from liquidctl
+and OpenCorsairLink; which H110i you have, `tesserac fx usb-devices` tells.
 
 ```toml
 [[rgb.devices]]
@@ -513,13 +534,46 @@ and was tested against simulated coolers only. Not verified yet: the LED setup t
 in Corsair's software, meaning unknown), the LED order (pump head first, then the fans; where
 the ring starts), and that the cooler keeps the colours without a keepalive.
 
+**CoolIT-made coolers** (`0c04`: H80i, H100i, H100i GT, H110i, H110i GT; H80, H100) have one
+RGB LED in the pump head, which shows one colour: the colour of the canvas at the centre of the
+device's rectangle (a small rectangle works best). Tessera reads which cooler it is (its device
+id: `0x41` is the H110i GT, `0x3e` and `0x42` the H110i, `0x3c` the H100i, `0x40` the H100i GT,
+`0x3b` the H80i), its firmware version (debug log) and its LED count; a cooler that reports more
+LEDs gets each of them, side by side. Corsair Link hubs that share the id (Commander Mini,
+Cooling and Lighting Node) are not driven. When it connects, Tessera also reads the LED's mode
+and colours; every colour change then sets the static colour mode with the new colour, at most
+ten times a second, and the cooler keeps it (no keepalive). On exit the mode and colours from
+before are written back (a static white if they could not be read); after a crash of
+`tessera-fx` the pump keeps the last colour, and the next start finds that colour as the one to
+restore. Tessera only writes the LED registers, never the fan or pump settings. Close Corsair
+Link, iCUE, liquidctl, OpenCorsairLink, OpenRGB and SignalRGB first.
+
+**Needs hardware verification (CoolIT).** The backend follows the public protocol knowledge of
+OpenCorsairLink, liquidctl's `coolit` driver and CorsairLinkPlusPlus and was tested against
+simulated coolers only. Not verified yet:
+
+* the framing over Windows HID: report id 0, then the 64 bytes (length byte, commands), and one
+  64-byte input report as the reply to each request;
+* that the reply echoes each command's id and operation (Tessera does not rely on it, and logs a
+  mismatch at debug level);
+* reading the LED mode and the four cycle colours back (block read of 12 bytes) to restore them
+  on exit;
+* the static colour mode (`0x00`) and the colour written into all four cycle colours, as
+  OpenCorsairLink does; and that the cooler keeps it without a keepalive;
+* how many colour changes per second the cooler takes (Tessera sends at most ten) and whether it
+  fades between colours;
+* the device ids and names (they differ between OpenCorsairLink and CorsairLinkPlusPlus for the
+  H110i, so both `0x3e` and `0x42` count as H110i) and whether the H80 and H100 (without "i")
+  have an RGB LED at all.
+
 ### Which USB device is it?
 
 `tesserac fx usb-devices` lists the HID interfaces and USB devices of the PC – vendor:product
 id, HID usage page and usage, USB interface, report sizes, driver and name – and names the RGB
 devices among them that Tessera recognises. It works without a running Tessera (Windows only);
-`--json` prints the same as JSON. Use the ids for `match`, and send the whole output when a
-device is not recognised or not found. For example:
+`--json` prints the same as JSON. Use the ids for `match`, and send the text output when a
+device is not recognised or not found (the JSON output also contains the device paths and
+instance ids, which include serial numbers). For example:
 
 ```text
 Recognised RGB devices:
@@ -737,7 +791,9 @@ More tips:
 * **Roccat Kone Aimo** (USB HID, vendor collection on interface 0, usage page `0x0B`): feature
   report `0E 06 01 01 00 FF` takes the LEDs over, `0E 06 01 00 00 FF` hands them back, and
   `0D 2E` followed by `r g b 00` for each of the eleven LEDs sets the colours (46 bytes); the
-  frame is repeated once a second while nothing changes.
+  frame is repeated once a second while nothing changes. Feature report `04` (3 bytes) is read
+  before taking control and after every colour report, as Roccat's software does; its status
+  only goes to the debug log.
 * **Corsair Hydro Platinum** (USB HID, 64-byte input and output reports without report id):
   every request starts with `3F` and a byte holding a sequence number (1–31, changing with every
   request) and the command; the last byte is a CRC-8 (polynomial `0x07`, the SMBus PEC) of the
@@ -746,6 +802,15 @@ More tips:
   tables (commands 1–3) and the colours, 20 LEDs (`b g r`) per command (4–6). A missing status
   reply is retried twice; three missing replies in a row end the connection, which is then
   reopened.
+* **Corsair Link (CoolIT-made coolers, `1b1c:0c04`)** (USB HID, 64-byte input and output reports
+  without report id): a request is a length byte (the bytes that follow) and one or more
+  commands `id op register data…`; the reply holds per command its id, its operation and the
+  data read. Operations used: write one byte (`06`), read one byte (`07`), read two bytes (`09`),
+  write a block (`0A`, with its length) and read a block (`0B`). Registers read: device id
+  (`00`), firmware version (`01`), LED count (`05`), LED mode (`06`) and the four cycle colours
+  (`0B`); registers written: the selected LED (`04`), the LED mode (`06`, `00` = static colour)
+  and the cycle colours (`0B`, 12 bytes). The device id request is tried three times; three
+  missing replies in a row end the connection, which is then reopened.
 
 The Nanoleaf, Govee, Roccat and Corsair backends were developed against published API
 documentation or public protocol knowledge and tested against simulated devices; real hardware

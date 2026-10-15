@@ -899,7 +899,7 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 ## [rgb]
 
 RGB device control (OpenRGB, WLED, QMK keyboards, Roccat Kone Aimo mice, Corsair Hydro Platinum
-coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+and CoolIT-made coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |

@@ -10,9 +10,11 @@
 //! The Windows implementation lives in `hid_windows.rs`; elsewhere the system bus reports that
 //! USB devices are only supported on Windows, and the tests substitute simulated devices.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -192,8 +194,7 @@ pub(crate) trait HidLink: Send {
         let _ = data;
         Err(io::Error::new(io::ErrorKind::Unsupported, "the interface has no feature reports"))
     }
-    /// Reads feature report `id`.
-    #[allow(dead_code, reason = "no backend reads feature reports yet")]
+    /// Reads feature report `id` (the buffer starts with the report id).
     fn get_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
         let _ = id;
         Err(io::Error::new(io::ErrorKind::Unsupported, "the interface has no feature reports"))
@@ -276,6 +277,125 @@ impl HidBus for SystemBus {
             Err(unsupported())
         }
     }
+}
+
+/// The part of a HID interface path that all top-level collections of one USB interface share,
+/// so that two collections count as one device. On Windows the collection shows in the ids
+/// (`&col02`) and in the last part of the instance id (`#7&1a2b3c4d&0&0001#`).
+pub(crate) fn device_key(path: &str) -> String {
+    let lower = path.to_ascii_lowercase();
+    let mut parts: Vec<String> = lower.split('#').map(str::to_owned).collect();
+    if parts.len() >= 4 {
+        if let Some(at) = parts[1].find("&col") {
+            let end = parts[1][at + 1..].find('&').map_or(parts[1].len(), |e| at + 1 + e);
+            parts[1].replace_range(at..end, "");
+        }
+        if let Some((instance, _collection)) = parts[2].rsplit_once('&') {
+            parts[2] = instance.to_owned();
+        }
+    }
+    parts.join("#")
+}
+
+/// Which HID device each worker drives, shared by the workers of one manager: two configured
+/// devices never drive one physical device (the second one reports who has it).
+#[derive(Clone, Default)]
+pub(crate) struct Claims(Arc<Mutex<HashMap<String, (String, u64)>>>);
+
+impl fmt::Debug for Claims {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Claims")
+    }
+}
+
+/// Distinguishes the claims of one owner (a successor may take over its predecessor's claim).
+static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
+
+impl Claims {
+    /// Claims `device` for the configured device `owner`; `Err` names the device that has it.
+    pub(crate) fn claim(&self, device: &HidDevice, owner: &str) -> Result<Claim, String> {
+        let key = device_key(&device.path);
+        let mut map = crate::worker::lock(&self.0);
+        if let Some((other, _)) = map.get(&key)
+            && other != owner
+        {
+            return Err(other.clone());
+        }
+        let token = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
+        map.insert(key.clone(), (owner.to_owned(), token));
+        Ok(Claim { claims: self.clone(), key, token })
+    }
+}
+
+/// A claimed device; released when dropped (with the session that holds it).
+pub(crate) struct Claim {
+    claims: Claims,
+    key: String,
+    token: u64,
+}
+
+impl fmt::Debug for Claim {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Claim").field("key", &self.key).finish()
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut map = crate::worker::lock(&self.claims.0);
+        if map.get(&self.key).is_some_and(|(_, token)| *token == self.token) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// How a worker of a USB backend picks its device: by its `match` text, or the first device
+/// found that no other configured device of the backend selects with its `match` (`exclude`)
+/// and that no other worker drives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Selector {
+    pub matcher: Option<String>,
+    /// The `match` texts of the other configured devices of the backend (only without `match`).
+    pub exclude: Vec<String>,
+}
+
+/// Why a device that would fit was skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Skipped {
+    /// Another configured device selects it with its `match`.
+    Reserved(String),
+    /// Another configured device drives it.
+    Driven(String),
+}
+
+impl Selector {
+    /// Whether `device` passes the `match` text (if any).
+    pub(crate) fn wants(&self, device: &HidDevice) -> bool {
+        self.matcher.as_deref().is_none_or(|m| device.matches(m))
+    }
+
+    /// Claims `device` for `owner`, unless it belongs to another configured device.
+    pub(crate) fn claim(&self, claims: &Claims, device: &HidDevice, owner: &str) -> Result<Claim, Skipped> {
+        if let Some(m) = self.exclude.iter().find(|m| device.matches(m)) {
+            return Err(Skipped::Reserved(m.clone()));
+        }
+        claims.claim(device, owner).map_err(Skipped::Driven)
+    }
+}
+
+/// The message for devices that fit but were skipped (`label`: the device), `None` if none was.
+pub(crate) fn skipped_message(skipped: &[(String, Skipped)]) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (label, why) in skipped {
+        let text = match why {
+            Skipped::Reserved(m) => format!("{label} is left to the device with match = \"{m}\""),
+            Skipped::Driven(owner) => format!("{label} is already driven by device '{owner}'"),
+        };
+        if !parts.contains(&text) {
+            parts.push(text);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// A device with a fixed LED layout found by a worker (a Roccat mouse, a Corsair cooler).
@@ -374,6 +494,44 @@ mod tests {
         assert_eq!(ids_from_path(r"USB\VID_1B1C&PID_0C18\5&2"), Some((0x1B1C, 0x0C18)));
         assert_eq!(interface_number(r"\\?\hid#vid_feed&pid_6060#7&1"), None);
         assert_eq!(ids_from_path(r"USB\ROOT_HUB30\4&1"), None);
+    }
+
+    #[test]
+    fn collections_of_one_interface_share_a_device_key() {
+        let col = |c: u8| {
+            format!(
+                r"\\?\HID#VID_1E7D&PID_2E27&MI_00&Col0{c}#7&2a9c5f1&0&000{c}#{{4d1e55b2-f16f-11cf-88cb-001111000030}}"
+            )
+        };
+        assert_eq!(device_key(&col(1)), device_key(&col(2)));
+        assert_eq!(
+            device_key(&col(1)),
+            r"\\?\hid#vid_1e7d&pid_2e27&mi_00#7&2a9c5f1&0#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        );
+        let other = r"\\?\hid#vid_1e7d&pid_2e27&mi_00&col01#7&11aa22bb&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_ne!(device_key(&col(1)), device_key(other), "another mouse of the same model");
+        assert_eq!(device_key("hid#feed&0001"), "hid#feed&0001");
+    }
+
+    #[test]
+    fn claims_keep_one_owner_per_device() {
+        let claims = Claims::default();
+        let d = HidDevice { path: "hid#vid_1b1c&pid_0c04".into(), ..HidDevice::default() };
+        let first = claims.claim(&d, "AIO").unwrap();
+        assert_eq!(claims.claim(&d, "Other").unwrap_err(), "AIO");
+        // The same configured device (a successor of its worker) may take it over; the old
+        // claim then does not release it.
+        let second = claims.claim(&d, "AIO").unwrap();
+        drop(first);
+        assert_eq!(claims.claim(&d, "Other").unwrap_err(), "AIO");
+        drop(second);
+        let third = claims.claim(&d, "Other");
+        assert!(third.is_ok());
+        let select = Selector { matcher: None, exclude: vec!["1b1c:0c04".into()] };
+        assert_eq!(
+            select.claim(&Claims::default(), &HidDevice { vid: 0x1B1C, pid: 0x0C04, ..d }, "X").unwrap_err(),
+            Skipped::Reserved("1b1c:0c04".into())
+        );
     }
 
     #[test]

@@ -243,10 +243,34 @@ fn unchanged_frames_send_nothing_until_the_keepalive() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(kb.lock().unwrap().set_reports, before, "identical frames were sent again");
-    // The keepalive (well below the firmware's 2.5 s timeout) repeats the whole frame.
+    // The keepalive (well below the firmware's 2.5 s timeout) repeats the whole frame, also
+    // while the same frame keeps arriving (a still screen, a paused source: P5v3-M1).
     wait_for("the keepalive", Duration::from_millis(1600), || {
+        m.render(&solid, 1.0);
+        std::thread::sleep(Duration::from_millis(20));
         (kb.lock().unwrap().set_reports >= before + 30usize.div_ceil(PER_PACKET)).then_some(())
     });
+}
+
+#[test]
+fn signalrgb_keyboards_get_no_keepalive() {
+    let kb = signalrgb_keyboard(12);
+    let mut m = qmk_manager(Bus(vec![(device(0x6060, "Corne"), kb.clone())]), json!({}));
+    let solid = |_: f32, _: f32| [0.2, 0.4, 0.6];
+    wait_for("the first frame", T, || {
+        m.render(&solid, 1.0);
+        std::thread::sleep(Duration::from_millis(2));
+        kb.lock().unwrap().direct.then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let before = kb.lock().unwrap().set_reports;
+    // SignalRGB's module has no timeout: nothing is repeated, neither with nor without frames.
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        m.render(&solid, 1.0);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(kb.lock().unwrap().set_reports, before, "SignalRGB's module got a keepalive");
 }
 
 #[test]
