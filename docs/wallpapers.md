@@ -420,10 +420,10 @@ any machine): `gradient` and `plasma` 0.05 ms, `spectrum` 0.07 ms, `waves` 0.16 
 (`span = "desktop"`). An image background costs 0.02 ms per drawn frame (a 4K picture covering
 1080p) and nothing while it stands still. A 1080p H.264 video at 30 fps decoded on the GPU takes
 0.1–1.4 ms of the render device's time per frame (it varies between runs) and 1–6 % of one CPU
-core. Copying the frame and drawing it are 0.1–0.3 ms of that; the rest is work Media
-Foundation does on the same device, most likely converting the decoded frames to RGB (the
-decoding itself runs on the GPU's video engine). Software decoding (no Direct3D video support) costs far more CPU, so
-prefer H.264 or a codec your GPU decodes.
+core. Copying the frame and drawing it are about 0.1 ms of that (0.08–0.3 ms between runs);
+the rest is work Media Foundation does on the same device, most likely converting the decoded
+frames to RGB (the decoding itself runs on the GPU's video engine). Software decoding (no
+Direct3D video support) costs far more CPU, so prefer H.264 or a codec your GPU decodes.
 
 For other GPUs the following are estimates from the compiled shaders, not measurements.
 `aurora`, the default, compiles to about
@@ -666,7 +666,9 @@ wallpapers place their stars on one grid of canvas pixels (`aurora` and `nebula`
 canvas pixels; `starfield`: cells in fractions of the canvas height), so the stars continue
 across an edge also when the neighbours render at different internal resolutions (a 1440p, 4K
 or portrait monitor limited by `max_render_height` next to a 1080p one): the density stays the
-same, and a star that falls on a render pixel larger than a canvas pixel is drawn that large.
+same, and a star that falls on a render pixel larger than a canvas pixel is drawn that large. A
+render pixel larger than a cell (more than 3 canvas pixels: a 4K monitor in software rendering,
+a very low `render_scale`) shows the stars of all cells in it, so none is left out.
 Smoothed edges (the mountain ridge, wave and bar outlines) are sized in render pixels
 (`canvas_rect.w / resolution.y` canvas pixels each), so they are equally sharp on every
 monitor.
@@ -879,8 +881,11 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   * Non-square pixels (anamorphic videos) and the padding decoders add (1080 rows decoded as
     1088) are corrected.
 * **Loading.** While a picture is decoded or a video opened for the first time, the monitor keeps
-  what it shows (the previous wallpaper), or shows `color` when it shows nothing yet; the
-  `fallback` package is not shown meanwhile.
+  what it shows (the previous wallpaper, standing still), or shows `color` when it shows nothing
+  yet; the `fallback` package is not shown meanwhile. If the monitor must be redrawn before the
+  picture is ready (a new size, new layers), it shows `color` from then on. Files are only read
+  off the render thread, so a slow or unreachable network drive never stalls the other monitors,
+  the widgets or the LEDs.
 * **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
   `color`) is shown instead. The configuration check warns about missing files and unknown file
   types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,
@@ -889,8 +894,10 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   (`tesserac subscribe --fx`). A video that breaks while it plays (a damaged part of the file, a
   decoder reset, a network drive that went away) keeps its last frame and stands still (it costs
   nothing meanwhile), is reported the same way, and is opened again after 2 seconds, then after
-  growing intervals up to 5 minutes; a video that cannot be opened is retried the same way. Once
-  it plays again, a later break is reported again.
+  growing intervals up to 5 minutes, counted from each failure; a video that cannot be opened is
+  retried the same way, and so is one that opens but breaks again after a short while (a damaged
+  part of the file). It is reported (and logged as a warning) once per series; only once it has
+  played for a minute does a later break start a new series, reported again.
 * `[rgb] source = "wallpaper"` samples the picture. While the monitor is paused the LEDs keep its
   last frame (a paused shader package is rendered for the LEDs instead; a picture is not).
 
@@ -1032,8 +1039,9 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
   the beat period; an off-beat hi-hat on that grid then pulses now and then. In synthetic pop
   at 70–95 BPM that is about 2 to 9 extra beats per 10 s, depending on how loud the hi-hats are
   and on the track (on average 3 to 5); these beats are weak, and at the default `sensitivity`
-  only about 1 to 4 of them are drawn. A bass line in eighth notes also pulses between the
-  beats up to about 100 BPM, as a bass note does anywhere (up to 9 extra beats per 10 s).
+  on average only about 1 to 4 of them are drawn (up to 8 in single tracks). A bass line in
+  eighth notes also pulses between the beats up to about 100 BPM, as a bass note does anywhere
+  (up to about 10 extra beats per 10 s).
 * **Other syncopated patterns**: reggaeton (dembow, 95 BPM) about 2 extra pulses per 10 s on
   hi-hats on the grid; a breakbeat with a kick a sixteenth before the snare about 1 extra pulse
   per 10 s, and 3 to 5 times in 10 s two pulses close together (the kick and the snare, at
@@ -1050,9 +1058,9 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
 * **When the pulses do not match the music** (trap, trance with an off-beat bass, slow songs
   with busy hi-hats), `mode = "level"` lets the line follow the loudness instead. For slow songs
   with busy hi-hats a lower `sensitivity` helps as well: their extra beats are weak, and at 0.3
-  hardly any of them are drawn (0 to 3 per 10 s), for some missed beats (in synthetic pop 3 to
-  13 percentage points fewer hits than at 0.5). For trap and an off-beat bass it does not help: there the extra
-  beats are as strong as the right ones.
+  hardly any of them are drawn (0 to 4 per 10 s), for some missed beats (in synthetic pop at
+  70–95 BPM up to 17 percentage points fewer hits than at 0.5, at 98 BPM up to 22). For trap
+  and an off-beat bass it does not help: there the extra beats are as strong as the right ones.
 * The analysis runs once per 21 ms of audio; a beat appears on the screen about one to two
   frames later.
 

@@ -370,6 +370,34 @@ fn trap(bpm: f32, hat_amp: f32, roll: bool) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     (samples, b808, claps)
 }
 
+/// Trap as `trap` with human timing: every 808, clap and hat up to ±`ms` off the grid (seeded;
+/// from `review-tests/phase-9-attempt-5.rs`).
+fn trap_human(bpm: f32, hat_amp: f32, roll: bool, ms: f32, seed: u32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let p = 60.0 / bpm;
+    let mut hat_offsets: Vec<f32> = (0..if roll { 12 } else { 16 }).map(|k| k as f32 * p / 4.0).collect();
+    if roll {
+        hat_offsets.extend((0..6).map(|k| 3.0 * p + k as f32 * p / 6.0));
+    }
+    let b808 = humanize(&grid(0.0, 20.0, 4.0 * p, &[0.0, 1.5 * p, 3.5 * p]), ms, seed);
+    let claps = humanize(&grid(0.0, 20.0, 4.0 * p, &[2.0 * p]), ms, seed + 1);
+    let hats = humanize(&grid(0.0, 20.0, 4.0 * p, &hat_offsets), ms, seed + 2);
+    let mut noise = Noise::new(0x5151_7272);
+    let n = (20.0 * RATE as f32) as usize;
+    let samples = (0..n)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let high = noise.high();
+            let h = since_last(&b808, t);
+            0.55 * tr808(h, 43.65, 0.7)
+                + 0.25 * kick(h, 0.05)
+                + 0.3 * clap(since_last(&claps, t), high)
+                + hat_amp * hat(since_last(&hats, t), high, 0.02)
+                + 0.04 * pad(t)
+        })
+        .collect();
+    (samples, b808, claps)
+}
+
 /// Dembow at `bpm` (attempt 3).
 fn dembow(bpm: f32, db: f32) -> (Vec<f32>, Vec<f32>) {
     let p = 60.0 / bpm;
@@ -595,16 +623,17 @@ fn info_what_the_sensitivity_filters() {
 }
 
 /// P9v4-N1: in trap with a triplet hi-hat roll on beat 4 the last hat of the roll comes a sixth
-/// of a beat before the downbeat (77 ms at 130 BPM). Its beat lies about 60 ms before the grid,
-/// inside `GRID_SNAP` (75 ms), and pulses right before the 808 (130 BPM, hats at 0.08 or louder:
+/// of a beat before the downbeat (77 ms at 130 BPM). Its beat lies 3 hops (64 ms) before the
+/// grid, inside `GRID_SNAP` (75 ms), and pulses right before the 808 (130 BPM, hats at 0.08 or louder:
 /// 1.7 extra beats and as many double pulses per 10 s; before `f1296bb` the same). The review
 /// expected no beat on a hat before the 808, as for the sixteenth hats.
 ///
-/// Kept as a documented limit (docs/wallpapers.md, CHANGELOG): `GRID_SNAP` = 60 ms would remove
-/// these pulses, but with human timing it misses kicks at slow tempos
-/// (`info_human_timing_with_snap_60`: four on the floor 80 BPM ±20 ms −6 dB 54 → 47 %, boom bap
-/// 90 BPM ±20 ms −6 dB 78 → 74 %), so it stays at 75 ms. This test fails if the limit grows:
-/// another tempo or more than 1.7 extra beats per 10 s.
+/// Kept as a documented limit (docs/wallpapers.md, CHANGELOG). `GRID_SNAP` = 60 ms would remove
+/// these pulses and halve the fewer extra beats of trap with human timing, but it misses kicks
+/// with loose (±20 ms) timing at slow tempos; a trade-off between two rare cases
+/// (`info_human_timing_snap_variants`), decided for the kicks. This test fails if the limit
+/// grows: another tempo or more than 1.7 extra beats per 10 s. The width of `GRID_SNAP` itself
+/// is pinned by `limit_grid_snap_lies_between_75_and_80_ms`.
 #[test]
 fn limit_p9v4_n1_a_triplet_roll_pulses_before_the_808_only_at_130_bpm() {
     for bpm in [120.0, 125.0, 130.0, 135.0, 140.0, 145.0, 150.0] {
@@ -617,69 +646,104 @@ fn limit_p9v4_n1_a_triplet_roll_pulses_before_the_808_only_at_130_bpm() {
     }
 }
 
-/// P9v4-N1, the alternative measured before deciding: `GRID_SNAP` 75 ms (now) and 60 ms with
-/// human timing (every hit up to ±10 or ±20 ms off the grid, mean of three seeds), the cases of
-/// `info_humanized_slow_tempos` and `info_pop_with_human_timing`. 60 ms finds fewer kicks at
-/// ±20 ms (up to 7 points) and no fewer extra beats.
+/// P9v4-N1 and P9v5-N1, the measurement behind keeping `GRID_SNAP` at 75 ms: 75 ms and the
+/// narrower 68, 65 and 60 ms with exact and human timing (every hit up to ±10 or ±20 ms off the
+/// grid; mean of three seeds), for four on the floor and boom bap at slow tempos, pop at
+/// 96–112 BPM (where the off-beat hats must not pulse) and trap at 120–160 BPM with and without
+/// a triplet roll (`trap_human`). Found, extra beats and bursts per 10 s. The results (also in
+/// the comment at `GRID_SNAP`):
+///
+/// * 65 and 68 ms behave exactly like 75 ms in every case: the distance to the grid is counted
+///   in hops of 21.3 ms, and 64 ms (3 hops) is the only step between 60 and 85 ms.
+/// * 60 ms costs kicks only with ±20 ms timing (four on the floor 80 BPM 74 → 71 %, at −6 dB
+///   54 → 47 %; boom bap 85/90 BPM −6 dB 83 → 81 % and 78 → 74 %); with ±10 ms or exact timing
+///   nothing.
+/// * 60 ms saves extra beats in trap: with exact timing the triplet roll at 130 BPM (1.7 → 0
+///   per 10 s); with human timing about half of the 0–0.9 per 10 s that 75 ms has at
+///   120–160 BPM, with and without a roll (summed over the 14 cases: ±10 ms 4.7 → 2.2, ±20 ms
+///   9.1 → 4.7).
+/// * Pop at 96–112 BPM is the same with both (±20 ms: 1 point fewer hits at 100 BPM, 0.2 bursts
+///   more at 112 BPM −6 dB with 60 ms).
+///
+/// Both sides pay only in rare cases (loose timing under a held bass, against trap, which is
+/// mostly quantized); `GRID_SNAP` stays at 75 ms for the kicks.
 #[test]
 #[ignore = "a measurement: run with --release --ignored --nocapture"]
-fn info_human_timing_with_snap_60() {
-    let variants = [NOW, Variant { snap: 0.06, ..NOW }];
-    let cell = |hits: &Hits, main: &[f32], ok: &[f32], db: f32, seed: u32, v: Variant| {
-        let samples = render(20.0, hits, db, 0.08, seed);
-        score(&detect_with(&raw_bands(&samples), v), main, ok, 2.0, 20.0)
+fn info_human_timing_snap_variants() {
+    const SNAPS: [(&str, f32); 4] = [("75 (now)", 0.075), ("68", 0.068), ("65", 0.065), ("60", 0.06)];
+    let mean3 = |f: &dyn Fn(u32, Variant) -> Score| -> Vec<String> {
+        SNAPS
+            .iter()
+            .map(|(_, snap)| {
+                let (mut found, mut extra, mut bursts) = (0.0, 0.0, 0.0);
+                for seed in [11u32, 22, 33] {
+                    let s = f(seed, Variant { snap: *snap, ..NOW });
+                    found += s.found / 3.0;
+                    extra += s.extra / 3.0;
+                    bursts += s.bursts / 3.0;
+                }
+                format!("{:>3.0} % {:>4.1} x {:>4.1} b", found * 100.0, extra, bursts)
+            })
+            .collect()
     };
-    println!("track | now (75 ms) | 60 ms");
-    for ms in [10.0, 20.0] {
+    println!("track | {}", SNAPS.iter().map(|s| s.0).collect::<Vec<_>>().join(" | "));
+    for ms in [0.0, 10.0, 20.0] {
         for bpm in [70.0, 80.0, 90.0, 95.0, 120.0] {
             for db in [0.0, -6.0] {
-                let cells: Vec<String> = variants
-                    .iter()
-                    .map(|v| {
-                        let (mut found, mut extra) = (0.0, 0.0);
-                        for seed in [11u32, 22, 33] {
-                            let p = 60.0 / bpm;
-                            let hits = Hits {
-                                kicks: humanize(&grid(0.0, 20.0, p, &[0.0]), ms, seed),
-                                claps: humanize(&grid(0.0, 20.0, 4.0 * p, &[p, 3.0 * p]), ms, seed + 1),
-                                hats: humanize(&grid(0.0, 20.0, p, &[p / 2.0]), ms, seed + 2),
-                                bars: grid(0.0, 20.0, 4.0 * p, &[0.0]),
-                                ..Hits::default()
-                            };
-                            let s = cell(&hits, &hits.kicks, &hits.claps, db, 0x3141_5926, *v);
-                            found += s.found / 3.0;
-                            extra += s.extra / 3.0;
-                        }
-                        format!("{:>3.0} % {:>4.1} x", found * 100.0, extra)
-                    })
-                    .collect();
+                let cells = mean3(&|seed, v| {
+                    let p = 60.0 / bpm;
+                    let hits = Hits {
+                        kicks: humanize(&grid(0.0, 20.0, p, &[0.0]), ms, seed),
+                        claps: humanize(&grid(0.0, 20.0, 4.0 * p, &[p, 3.0 * p]), ms, seed + 1),
+                        hats: humanize(&grid(0.0, 20.0, p, &[p / 2.0]), ms, seed + 2),
+                        bars: grid(0.0, 20.0, 4.0 * p, &[0.0]),
+                        ..Hits::default()
+                    };
+                    let samples = render(20.0, &hits, db, 0.08, 0x3141_5926);
+                    score(&detect_with(&raw_bands(&samples), v), &hits.kicks, &hits.claps, 2.0, 20.0)
+                });
                 println!("four {bpm} ±{ms} ms {db:+} | {}", cells.join(" | "));
             }
         }
         for bpm in [85.0, 90.0] {
             for db in [0.0, -6.0] {
-                let cells: Vec<String> = variants
-                    .iter()
-                    .map(|v| {
-                        let (mut found, mut extra) = (0.0, 0.0);
-                        for seed in [11u32, 22, 33] {
-                            let p = 60.0 / bpm;
-                            let hits = Hits {
-                                kicks: humanize(&grid(0.0, 20.0, 4.0 * p, &[0.0, 1.5 * p, 2.0 * p]), ms, seed),
-                                snares: humanize(&grid(0.0, 20.0, 4.0 * p, &[p, 3.0 * p]), ms, seed + 1),
-                                hats: humanize(&grid(0.0, 20.0, p, &[0.0, 0.62 * p]), ms, seed + 2),
-                                bars: grid(0.0, 20.0, 4.0 * p, &[0.0]),
-                                ..Hits::default()
-                            };
-                            let main = join(&[hits.kicks.clone(), hits.snares.clone()]);
-                            let s = cell(&hits, &main, &[], db, 0x7777_1111, *v);
-                            found += s.found / 3.0;
-                            extra += s.extra / 3.0;
-                        }
-                        format!("{:>3.0} % {:>4.1} x", found * 100.0, extra)
-                    })
-                    .collect();
+                let cells = mean3(&|seed, v| {
+                    let p = 60.0 / bpm;
+                    let hits = Hits {
+                        kicks: humanize(&grid(0.0, 20.0, 4.0 * p, &[0.0, 1.5 * p, 2.0 * p]), ms, seed),
+                        snares: humanize(&grid(0.0, 20.0, 4.0 * p, &[p, 3.0 * p]), ms, seed + 1),
+                        hats: humanize(&grid(0.0, 20.0, p, &[0.0, 0.62 * p]), ms, seed + 2),
+                        bars: grid(0.0, 20.0, 4.0 * p, &[0.0]),
+                        ..Hits::default()
+                    };
+                    let samples = render(20.0, &hits, db, 0.08, 0x7777_1111);
+                    let main = join(&[hits.kicks.clone(), hits.snares.clone()]);
+                    score(&detect_with(&raw_bands(&samples), v), &main, &[], 2.0, 20.0)
+                });
                 println!("boom bap {bpm} ±{ms} ms {db:+} | {}", cells.join(" | "));
+            }
+        }
+        for bpm in [96.0, 100.0, 104.0, 108.0, 112.0] {
+            for db in [0.0, -6.0] {
+                let cells = mean3(&|seed, v| {
+                    let mut hits = pop_hits(bpm, false);
+                    hits.kicks = humanize(&hits.kicks, ms, seed);
+                    hits.snares = humanize(&hits.snares, ms, seed + 1);
+                    hits.hats = humanize(&hits.hats, ms, seed + 2);
+                    let samples = render(20.0, &hits, db, 0.08, 0x2545_f491);
+                    let main = join(&[hits.kicks.clone(), hits.snares.clone()]);
+                    score(&detect_with(&raw_bands(&samples), v), &main, &[], 2.0, 20.0)
+                });
+                println!("pop {bpm} ±{ms} ms {db:+} | {}", cells.join(" | "));
+            }
+        }
+        for bpm in [120.0, 125.0, 130.0, 135.0, 140.0, 150.0, 160.0] {
+            for roll in [false, true] {
+                let cells = mean3(&|seed, v| {
+                    let (samples, b808, claps) = trap_human(bpm, 0.1, roll, ms, seed);
+                    score(&detect_with(&raw_bands(&samples), v), &b808, &claps, 2.0, 20.0)
+                });
+                println!("trap {bpm} roll {roll} ±{ms} ms | {}", cells.join(" | "));
             }
         }
     }
@@ -1442,4 +1506,101 @@ fn info_cost_old_and_new() {
         raw.iter().filter(|(_, b)| d.push(std::hint::black_box(b), dt).is_some()).count()
     });
     println!("product: {ns:.1} ns per hop ({} hops of 21.3 ms)", raw.len());
+}
+
+// ---- The width of `GRID_SNAP` ---------------------------------------------------------------
+//
+// The detector counts time in analysis hops (1024 samples: 21.3 ms at 48 kHz, 23.2 ms at
+// 44.1 kHz), so an onset lies a whole number of hops off the beat grid. At 48 kHz every
+// `GRID_SNAP` from 64.0 ms (3 hops) to just under 85.3 ms (4 hops) behaves the same, and no track
+// at that rate can tell 75 ms from 85 ms (`info_human_timing_snap_variants`: 65 and 68 ms behave
+// like 75 ms everywhere). At 192 kHz a hop is 5.3 ms: 74.7 ms (14 hops) and 80.0 ms (15 hops)
+// lie on both sides of 75 ms. The limit test feeds band levels directly: a steady beat of bass
+// hits every 0.8 s and, before one of them, a hi-hat alone (no bass part) `k` hops early.
+
+/// Band levels of hops of `dt` seconds: bass hits every `period` hops, the last one preceded by
+/// a hat alone `early` hops before it; and the hop of that hat.
+fn snap_probe(period: usize, early: usize) -> (Vec<[f32; BANDS]>, usize) {
+    let low = 5;
+    let beats = 8;
+    let hat = beats * period - early;
+    let mut hops = Vec::new();
+    for h in 0..(beats * period + period / 2) {
+        let mut b = [0.3f32; BANDS];
+        let since_beat = h % period;
+        if h >= period && since_beat < 4 {
+            for level in &mut b[..low] {
+                *level = [0.9, 0.7, 0.5, 0.4][since_beat];
+            }
+        }
+        if h >= hat && h - hat < 3 {
+            for level in &mut b[low..] {
+                *level = [0.7, 0.5, 0.4][h - hat];
+            }
+        }
+        hops.push(b);
+    }
+    (hops, hat)
+}
+
+/// Whether the hat `early` hops before the grid (hops of 1024 samples at `rate`) makes a beat,
+/// for a detector `push` (the product, or the copy with another `GRID_SNAP`).
+fn hat_on_grid(rate: f32, early: usize, mut push: impl FnMut(&[f32; BANDS], f32) -> Option<f32>) -> bool {
+    let dt = HOP as f32 / rate;
+    // 0.8 s: the tolerance of 12 % (96 ms) is wider than `GRID_SNAP`.
+    let period = (0.8 / dt).round() as usize;
+    let (hops, hat) = snap_probe(period, early);
+    let beats: Vec<usize> = hops.iter().enumerate().filter_map(|(h, b)| push(b, dt).map(|_| h)).collect();
+    // A beat is reported one hop after its onset; every bass hit before must have made one.
+    assert!((1..8).all(|k| beats.contains(&(k * period + 1))), "the beat grid did not form: {beats:?}");
+    beats.contains(&(hat + 1))
+}
+
+/// The criteria of `limit_grid_snap_lies_between_75_and_80_ms` for a detector made by `new`;
+/// the failures.
+fn snap_limit_failures(mut new: impl FnMut() -> Box<dyn FnMut(&[f32; BANDS], f32) -> Option<f32>>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (rate, early, on_grid) in
+        [(48_000.0, 3, true), (48_000.0, 4, false), (192_000.0, 14, true), (192_000.0, 15, false)]
+    {
+        let ms = early as f32 * HOP as f32 / rate * 1000.0;
+        if hat_on_grid(rate, early, new()) != on_grid {
+            failures.push(format!(
+                "{rate} Hz: a hat alone {ms:.1} ms early {} on the grid",
+                if on_grid { "is not" } else { "is" }
+            ));
+        }
+    }
+    failures
+}
+
+/// P9v5-N1: an onset without a bass part counts as on the beat grid up to 75 ms off it, not
+/// 80 ms: a hat alone 74.7 ms before the beat makes a beat, one 80.0 ms before it does not (at
+/// 192 kHz, where a hop is 5.3 ms; at 48 kHz 64.0 and 85.3 ms). Fails if `GRID_SNAP` is widened
+/// beyond 80 ms (e.g. to 85 ms) or narrowed below 74.7 ms (e.g. to 70 ms);
+/// `ok_the_snap_limit_test_has_teeth` shows that on the copy.
+#[test]
+fn limit_grid_snap_lies_between_75_and_80_ms() {
+    let failures = snap_limit_failures(|| {
+        let mut d = OnsetDetector::default();
+        Box::new(move |b: &[f32; BANDS], dt: f32| d.push(b, dt))
+    });
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// The limit test has teeth: on the copy with `GRID_SNAP` 75 ms it passes; with 85 ms
+/// or 82 ms it fails (the hat 80 ms early counts), and with 70 ms too (the hat 74.7 ms early does
+/// not).
+#[test]
+fn ok_the_snap_limit_test_has_teeth() {
+    let with = |snap: f32| {
+        snap_limit_failures(move || {
+            let mut p = Proto::new(Variant { snap, ..NOW });
+            Box::new(move |b: &[f32; BANDS], dt: f32| p.push(b, dt))
+        })
+    };
+    assert!(with(0.075).is_empty(), "{:?}", with(0.075));
+    for snap in [0.07, 0.082, 0.085] {
+        assert!(!with(snap).is_empty(), "GRID_SNAP {snap} passes the limit test");
+    }
 }
