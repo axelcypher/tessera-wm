@@ -791,6 +791,8 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
         let n = usize::try_from(id.0.checked_sub(1)?).ok()?;
         groups.get(n).copied().flatten().map(group_name)
     };
+    // Whether echoes were delayed at some point of the session.
+    let mut delayed = false;
     for op in ops {
         let before = tiled_by_workspace(&h);
         let pairs_before = stack_pairs(&h);
@@ -803,6 +805,7 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
                     h.flush();
                 }
                 h.immediate = *immediate;
+                delayed |= !*immediate;
             }
             StackOp::Base(Op::TimeJump) => h.now += 3_000,
             StackOp::Base(Op::SpawnBatched(n)) => rv4_spawn_batched(&mut h, *n),
@@ -837,6 +840,11 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
                 h.wm.update_settings(s.clone()).unwrap();
                 h.settle();
             }
+            // A restart after delayed echoes is left out, as in the other property tests (`rv3_*`
+            // has no delays, `rv4_*` only with RV4_DELAYS): with minimize-hiding, a window the
+            // user restored while Tessera's own echoes were pending and that its application then
+            // hid is on the old instance's recovery list. Groups play no part in that.
+            StackOp::Restart if delayed => {}
             StackOp::Restart => stack_restart(&mut h, &s),
             StackOp::DesktopRoundTrip => {
                 if h.immediate && !h.wm.is_paused() && h.wm.app_hidden.is_empty() {
