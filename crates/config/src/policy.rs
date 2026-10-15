@@ -158,10 +158,14 @@ fn covers(locked: &str, setting: &str) -> bool {
 /// the policy appends to).
 #[must_use]
 pub fn locked_setting_for(command: &Command, locked_keys: &[String]) -> Option<String> {
-    settings_changed_by(command)
-        .iter()
-        .find_map(|setting| locked_keys.iter().find(|locked| covers(locked, setting)))
-        .cloned()
+    locked_setting_among(settings_changed_by(command), locked_keys)
+}
+
+/// Returns the policy-locked key that covers one of `settings` (dotted configuration keys), if
+/// any. Used for requests of other services that change settings at runtime (the FX service).
+#[must_use]
+pub fn locked_setting_among(settings: &[&str], locked_keys: &[String]) -> Option<String> {
+    settings.iter().find_map(|setting| locked_keys.iter().find(|locked| covers(locked, setting))).cloned()
 }
 
 #[cfg(test)]

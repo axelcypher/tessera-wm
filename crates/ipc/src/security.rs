@@ -173,7 +173,8 @@ fn object_owner(handle: HANDLE) -> io::Result<String> {
 /// The server process' token user must be the current user. An elevated server may deny a
 /// non-elevated client access to its token; then the owner of the pipe object is checked instead
 /// (objects created by an elevated administrator are owned by `Administrators`). A pipe served by
-/// another, unprivileged user is refused, which defeats pipe squatting on multi-user systems.
+/// another, unprivileged user is refused, which defeats pipe squatting on multi-user systems, and
+/// so is a pipe served by a sandboxed (below medium integrity) process of the same user.
 pub(crate) fn verify_server(pipe: HANDLE) -> io::Result<()> {
     let me = current_user_sid()?;
     let mut pid = 0u32;
@@ -185,10 +186,24 @@ pub(crate) fn verify_server(pipe: HANDLE) -> io::Result<()> {
             format!("the pipe is served by another user ({who}, process {pid}); refusing to connect"),
         )
     };
-    match open_process_token(pid).and_then(|t| token_user_sid(t.0)) {
-        Ok(sid) if sid == me => Ok(()),
+    let token = open_process_token(pid);
+    match token.as_ref().map_err(|_| ()).and_then(|t| token_user_sid(t.0).map_err(|_| ())) {
+        Ok(sid) if sid == me => {
+            // A sandboxed process of the same user must not serve the pipe either.
+            let integrity = token.as_ref().ok().and_then(|t| token_integrity(t.0).ok());
+            match integrity {
+                Some(level) if level.may_serve() => Ok(()),
+                level => Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "the pipe is served by a process of this user with integrity level {level:?} (process {pid}); \
+                         refusing to connect"
+                    ),
+                )),
+            }
+        }
         Ok(sid) => Err(refused(&sid)),
-        Err(_) => match object_owner(pipe)? {
+        Err(()) => match object_owner(pipe)? {
             owner if owner == me || owner == SID_ADMINISTRATORS || owner == SID_SYSTEM => Ok(()),
             owner => Err(refused(&owner)),
         },

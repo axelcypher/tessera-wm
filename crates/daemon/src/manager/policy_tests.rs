@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use tessera_config::{Config, Hotkey, LoadedConfig, Sources};
-use tessera_core::{Effect, Layout, MonitorInfo, Point, Rect, WindowId, WindowInfo, WmSettings};
+use tessera_core::{Command, Effect, Layout, MonitorInfo, Point, Rect, WindowId, WindowInfo, WmSettings};
 use tokio::sync::broadcast;
 
 use super::{Manager, Options};
@@ -146,5 +146,127 @@ fn a_restored_session_does_not_override_locked_workspace_values() {
     assert_eq!(layout_of_first_workspace(&m), Layout::Bsp);
     let refused = m.run_command(&tessera_core::Command::ChangeLayout(Layout::Rows)).unwrap_err();
     assert!(refused.contains("layout.default is locked"), "{refused}");
+    m.shutdown();
+}
+
+// ------------------------------------------------------------------------------------------------
+// Phase 2 review, attempt 3 (`docs/reviews/phase-2-attempt-3.md`), taken over from the reviewer's
+// tests in `review-tests/phase-2-attempt-3.rs`.
+// ------------------------------------------------------------------------------------------------
+
+fn temp_dir(name: &str) -> Dir {
+    let dir = Dir(std::env::temp_dir().join(format!("tessera-manager-policy-{}-{name}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    std::fs::create_dir_all(&dir.0).unwrap();
+    dir
+}
+
+/// Loads `user` and `policy` (written to `dir`) like the daemon does, without verifying the
+/// machine file's permissions.
+fn load(dir: &Path, user: &str, policy: &str) -> LoadedConfig {
+    std::fs::write(dir.join("tessera.toml"), user).unwrap();
+    std::fs::write(dir.join("policy.toml"), policy).unwrap();
+    let sources =
+        Sources { machine_defaults: None, user: dir.join("tessera.toml"), policy: Some(dir.join("policy.toml")) };
+    tessera_config::load_from_with(&sources, &tessera_config::LoadOptions::unverified()).unwrap()
+}
+
+fn manager_with(dir: &Path, loaded: LoadedConfig) -> Manager<EmptyDesktop> {
+    let (tx, _) = broadcast::channel(4);
+    Manager::new(EmptyDesktop, loaded, options(dir), tx, None).unwrap()
+}
+
+fn workspace_names(m: &Manager<EmptyDesktop>) -> Vec<String> {
+    m.wm().snapshot().monitors[0].workspaces.iter().map(|w| w.name.clone()).collect()
+}
+
+fn command(text: &str) -> Command {
+    Command::parse(text).unwrap()
+}
+
+/// M1: the policy locks the global layout and paddings; workspace values in the user file do not
+/// override them (they used to, although the equivalent runtime commands are refused).
+#[test]
+fn workspace_values_in_the_user_file_do_not_bypass_global_locks() {
+    let dir = temp_dir("ws-bypass");
+    let loaded = load(
+        &dir.0,
+        "[[monitors]]\n[[monitors.workspaces]]\nname = \"1\"\nlayout = \"rows\"\ncontainer_padding = 40\nworkspace_padding = 33\n",
+        "[layout]\ndefault = \"columns\"\ncontainer_padding = 0\nworkspace_padding = 0\n",
+    );
+    let mut m = manager_with(&dir.0, loaded);
+    m.start();
+    assert_eq!(layout_of_first_workspace(&m), Layout::Columns);
+    for text in ["container-padding 0 0 40", "workspace-padding 0 0 33", "workspace-layout 0 0 rows"] {
+        assert!(m.run_command(&command(text)).is_err(), "{text} is refused");
+    }
+    m.shutdown();
+}
+
+/// M1: a locked `general.default_workspaces` is not replaced by `[[monitors]]` of the user file,
+/// nor by a restored session that has more workspaces.
+#[test]
+fn locked_default_workspaces_are_kept_by_the_file_and_the_session() {
+    let dir = temp_dir("ws-names");
+    // A session with an additional workspace, saved without a policy.
+    let mut m = manager(&dir.0, &[]);
+    m.start();
+    m.run_command(&command("new-workspace extra")).unwrap();
+    assert!(workspace_names(&m).contains(&"extra".to_owned()));
+    m.shutdown();
+
+    let loaded = load(
+        &dir.0,
+        "[[monitors]]\nworkspaces = [{ name = \"mine\" }]\n",
+        "[general]\ndefault_workspaces = [\"corp-1\", \"corp-2\"]\n",
+    );
+    let mut m = manager_with(&dir.0, loaded);
+    m.start();
+    assert_eq!(workspace_names(&m), vec!["corp-1", "corp-2"], "the policy's workspaces");
+    assert!(m.run_command(&command("workspace-name 0 0 mine")).is_err());
+    m.shutdown();
+}
+
+/// N1: a policy deployed while the user is logged on that cannot be applied (a typo) is enforced
+/// by the hot reload (fail closed), not only after a restart. Runs in a child process:
+/// `TESSERA_MACHINE_HOME` (debug builds) relocates the machine files.
+#[test]
+fn a_broken_policy_deployed_at_runtime_is_enforced_by_the_hot_reload() {
+    let dir = temp_dir("reload");
+    std::fs::create_dir_all(dir.0.join("machine")).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args(["--exact", "manager::policy_tests::inner_hot_reload", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("TESSERA_POLICY_TEST_DIR", &dir.0)
+        .env("TESSERA_MACHINE_HOME", dir.0.join("machine"))
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && text.contains("1 passed"), "inner test:\n{text}");
+}
+
+#[test]
+#[ignore = "helper of a_broken_policy_deployed_at_runtime_is_enforced_by_the_hot_reload"]
+fn inner_hot_reload() {
+    let base = PathBuf::from(std::env::var_os("TESSERA_POLICY_TEST_DIR").unwrap());
+    let user = base.join("tessera.toml");
+    let policy = base.join("machine").join("policy.toml");
+    std::fs::write(&user, "[general]\nresize_delta = 42\n").unwrap();
+    let (loaded, error) = super::load_config(Some(&user));
+    assert!(error.is_none() && loaded.locked_keys.is_empty());
+    let mut m = manager_with(&base, loaded);
+    m.start();
+    assert!(m.run_command(&command("resize-delta 30")).is_ok());
+
+    // The administrator deploys a policy with a typo while the user is logged on.
+    std::fs::write(&policy, "[general]\nfocus_follows_mouse = \"no\"\n").unwrap();
+    m.handle(crate::msg::Msg::ConfigChanged);
+    assert!(m.run_command(&command("focus-follows-mouse enable")).is_err(), "locked right away");
+    assert!(m.run_command(&command("resize-delta 30")).is_ok(), "other settings are not locked");
+
+    // A typo in the user file alone keeps the running configuration (and its locks).
+    std::fs::write(&user, "[general]\nresize_delta = \"wide\"\n").unwrap();
+    m.handle(crate::msg::Msg::ConfigChanged);
+    assert!(m.run_command(&command("focus-follows-mouse enable")).is_err());
     m.shutdown();
 }

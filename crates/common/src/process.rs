@@ -160,6 +160,28 @@ pub fn command_line<S: AsRef<str>>(program: &str, args: &[S]) -> String {
     line
 }
 
+/// Whether the user's shell may be the parent of a program that an elevated Tessera starts
+/// unelevated (the program gets the shell's token):
+///
+/// * the shell must run as the same user as Tessera. It does not when Tessera was started with
+///   another user's credentials ("run as administrator" by a standard user): programs would run
+///   as the desktop user, and the bar would not even reach the daemon;
+/// * the shell must not have been started elevated itself (`elevated_shell`: the elevated half
+///   of a split token): its children would run elevated, which is what the unelevated start
+///   exists to prevent.
+pub fn shell_may_start_programs(same_user: bool, elevated_shell: bool) -> Result<(), &'static str> {
+    if !same_user {
+        return Err("the user's shell runs as another user than Tessera (was Tessera started with another user's \
+                    credentials?); Tessera runs elevated and only starts programs with the rights of its own user, \
+                    through the shell, so nothing is started");
+    }
+    if elevated_shell {
+        return Err("the user's shell runs elevated; Tessera runs elevated and only starts programs with the user's \
+                    normal rights, through the shell, so nothing is started");
+    }
+    Ok(())
+}
+
 /// Starting programs **unelevated** while Tessera runs elevated.
 ///
 /// An elevated daemon must not run what a user-writable file asks for with its own rights:
@@ -177,13 +199,17 @@ pub mod unelevated {
 
     use tessera_core::command::tokenize;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::Security::{
+        EqualSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+        TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeFull, TokenUser,
+    };
     use windows::Win32::System::Threading::{
         CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS,
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
         InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
         PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-        STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     use windows::core::{HSTRING, PCWSTR, PWSTR};
@@ -237,6 +263,59 @@ pub mod unelevated {
         }
         .is_ok()
             && elevation.TokenIsElevated != 0
+    }
+
+    /// Reads a variable sized token information class into a pointer aligned buffer.
+    fn token_information(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
+        let mut len = 0u32;
+        // SAFETY: the first call only reports the size needed (it fails with
+        // ERROR_INSUFFICIENT_BUFFER, which is expected); `len` is a valid out pointer.
+        let _ = unsafe { GetTokenInformation(token, class, None, 0, &raw mut len) };
+        if len == 0 {
+            return Err(io::Error::other("the token information has no size"));
+        }
+        let mut buffer = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: the buffer holds at least `len` writable bytes and is 8 byte aligned.
+        unsafe { GetTokenInformation(token, class, Some(buffer.as_mut_ptr().cast::<c_void>()), len, &raw mut len) }
+            .map_err(|e| to_io(&e))?;
+        Ok(buffer)
+    }
+
+    /// Checks the token of the shell process (see [`super::shell_may_start_programs`]).
+    fn verify_shell(shell: HANDLE) -> io::Result<()> {
+        let mut shell_token = HANDLE::default();
+        // SAFETY: `shell` is a process handle with PROCESS_QUERY_LIMITED_INFORMATION access;
+        // `shell_token` is a valid out pointer and is closed by `Owned`.
+        unsafe { OpenProcessToken(shell, TOKEN_QUERY, &raw mut shell_token) }.map_err(|e| to_io(&e))?;
+        let shell_token = Owned(shell_token);
+        let mut own_token = HANDLE::default();
+        // SAFETY: as above, for the pseudo handle of the current process.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut own_token) }.map_err(|e| to_io(&e))?;
+        let own_token = Owned(own_token);
+        let shell_user = token_information(shell_token.0, TokenUser)?;
+        let own_user = token_information(own_token.0, TokenUser)?;
+        // SAFETY: both buffers hold a TOKEN_USER structure (aligned) whose SID points into the
+        // buffer, which is alive for the comparison.
+        let same_user = unsafe {
+            let shell_sid = (*shell_user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let own_sid = (*own_user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            EqualSid(shell_sid, own_sid).is_ok()
+        };
+        let mut kind = TOKEN_ELEVATION_TYPE::default();
+        let mut len = 0u32;
+        // SAFETY: the buffer is a TOKEN_ELEVATION_TYPE of the size passed.
+        unsafe {
+            GetTokenInformation(
+                shell_token.0,
+                TokenElevationType,
+                Some((&raw mut kind).cast::<c_void>()),
+                u32::try_from(std::mem::size_of::<TOKEN_ELEVATION_TYPE>()).unwrap_or(4),
+                &raw mut len,
+            )
+        }
+        .map_err(|e| to_io(&e))?;
+        super::shell_may_start_programs(same_user, kind == TokenElevationTypeFull)
+            .map_err(|reason| io::Error::new(io::ErrorKind::PermissionDenied, reason))
     }
 
     /// A process started by [`exec`] or [`spawn_companion`].
@@ -318,8 +397,11 @@ pub mod unelevated {
         let mut shell_pid = 0u32;
         // SAFETY: `shell` is a window handle; `shell_pid` is a valid out pointer.
         unsafe { GetWindowThreadProcessId(shell, Some(&raw mut shell_pid)) };
+        let access = PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION;
         // SAFETY: plain call; the returned handle is owned by `Owned`.
-        let parent = Owned(unsafe { OpenProcess(PROCESS_CREATE_PROCESS, false, shell_pid) }.map_err(|e| to_io(&e))?);
+        let parent = Owned(unsafe { OpenProcess(access, false, shell_pid) }.map_err(|e| to_io(&e))?);
+        // The new process gets the shell's token: it must be the user's normal one.
+        verify_shell(parent.0)?;
 
         let mut size = 0usize;
         // SAFETY: the first call only reports the size needed (it fails with
@@ -413,6 +495,17 @@ mod tests {
     fn exec_rejects_empty() {
         assert!(exec("").is_err());
         assert!(exec("\"unterminated").is_err());
+    }
+
+    #[test]
+    fn only_the_users_own_unelevated_shell_starts_programs() {
+        // N10 (phase 2, attempt 3): the shell's token is checked before it becomes the parent.
+        assert_eq!(shell_may_start_programs(true, false), Ok(()));
+        let other_user = shell_may_start_programs(false, false).unwrap_err();
+        assert!(other_user.contains("another user"), "{other_user}");
+        let elevated = shell_may_start_programs(true, true).unwrap_err();
+        assert!(elevated.contains("elevated"), "{elevated}");
+        assert!(shell_may_start_programs(false, true).is_err());
     }
 
     #[test]
