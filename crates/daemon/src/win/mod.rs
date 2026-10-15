@@ -24,11 +24,14 @@ use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
     CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
 };
+use windows::Win32::System::Recovery::{
+    RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
+};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
-use windows::core::{BOOL, w};
+use windows::core::{BOOL, HSTRING, w};
 
 use crate::manager::{self, Exit, Manager, Options};
 use crate::msg::{Msg, StopSignal};
@@ -129,6 +132,40 @@ fn restore_hidden(mirror: &Mutex<BTreeMap<WindowId, HidingBehaviour>>) {
     }
 }
 
+/// The arguments with which Windows starts Tessera again after an installer closed it: the same
+/// configuration file (as an absolute path) and companions; never `--clean` or `--foreground`.
+fn restart_arguments(opts: &StartOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(config) = &opts.config {
+        let config = std::path::absolute(config).unwrap_or_else(|_| config.clone());
+        args.push("--config".to_owned());
+        args.push(config.to_string_lossy().into_owned());
+    }
+    if !opts.companions {
+        args.push("--no-companions".to_owned());
+    }
+    args
+}
+
+/// Registers Tessera with the Restart Manager, so that an installer that closes it to replace
+/// its files (an upgrade with the MSI) starts it again when it is done. Tessera closes on that
+/// request like at the end of a session, restoring every window. Crashes, hangs and reboots do
+/// not restart it: crash recovery and the autostart entry cover those.
+fn register_installer_restart(opts: &StartOptions) {
+    let line = restart_arguments(opts)
+        .iter()
+        .map(|a| tessera_common::process::quote_argument(a))
+        .collect::<Vec<_>>()
+        .join(" ");
+    // SAFETY: the string is NUL terminated and outlives the call.
+    let result = unsafe {
+        RegisterApplicationRestart(&HSTRING::from(line), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT)
+    };
+    if let Err(e) = result {
+        tracing::debug!(error = %e, "cannot register for a restart by installers");
+    }
+}
+
 /// Runs the daemon until it is stopped.
 pub fn run(opts: StartOptions) -> ExitCode {
     // SAFETY: called once before any window is created.
@@ -162,6 +199,7 @@ pub fn run(opts: StartOptions) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    register_installer_restart(&opts);
 
     let mut options = Options::standard(opts.config.clone());
     options.restore_session = !opts.clean;
@@ -263,5 +301,25 @@ pub fn run(opts: StartOptions) -> ExitCode {
             tracing::error!("the manager thread panicked");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(config: Option<&str>, companions: bool) -> StartOptions {
+        StartOptions { config: config.map(PathBuf::from), clean: true, companions, foreground: true }
+    }
+
+    #[test]
+    fn a_restart_keeps_the_configuration_file_and_companions() {
+        assert!(restart_arguments(&options(None, true)).is_empty());
+        assert_eq!(restart_arguments(&options(None, false)), ["--no-companions"]);
+        let args = restart_arguments(&options(Some("tessera.toml"), true));
+        assert_eq!(args[0], "--config");
+        assert!(std::path::Path::new(&args[1]).is_absolute(), "{args:?}");
+        assert!(args[1].ends_with("tessera.toml"));
+        assert_eq!(args.len(), 2, "never --clean or --foreground: {args:?}");
     }
 }
