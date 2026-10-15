@@ -42,6 +42,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
+| 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -154,15 +155,20 @@ abgelegt und begründet die vergebene Note.
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
 - **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
-  P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Offen sind vier niedrige Befunde:
-  - P10v2-N1: Eine Statusabfrage kurz nach einem Explorer-Neustart hält die neue Ansicht für „von
-    der Shell gezeigt“ und verwirft das Verstecken.
-  - P10v2-N2: Bei fokussiertem Desktop zählt jede Eingabe ohne Mausbewegung als Aktivität (Mausrad
-    über Fenstern anderer Monitore, Hotkeys, Keep-Awake).
-  - P10v2-N3: Bei 1 s Verzögerung flackern die Icons, während die Maus über den Desktop fährt
-    (Meldeintervall 1–1.25 s).
-  - P10v2-N4: Kleinigkeiten (README-Satz, Statuszeile des Tabs ist eine Momentaufnahme,
-    CHANGELOG-Zeile, drei Darstellungen von `IconChanges`).
+  P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Die vier niedrigen Befunde aus Versuch 2
+  (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Offen aus
+  Versuch 3, alle niedrig:
+  - P10v3-N1: Ein Modifikator, der vor einem Tessera-Hotkey gedrückt wird, zählt als Aktivität
+    (15 von 25 Drücken bei 150 ms Vorlauf); die Doku verspricht mehr.
+  - P10v3-N2: `observe_icons` deutet weiter die aktuelle Ansicht; das 2-s-Polling des Tabs lässt
+    das dauernd laufen. Falsch, wenn die neue Ansicht vor `TaskbarCreated` entsteht oder der
+    Explorer `SW_HIDE` erst nach mehr als 2 s umsetzt.
+  - P10v3-N3 (Regression aus dem N4-Fix): Das 2-s-Polling des Tabs startet die 4-s-Frist des
+    Status-Pings im Worker jedes Mal neu. Wird Tessera bei offenem Tab beendet, zeigt die
+    Kopfzeile weiter „running“ und **Start** bleibt gesperrt.
+  - Testisolation: Einige Tests sprechen die echten Named Pipes an (Ping an den Daemon,
+    Paketliste von `tessera-fx`), wenn Tessera auf dem Rechner läuft. Nur lesend, aber nicht
+    isoliert.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
