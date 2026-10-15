@@ -1,0 +1,18 @@
+[package]
+name = "tessera-build"
+description = "Build script helper of the Tessera programs: the Windows version resource and icon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# No dependencies: the resource script is compiled with the Windows SDK's rc.exe (or windres).
+# A crate such as winresource would, as a dependency of this workspace crate, be listed in
+# THIRD-PARTY-NOTICES.html (cargo-about treats every workspace crate as a root), although
+# nothing of it ends up in the programs.
+
+[lints]
+workspace = true
