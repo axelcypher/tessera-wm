@@ -471,7 +471,13 @@ impl Surface {
         textures[0] = Some(background.srv.clone());
         let mut sizes = Vec::with_capacity(layers.plan.layers.len());
         for (i, key) in layers.plan.images().enumerate() {
-            match images.get(&key) {
+            // While a replaced file loads, its previous version stays visible.
+            let ready = |image: &&LayerImage| matches!(image, LayerImage::Ready { .. });
+            let image = images
+                .get(&key)
+                .filter(ready)
+                .or_else(|| images.iter().find(|(k, i)| k.0 == key.0 && ready(i)).map(|(_, i)| i));
+            match image {
                 Some(LayerImage::Ready { srv, size }) if i < MAX_LAYERS => {
                     textures[i + 1] = Some(srv.clone());
                     sizes.push(Some(*size));
@@ -839,10 +845,14 @@ impl Renderer {
     }
 
     /// Asks the worker for the layer images of the plan that are not known yet (only while a
-    /// device exists) and forgets the ones no longer shown.
+    /// device exists) and forgets the ones no longer shown. The loaded version of a replaced
+    /// file stays until the new one is ready.
     fn request_images(&mut self) {
         let wanted = self.wanted_images();
-        self.images.retain(|key, _| wanted.contains(key));
+        self.images.retain(|key, image| {
+            wanted.contains(key)
+                || (matches!(image, LayerImage::Ready { .. }) && wanted.iter().any(|(path, _)| *path == key.0))
+        });
         if self.gpu.is_none() {
             return;
         }
@@ -884,6 +894,8 @@ impl Renderer {
         if let LayerImage::Failed(e) = &state {
             tracing::warn!("scene layer image cannot be shown: {e}");
         }
+        // Older versions of the file are no longer needed.
+        self.images.retain(|k, _| k.0 != key.0);
         self.images.insert(key.clone(), state);
         for s in &mut self.surfaces {
             if let Some(layers) = s.layers.as_mut()
