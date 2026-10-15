@@ -61,6 +61,13 @@ impl CpuImage {
         self.height
     }
 
+    /// The pixels as 8-bit RGB, row by row from the top-left corner (for previews).
+    #[must_use]
+    pub fn to_rgb8(&self) -> Vec<u8> {
+        let byte = |c: f32| (if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) } * 255.0).round() as u8;
+        self.pixels.iter().flat_map(|p| p.map(byte)).collect()
+    }
+
     fn at(&self, x: usize, y: usize) -> [f32; 3] {
         self.pixels[y.min(self.height - 1) * self.width + x.min(self.width - 1)]
     }
@@ -156,6 +163,8 @@ mod tests {
         assert!(CpuImage::from_rgba8(1, 2, 8, &data[..11]).is_none());
         assert!(CpuImage::from_rgba8(2, 1, 4, &data).is_none(), "pitch smaller than a row");
         assert!(CpuImage::from_rgba8(0, 1, 4, &data).is_none());
+        assert_eq!(img.to_rgb8(), [10, 20, 30, 40, 50, 60]);
+        assert_eq!(CpuImage::solid([2.0, f32::NAN, 0.5]).to_rgb8(), [255, 0, 128]);
     }
 
     #[test]

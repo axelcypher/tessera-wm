@@ -1024,6 +1024,9 @@ impl Renderer {
             },
         }
         if let (Some(rgb), Some(r)) = (&mut self.rgb, &plan.rgb) {
+            // Devices placed in desktop coordinates: where the canvas lies on the desktop (the
+            // LED positions are computed again only when it changes).
+            rgb_ext::set_canvas_frame(&mut rgb.manager, r.frame.as_ref());
             if r.canvas.is_none() {
                 if !rgb.off {
                     rgb.manager.all_off();
@@ -2266,13 +2269,14 @@ impl Renderer {
         let canvas = (self.shader.pacer.is_some() && self.canvas.is_some())
             .then_some(CanvasTelemetry { fps: self.shader.stats.fps, gpu_ms: self.shader.stats.gpu_ms });
         let capture = self.capture.as_ref().map(ScreenCapture::telemetry);
-        let (rgb_fps, devices, leds) = match self.rgb.as_mut() {
+        let (rgb_fps, devices, leds, canvas_image) = match self.rgb.as_mut() {
             Some(rgb) => (
                 if rgb.off { 0.0 } else { rgb.stats.fps },
                 rgb.manager.devices(),
                 rgb_ext::led_positions(&mut rgb.manager),
+                (!rgb.off).then(|| rgb.image.clone()),
             ),
-            None => (0.0, Vec::new(), Vec::new()),
+            None => (0.0, Vec::new(), Vec::new(), None),
         };
         self.telemetry.update(|t| {
             t.gpu = gpu;
@@ -2282,6 +2286,7 @@ impl Renderer {
             t.capture = capture;
             t.devices = devices;
             t.leds = leds;
+            t.canvas_image = canvas_image;
         });
     }
 

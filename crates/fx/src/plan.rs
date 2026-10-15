@@ -12,6 +12,7 @@ use std::time::{Instant, SystemTime};
 use serde::Serialize;
 use tessera_config::RgbConfig;
 use tessera_config::fx::{Parallax, WallpaperLayer};
+use tessera_config::rgb_layout::CanvasFrame;
 use tessera_core::{MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
@@ -194,6 +195,9 @@ pub struct RgbPlan {
     pub fps: u32,
     /// The latest workspace flash.
     pub flash: Option<FlashPlan>,
+    /// Where the canvas lies on the desktop, for devices placed in desktop coordinates
+    /// (`None` while every device uses canvas coordinates; see [`crate::rgb_frame`]).
+    pub frame: Option<CanvasFrame>,
 }
 
 /// The complete desired render state.
@@ -356,6 +360,10 @@ pub struct Telemetry {
     /// The canvas position of every LED (from `DeviceManager::led_positions`, refreshed like
     /// `devices`), for `tesserac fx devices --leds`.
     pub leds: Vec<DeviceLeds>,
+    /// The last canvas image the devices were fed (refreshed like `devices`; `None` while the
+    /// LEDs are off), for the live preview of the settings app's device layout.
+    #[serde(skip)]
+    pub canvas_image: Option<crate::canvas::CpuImage>,
 }
 
 /// GPU state.

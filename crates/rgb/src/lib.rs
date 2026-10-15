@@ -84,9 +84,17 @@
 //!
 //! LED positions are LED centres inside the device rectangle: `horizontal` (left to right),
 //! `vertical` (top to bottom), `ring` (clockwise around the edge from the top-left corner,
-//! evenly spaced along the physical perimeter, see [`DeviceManager::set_canvas_aspect`]) or
-//! `auto` (the device's own matrix geometry where it has one — OpenRGB matrix zones, Razer
-//! grids — otherwise a horizontal line). `reverse` inverts the LED order.
+//! evenly spaced along the physical perimeter, see [`DeviceManager::set_canvas_aspect`]),
+//! `circle`, `matrix`, `point`, `custom` or `auto` (the device's own geometry where it has
+//! one — OpenRGB matrix zones, Razer grids, key and LED positions — otherwise a horizontal
+//! line). `reverse` inverts the LED order. The geometry is shared with the settings app's
+//! device layout editor (`tessera_config::rgb_layout`).
+//!
+//! A device rectangle is given in canvas coordinates (`x`, `y`, `width`, `height`) or in desktop
+//! pixels (`position`, `size`). Once a device uses desktop pixels, the FX service tells the
+//! manager where the canvas lies on the desktop ([`DeviceManager::set_canvas_frame`]) and every
+//! LED is mapped through that frame. All positions are computed when the configuration, the LED
+//! count or the frame changes, never per frame.
 //!
 //! See `docs/rgb.md` for the user documentation.
 

@@ -1647,6 +1647,16 @@
           "description": "At the positions listed in `leds` (relative to the rectangle).",
           "type": "string",
           "const": "custom"
+        },
+        {
+          "description": "Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel).",
+          "type": "string",
+          "const": "matrix"
+        },
+        {
+          "description": "Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).",
+          "type": "string",
+          "const": "point"
         }
       ]
     },
@@ -2246,10 +2256,27 @@
           "format": "float",
           "default": 1.0
         },
+        "columns": {
+          "description": "`layout = \"matrix\"`: LEDs per row (default: as many as make the matrix about square).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "enabled": {
           "description": "Drive this device.",
           "type": "boolean",
           "default": true
+        },
+        "flip_x": {
+          "description": "Mirror the LED positions left to right inside the rectangle (before `rotation`), e.g. for\na device seen from behind.",
+          "type": "boolean"
+        },
+        "flip_y": {
+          "description": "Mirror the LED positions top to bottom inside the rectangle (before `rotation`).",
+          "type": "boolean"
         },
         "gamma": {
           "description": "Gamma correction exponent.",
@@ -2258,7 +2285,7 @@
           "default": 1.0
         },
         "height": {
-          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.10000000149011612
@@ -2325,6 +2352,19 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "position": {
+          "description": "Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in\ndesktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner\nof the primary monitor; negative left of and above it). Replaces `x`, `y`, `width` and\n`height`; needs `size`. The settings app's device layout writes it.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
         "razer_device": {
           "description": "Razer: device category.",
           "anyOf": [
@@ -2342,9 +2382,22 @@
           "default": false
         },
         "rotation": {
-          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).",
+          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With\n`position` the whole device turns.",
           "type": "number",
           "format": "float"
+        },
+        "size": {
+          "description": "With `position`: the size `[width, height]` of the device rectangle in desktop pixels,\nbefore `rotation`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
         },
         "token": {
           "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
@@ -2359,19 +2412,19 @@
           "default": "#ffffff"
         },
         "width": {
-          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 1.0
         },
         "x": {
-          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper).",
+          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.0
         },
         "y": {
-          "description": "Vertical position of the top edge on the canvas (−1.0–2.0).",
+          "description": "Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.",
           "type": "number",
           "format": "float",
           "default": 0.0

@@ -99,6 +99,10 @@ pub enum FxRequest {
     ListEffects,
     /// List detected RGB devices with their LED counts.
     ListDevices,
+    /// The RGB canvas for the live preview of the device layout: the monitors, where the canvas
+    /// lies on the desktop, its last image and the devices with their geometry (answered with
+    /// `json`, see `docs/ipc.md`).
+    RgbPreview,
     /// Pause or resume rendering.
     SetPaused {
         /// `true` pauses, `false` resumes.
