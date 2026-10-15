@@ -572,6 +572,14 @@ impl Gpu {
         Self::finish(cache, device, context, warp)
     }
 
+    /// Creates a WARP device (offscreen tests and measurements).
+    #[cfg(test)]
+    pub(crate) fn warp(cache: &ShaderCache) -> Result<Self, GpuError> {
+        let (device, context) =
+            create_device(None, D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
+        Self::finish(cache, device, context, true)
+    }
+
     /// Creates a device on a specific adapter (screen capture needs the adapter that drives
     /// the captured monitor).
     pub(crate) fn on_adapter(cache: &ShaderCache, adapter: &IDXGIAdapter) -> Result<Self, GpuError> {
@@ -1280,6 +1288,12 @@ impl GpuTimer {
             gpu.context.End(&*set.disjoint);
         }
         self.in_flight.push_back(i);
+    }
+
+    /// Whether measurements are still in flight.
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> bool {
+        !self.in_flight.is_empty()
     }
 
     /// Hands every finished measurement (milliseconds, oldest first) to `record`.

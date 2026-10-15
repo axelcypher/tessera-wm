@@ -15,6 +15,8 @@
 //! then destroys the windows and repaints the desktop), and the IPC server stops.
 
 mod audio;
+#[cfg(test)]
+mod bench;
 mod capture;
 mod compile;
 mod desktop;

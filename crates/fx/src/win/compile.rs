@@ -130,6 +130,12 @@ fn blob_text(blob: &ID3DBlob) -> String {
 }
 
 impl ShaderCache {
+    /// A cache in `dir` (tests keep the user's cache untouched).
+    #[cfg(test)]
+    pub(crate) const fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
     /// Compiles `source` for `target` (`ps_5_0`, `vs_5_0`) with entry point `main`, using the
     /// cache. `assembled` maps error positions back to the author's file; `isolated` compiles
     /// in a child process with a time and memory limit.
