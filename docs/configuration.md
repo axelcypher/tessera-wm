@@ -824,7 +824,8 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 
 ## [rgb]
 
-RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+RGB device control (OpenRGB, WLED, QMK keyboards, Roccat Kone Aimo mice, Corsair Hydro Platinum
+coolers, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
@@ -854,7 +855,7 @@ RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee)
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
@@ -864,7 +865,7 @@ RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee)
 | `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
-| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK: part of the keyboard's manufacturer and product name, or `vid:pid` in hex; without it the first keyboard with Tessera's module. |
+| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo or the first cooler. |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |
