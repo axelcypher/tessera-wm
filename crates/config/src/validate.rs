@@ -1251,6 +1251,11 @@ mod tests {
         assert!(!fan.flip_x && !fan.flip_y && fan.columns.is_none());
         let p = crate::rgb_layout::Placement::from_device(fan);
         assert!(!p.desktop);
+        // Written back, such a device gets none of the new keys.
+        let written = toml::to_string(fan).unwrap();
+        for key in ["position", "size", "flip_x", "flip_y", "columns"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
         // Out-of-range canvas coordinates are still refused.
         assert!(errors("[[rgb.devices]]\nname = \"s\"\nbackend = \"openrgb\"\nx = 3\n")[0].contains(".x"));
     }
