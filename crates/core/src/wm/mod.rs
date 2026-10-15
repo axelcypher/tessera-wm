@@ -48,7 +48,12 @@
 //! emitted for explicit user requests. [`Effect::Unmaximize`] only ends a native maximization
 //! and never restores a minimized window. Neither must make a hidden window visible: platforms
 //! defer them until the window is shown (the Windows daemon applies them as part of the next
-//! [`Effect::Show`]).
+//! [`Effect::Show`]). When the window manager stops listing a hidden window in
+//! [`WindowManager::hidden_windows`] without having shown it (the user or its application
+//! brought it back), the platform carries out a deferred [`Effect::Unmaximize`] if the window
+//! is visible and drops a deferred [`Effect::Restore`] (the Windows daemon's
+//! `Platform::release_hidden`). A window that minimize-hiding keeps minimized may have its
+//! placement changed at once instead, which does not show it (see [`Effect::Unmaximize`]).
 
 mod commands;
 mod events;

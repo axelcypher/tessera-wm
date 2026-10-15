@@ -122,6 +122,18 @@ fn is_zoomed(h: HWND) -> bool {
     unsafe { IsZoomed(h).as_bool() }
 }
 
+/// Whether a minimized window returns to the maximized state when it is restored (its
+/// placement says so). Reads the placement without sending the window a message.
+fn restores_maximized(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED};
+    let mut placement =
+        WINDOWPLACEMENT { length: u32::try_from(size_of::<WINDOWPLACEMENT>()).unwrap_or(0), ..Default::default() };
+    // SAFETY: the structure is initialised with its size; a stale handle fails the call.
+    let read = unsafe { GetWindowPlacement(h, &raw mut placement) }.is_ok();
+    // Unknown: taken as maximized (one request too many does no harm).
+    !read || placement.flags.contains(WPF_RESTORETOMAXIMIZED)
+}
+
 /// Shows a window Tessera hid, without activating it, the way it was hidden. A window hidden
 /// with `SW_HIDE` is shown with `SW_SHOWNA`, which keeps a window the user minimized minimized
 /// (only the user restores what the user minimized). A window Tessera minimized to hide it is
@@ -374,12 +386,26 @@ impl WinPlatform {
 
     fn unmaximize(&mut self, w: WindowId) {
         let h = hwnd(w);
-        if self.hidden.contains_key(&w) || !is_visible(h) {
+        if self.hidden.get(&w) == Some(&HidingBehaviour::Minimize) && is_iconic(h) {
+            // Minimized by Tessera: its placement is changed now, which does not show it, so it
+            // comes back in its normal state (shown by Tessera, or restored by the user). Still
+            // marked: if the style worker has not changed the placement by then (the
+            // application does not respond), the show ends the maximization (`unmaximize_now`).
+            self.restore_to_normal(w, h);
+            self.deferred_unmaximize.insert(w);
+        } else if self.hidden.contains_key(&w) || !is_visible(h) {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_unmaximize.insert(w);
         } else {
             self.unmaximize_now(w, h, false);
         }
+    }
+
+    /// A minimized window stays minimized but returns to its normal state when it is restored
+    /// (the style worker changes its placement).
+    fn restore_to_normal(&mut self, w: WindowId, h: HWND) {
+        self.styled.insert(w);
+        self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
     }
 
     /// Ends the maximization of a visible window. `restoring`: a request that restores the
@@ -389,13 +415,12 @@ impl WinPlatform {
         let iconic = is_iconic(h);
         if iconic && !restoring {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
-            self.styled.insert(w);
-            self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
-        } else if iconic || is_zoomed(h) {
-            // Maximized, or being restored (maybe to the maximized state; a change of its
-            // placement on the style worker could come after that restore and leave the window
-            // maximized): this request, queued behind the restore, ends the maximization. A
-            // window restored to its normal state stays as it is.
+            self.restore_to_normal(w, h);
+        } else if (iconic && restores_maximized(h)) || is_zoomed(h) {
+            // Maximized, or being restored to the maximized state (the placement was not changed
+            // before, or not yet: a change on the style worker now could come after that restore
+            // and leave the window maximized): this request, queued behind the restore, ends the
+            // maximization. A window restored to its normal state needs nothing.
             show_async(h, SW_SHOWNOACTIVATE);
             // The window returns to the frame it had before it was maximized, not to the one
             // Tessera asked for meanwhile (a move of a maximized window only changes the
