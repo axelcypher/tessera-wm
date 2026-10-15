@@ -876,6 +876,12 @@ fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], label
     }
 }
 
+/// Whether a device is (or can be) one zone of a controller, so that zones are placed one by one:
+/// OpenRGB devices, and devices of any backend that name a `zone`.
+fn zoned(item: &Item) -> bool {
+    item.device.backend == RgbBackend::Openrgb || item.device.zone.is_some()
+}
+
 /// The LED shapes with their names in the editor.
 const SHAPES: [(LedLayout, &str, &str); 8] = [
     (
@@ -930,12 +936,12 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
             widgets::MenuItem::new(1, "Turn back upright")
                 .disabled_if((item.rotation() == 0.0).then_some("It is not turned.")),
         ];
-        if item.device.backend == RgbBackend::Openrgb {
+        if zoned(item) {
             items.push(
                 widgets::MenuItem::new(2, "Duplicate for another zone")
                     .hint(
-                        "A copy with its own name and the same match: give it another zone (or use it for a second \
-                         identical controller) and place it on its own",
+                        "A copy with its own name for the same controller: give it another zone (or, with OpenRGB, \
+                         use it for a second identical controller) and place it on its own",
                     )
                     .separated(),
             );
@@ -1061,13 +1067,16 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
                         widgets::edit_string(ui, ctx, &p, &current, &item.device.name);
                     },
                 );
+            }
+            if zoned(item) {
                 let p = path.key("zone");
                 row(
                     ui,
                     ctx,
                     &p,
                     "Zone",
-                    "Only this zone of the controller (as named in OpenRGB); empty: all of it.",
+                    "Only this zone of the controller, as its backend names it (OpenRGB's zone names; D_LED1 or \
+                     LED1 of a Gigabyte board, see docs/rgb.md).",
                     |ui, ctx| {
                         let current = item.device.zone.clone().unwrap_or_default();
                         widgets::edit_string(ui, ctx, &p, &current, "e.g. Logo");

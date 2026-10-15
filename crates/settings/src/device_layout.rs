@@ -703,14 +703,15 @@ pub fn new_device(name: &str, backend: RgbBackend, rect: &DesktopRect, items: &[
     placed_table(&t, rect, 0.0)
 }
 
-/// A copy of a device for another zone of the same controller (or another identical
-/// controller): a new name, the same `match` (the old name if it had none), placed a little
-/// lower if it is on the desktop.
+/// A copy of a device for another zone of the same controller (or, with OpenRGB, another
+/// identical controller): a new name, placed a little lower if it is on the desktop. An OpenRGB
+/// device keeps matching the same controller (its old name becomes its `match`, which defaults
+/// to the name); the keys of other backends stay as they are.
 #[must_use]
 pub fn duplicate(item: &Item, items: &[Item], legacy: &DesktopRect) -> Table {
     let mut t = item.table.clone();
     t.insert("name".into(), Value::String(unique_name(&item.device.name, items)));
-    if !t.contains_key("match") {
+    if item.device.backend == RgbBackend::Openrgb && !t.contains_key("match") {
         t.insert("match".into(), Value::String(item.device.name.clone()));
     }
     if item.on_desktop() {
@@ -951,6 +952,18 @@ mod tests {
         let copy = duplicate(&plain, std::slice::from_ref(&plain), &FALLBACK_MONITOR);
         assert_eq!((copy["name"].as_str(), copy["match"].as_str()), (Some("Ram 2"), Some("Ram")));
         assert!(!copy.contains_key("position"));
+        // A zone of a mainboard driven natively: the copy gets a new name and nothing else.
+        let header = Item::new(
+            0,
+            &Value::Table(table(
+                "name = \"Board\"\nbackend = \"gigabyte-fusion2\"\nzone = \"D_LED1\"\nled_count = 30\n\
+                 position = [0, 0]\nsize = [600, 20]\n",
+            )),
+        )
+        .unwrap();
+        let copy = duplicate(&header, std::slice::from_ref(&header), &FALLBACK_MONITOR);
+        assert_eq!((copy["name"].as_str(), copy["zone"].as_str()), (Some("Board 2"), Some("D_LED1")));
+        assert!(!copy.contains_key("match"), "only OpenRGB matches controllers by name");
     }
 
     #[test]

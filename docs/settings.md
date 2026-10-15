@@ -214,10 +214,11 @@ device is ringed, so its direction shows.
 * **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
   (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
   its columns, one point, custom), the LED order, and which monitor the device is near. For
-  OpenRGB devices also the controller (`match`) and the zone; **Duplicate for another zone** (⋯
-  menu) copies the device with its own name and the same controller, so the zones of a graphics
-  card or two identical RAM sticks are placed one by one. **Remove from the canvas** returns a
-  device to canvas coordinates.
+  OpenRGB devices also the controller (`match`), and for devices with zones (OpenRGB, the headers
+  of a Gigabyte board, …) the zone; **Duplicate for another zone** (⋯ menu) copies the device
+  with its own name for the same controller, so the zones of a graphics card or a mainboard and
+  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
+  canvas coordinates.
 * **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
   gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
   image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
