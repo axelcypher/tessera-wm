@@ -28,15 +28,18 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Szenen-Editor, Suche, Seitenumbau) | 4 | 8.6 | **bestanden** | [phase-6-attempt-4.md](phase-6-attempt-4.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Autostart-Schalter) | 5 | 8.9 | **bestanden** | [phase-6-attempt-5.md](phase-6-attempt-5.md) |
 | 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
+| 6 – Einstellungsanwendung (Nachtrag: P6v6-N1/N2) | 7 | 9.1 | **bestanden** | [phase-6-attempt-7.md](phase-6-attempt-7.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
+| 7 – Doku, CI, Release und Paketierung (Nachtrag: P7v3-N1 bis N5) | 4 | 9.0 | **bestanden** | [phase-7-attempt-4.md](phase-7-attempt-4.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
@@ -45,12 +48,15 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
+| 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
+| 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
+| 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -121,7 +127,13 @@ abgelegt und begründet die vergebene Note.
     Schlüssel `Software\Tessera-Test-<name>-<pid>`; 40 Läufe ohne Fehler.
   - P6v6-N2 (`tesserac autostart enable` ohne Hinweis auf die erhöhte geplante Aufgabe, nicht
     lesbare Aufgaben nur im Debug-Log, `%…%`-Ersetzung als Tatsache dargestellt, Hinweistexte
-    nicht in `strings.rs`) ist nach dem Review in `79b109a` behoben, nicht nachgeprüft.
+    nicht in `strings.rs`) ist nach dem Review in `79b109a` behoben.
+
+  Beides nachgeprüft in Versuch 7 (9.1; 2 × 5000 Läufe der Registry-Tests ohne Fehler). Offen
+  aus Versuch 7, niedrig: P6v7-N1 (Kleinigkeiten: `set_elevated_task` setzt
+  `unreadable_tasks` nicht zurück; unbelegt, dass `GetTasks` Aufgaben ohne Leserecht aufzählt,
+  die Doku verspricht es; `autostart status` liest mit `read`; `daemon.md:52` verschweigt, dass
+  der Hinweis nur bei gesetztem Eintrag kommt).
   - Offen: Nachweis bei einer echten Anmeldung, dass der Explorer `%…%` auch in `REG_SZ` ersetzt.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
@@ -141,7 +153,8 @@ abgelegt und begründet die vergebene Note.
   Befunde sind in `833aea5` behoben, Versuch 6 ist mit 8.9 bestanden (P5v5-M1, M2, N1–N3,
   P5v4-N1/N2 und P12-M1 behoben; offen nur P5v4-N3, betrifft den Auftraggeber nicht). Aus
   Versuch 6:
-  Nach dem Review behoben, nicht nachgeprüft:
+  Nach dem Review behoben, nachgeprüft in Versuch 7 (9.0; die Test-Umbauten haben keine
+  Prüfkraft verloren):
   - P5v6-N1 (Backoff nach dem Neuöffnen nach Resume bis 30 s statt 1 s): `1f68c21`; der
     Zweig `Ended::Reopen` setzt den Backoff nach einer stabilen Sitzung zurück; der Test des
     Reviewers liegt in `crates/rgb/src/tests/review_p5a6.rs`.
@@ -152,9 +165,13 @@ abgelegt und begründet die vergebene Note.
     „geschlossene“ Ports, zu knappe Timeouts, laufzeitabhängige Fusion-2-Zufallssitzungen):
     `8ce24ec`, `984f77d`, `bbcb396`.
 
-  Offen (vermutet, Niedrig): Die Fusion-2-Simulation meldete einmal „zone 0 applied without a
-  colour“ (Szenario 12, 5711 #1, TRX40), in sechs Wiederholungen nicht reproduzierbar; möglich ist
-  ein Apply ohne vorher gesendete Farbe nach einem fehlgeschlagenen Report.
+  Offen aus Versuch 7, beide niedrig (in Arbeit):
+  - P5v7-N1: Die vermutete Fusion-2-Meldung „zone N applied without a colour“ ist bestätigt.
+    `restore` schickt das Apply auch für Zonen, deren schwarzer Report fehlschlug
+    (`fusion2.rs:903, 934-943`); fällt beim Beenden ein Report aus, bleibt LED1 farbig. Nur
+    Lichtbefehle, kein Risiko für die Hardware.
+  - P5v7-N2: Hygiene der übernommenen Tests (Zeichensalat, in `6b8a6f2` behoben; zwei
+    Wartezeiten ohne `WAIT`; eine knappe 100-ms-Schranke).
 
   Befunde aus Versuch 5 (behoben):
   - P5v5-M1 (Mittel): Mit OpenRGB für RAM und Grafikkarte nimmt `auto_add` auch OpenRGBs
@@ -195,6 +212,16 @@ abgelegt und begründet die vergebene Note.
   Nur mit echtem MSI- oder CI-Lauf prüfbar: das Upgrade selbst (volle Oberfläche, `/qn`,
   zwei Sitzungen), die Rechte der von Windows neu gestarteten Programme, ein lokal gebautes MSI
   über einem CI-Build derselben Version, die Tag-auf-`main`-Prüfung und die PR-Checks.
+
+  P7v3-N1 bis N5 sind behoben (`b68402c`, `2a76c80`, `39b9248`), nachgeprüft in Versuch 4 (9.0;
+  Stresstest mit 200 000 Anfragen ohne Schließen bei ungespeichertem Zustand, echter Restart
+  Manager gegen einen Testprozess). Offen aus Versuch 4, niedrig:
+  - P7v4-N1: Lehnt der UI-Thread nach der Zustimmung ab und speichert der Benutzer innerhalb von
+    10 s, beendet der Notausgang den Prozess trotzdem (keine Daten verloren, widerspricht aber
+    dem Hinweis „close the window and retry“).
+  - P7v4-N2: Die Doku verspricht mit `gh attestation verify --repo` einen Nachweis über
+    Workflow und Tag; dafür fehlen `--signer-workflow` und `--source-ref`.
+  - Testlücke: der App-Pfad `installer_requests` → `close_requests` → `CancelClose`.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
   P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
   N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
@@ -221,7 +248,10 @@ abgelegt und begründet die vergebene Note.
   Review in `44915bc` bearbeitet, nicht nachgeprüft: `GRID_SNAP` bleibt bei 75 ms, weil 60 ms in
   einer Nachmessung mit menschlichem Timing überall Schläge kostet (z. B. Four on the floor
   80 BPM bei −6 dB 54 % → 47 %) und nirgends Fehlbeats spart; der Triolen-Roll ist als Grenze
-  dokumentiert, die Doku-Zahlen sind Bereiche. Die Befunde:
+  dokumentiert, die Doku-Zahlen sind Bereiche. Nachgeprüft in Versuch 5 (8.9; Messung
+  nachvollzogen, die Begründung trägt nur teilweise). Offen aus Versuch 5, niedrig (in Arbeit):
+  P9v5-N1 (Messung ohne Pop und Trap mit menschlichem Timing; bei Trap halbiert 60 ms die
+  Fehlbeats) und P9v5-N2 (einige Doku-Spannen zu eng). Die Befunde aus Versuch 4:
   - P9v4-N1: Im Trap mit Triolen-Hi-Hat-Roll pulst bei 130 BPM ein Hi-Hat kurz vor der 808
     (innerhalb von `GRID_SNAP` = 75 ms; 60 ms würden es beheben). Der CHANGELOG verallgemeinert.
   - P9v4-N2: Mehrere neue Doku-Zahlen gelten nur für das Referenzstück (Fehlbeats unter 100
@@ -253,8 +283,19 @@ abgelegt und begründet die vergebene Note.
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
 - **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
   mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
-  unverändert, keine Lecks über 300 Video-Schleifen. Alle sieben niedrigen Befunde sind nach dem
-  Review in `fc6b4c4` (Doku-Zahlen `8ae1c69`) behoben, nicht nachgeprüft:
+  unverändert, keine Lecks über 300 Video-Schleifen. Versuch 2 (8.9) bestätigt N1–N7 als behoben
+  (Hilfsthread endet nach höchstens 2 s ohne Lecks, Built-ins gleich teuer). Offen aus Versuch 2
+  (in Arbeit):
+  - P11v2-M1 (Mittel, gemessen): Ein Video auf einem nicht erreichbaren Netzlaufwerk lässt den
+    Render-Thread hängen (`path.is_file()` in `video.rs:182` auf dem Render-Thread, durch den
+    Neuversuch aus N3 bei jedem Versuch, bis 21 s pro Prüfung); alle Monitore, Widgets und RGB
+    stehen.
+  - P11v2-N1: Ein Video, das immer an derselben Stelle bricht, wird ohne Backoff neu geöffnet.
+  - P11v2-N2: Beim ersten Laden läuft das vorige Programm mit Parametern und Uhr der neuen Szene.
+  - P11v2-N3: Ab einem Render-Pixel über 3 Leinwandpixeln werden die Sterne dünner; die Doku
+    sagt „density stays the same“.
+
+  Die Befunde aus Versuch 1 (in `fc6b4c4`, Doku-Zahlen `8ae1c69` behoben):
   - N1: Sterne in `aurora`/`nebula` liegen in Zellen aus Render-Pixeln und setzen sich neben
     einem Monitor mit anderer interner Auflösung nicht fort; die Doku verspricht Nahtlosigkeit.
   - N2: Verwerfen eines Video-Players während des Öffnens blockiert den Render-Thread (216 ms
@@ -272,7 +313,14 @@ abgelegt und begründet die vergebene Note.
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
   bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Die drei niedrigen Befunde aus
-  Versuch 2 sind nach dem Review in `90ab258` behoben, nicht nachgeprüft:
+  Versuch 2 sind in `90ab258` behoben, nachgeprüft in Versuch 3 (9.1). Offen aus Versuch 3,
+  beide niedrig (in Arbeit):
+  - P12v3-N1: Geräte, die ein früherer Editor für „… #2“ mit Klar-`match` schrieb, bleiben
+    vertauscht; der freie Riegel heißt dann ebenfalls „… #2“, ohne Warnung.
+  - P12v3-N2: `copy_number` doppelt mit abweichenden Regeln (`rgb/src/openrgb/mod.rs:177-185`,
+    `settings/src/device_layout.rs:453-460`; Trim, „gepinnt“).
+
+  Befunde aus Versuch 2:
   - P12v2-N1: Monitor-Aliasnamen werden nach Platz statt nach Monitor-ID zugeordnet; tauschen
     zwei gleich große Monitore die Plätze, trägt jeder den Namen des anderen.
   - P12v2-N2: Bei zwei gleichen RAM-Riegeln bindet „… #2“ den ersten Riegel, wenn es zuerst
