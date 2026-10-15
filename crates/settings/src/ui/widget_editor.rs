@@ -9,7 +9,7 @@ use std::time::Duration;
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use serde::de::DeserializeOwned;
 use tessera_config::bar::BarMonitor;
-use tessera_config::trace::{Trace, TraceSettings, TraceState, simulated_input};
+use tessera_config::trace::{Trace, TraceSettings, TraceState, glow_radius, simulated_input};
 use tessera_config::widget::{
     AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, SILENCE_TIMEOUT_RANGE, THICKNESS_RANGE,
     TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
@@ -279,6 +279,15 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             .color(widgets::WARNING),
         );
     }
+    if widget.uses_audio() && !ctx.value(&wp.key("audio")).and_then(|v| v.as_bool()).unwrap_or(true) {
+        ui.label(
+            RichText::new(
+                "Audio capture is off ([wallpaper] audio = false): this widget never draws a line and does not \
+                 look for audio.",
+            )
+            .color(widgets::WARNING),
+        );
+    }
     let size = monitor_size(
         ctx,
         widget.monitors.iter().find_map(|m| match m {
@@ -408,9 +417,11 @@ fn preview(
     let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
     let color = widget.color.to_f32();
     let opacity = widget.opacity.clamp(0.0, 1.0);
-    let half = (widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * k / 2.0).max(0.5);
+    let thickness = widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1);
+    let half = (thickness * k / 2.0).max(0.5);
     let glow = widget.glow.clamp(0.0, 1.0);
-    let glow_radius = (8.0 + widget.thickness) * k;
+    // The renderer's formula, at the zoom of the preview.
+    let glow_radius = glow_radius(thickness, glow, k);
     if widget.enabled && opacity > 0.0 {
         let mut segments = Vec::new();
         preview.trace.segments(monitor, &mut segments);

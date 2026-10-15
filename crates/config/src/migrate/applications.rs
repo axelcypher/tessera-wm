@@ -44,6 +44,17 @@ fn apply_category(category: &str, rule: &mut Rule) -> bool {
 }
 
 pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport) {
+    migrate_with(text, cfg, report, rules::convert);
+}
+
+/// [`migrate`] with the conversion of one rule (`rules::convert_unchecked` leaves compiling to
+/// the caller).
+pub(super) fn migrate_with(
+    text: &str,
+    cfg: &mut Config,
+    report: &mut MigrationReport,
+    convert: fn(&Value) -> Result<Rule, String>,
+) {
     let root = match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(o)) => o,
         Ok(_) => {
@@ -76,7 +87,7 @@ pub(super) fn migrate(text: &str, cfg: &mut Config, report: &mut MigrationReport
                 continue;
             };
             for (i, item) in items.iter().enumerate() {
-                let mut rule = match rules::convert(item) {
+                let mut rule = match convert(item) {
                     Ok(r) => r,
                     Err(e) => {
                         report.skipped(SRC, format!("{app}.{category}[{i}]: {e}"));

@@ -274,8 +274,10 @@ start when the cached copy is older than `interval_hours` (default 24), then eve
 asks for it. The request uses WinHTTP, part of Windows: the system's proxy configuration
 (including WPAD and PAC scripts) and the Windows certificate store apply, and no TLS library is
 bundled. Requests are conditional (`If-None-Match`), limited to 4 MiB and time out after
-30 seconds per step; failures are retried after 2 minutes, doubling up to 6 hours, and never
-affect window management. `[community_rules] enabled = false` — also from the machine policy —
+30 seconds per step and 90 seconds in all (a server that sends slowly cannot hold the thread);
+failures are retried after 2 minutes, doubling up to 6 hours, and never affect window
+management. Error messages name WinHTTP's text for the error code (e.g. "The operation timed
+out"). `[community_rules] enabled = false` — also from the machine policy —
 switches the download off. The bar's weather widget makes its own requests (see
 [bar.md](bar.md)); the wallpaper/RGB service talks to devices on the local network.
 

@@ -270,7 +270,7 @@ enum AutostartAction {
 enum RulesAction {
     /// Show the status of the community application rules: whether they are enabled, the last
     /// and the next check, the number of applications and rules, entries that could not be
-    /// converted and the last error.
+    /// converted, community rules your own rules override and the last error.
     Community {
         /// Print JSON.
         #[arg(long)]
@@ -458,8 +458,8 @@ fn cmd_rules_community(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// How long `tesserac rules update` waits for the check (WinHTTP's timeouts are 30 seconds per
-/// step).
+/// How long `tesserac rules update` waits for the check (a request ends after at most two
+/// minutes: a deadline of 90 seconds plus the timeout of one step).
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn cmd_rules_update() -> Result<()> {
@@ -471,7 +471,7 @@ fn cmd_rules_update() -> Result<()> {
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let status = community_status()?;
-        if status.checks > before && !status.checking {
+        if status.checks > before && !status.checking && !status.preparing {
             if let Some(e) = &status.last_error {
                 bail!("the check failed: {e} (the last good version stays in use)");
             }
@@ -879,7 +879,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let (config, report) = migrate(&input);
     let body = config.to_minimal_toml().context("cannot serialize the migrated configuration")?;
     let text = format!(
-        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
+        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json\n\
          # Migrated from {origin} by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );

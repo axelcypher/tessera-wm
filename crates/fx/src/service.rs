@@ -830,6 +830,7 @@ impl Service {
                 workspace: a.workspace,
                 widgets: a.widgets.clone(),
                 widget_fps: self.wallpaper.fps.max(1),
+                widget_audio: self.wallpaper.audio,
             })
             .collect();
         let rgb = self.rgb.enabled.then(|| RgbPlan {

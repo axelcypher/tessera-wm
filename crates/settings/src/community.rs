@@ -6,8 +6,9 @@
 
 use std::path::Path;
 
+pub use tessera_config::community::effect;
 use tessera_config::community::{self, Cache};
-use tessera_core::rules::{Rule, RuleAction};
+use tessera_core::rules::Rule;
 
 /// One rule of an entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +39,7 @@ pub struct CommunityList {
     pub source: String,
     /// When it was downloaded (Unix time).
     pub fetched_at: u64,
-    /// Its applications, in the order of the file.
+    /// Its applications, in alphabetical order.
     pub entries: Vec<ListEntry>,
 }
 
@@ -51,32 +52,6 @@ pub enum Exclusion {
     Partly(usize),
     /// The whole entry.
     Entry,
-}
-
-/// What a rule does, in a few words.
-#[must_use]
-pub fn effect(rule: &Rule) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(a) = rule.action {
-        parts.push(
-            match a {
-                RuleAction::Ignore => "ignore",
-                RuleAction::Manage => "manage",
-                RuleAction::Tile => "tile",
-                RuleAction::Float => "float",
-            }
-            .to_owned(),
-        );
-    }
-    for o in &rule.options {
-        if let Ok(serde_json::Value::String(name)) = serde_json::to_value(o) {
-            parts.push(name);
-        }
-    }
-    if rule.transparency == Some(false) {
-        parts.push("no transparency".to_owned());
-    }
-    parts.join(", ")
 }
 
 impl CommunityList {

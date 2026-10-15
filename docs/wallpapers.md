@@ -691,12 +691,22 @@ live preview ([settings.md](settings.md#widgets)).
 
 **How the trace behaves.**
 
-* The dot sits at `position`. While audio plays it records its displacement 1000 times per
-  monitor width; these points scroll away from the dot in `direction` at `speed` and are dropped
-  once they are past the edge of the monitor. `direction` is `"left"` (the default), `"right"`,
-  `"up"`, `"down"` or an angle in degrees, counterclockwise from right (`30` rises to the right).
-* The dot moves at a right angle to the direction: up for a line that travels left or right (or
-  at an angle), to the left for a line that travels up or down.
+* The dot sits at `position`. While audio plays it records its displacement as points; these
+  scroll away from the dot in `direction` at `speed` and are dropped once they are past the edge
+  of the monitor. `direction` is `"left"` (the default), `"right"`, `"up"`, `"down"` or an angle
+  in degrees, counterclockwise from right (`30` rises to the right).
+* The dot records about 1000 points per monitor width, but at least 100 and at most 480 per
+  second: at `speed` 0.1 to 0.48 exactly 1000, above that fewer, below that more. A line keeps
+  at most 8192 points. A slow line that needs longer to leave the monitor (a low `speed`, a tall
+  monitor or a dot far from the edge it runs to) is recorded less often instead, so that it
+  always runs out over the edge. At the lowest `speed` of 0.01 that is every 10 to 13 ms on a
+  landscape monitor, and up to about every 40 ms in the most extreme case (a portrait monitor
+  with the dot far outside it, where a spike may look a little lower).
+* The dot moves at a right angle to the direction, towards the top of the screen: up for a line
+  that travels left or right, up and to one side for a line at an angle, and to the left for a
+  line that travels exactly up or down (90° or 270°). Close to vertical the spikes therefore
+  switch sides: at 89.9° they point (almost) left, at 90.1° (almost) right, and likewise around
+  270°.
 * `mode = "beat"`: every beat starts a heart beat pulse of 0.36 s: a small dip, a tall spike, an
   overshoot below the line, back to the baseline and a low, round wave. The spike reaches
   `amplitude × (0.3 + 0.7 × strength) × (0.5 + sensitivity)`, at most `amplitude`, where the
@@ -706,29 +716,54 @@ live preview ([settings.md](settings.md#widgets)).
 * `mode = "level"`: the dot follows the smoothed loudness: `loudness × (0.5 + sensitivity)`
   times `amplitude` above the baseline.
 * **Silence**: as soon as the momentary loudness falls below `silence_threshold`, the dot glides
-  back to the baseline (within about a tenth of a second) and stays there; the line it draws is
-  flat.
+  back to the baseline and stays there; the line it draws is flat. The glide is exponential with
+  a time constant of 0.12 s: two thirds of the way after 0.12 s, 95 % after about 0.36 s (when
+  audio returns, the dot follows it again with 0.03 s).
 * **Stopping**: after `silence_timeout` seconds of silence (4 s by default) no new line is drawn.
   The rest that is still visible travels out in its direction: with the defaults it is gone
   about 4 seconds later (0.75 monitor widths at 0.2 widths per second). The dot stays, fades out
   within a second or disappears at once (`dot_after_silence`).
-* When audio returns, a new line starts at the dot (it is not joined to the old rest).
+* Only audio starts a line: when audio returns, a new line starts at the dot (it is not joined
+  to the old rest). Raising `silence_timeout` does not bring a stopped line back.
+* The line keeps real time at every `[wallpaper] fps` (1–240): long frames are simulated in
+  steps of 50 ms.
 
-Beats are found in the system audio: an onset is a moment in which many frequency bands (the
-bass counting more) get louder at once, compared with how much they rise otherwise, at most one
-every 0.15 seconds. Steady sounds (noise, a held chord) make none. The analysis runs once per
-21 ms of audio; a beat appears on the screen about one to two frames later.
+Beats are found in the system audio by an onset detector, cheap and without a tempo tracker:
+
+* An onset is a moment in which the frequency bands get louder at once, compared with how much
+  they rise otherwise; the low bands (40–253 Hz) count twice.
+* The low bands must rise as well (by about 3 dB beyond the jitter of a steady sound): a kick
+  drum or a bass note makes a beat, a hi-hat, a clap or a hiss alone does not. Off-beat hi-hats
+  therefore no longer double the pulses.
+* After a beat, the next onset within 0.32 s (and within 0.15 s in any case) only counts if it
+  is clearly stronger (1.5 times), or if it repeats the interval of the last two beats (a fast,
+  steady beat). Steady sounds (noise, a held chord) and slow swells make none.
+* What still pulses: every onset with a bass part, not only the beat of the music. Speech with a
+  low voice pulses on some syllables (in synthetic tests 0.6 to 2.3 times a second instead of 3
+  to 3.5), and a fast tremolo or a rhythmic noise pulses with it.
+* What is missed: a kick drum far below a sustained bass line (about 12 dB under it) hardly
+  raises the low bands and is often not found; with clear kicks (a balanced mix, loud hi-hats, a
+  dense mix with the bass 6 dB under the kick) at least 95 % are found in our tests.
+* The analysis runs once per 21 ms of audio; a beat appears on the screen about one to two
+  frames later.
 
 **Resource use.**
 
-* The line segments are drawn on the GPU with round ends, anti-aliased, with the glow, into a
-  small coverage texture, which is then coloured and blended over the frame, only in the area the
-  line covers.
-* While the line moves (audio plays, or the rest is still running out), the monitor is drawn at
-  `[wallpaper] fps`, even if its wallpaper package renders less often: the background keeps its
-  own rate, like under the layers of a scene. Once the line is gone, nothing is drawn for the
-  widget (with `dot_after_silence = "keep"` only the dot) and the monitor returns to the rate of
-  its background; a monitor that would otherwise not be drawn at all looks 15 times a second
+* The line is drawn on the GPU as segments with round ends, anti-aliased, with the glow;
+  segments that run straight (within a quarter of a pixel) are merged into one. They go into a
+  coverage texture (two bytes per pixel, as large as the largest monitor area with a widget,
+  kept while a widget draws anything), which is then coloured and blended over the frame. Only
+  the rectangle the line and its glow cover is cleared, drawn and blended.
+* The glow reaches `(8 + thickness) × scale` pixels beyond the line (`scale` = the monitor's DPI
+  scale), the same in the preview of the settings app.
+* While the line moves (audio plays, or the rest is still running out), the monitor is
+  composited like a scene: the wallpaper package renders into a texture of the monitor's size at
+  its own rate, and every frame at `[wallpaper] fps` copies it to the screen and draws the line
+  over it (a full screen pass per frame).
+* Once the line is gone, the monitor returns to the plain path: the package renders straight to
+  the screen at its own rate, with the dot of `dot_after_silence = "keep"` drawn over each frame
+  (no texture, no extra pass). Only a monitor whose background is drawn less than 15 times a
+  second (a static fallback colour, a slow package) stays composited and looks 15 times a second
   whether audio plays again (no GPU work).
 * Widgets pause with their wallpaper (fullscreen, lock screen, battery, covered, `tesserac fx
   pause`) and never keep it from pausing; after a pause the line continues where it was. Audio
@@ -736,8 +771,9 @@ every 0.15 seconds. Steady sounds (noise, a held chord) make none. The analysis 
 * In span mode a widget is drawn in the area of every monitor it applies to.
 * `[rgb] source = "wallpaper"` samples the wallpaper without its widgets.
 
-**Problems.** Without an audio device (or with `[wallpaper] audio = false`) the line stays flat,
-runs out and the widget waits. `tesserac fx status` lists the widgets of every monitor
+**Problems.** Without an audio device the line stays flat, runs out and the widget waits. With
+`[wallpaper] audio = false` the widget never draws a line and does not look for audio at all;
+the status (`audio_problem`) and the Widgets tab of the settings application say so. `tesserac fx status` lists the widgets of every monitor
 (`widgets`: `name`, `kind`, `state` = `drawing`, `silent`, `stopped`, `idle` or `paused`, the
 number of `points`, and `audio_problem` when there is no sound to react to). After a device loss
 or a monitor change the widgets are drawn again like the layers of a scene.

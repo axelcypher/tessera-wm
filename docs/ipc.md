@@ -86,7 +86,7 @@ Requests are objects with a `type`:
 | `{"type":"subscribe"}` | `ok`, then notifications |
 | `{"type":"ping"}` | `pong` |
 | `{"type":"community-rules"}` | `json`: the status of the community rules (below) |
-| `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled |
+| `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled or when the updater is not running (`the community rules updater is not running`: the daemon could not start its background thread, or it stopped after an internal error) |
 | `{"type":"desktop-icons"}` | `json`: what Tessera does with the desktop icons (below) |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
@@ -108,12 +108,18 @@ Times are Unix times in seconds, `null` when unknown:
  "url":"https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json",
  "interval_hours":24,"cache_file":"C:\\Users\\me\\AppData\\Local\\Tessera\\community-rules.json",
  "checking":false,"checks":1,"last_check":1760509200,"downloaded_at":1760422800,"next_check":1760595600,
- "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null}}
+ "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null,
+ "overridden":[{"entry":"Zoom","conditions":"exe = \"Zoom.exe\"","effect":"ignore",
+   "by":"exe = \"Zoom.exe\"","instead":"manage"}],"preparing":false}}
 ```
 
 `checks` counts the checks finished since Tessera started: after `update-community-rules`, a
-client waits until it grows and `checking` is `false`, then reads `last_error` (`null` when the
-check succeeded).
+client waits until it grows and `checking` and `preparing` are `false`, then reads `last_error`
+(`null` when the check succeeded). `preparing` is `true` while the background thread converts
+the rules for a changed configuration; `rules`, `entries`, `excluded`, `skipped` and
+`overridden` describe the rules in use. `overridden` lists the community rules that the
+configured rules override: the entry, the community rule's conditions and effect, the configured
+rule (its name or conditions) and what applies instead.
 
 `desktop-icons` describes the desktop icons (`[desktop_icons]` in
 [configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the

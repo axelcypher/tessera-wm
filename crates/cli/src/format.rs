@@ -146,7 +146,8 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
     let _ = writeln!(out, "community rules: {state}");
     let _ = writeln!(out, "source:          {}", s.url);
     let excluded = if s.excluded > 0 { format!(", {} excluded", s.excluded) } else { String::new() };
-    let _ = writeln!(out, "rules:           {} from {} applications{excluded}", s.rules, s.entries);
+    let preparing = if s.preparing { " (being updated)" } else { "" };
+    let _ = writeln!(out, "rules:           {} from {} applications{excluded}{preparing}", s.rules, s.entries);
     let never = || "never".to_owned();
     let _ = writeln!(out, "downloaded:      {}", s.downloaded_at.map_or_else(never, |t| time(t, now)));
     let _ = writeln!(out, "last check:      {}", s.last_check.map_or_else(never, |t| time(t, now)));
@@ -167,6 +168,13 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
         let _ = writeln!(out, "not converted:   {}", s.skipped.len());
         for line in &s.skipped {
             let _ = writeln!(out, "  - {line}");
+        }
+    }
+    if !s.overridden.is_empty() {
+        let _ = writeln!(out, "overridden:      {} (your rules win)", s.overridden.len());
+        for o in &s.overridden {
+            let _ =
+                writeln!(out, "  - {}: {} -> {}; your rule {} -> {}", o.entry, o.conditions, o.effect, o.by, o.instead);
         }
     }
     out
@@ -222,13 +230,26 @@ mod tests {
             rules: 360,
             excluded: 8,
             skipped: vec!["Odd.weird: unknown category".into()],
+            overridden: vec![tessera_config::community::Overridden {
+                entry: "Zoom".into(),
+                conditions: "exe = \"Zoom.exe\"".into(),
+                effect: "ignore".into(),
+                by: "exe = \"zoom.exe\"".into(),
+                instead: "manage".into(),
+            }],
+            preparing: true,
             last_error: Some("timed out".into()),
             last_error_at: Some(now - 60),
             ..CommunityStatus::default()
         };
         let text = community_status(&s, now);
         assert!(text.starts_with("community rules: enabled\n"), "{text}");
-        assert!(text.contains("rules:           360 from 226 applications, 8 excluded"), "{text}");
+        assert!(text.contains("rules:           360 from 226 applications, 8 excluded (being updated)"), "{text}");
+        assert!(text.contains("overridden:      1 (your rules win)"), "{text}");
+        assert!(
+            text.contains("  - Zoom: exe = \"Zoom.exe\" -> ignore; your rule exe = \"zoom.exe\" -> manage"),
+            "{text}"
+        );
         assert!(text.contains("(3 h ago)") && text.contains("(2 days ago)") && text.contains("(in 21 h) (every 24 h)"));
         assert!(text.contains("last error:      timed out"), "{text}");
         assert!(text.contains("  - Odd.weird: unknown category"), "{text}");

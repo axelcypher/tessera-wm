@@ -1,4 +1,4 @@
-#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json
+#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json
 #
 # Tessera configuration
 # =====================

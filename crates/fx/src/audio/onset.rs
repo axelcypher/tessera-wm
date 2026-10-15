@@ -1,17 +1,30 @@
 //! Beat (onset) detection on the band levels of the analysis: a log spectral flux with an
-//! adaptive threshold and peak picking.
+//! adaptive threshold, peak picking and two cheap rules that favour the beat over other onsets.
 //!
 //! Per analysis hop the rise of every band level (in the dB scale of the analysis, before the
-//! auto gain) over the higher of its two previous levels is summed, the bass bands counting
-//! more: a beat makes many bands jump at once, while the random ups and downs of a steady sound
-//! are small and rarely beat both previous hops (rises of a few dB are ignored). An onset is a peak of this flux above the running mean of
-//! the flux plus a multiple of its running deviation (and an absolute minimum), at least
-//! [`MIN_INTERVAL`] after the previous one. It is reported one hop late, at its peak. The
-//! strength of an onset is its flux relative to the strongest of the last seconds.
+//! auto gain) over the higher of its two previous levels is summed, the low bands (40–253 Hz)
+//! counting twice: a beat makes many bands jump at once, while the random ups and downs of a
+//! steady sound are small and rarely beat both previous hops (rises of about 5 dB or less are
+//! ignored). An onset is a peak of this flux above the running mean of the flux plus a multiple
+//! of its running deviation (and an absolute minimum). It is reported one hop late, at its
+//! peak. The strength of an onset is its flux relative to the strongest of the last seconds.
+//!
+//! To be a beat rather than any onset:
+//!
+//! * The low bands must rise by themselves ([`MIN_LOW_RISE`]): a kick drum or a bass note
+//!   counts; a hi-hat, a clap or a hiss alone does not.
+//! * After an onset, the next one within [`REFRACTORY`] (0.32 s) needs 1.5 times its flux,
+//!   unless it repeats the interval of the last two onsets (a fast, steady beat). Onsets closer
+//!   than [`MIN_INTERVAL`] need the same.
+//!
+//! This is still an onset detector, not a tempo tracker. Speech with a voiced, low-pitched
+//! sound makes pulses on some syllables (about 0.5 to 2.5 per second instead of 3 to 3.5). A
+//! kick drum far below a sustained bass line (about 12 dB) is often missed, because it hardly
+//! raises the levels of the low bands.
 
 use super::analysis::BANDS;
 
-/// Shortest time between two onsets in seconds (a 16th note at 100 BPM).
+/// Shortest time between two onsets of similar strength, in seconds (a 16th note at 100 BPM).
 pub const MIN_INTERVAL: f32 = 0.15;
 /// Time constant of the running mean and deviation of the flux.
 const STATS_SECONDS: f32 = 1.0;
@@ -29,10 +42,21 @@ const MIN_PEAK: f32 = 1.0;
 const DEADZONE: f32 = 0.08;
 /// Bands below this sum count as silence.
 const SILENT_SUM: f32 = 0.05;
-/// Number of bass bands that count more.
-const BASS_BANDS: usize = 5;
-/// Weight of the bass bands.
-const BASS_WEIGHT: f32 = 1.5;
+/// Number of low bands (40–253 Hz: kick drums, bass notes) that count more.
+const LOW_BANDS: usize = 5;
+/// Weight of the low bands.
+const LOW_WEIGHT: f32 = 2.0;
+/// The least rise of the low bands an onset needs (their unweighted sum beyond the dead zone,
+/// 0.05 = 3 dB): a beat moves the bass; a hi-hat, a clap or a hiss alone does not.
+const MIN_LOW_RISE: f32 = 0.05;
+/// After an onset, the next one within this time needs [`REFRACTORY_GAIN`] times its flux,
+/// unless it comes on the beat period seen before ([`TEMPO_TOLERANCE`]). Off-beat hi-hats and
+/// most syllables of speech come sooner than this after the previous onset.
+const REFRACTORY: f32 = 0.32;
+/// See [`REFRACTORY`].
+const REFRACTORY_GAIN: f32 = 1.5;
+/// An interval within this fraction of the last beat period counts as on the beat.
+const TEMPO_TOLERANCE: f32 = 0.12;
 
 /// Streaming onset detector, fed once per analysis hop.
 #[derive(Debug, Clone)]
@@ -44,6 +68,10 @@ pub struct OnsetDetector {
     /// The flux of an onset that may still grow at the next hop.
     candidate: Option<f32>,
     since: f32,
+    /// The flux of the last onset.
+    last: f32,
+    /// The interval between the last two onsets (the beat period, roughly).
+    period: f32,
 }
 
 impl Default for OnsetDetector {
@@ -55,6 +83,8 @@ impl Default for OnsetDetector {
             peak: MIN_PEAK,
             candidate: None,
             since: MIN_INTERVAL,
+            last: 0.0,
+            period: 0.0,
         }
     }
 }
@@ -67,16 +97,10 @@ impl OnsetDetector {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.since = (self.since + dt).min(60.0);
         let silent = bands.iter().sum::<f32>() < SILENT_SUM;
-        let flux: f32 = if silent {
-            0.0
-        } else {
-            (0..BANDS)
-                .map(|k| {
-                    let rise = (bands[k] - self.prev[0][k].max(self.prev[1][k]) - DEADZONE).max(0.0);
-                    rise * if k < BASS_BANDS { BASS_WEIGHT } else { 1.0 }
-                })
-                .sum()
-        };
+        let rise = |k: usize| (bands[k] - self.prev[0][k].max(self.prev[1][k]) - DEADZONE).max(0.0);
+        let (low, high): (f32, f32) =
+            if silent { (0.0, 0.0) } else { ((0..LOW_BANDS).map(rise).sum(), (LOW_BANDS..BANDS).map(rise).sum()) };
+        let flux = LOW_WEIGHT * low + high;
         self.prev = [*bands, self.prev[0]];
         self.peak = (self.peak * (-dt / PEAK_RELEASE_SECONDS).exp()).max(MIN_PEAK);
 
@@ -88,12 +112,19 @@ impl OnsetDetector {
             } else {
                 self.candidate = None;
                 self.peak = self.peak.max(c);
+                self.last = c;
                 found = Some((c / self.peak).clamp(0.0, 1.0));
             }
         }
         let threshold = self.mean + (DEVIATIONS * self.deviation).max(MIN_RISE);
-        if found.is_none() && self.candidate.is_none() && flux > threshold && self.since >= MIN_INTERVAL {
+        // Soon after an onset only a clearly stronger one counts, or one on the beat period.
+        let on_tempo = self.period > 0.0
+            && self.since >= MIN_INTERVAL
+            && (self.since - self.period).abs() <= TEMPO_TOLERANCE * self.period;
+        let free = self.since >= REFRACTORY || on_tempo || flux >= REFRACTORY_GAIN * self.last;
+        if found.is_none() && self.candidate.is_none() && flux > threshold && low >= MIN_LOW_RISE && free {
             self.candidate = Some(flux);
+            self.period = if self.since < 2.0 { self.since } else { 0.0 };
             self.since = 0.0;
         }
         // Onsets themselves do not raise the threshold much.
@@ -147,8 +178,9 @@ mod tests {
         out
     }
 
-    /// Short decaying noise bursts ("clicks", like a kick drum attack) every `period` seconds,
-    /// alternating between `loud` and `quiet` amplitude, over a `floor` of noise.
+    /// Simple drum hits every `period` seconds, alternating between `loud` and `quiet`
+    /// amplitude, over a `floor` of noise: a short decaying noise burst (the attack) with a
+    /// decaying 60 Hz body (beats must move the low bands).
     fn clicks(seconds: f32, period: f32, loud: f32, quiet: f32, floor: f32) -> Vec<f32> {
         let mut noise = Noise(0x1234_5678);
         let n = (seconds * RATE as f32) as usize;
@@ -157,10 +189,45 @@ mod tests {
             .map(|i| {
                 let k = i % every;
                 let amp = if (i / every).is_multiple_of(2) { loud } else { quiet };
+                let t = k as f32 / RATE as f32;
                 let click = if k < 2400 { amp * (-(k as f32) / 300.0).exp() * noise.next() * 2.0 } else { 0.0 };
-                click + floor * noise.next()
+                let body = if k < 9600 {
+                    amp * (2.0 * std::f32::consts::PI * 60.0 * t).sin() * (-t / 0.05).exp()
+                } else {
+                    0.0
+                };
+                click + body + floor * noise.next()
             })
             .collect()
+    }
+
+    /// A kick drum on the beats and dry hi-hats on the eighths (no other treble): the hi-hats
+    /// alone move no low band and make no beats.
+    #[test]
+    fn hi_hats_between_the_kicks_are_no_beats() {
+        let mut noise = Noise(0x9e37_79b9);
+        let mut prev = 0.0;
+        let samples: Vec<f32> = (0..RATE * 8)
+            .map(|i| {
+                let t = i as f32 / RATE as f32;
+                let in_beat = t % 0.5;
+                let eighth = t % 0.25;
+                let kick = if in_beat < 0.3 {
+                    (2.0 * std::f32::consts::PI * (50.0 * in_beat + 2.1 * (1.0 - (-in_beat / 0.03).exp()))).sin()
+                        * (-in_beat / 0.08).exp()
+                } else {
+                    0.0
+                };
+                let white = noise.next();
+                let hat = (white - prev) * (-eighth / 0.03).exp();
+                prev = white;
+                0.6 * kick + 0.1 * hat
+            })
+            .collect();
+        let late: Vec<(f32, f32)> = beats(&samples).into_iter().filter(|(t, _)| *t >= 1.0).collect();
+        // One beat per kick (every half second), reported within 80 ms.
+        assert_eq!(late.len(), 14, "{late:?}");
+        assert!(late.iter().all(|(t, _)| t % 0.5 < 0.08), "{late:?}");
     }
 
     #[test]

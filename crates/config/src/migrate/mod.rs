@@ -228,12 +228,19 @@ fn template_hotkeys() -> crate::HotkeySettings {
 
 /// Converts komorebi's `applications.json` into rules (named after their application) and the
 /// report of what could not be converted (used for the community rules, see
-/// [`crate::community`]).
+/// [`crate::community`]). The rules are not compiled: the caller compiles them within the limits
+/// of the community rules.
 pub(crate) fn applications_rules(text: &str) -> (Vec<tessera_core::rules::Rule>, MigrationReport) {
     let mut cfg = Config::default();
     let mut report = MigrationReport::default();
-    applications::migrate(text, &mut cfg, &mut report);
+    applications::migrate_with(text, &mut cfg, &mut report, rules::convert_unchecked);
     (cfg.rules, report)
+}
+
+/// The id of a komorebi `Legacy` identifier converted into a regular expression (`None` for
+/// other regular expressions).
+pub(crate) fn legacy_id(regex: &str) -> Option<String> {
+    rules::legacy_id(regex)
 }
 
 /// Short human readable description of the conditions of a rule, e.g.

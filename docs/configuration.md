@@ -26,11 +26,12 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
 * **Graphical editor:** `tessera-settings.exe` (tray icon → Settings) edits every key, shows
   locked and machine default values and validation problems, and keeps your comments and
   formatting when it saves (see [settings.md](settings.md)).
-* **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json`
+* **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json`
   enables completion and validation in editors with a TOML language server (Even Better TOML,
-  taplo). `tesserac schema` prints the same JSON schema. That URL follows the development
-  branch, which may already know keys your version rejects. For the schema of exactly your
-  version, replace `main` with your release tag (e.g. `v0.1.0`), or point the line at the copy
+  taplo). `tesserac schema` prints the same JSON schema. That URL follows the repository's
+  default branch (the release channel), which may already know keys your version rejects. For
+  the schema of exactly your version, replace `HEAD` with your release tag (e.g. `v0.1.0`), or
+  point the line at the copy
   that comes with every release (`tessera.schema.json` in the zip and in
   `C:\Program Files\Tessera`), e.g. `#:schema file:///C:/Program%20Files/Tessera/tessera.schema.json`.
 * **Encoding:** UTF-8 (with or without byte order mark). Files saved as UTF-16 — the default of
@@ -651,29 +652,66 @@ exclude = ["Steam", "firefox.exe"]
 
 **Precedence.** The community rules form their own layer: **below** the rules of your file, the
 machine defaults and the policy, and **above** the built-in heuristics. Within the community
-layer komorebi's semantics apply (`ignore` wins). Your rules win over it for every attribute they
-set — also the action: a rule of yours with `action = "manage"` (or `"float"`, `"tile"`, or a
-`geometry`) manages a window that the community file ignores. Options (`layered`, `slow-start`,
-...) and `transparency = false` of matching community rules still apply unless your rule sets
-them otherwise; to drop a community entry completely, add it to `exclude`. Each entry becomes one
-rule per identifier, converted like `tesserac migrate` converts `applications.json` (see
+layer komorebi's semantics apply (`ignore` wins). Your rules win over it:
+
+* An action of yours replaces the community's action, `ignore` included: a rule of yours with
+  `action = "manage"` (or `"float"`, `"tile"`, or a `geometry`) manages a window that the
+  community file ignores, and `action = "ignore"` ignores a window it manages.
+* A rule of yours that only makes sense for a managed window also lifts a community `ignore`:
+  one that places the window (`workspace`, `monitor`, `slot`, `follow`), makes it `sticky`, or
+  sets its `border`, `transparency` or `titlebar`, or the option `layered` or `slow-start`. The
+  window is managed (by the usual heuristics) and placed. A rule with `exe = "Zoom.exe"` and
+  `workspace = "chat"` keeps working although the community file ignores `Zoom.exe`.
+* Every other attribute you set overrides the community's. Options (`layered`, `slow-start`,
+  ...) and `transparency = false` of matching community rules still apply unless your rule sets
+  them otherwise; to drop a community entry completely, add it to `exclude`.
+
+`tesserac rules community` and the settings application list the community rules that your
+rules override (checked with a window that the community rule describes, e.g. the executable of
+an `exe` condition). Each entry becomes one rule per identifier, converted like
+`tesserac migrate` converts `applications.json` (see
 [migration.md](migration.md#applicationsjson)); identifiers that cannot be converted are skipped
-and listed by `tesserac rules community`.
+and listed by `tesserac rules community`. The entries are read in alphabetical order (the
+community file is sorted that way).
 
 **Updates.** Tessera checks for a new version shortly after it starts when the cached version is
 older than `interval_hours`, and then every `interval_hours`. It sends a conditional request
 (`If-None-Match`), so an unchanged file costs a short "not modified" answer. A new version
-replaces the rules at once; windows that are already open are evaluated again, as after a change
-of `[[rules]]`, and the log notes how many rules were added and removed. A download that fails,
-is larger than 4 MiB or is not a valid rule file is discarded: the last good version stays in use
-and the check is retried after 2 minutes, then after twice as long each time (at most 6 hours).
-Without network access the cached version is used; on the very first start Tessera runs without
-community rules until the first download succeeds.
+replaces the rules at once, and so does a change of `[community_rules]`. The windows that are
+already managed follow them: a window the new rules ignore is released (it stays where it is,
+visible), a tiled window they float floats, and a visible window they no longer ignore (e.g.
+after adding its entry to `exclude`) is managed. The log notes how many rules were added and
+removed. A download that fails, is larger than 4 MiB, exceeds the limits below or is not a valid
+rule file is discarded: the last good version stays in use and the check is retried after
+2 minutes, then after twice as long each time (at most 6 hours; a failed `tesserac rules update`
+does not lengthen this). Without network access the cached version is used; on the very first
+start Tessera runs without community rules until the first download, 3 seconds after the start,
+succeeds (with a cache that is due, the check waits 15 seconds, so that the network is up).
 
 **What the file can do.** The community file is trusted the way komorebi trusts it, but it can
 only contain window rules: they decide whether and how windows are managed and never start
-programs or change other settings. Rules with invalid patterns are skipped, a file with more
-than 10 000 rules is rejected, and `exclude`, your own rules or `enabled = false` override it.
+programs or change other settings. `exclude`, your own rules or `enabled = false` override it.
+What its rules may cost is limited, so that a broken or hostile file (from the repository, a
+mirror or a proxy) cannot slow down window management or fill the memory:
+
+| Limit | Value | When exceeded |
+|---|---|---|
+| Size of the download | 4 MiB | the file is rejected |
+| Rules | 10 000 | the file is rejected |
+| Conditions | 20 000 in all, 32 per rule | the file is rejected / the rule is skipped |
+| Length of a condition (string or regular expression) | 1 KiB | the rule is skipped |
+| Regular expressions | 256 in all | the file is rejected |
+| Compiled size of one regular expression | 64 KiB (its matching cache: 256 KiB) | the rule is skipped |
+| Compiled size of all regular expressions | 4 MiB | the file is rejected |
+
+Rules with invalid patterns are skipped too; skipped rules are listed by
+`tesserac rules community`. A rejected download keeps the last good version, and a cache that
+exceeds the limits (edited, or written by an older version) is not used and is downloaded again.
+The community file of October 2026 uses a fraction of every limit (368 rules, 424 conditions,
+37 regular expressions in 0.4 MiB). With the limits, converting and compiling the largest
+possible file takes well under a second on the background thread, and evaluating all community
+rules for a window a few milliseconds the first time and microseconds afterwards (the real file:
+about 5 µs).
 
 **Status and manual update.** `tesserac rules community` shows whether the rules are enabled,
 when they were downloaded and checked, when the next check is due, how many applications and
@@ -682,7 +720,11 @@ The settings application shows the same on its *App rules* page, with a searchab
 community rules where entries can be excluded.
 
 The cache is `%LOCALAPPDATA%\Tessera\community-rules.json` (see [daemon.md](daemon.md#files)).
-The download happens in the background and never delays window management.
+The download, the conversion and the compilation of the rules happen on a background thread;
+window management only swaps the compiled rules in, and reloads of the configuration reuse them.
+At start Tessera waits at most half a second for the cached rules to be compiled (the file of
+2026 takes about 15 ms) before it manages the open windows; rules that take longer apply to the
+windows when they are ready.
 
 ## [hotkeys]
 

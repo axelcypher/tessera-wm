@@ -641,7 +641,7 @@ impl WindowManager {
     /// Replaces the runtime rules and re-evaluates managed windows. Rules decide how windows are
     /// managed when they appear; enforced workspace rules also move existing windows.
     fn set_runtime_rules(&mut self, runtime: Vec<crate::rules::Rule>, enforce: bool) -> Result<(), CommandError> {
-        let rules = super::compile_rules(&self.community_rules, &self.settings.rules, &runtime)
+        let rules = super::compile_rules(&self.community, &self.settings.rules, &runtime)
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
         self.runtime_rules = runtime;
         self.rules = rules;
@@ -1140,15 +1140,8 @@ impl WindowManager {
     fn cmd_toggle_float(&mut self) -> Result<(), CommandError> {
         match self.focused()? {
             Focused::Tiled { mi, wi, w, .. } => {
-                let current = self.window_rect(w).unwrap_or_default();
-                let area = self.monitor_area(mi);
-                let width = current.width.clamp(200, (area.width * 4 / 5).max(200));
-                let height = current.height.clamp(150, (area.height * 4 / 5).max(150));
-                let rect = area.centered(width, height);
-                self.detach_for_move(w);
-                self.applied.remove(&w);
+                self.float_tiled(w, mi, wi);
                 if let Some(ws) = self.ws_mut(mi, wi) {
-                    ws.floating.push(FloatingWindow { id: w, pending_rect: Some(rect) });
                     ws.focused_floating = Some(w);
                 }
             }
@@ -1166,6 +1159,21 @@ impl WindowManager {
         self.request_focus(None, false);
         self.changed("float");
         Ok(())
+    }
+
+    /// Takes a tiled window out of the layout: it floats on its workspace, centred, at its size
+    /// (at least 200 × 150, at most four fifths of the work area).
+    pub(super) fn float_tiled(&mut self, w: WindowId, mi: usize, wi: usize) {
+        let current = self.window_rect(w).unwrap_or_default();
+        let area = self.monitor_area(mi);
+        let width = current.width.clamp(200, (area.width * 4 / 5).max(200));
+        let height = current.height.clamp(150, (area.height * 4 / 5).max(150));
+        let rect = area.centered(width, height);
+        self.detach_for_move(w);
+        self.applied.remove(&w);
+        if let Some(ws) = self.ws_mut(mi, wi) {
+            ws.floating.push(FloatingWindow { id: w, pending_rect: Some(rect) });
+        }
     }
 
     fn cmd_toggle_maximize(&mut self) -> Result<(), CommandError> {

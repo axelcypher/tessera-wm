@@ -1636,10 +1636,18 @@ impl Renderer {
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
 
+        surface.widgets.sync(&sp.widgets);
+        surface.widgets.set_audio(sp.widget_audio);
+
         // Image layers appear, change or go (without the composite shader, scenes show their
-        // background alone). Widgets without a scene composite like a scene without image
-        // layers, so that they animate at their own rate over a background with a lower one.
-        let overlay = (sp.layers.is_none() && !sp.widgets.is_empty()).then(|| match surface.layers.as_ref() {
+        // background alone). Animating widgets without a scene composite like a scene without
+        // image layers, so that they animate at their own rate over a background with a lower
+        // one; idle ones are drawn over the background's own frames (unless the background is
+        // drawn too rarely to notice audio).
+        let background_fps = (surface.shown.is_some() && !surface.showing_fallback)
+            .then(|| gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height).0);
+        let overlay_wanted = sp.layers.is_none() && surface.widgets.wants_overlay(background_fps);
+        let overlay = overlay_wanted.then(|| match surface.layers.as_ref() {
             Some(l) if *l.plan == overlay_layers(sp.widget_fps) => Arc::clone(&l.plan),
             _ => Arc::new(overlay_layers(sp.widget_fps)),
         });
@@ -1711,8 +1719,6 @@ impl Renderer {
             }
             Show::Keep => {}
         }
-
-        surface.widgets.sync(&sp.widgets);
 
         if !surface.frame(sp.paused).due(now) {
             return Ok(());

@@ -3,8 +3,9 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
-use regex::{Regex, RegexBuilder};
+use regex_automata::meta::Regex as MetaRegex;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -317,6 +318,44 @@ pub struct Rule {
     pub options: Vec<RuleOption>,
 }
 
+impl Rule {
+    /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
+    /// `monitor`, `slot`, `follow`), gives it a geometry or makes it sticky, sets its border,
+    /// transparency or title bar, or sets the option `layered` or `slow-start`. Such a configured
+    /// rule lifts an `ignore` of the base layer (the community rules): the window is managed.
+    #[must_use]
+    pub fn implies_management(&self) -> bool {
+        self.workspace.is_some()
+            || self.monitor.is_some()
+            || self.slot.is_some()
+            || self.follow.is_some()
+            || self.geometry.is_some()
+            || self.sticky.is_some()
+            || self.transparency.is_some()
+            || self.border.is_some()
+            || self.titlebar.is_some()
+            || self.options.iter().any(|o| matches!(o, RuleOption::Layered | RuleOption::SlowStart))
+    }
+
+    /// Number of conditions (every string or pattern, lists counted element by element) and how
+    /// many of them are regular expressions.
+    #[must_use]
+    pub fn condition_counts(&self) -> (usize, usize) {
+        fn count(m: &Matcher) -> (usize, usize) {
+            match m {
+                Matcher::Equals(_) => (1, 0),
+                Matcher::Pattern(p) => (1, usize::from(p.regex.is_some())),
+                Matcher::All(list) => list.iter().map(count).fold((0, 0), |(a, b), (c, d)| (a + c, b + d)),
+            }
+        }
+        [&self.exe, &self.class, &self.title, &self.path]
+            .into_iter()
+            .flatten()
+            .map(count)
+            .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+    }
+}
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -353,6 +392,18 @@ pub enum RuleError {
         field: &'static str,
         /// Error message of the regex compiler.
         message: String,
+    },
+    /// A rule of an untrusted source exceeds its [`Budget`].
+    #[error("rule {index}{name}: {message}")]
+    OverBudget {
+        /// Index of the rule in its layer.
+        index: usize,
+        /// Rule name formatted as ` (name)`, or empty if the rule has no name.
+        name: String,
+        /// What exceeds which limit.
+        message: String,
+        /// A limit of the whole layer is reached (`false`: the rule alone is too expensive).
+        layer: bool,
     },
     /// A condition is an empty list of matchers.
     #[error("rule {index}{name}: empty matcher list for {field}")]
@@ -405,7 +456,7 @@ enum Op {
     Contains(String),
     StartsWith(String),
     EndsWith(String),
-    Regex(Regex),
+    Regex(MetaRegex),
 }
 
 #[derive(Debug, Clone)]
@@ -427,12 +478,298 @@ impl CompiledPattern {
         };
         m != self.negate
     }
+
+    /// Heap memory of a compiled regular expression (0 for the other operators).
+    fn regex_memory(&self) -> usize {
+        match &self.op {
+            Op::Regex(r) => r.memory_usage(),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 struct CompiledRule {
     conditions: Vec<(Field, Vec<CompiledPattern>)>,
     rule: Rule,
+}
+
+impl CompiledRule {
+    fn matches(&self, w: &WindowInfo, lowered: &Lowered) -> bool {
+        self.conditions.iter().all(|(field, patterns)| {
+            let value = field.get(w);
+            let low = lowered.get(*field);
+            patterns.iter().all(|p| p.matches(value, low))
+        })
+    }
+}
+
+/// The window properties in lower case (case-insensitive conditions compare against these).
+struct Lowered([String; 4]);
+
+impl Lowered {
+    fn new(w: &WindowInfo) -> Self {
+        Self([w.exe.to_lowercase(), w.class.to_lowercase(), w.title.to_lowercase(), w.path.to_lowercase()])
+    }
+
+    fn get(&self, f: Field) -> &str {
+        match f {
+            Field::Exe => &self.0[0],
+            Field::Class => &self.0[1],
+            Field::Title => &self.0[2],
+            Field::Path => &self.0[3],
+        }
+    }
+}
+
+/// Size limit of a regular expression of a configured rule (its automaton).
+const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// Limits for rules from an untrusted source (the community rules, downloaded from the
+/// internet): they bound the time and memory compiling the rules takes and the time evaluating
+/// them takes for every window. Rules that exceed a limit of their own are skipped; a layer that
+/// exceeds a limit of the whole layer is rejected (see [`Budget::check_layer`] and
+/// [`RuleLayer::push_within`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    /// Longest string or regular expression of a condition (bytes).
+    pub pattern_len: usize,
+    /// Size limit of the automaton of one regular expression (bytes).
+    pub regex_size: usize,
+    /// Size limit of the lazy DFA (the matching cache) of one regular expression (bytes).
+    pub regex_dfa_size: usize,
+    /// Most conditions of one rule.
+    pub conditions_per_rule: usize,
+    /// Most conditions of the layer.
+    pub conditions: usize,
+    /// Most regular expressions of the layer.
+    pub regexes: usize,
+    /// Most memory the compiled regular expressions of the layer use together (bytes).
+    pub compiled_size: usize,
+}
+
+impl Budget {
+    /// Checks the limits of the whole layer that can be counted without compiling (conditions
+    /// and regular expressions), so that an oversized layer is rejected before any work.
+    pub fn check_layer(&self, rules: &[Rule]) -> Result<(), String> {
+        let (conditions, regexes) =
+            rules.iter().map(Rule::condition_counts).fold((0usize, 0usize), |(c, r), (a, b)| (c + a, r + b));
+        if conditions > self.conditions {
+            return Err(format!("{conditions} conditions (at most {} are accepted)", self.conditions));
+        }
+        if regexes > self.regexes {
+            return Err(format!("{regexes} regular expressions (at most {} are accepted)", self.regexes));
+        }
+        Ok(())
+    }
+}
+
+/// Limits of the regular expressions being compiled.
+#[derive(Debug, Clone, Copy)]
+struct RegexLimits {
+    size: usize,
+    /// `None`: the engine's defaults (configured rules).
+    dfa_size: Option<usize>,
+    pattern_len: Option<usize>,
+}
+
+impl RegexLimits {
+    const CONFIGURED: Self = Self { size: REGEX_SIZE_LIMIT, dfa_size: None, pattern_len: None };
+
+    const fn of(budget: Option<&Budget>) -> Self {
+        match budget {
+            Some(b) => Self { size: b.regex_size, dfa_size: Some(b.regex_dfa_size), pattern_len: Some(b.pattern_len) },
+            None => Self::CONFIGURED,
+        }
+    }
+}
+
+/// Compiles a regular expression like the `regex` crate does, with the given limits.
+fn build_regex(pattern: &str, case_sensitive: bool, limits: RegexLimits) -> Result<MetaRegex, String> {
+    let mut config = MetaRegex::config().nfa_size_limit(Some(limits.size));
+    if let Some(dfa) = limits.dfa_size {
+        config = config.onepass_size_limit(Some(limits.size)).hybrid_cache_capacity(dfa).dfa_size_limit(Some(dfa));
+    }
+    MetaRegex::builder()
+        .syntax(regex_automata::util::syntax::Config::new().case_insensitive(!case_sensitive))
+        .configure(config)
+        .build(pattern)
+        .map_err(|e| {
+            if let Some(syntax) = e.syntax_error() {
+                syntax.to_string()
+            } else if let Some(limit) = e.size_limit() {
+                format!("the compiled expression exceeds the size limit of {} KiB", limit / 1024)
+            } else {
+                e.to_string()
+            }
+        })
+}
+
+/// What compiling one rule cost.
+#[derive(Debug, Clone, Copy, Default)]
+struct Cost {
+    conditions: usize,
+    regexes: usize,
+    memory: usize,
+}
+
+/// Compiles one rule; `index` and its name go into errors.
+fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(CompiledRule, Cost, bool), RuleError> {
+    let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
+    if let Some(b) = budget {
+        let (n, _) = rule.condition_counts();
+        if n > b.conditions_per_rule {
+            let message = format!("{n} conditions (at most {} per rule are accepted)", b.conditions_per_rule);
+            return Err(RuleError::OverBudget { index, name, message, layer: false });
+        }
+    }
+    let limits = RegexLimits::of(budget);
+    let mut conditions = Vec::new();
+    let mut title = false;
+    for (field, matcher) in
+        [(Field::Exe, &rule.exe), (Field::Class, &rule.class), (Field::Title, &rule.title), (Field::Path, &rule.path)]
+    {
+        let Some(m) = matcher else { continue };
+        let mut patterns = Vec::new();
+        flatten(m, field, index, &name, limits, &mut patterns)?;
+        if patterns.is_empty() {
+            return Err(RuleError::EmptyList { index, name, field: field.name() });
+        }
+        title |= field == Field::Title;
+        conditions.push((field, patterns));
+    }
+    if conditions.is_empty() {
+        return Err(RuleError::NoCondition { index, name });
+    }
+    let patterns = conditions.iter().flat_map(|(_, p)| p);
+    let cost = Cost {
+        conditions: patterns.clone().count(),
+        regexes: patterns.clone().filter(|p| matches!(p.op, Op::Regex(_))).count(),
+        memory: patterns.map(CompiledPattern::regex_memory).sum(),
+    };
+    Ok((CompiledRule { conditions, rule: rule.clone() }, cost, title))
+}
+
+/// The compiled rules of one layer.
+///
+/// A layer is immutable once it is shared: the community rules are compiled once, on the thread
+/// that downloads them, and every [`RuleSet`] built on them (after a reload, a runtime rule, a
+/// restart after an internal error) shares the compiled rules instead of compiling them again.
+#[derive(Debug, Clone, Default)]
+pub struct RuleLayer {
+    rules: Vec<CompiledRule>,
+    has_title_conditions: bool,
+    conditions: usize,
+    regexes: usize,
+    memory: usize,
+}
+
+impl RuleLayer {
+    /// Compiles configured rules (the limits of the configuration: 1 MiB per regular expression).
+    pub fn compile(rules: &[Rule]) -> Result<Self, RuleError> {
+        let mut layer = Self::default();
+        for rule in rules {
+            layer.push(rule)?;
+        }
+        Ok(layer)
+    }
+
+    /// Compiles one more configured rule and appends it.
+    pub fn push(&mut self, rule: &Rule) -> Result<(), RuleError> {
+        self.push_with(rule, None)
+    }
+
+    /// Compiles one more rule of an untrusted source within `budget` and appends it. A rule that
+    /// exceeds a limit of its own is an error with `layer: false` (the caller can skip it); an
+    /// error with `layer: true` means the layer is full.
+    pub fn push_within(&mut self, rule: &Rule, budget: &Budget) -> Result<(), RuleError> {
+        self.push_with(rule, Some(budget))
+    }
+
+    fn push_with(&mut self, rule: &Rule, budget: Option<&Budget>) -> Result<(), RuleError> {
+        let index = self.rules.len();
+        let (compiled, cost, title) = compile_rule(rule, index, budget)?;
+        if let Some(b) = budget {
+            let full = |message: String| RuleError::OverBudget {
+                index,
+                name: rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default(),
+                message,
+                layer: true,
+            };
+            if self.conditions + cost.conditions > b.conditions {
+                return Err(full(format!("more than {} conditions in all", b.conditions)));
+            }
+            if self.regexes + cost.regexes > b.regexes {
+                return Err(full(format!("more than {} regular expressions in all", b.regexes)));
+            }
+            if self.memory + cost.memory > b.compiled_size {
+                return Err(full(format!(
+                    "the regular expressions need more than {} KiB in all",
+                    b.compiled_size / 1024
+                )));
+            }
+        }
+        self.conditions += cost.conditions;
+        self.regexes += cost.regexes;
+        self.memory += cost.memory;
+        self.has_title_conditions |= title;
+        self.rules.push(compiled);
+        Ok(())
+    }
+
+    /// Number of rules.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// Returns `true` if there are no rules.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// The rule at `index`.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&Rule> {
+        self.rules.get(index).map(|r| &r.rule)
+    }
+
+    /// The rules, in order.
+    pub fn rules(&self) -> impl ExactSizeIterator<Item = &Rule> {
+        self.rules.iter().map(|r| &r.rule)
+    }
+
+    /// Whether the rule at `index` matches the window (its conditions only).
+    #[must_use]
+    pub fn matches(&self, index: usize, w: &WindowInfo) -> bool {
+        self.rules.get(index).is_some_and(|r| r.matches(w, &Lowered::new(w)))
+    }
+
+    /// Whether any rule looks at window titles.
+    #[must_use]
+    pub const fn has_title_conditions(&self) -> bool {
+        self.has_title_conditions
+    }
+
+    /// Number of conditions of all rules.
+    #[must_use]
+    pub const fn conditions(&self) -> usize {
+        self.conditions
+    }
+
+    /// Number of regular expressions of all rules.
+    #[must_use]
+    pub const fn regexes(&self) -> usize {
+        self.regexes
+    }
+
+    /// Heap memory of the compiled regular expressions (bytes; the matching caches come on top,
+    /// at most [`Budget::regex_dfa_size`] each).
+    #[must_use]
+    pub const fn regex_memory(&self) -> usize {
+        self.memory
+    }
 }
 
 /// The merged result of all rules matching a window.
@@ -502,97 +839,94 @@ impl RuleOutcome {
 
 /// A compiled, ready to evaluate set of rules.
 ///
-/// A set can have a *base layer* ([`RuleSet::compile_layered`]): rules below the configured ones,
-/// such as the community rules. Within each layer the rules merge as described at
-/// [`RuleSet::evaluate`]; across layers the configured rules always win: an action they set
-/// replaces the base layer's action, `ignore` included.
+/// A set can have a *base layer* ([`RuleSet::with_base`]): rules below the configured ones, such
+/// as the community rules. Within each layer the rules merge as described at
+/// [`RuleSet::evaluate`]; across layers the configured rules win: an action they set replaces the
+/// base layer's action, `ignore` included, and a configured rule that only makes sense for a
+/// managed window (see [`Rule::implies_management`]) lifts the base layer's `ignore`.
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
-    rules: Vec<CompiledRule>,
-    has_title_conditions: bool,
-    /// Number of rules of the base layer (they come first).
-    base_len: usize,
+    /// The base layer (shared, compiled once).
+    base: Arc<RuleLayer>,
+    /// The configured rules, then the runtime rules.
+    upper: RuleLayer,
 }
 
 impl RuleSet {
     /// Compiles the rules, validating patterns and regular expressions.
     pub fn compile(rules: &[Rule]) -> Result<Self, RuleError> {
-        let mut set = Self { rules: Vec::with_capacity(rules.len()), has_title_conditions: false, base_len: 0 };
-        for rule in rules {
-            set.push(rule)?;
-        }
-        Ok(set)
+        Self::with_base(Arc::default(), rules)
     }
 
     /// Compiles a base layer (`base`, e.g. the community rules) followed by the configured
     /// `rules`, which take precedence over it. Errors name the index within the layer.
     pub fn compile_layered(base: &[Rule], rules: &[Rule]) -> Result<Self, RuleError> {
-        let mut set = Self::compile(base)?;
-        set.base_len = set.rules.len();
-        set.rules.reserve(rules.len());
-        for rule in rules {
-            set.push(rule)?;
-        }
-        Ok(set)
+        Self::with_base(Arc::new(RuleLayer::compile(base)?), rules)
+    }
+
+    /// Compiles the configured `rules` above an already compiled base layer.
+    pub fn with_base(base: Arc<RuleLayer>, rules: &[Rule]) -> Result<Self, RuleError> {
+        Ok(Self { base, upper: RuleLayer::compile(rules)? })
+    }
+
+    /// The base layer.
+    #[must_use]
+    pub const fn base(&self) -> &Arc<RuleLayer> {
+        &self.base
     }
 
     /// Number of rules of the base layer.
     #[must_use]
-    pub const fn base_len(&self) -> usize {
-        self.base_len
+    pub fn base_len(&self) -> usize {
+        self.base.len()
     }
 
     /// Compiles one more rule and appends it (it is evaluated after all others).
     pub fn push(&mut self, rule: &Rule) -> Result<(), RuleError> {
-        let index = self.rules.len() - self.base_len;
-        let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
-        let mut conditions = Vec::new();
-        let mut title = false;
-        for (field, matcher) in [
-            (Field::Exe, &rule.exe),
-            (Field::Class, &rule.class),
-            (Field::Title, &rule.title),
-            (Field::Path, &rule.path),
-        ] {
-            let Some(m) = matcher else { continue };
-            let mut patterns = Vec::new();
-            flatten(m, field, index, &name, &mut patterns)?;
-            if patterns.is_empty() {
-                return Err(RuleError::EmptyList { index, name, field: field.name() });
-            }
-            title |= field == Field::Title;
-            conditions.push((field, patterns));
-        }
-        if conditions.is_empty() {
-            return Err(RuleError::NoCondition { index, name });
-        }
-        self.has_title_conditions |= title;
-        self.rules.push(CompiledRule { conditions, rule: rule.clone() });
-        Ok(())
+        self.upper.push(rule)
     }
 
     /// Number of rules.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.rules.len()
+        self.base.len() + self.upper.len()
     }
 
     /// Returns `true` if there are no rules.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.base.is_empty() && self.upper.is_empty()
+    }
+
+    /// The rule at `index` (the base layer comes first).
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&Rule> {
+        match index.checked_sub(self.base.len()) {
+            None => self.base.get(index),
+            Some(i) => self.upper.get(i),
+        }
     }
 
     /// Whether any rule looks at window titles (title changes then require re-evaluation).
     #[must_use]
-    pub const fn has_title_conditions(&self) -> bool {
-        self.has_title_conditions
+    pub fn has_title_conditions(&self) -> bool {
+        self.base.has_title_conditions() || self.upper.has_title_conditions()
+    }
+
+    /// Splits [`RuleOutcome::matched`] by layer: indices into the base layer and indices into the
+    /// configured rules (followed by the runtime rules).
+    #[must_use]
+    pub fn matched_by_layer(&self, matched: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let base = self.base.len();
+        let (lower, upper): (Vec<usize>, Vec<usize>) = matched.iter().partition(|&&i| i < base);
+        (lower, upper.into_iter().map(|i| i - base).collect())
     }
 
     /// Evaluates all rules against a window and merges the matching ones. Later rules override
     /// earlier ones for every attribute they set, except that an `ignore` action always wins
-    /// within its layer (an action of a configured rule replaces the base layer's `ignore`);
-    /// options are accumulated.
+    /// within its layer; options are accumulated. Across layers, an action of a configured rule
+    /// replaces the base layer's action, and a configured rule that implies management (see
+    /// [`Rule::implies_management`]) lifts the base layer's `ignore`.
     #[must_use]
     pub fn evaluate(&self, w: &WindowInfo) -> RuleOutcome {
         self.evaluate_from(w, 0, RuleOutcome::default())
@@ -602,40 +936,34 @@ impl RuleSet {
     /// of the rules before `start`). Used when rules are appended.
     #[must_use]
     pub fn evaluate_from(&self, w: &WindowInfo, start: usize, mut out: RuleOutcome) -> RuleOutcome {
-        if self.rules.len() <= start {
+        if self.len() <= start {
             return out;
         }
-        let lowered = [w.exe.to_lowercase(), w.class.to_lowercase(), w.title.to_lowercase(), w.path.to_lowercase()];
-        let lower = |f: Field| match f {
-            Field::Exe => &lowered[0],
-            Field::Class => &lowered[1],
-            Field::Title => &lowered[2],
-            Field::Path => &lowered[3],
-        };
+        let base_len = self.base.len();
+        let lowered = Lowered::new(w);
         // Whether a configured rule (above the base layer) already decided `ignore`.
-        let mut upper_ignore = out.matched.iter().any(|&i| {
-            i >= self.base_len && self.rules.get(i).is_some_and(|r| r.rule.action == Some(RuleAction::Ignore))
-        });
-        for (i, r) in self.rules.iter().enumerate().skip(start) {
-            let all = r.conditions.iter().all(|(field, patterns)| {
-                let value = field.get(w);
-                let low = lower(*field);
-                patterns.iter().all(|p| p.matches(value, low))
-            });
-            if !all {
+        let mut upper_ignore = out
+            .matched
+            .iter()
+            .any(|&i| i >= base_len && self.get(i).is_some_and(|r| r.action == Some(RuleAction::Ignore)));
+        for (i, r) in self.base.rules.iter().chain(&self.upper.rules).enumerate().skip(start) {
+            if !r.matches(w, &lowered) {
                 continue;
             }
             let rule = &r.rule;
             out.matched.push(i);
             // `ignore` always wins within its layer (komorebi semantics): later rules cannot
             // re-enable management. The configured rules override the base layer, though.
-            let upper = i >= self.base_len;
+            let upper = i >= base_len;
             if out.action != Some(RuleAction::Ignore) || (upper && !upper_ignore) {
                 if let Some(a) = rule.action {
                     out.action = Some(a);
                     upper_ignore |= upper && a == RuleAction::Ignore;
                 } else if rule.geometry.is_some() || rule.sticky == Some(true) {
                     out.action = Some(RuleAction::Float);
+                } else if upper && out.action == Some(RuleAction::Ignore) && rule.implies_management() {
+                    // "Your rules win": a rule that places or styles the window wants it managed.
+                    out.action = None;
                 }
             }
             if rule.workspace.is_some() {
@@ -683,42 +1011,71 @@ fn flatten(
     field: Field,
     index: usize,
     name: &str,
+    limits: RegexLimits,
     out: &mut Vec<CompiledPattern>,
 ) -> Result<(), RuleError> {
     match m {
         Matcher::Equals(s) => {
+            check_len(s, field, index, name, limits)?;
             out.push(CompiledPattern { op: Op::Equals(s.to_lowercase()), negate: false, case_sensitive: false });
         }
-        Matcher::Pattern(p) => out.push(compile_pattern(p, field, index, name)?),
+        Matcher::Pattern(p) => out.push(compile_pattern(p, field, index, name, limits)?),
         Matcher::All(list) => {
             if list.is_empty() {
                 return Err(RuleError::EmptyList { index, name: name.to_owned(), field: field.name() });
             }
             for m in list {
-                flatten(m, field, index, name, out)?;
+                flatten(m, field, index, name, limits, out)?;
             }
         }
     }
     Ok(())
 }
 
-fn compile_pattern(p: &Pattern, field: Field, index: usize, name: &str) -> Result<CompiledPattern, RuleError> {
+/// Rules of an untrusted source: a string or regular expression longer than the budget allows
+/// is an error.
+fn check_len(value: &str, field: Field, index: usize, name: &str, limits: RegexLimits) -> Result<(), RuleError> {
+    match limits.pattern_len {
+        Some(max) if value.len() > max => Err(RuleError::OverBudget {
+            index,
+            name: name.to_owned(),
+            message: format!("a {} condition of {} bytes (at most {max} are accepted)", field.name(), value.len()),
+            layer: false,
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn compile_pattern(
+    p: &Pattern,
+    field: Field,
+    index: usize,
+    name: &str,
+    limits: RegexLimits,
+) -> Result<CompiledPattern, RuleError> {
     let set = [&p.equals, &p.contains, &p.starts_with, &p.ends_with, &p.regex].iter().filter(|o| o.is_some()).count();
     if set != 1 {
         return Err(RuleError::InvalidPattern { index, name: name.to_owned(), field: field.name() });
     }
-    let norm = |s: &String| if p.case_sensitive { s.clone() } else { s.to_lowercase() };
+    let norm = |s: &String| -> Result<String, RuleError> {
+        check_len(s, field, index, name, limits)?;
+        Ok(if p.case_sensitive { s.clone() } else { s.to_lowercase() })
+    };
     let op = if let Some(s) = &p.equals {
-        Op::Equals(norm(s))
+        Op::Equals(norm(s)?)
     } else if let Some(s) = &p.contains {
-        Op::Contains(norm(s))
+        Op::Contains(norm(s)?)
     } else if let Some(s) = &p.starts_with {
-        Op::StartsWith(norm(s))
+        Op::StartsWith(norm(s)?)
     } else if let Some(s) = &p.ends_with {
-        Op::EndsWith(norm(s))
+        Op::EndsWith(norm(s)?)
     } else if let Some(r) = &p.regex {
-        let re = RegexBuilder::new(r).case_insensitive(!p.case_sensitive).size_limit(1 << 20).build().map_err(|e| {
-            RuleError::InvalidRegex { index, name: name.to_owned(), field: field.name(), message: e.to_string() }
+        check_len(r, field, index, name, limits)?;
+        let re = build_regex(r, p.case_sensitive, limits).map_err(|message| RuleError::InvalidRegex {
+            index,
+            name: name.to_owned(),
+            field: field.name(),
+            message,
         })?;
         Op::Regex(re)
     } else {
@@ -1068,6 +1425,107 @@ mod tests {
         let after = rs.evaluate_from(&win("a.exe", "c", "t"), 2, before);
         assert_eq!(after.action, Some(RuleAction::Ignore));
         assert_eq!(after, rs.evaluate(&win("a.exe", "c", "t")));
+    }
+
+    /// P8-M1: a configured rule that places or styles a window ("implies management") lifts a
+    /// community `ignore`; an explicit `ignore` of the configured rules still wins.
+    #[test]
+    fn configured_rules_that_imply_management_lift_a_base_ignore() {
+        let base = [exe_rule("zoom.exe", Some(RuleAction::Ignore)), exe_rule("calc.exe", Some(RuleAction::Float))];
+        let placed = |f: fn(&mut Rule)| {
+            let mut r = exe_rule("zoom.exe", None);
+            f(&mut r);
+            r
+        };
+        let lifting = [
+            placed(|r| r.workspace = Some(WorkspaceRef::Name("chat".into()))),
+            placed(|r| r.monitor = Some(MonitorRef::Index(1))),
+            placed(|r| r.slot = Some(0)),
+            placed(|r| r.follow = Some(true)),
+            placed(|r| r.border = Some(false)),
+            placed(|r| r.transparency = Some(false)),
+            placed(|r| r.titlebar = Some(false)),
+            placed(|r| r.options = vec![RuleOption::Layered]),
+        ];
+        for user in lifting {
+            assert!(user.implies_management(), "{user:?}");
+            let rs = RuleSet::compile_layered(&base, std::slice::from_ref(&user)).unwrap();
+            assert_eq!(rs.evaluate(&win("Zoom.exe", "c", "Zoom")).action, None, "{user:?}");
+        }
+        let neutral = placed(|r| r.options = vec![RuleOption::TrayAndMultiWindow]);
+        assert!(!neutral.implies_management());
+        let rs = RuleSet::compile_layered(&base, &[neutral]).unwrap();
+        assert_eq!(rs.evaluate(&win("zoom.exe", "c", "t")).action, Some(RuleAction::Ignore));
+        // A placement does not change a community float, and a configured ignore still wins.
+        let rs =
+            RuleSet::compile_layered(&base, &[placed(|r| r.exe = Some(Matcher::Equals("calc.exe".into())))]).unwrap();
+        assert_eq!(rs.evaluate(&win("calc.exe", "c", "t")).action, Some(RuleAction::Float));
+        let user = [exe_rule("zoom.exe", Some(RuleAction::Ignore)), placed(|r| r.slot = Some(1))];
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        assert_eq!(rs.evaluate(&win("zoom.exe", "c", "t")).action, Some(RuleAction::Ignore));
+        // The same within one layer: a placement rule does not lift an ignore of its own layer.
+        let rs =
+            RuleSet::compile(&[exe_rule("zoom.exe", Some(RuleAction::Ignore)), placed(|r| r.slot = Some(1))]).unwrap();
+        assert_eq!(rs.evaluate(&win("zoom.exe", "c", "t")).action, Some(RuleAction::Ignore));
+        assert_eq!(rs.matched_by_layer(&[0, 1]), (vec![], vec![0, 1]));
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        assert_eq!(rs.matched_by_layer(&[0, 2, 3]), (vec![0], vec![0, 1]));
+        assert_eq!(rs.get(3), Some(&user[1]));
+    }
+
+    fn regex_rule(re: &str) -> Rule {
+        Rule {
+            title: Some(Matcher::Pattern(Pattern { regex: Some(re.into()), ..Pattern::default() })),
+            ..Rule::default()
+        }
+    }
+
+    const BUDGET: Budget = Budget {
+        pattern_len: 64,
+        regex_size: 64 * 1024,
+        regex_dfa_size: 256 * 1024,
+        conditions_per_rule: 3,
+        conditions: 6,
+        regexes: 3,
+        compiled_size: 128 * 1024,
+    };
+
+    #[test]
+    fn budgets_bound_rules_of_untrusted_sources() {
+        let mut layer = RuleLayer::default();
+        // Per rule: too many conditions, a too long string, a too large regular expression.
+        let many = Rule { exe: Some(Matcher::All(vec![Matcher::Equals("a".into()); 4])), ..Rule::default() };
+        let long = exe_rule(&"x".repeat(65), None);
+        let large = regex_rule(r"\w{20}");
+        for rule in [many, long, large] {
+            let e = layer.push_within(&rule, &BUDGET).unwrap_err();
+            assert!(matches!(e, RuleError::OverBudget { layer: false, .. } | RuleError::InvalidRegex { .. }), "{e}");
+        }
+        assert!(layer.is_empty());
+        // The configured rules have the old limits.
+        assert!(RuleSet::compile(&[regex_rule(r"\w{20}")]).is_ok());
+        // The whole layer: regular expressions in all and their memory.
+        layer.push_within(&regex_rule(r"\w"), &BUDGET).unwrap();
+        layer.push_within(&regex_rule(r"\w+"), &BUDGET).unwrap();
+        assert_eq!(layer.regexes(), 2);
+        assert!(layer.regex_memory() > 64 * 1024, "{}", layer.regex_memory());
+        let e = layer.push_within(&regex_rule(r"\w\d"), &BUDGET).unwrap_err();
+        assert!(matches!(e, RuleError::OverBudget { layer: true, .. }), "{e}");
+        assert_eq!(layer.len(), 2);
+        // Counting before compiling.
+        assert!(BUDGET.check_layer(&[regex_rule("a"), regex_rule("b"), regex_rule("c")]).is_ok());
+        let e = BUDGET.check_layer(&[regex_rule("a"), regex_rule("b"), regex_rule("c"), regex_rule("d")]).unwrap_err();
+        assert!(e.contains("4 regular expressions"), "{e}");
+        let e = BUDGET.check_layer(&vec![exe_rule("a", None); 7]).unwrap_err();
+        assert!(e.contains("7 conditions"), "{e}");
+        assert_eq!(
+            Rule {
+                title: Some(Matcher::All(vec![Matcher::Equals("a".into()), regex_rule("b").title.unwrap()])),
+                ..Rule::default()
+            }
+            .condition_counts(),
+            (2, 1)
+        );
     }
 
     #[test]

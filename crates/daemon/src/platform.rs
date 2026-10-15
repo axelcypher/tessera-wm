@@ -160,6 +160,14 @@ pub trait Platform {
     fn confirms_titlebars(&self) -> bool {
         false
     }
+    /// The HTTP client the community rules are downloaded with (WinHTTP on Windows).
+    fn community_http(&self) -> Box<dyn crate::community::Http> {
+        crate::community::system_http()
+    }
+    /// The clock of the community rules updater.
+    fn community_clock(&self) -> Box<dyn crate::community::Clock> {
+        Box::new(crate::community::SystemClock)
+    }
     /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
     /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.
     fn adopt_hidden(&mut self, _window: WindowId, _how: HidingBehaviour) {}

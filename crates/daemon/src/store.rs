@@ -61,6 +61,32 @@ pub fn write_atomic(path: &Path, data: &[u8], durability: Durability) -> io::Res
     })
 }
 
+/// Removes temporary files of [`write_atomic`] for `path` that a process left behind when it
+/// ended while writing (`<name>.<pid>-<n>.tmp`). Call it before this process writes `path`.
+/// Returns how many were removed.
+pub fn remove_stale_temp_files(path: &Path) -> usize {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return 0 };
+    let Ok(entries) = fs::read_dir(dir) else { return 0 };
+    let prefix = format!("{name}.");
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else { continue };
+        let stale = file.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".tmp")).is_some_and(|middle| {
+            middle.split_once('-').is_some_and(|(pid, n)| {
+                !pid.is_empty()
+                    && !n.is_empty()
+                    && pid.bytes().all(|b| b.is_ascii_digit())
+                    && n.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        if stale && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Reads a JSON file written by [`save_json`]. A missing file is `Ok(None)`.
 pub fn load_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     let meta = match fs::metadata(path) {
@@ -248,6 +274,35 @@ mod tests {
         save_json(&path, &v).unwrap();
         assert_eq!(load_json::<BTreeMap<String, u32>>(&path).unwrap(), Some(v));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no temporary files are left");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// P8-N3: temporary files a process left behind are removed; other files stay.
+    #[test]
+    fn stale_temporary_files_are_removed() {
+        let d = dir("stale");
+        fs::create_dir_all(&d).unwrap();
+        let path = d.join("community-rules.json");
+        for name in ["community-rules.json.123-0.tmp", "community-rules.json.9-17.tmp"] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let keep = [
+            "community-rules.json",
+            "community-rules.json.x-1.tmp",
+            "other.json.1-1.tmp",
+            "community-rules.json.1-.tmp",
+        ];
+        for name in keep {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        assert_eq!(remove_stale_temp_files(&path), 2);
+        let mut left: Vec<String> =
+            fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort_unstable();
+        let mut keep = keep.map(str::to_owned).to_vec();
+        keep.sort_unstable();
+        assert_eq!(left, keep);
+        assert_eq!(remove_stale_temp_files(&d.join("missing").join("x.json")), 0);
         fs::remove_dir_all(d).unwrap();
     }
 

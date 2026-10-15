@@ -64,6 +64,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let now = unix_now();
     let status = ctx.live.community.clone();
     let checking = ctx.live.community_updating || status.as_ref().is_some_and(|s| s.checking);
+    let preparing = status.as_ref().is_some_and(|s| s.preparing);
     ui.horizontal(|ui| {
         let reason = if !ctx.live.running() {
             Some(s::NEEDS_DAEMON)
@@ -81,7 +82,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         if button.clicked() {
             ctx.act(Action::Job(Job::UpdateCommunityRules));
         }
-        if checking {
+        if checking || preparing {
             ui.spinner();
         }
         let text = match (&status, &ctx.live.community_error) {
@@ -105,6 +106,16 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui.label(RichText::new(format!("{n} community rule(s) could not be converted (hover for details).")).weak())
             .on_hover_text(s.skipped.join("\n"));
     }
+    if !s.overridden.is_empty() {
+        let n = s.overridden.len();
+        let details: Vec<String> = s
+            .overridden
+            .iter()
+            .map(|o| format!("{}: {} -> {}; your rule {} -> {}", o.entry, o.conditions, o.effect, o.by, o.instead))
+            .collect();
+        ui.label(RichText::new(format!("Your rules override {n} community rule(s) (hover for details).")).weak())
+            .on_hover_text(details.join("\n"));
+    }
 }
 
 /// One line about the community rules in use.
@@ -113,6 +124,9 @@ fn status_text(s: &CommunityStatus, now: u64) -> String {
         return if s.locked { "Switched off by the machine policy." } else { "Switched off." }.to_owned();
     }
     let mut parts = vec![format!("{} rules from {} applications in use", s.rules, s.entries)];
+    if s.preparing {
+        parts.push("being updated".to_owned());
+    }
     if s.excluded > 0 {
         parts.push(format!("{} excluded", s.excluded));
     }
@@ -149,6 +163,24 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         widgets::hint(ui, text);
         return;
     };
+    // A cache of another address is not in use (the daemon downloads the configured one).
+    let url = ctx
+        .doc
+        .effective_value(&community_path().key("url"))
+        .and_then(Value::as_str)
+        .unwrap_or(tessera_config::community::DEFAULT_URL);
+    if list.source != url {
+        widgets::hint(
+            ui,
+            &format!(
+                "The cached community rules come from {}, not from the configured address; they are not in use. \
+                 Tessera downloads the configured file shortly after you save.",
+                list.source
+            ),
+        );
+        return;
+    }
+    let overridden = ctx.live.community.as_ref().map(|s| s.overridden.as_slice()).unwrap_or_default();
     let exclude_path = community_path().key("exclude");
     let strings = |v: Vec<Value>| -> Vec<String> { v.iter().filter_map(Value::as_str).map(str::to_owned).collect() };
     let effective = ctx.doc.effective_value(&exclude_path).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -167,8 +199,9 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     );
     let filter = ctx.state.community_filter.clone();
     let mut chosen: Option<(String, ExcludeOp)> = None;
-    egui::ScrollArea::vertical().id_salt("community-list").max_height(320.0).show(ui, |ui| {
-        egui::Grid::new("community-grid").striped(true).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+    egui::ScrollArea::both().id_salt("community-list").max_height(420.0).show(ui, |ui| {
+        let grid = egui::Grid::new("community-grid").striped(true).num_columns(3).spacing([16.0, 2.0]);
+        grid.min_col_width(160.0).show(ui, |ui| {
             for entry in list.entries.iter().filter(|e| e.matches(&filter)) {
                 let exclusion = entry.exclusion(&exclude);
                 let mut name = RichText::new(&entry.name);
@@ -176,7 +209,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                     name = name.strikethrough().weak();
                 }
                 ui.vertical(|ui| {
-                    ui.label(name);
+                    ui.add(egui::Label::new(name).wrap_mode(egui::TextWrapMode::Extend));
                     match exclusion {
                         Exclusion::Entry => ui.label(RichText::new("excluded").small().weak()),
                         Exclusion::Partly(n) => ui.label(RichText::new(format!("{n} rule(s) excluded")).small().weak()),
@@ -185,12 +218,22 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 });
                 ui.vertical(|ui| {
                     for rule in &entry.rules {
+                        // Plain ASCII: the monospace font has no arrow glyph.
                         let mut text =
-                            RichText::new(format!("{} → {}", rule.conditions, rule.effect)).monospace().small();
+                            RichText::new(format!("{} -> {}", rule.conditions, rule.effect)).monospace().small();
+                        let by = overridden
+                            .iter()
+                            .find(|o| o.entry == entry.name && o.conditions == rule.conditions)
+                            .map(|o| format!("Overridden by your rule {} ({})", o.by, o.instead));
                         if entry.rule_excluded(rule, &exclude) {
                             text = text.strikethrough().weak();
+                        } else if by.is_some() {
+                            text = text.italics().weak();
                         }
-                        ui.label(text);
+                        let label = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                        if let Some(by) = by {
+                            label.on_hover_text(by);
+                        }
                     }
                 });
                 let by_name = exclude_positions(&own, &entry.name);
@@ -590,17 +633,29 @@ mod tests {
             last_error: Some("timed out".into()),
             last_error_at: Some(1_700_000_100),
             skipped: vec!["Odd.weird: unknown category".into()],
+            overridden: vec![tessera_config::community::Overridden {
+                entry: "Zoom".into(),
+                conditions: "exe = \"Zoom.exe\"".into(),
+                effect: "float".into(),
+                by: "exe = \"zoom.exe\"".into(),
+                instead: "tile".into(),
+            }],
+            preparing: true,
             ..CommunityStatus::default()
         };
+        let mut other = list();
+        other.source = "https://mirror.example/apps.json".into();
         let states = [
             (Some(DaemonStatus::Running { version: "1".into() }), Some(status.clone()), Some(list())),
             (Some(DaemonStatus::NotRunning), None, Some(list())),
             (None, None, None),
             (
                 Some(DaemonStatus::Running { version: "1".into() }),
-                Some(CommunityStatus { enabled: false, locked: true, ..status }),
+                Some(CommunityStatus { enabled: false, locked: true, ..status.clone() }),
                 None,
             ),
+            // The cache of another address.
+            (Some(DaemonStatus::Running { version: "1".into() }), Some(status), Some(other)),
         ];
         for (daemon, community, list) in states {
             let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n");

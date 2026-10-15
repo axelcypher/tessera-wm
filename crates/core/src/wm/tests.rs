@@ -3823,7 +3823,7 @@ fn community_rules_are_a_base_layer() {
     let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
     let a = h.spawn(1, "calc.exe");
     let community = |exe: &str, action| Rule { exe: Some(Matcher::Equals(exe.into())), action, ..Rule::default() };
-    h.wm.set_community_rules(vec![
+    h.wm.set_community_rules(&[
         community("calc.exe", Some(RuleAction::Float)),
         community("mine.exe", Some(RuleAction::Ignore)),
         community("ghost.exe", Some(RuleAction::Ignore)),
@@ -3840,8 +3840,66 @@ fn community_rules_are_a_base_layer() {
     h.wm.update_settings(h.wm.settings().clone()).unwrap();
     assert_eq!(h.wm.community_rules().len(), 3);
     assert_eq!(h.wm.windows[&a].rule.action, Some(RuleAction::Float));
-    h.wm.set_community_rules(Vec::new()).unwrap();
+    h.wm.set_community_rules(&[]).unwrap();
     assert_eq!(h.wm.windows[&a].rule.action, None);
+}
+
+/// Review 8 P8-N1: a new version of the community rules releases managed windows it ignores
+/// now and floats tiled windows it floats now; the compiled layer is shared by reloads and
+/// runtime rules instead of being compiled again.
+#[test]
+fn a_new_community_layer_releases_and_floats_managed_windows() {
+    let mut h = Harness::single();
+    let ghost = h.spawn(1, "ghost.exe");
+    let calc = h.spawn(2, "calc.exe");
+    let other = h.spawn(3, "other.exe");
+    assert!(matches!(h.wm.locate(calc), Some(Location::Tiled { .. })));
+    let community = |exe: &str, action| Rule { exe: Some(Matcher::Equals(exe.into())), action, ..Rule::default() };
+    let layer = Arc::new(
+        RuleLayer::compile(&[
+            community("ghost.exe", Some(RuleAction::Ignore)),
+            community("calc.exe", Some(RuleAction::Float)),
+        ])
+        .unwrap(),
+    );
+    h.wm.set_community_layer(Arc::clone(&layer)).unwrap();
+    h.settle();
+    assert!(!h.wm.is_managed(ghost), "released");
+    assert!(h.os_visible(ghost), "a released window stays visible");
+    assert!(matches!(h.wm.locate(calc), Some(Location::Floating { .. })), "floated");
+    assert!(matches!(h.wm.locate(other), Some(Location::Tiled { .. })), "unchanged");
+    h.assert_consistent();
+    // Reloads and runtime rules reuse the compiled layer.
+    h.wm.update_settings(h.wm.settings().clone()).unwrap();
+    assert!(Arc::ptr_eq(h.wm.community_rules(), &layer));
+    h.cmd("float-rule exe other.exe").unwrap();
+    assert!(Arc::ptr_eq(h.wm.community_rules(), &layer));
+    assert!(Arc::ptr_eq(h.wm.rules.base(), &layer));
+}
+
+/// Review 8 P8-M1: a configured rule that only places an application wins over a community
+/// `ignore` of it: the window is managed and placed.
+#[test]
+fn a_placement_rule_wins_over_a_community_ignore() {
+    let mut s = settings();
+    s.monitors = vec![MonitorSettings {
+        workspaces: vec![WorkspaceSettings::named("main"), WorkspaceSettings::named("chat")],
+        ..MonitorSettings::default()
+    }];
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("Zoom.exe".into())),
+        workspace: Some(WorkspaceRef::Name("chat".into())),
+        ..Rule::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.wm.set_community_rules(&[Rule {
+        exe: Some(Matcher::Equals("zoom.exe".into())),
+        action: Some(RuleAction::Ignore),
+        ..Rule::default()
+    }])
+    .unwrap();
+    let zoom = h.spawn(1, "Zoom.exe");
+    assert_eq!(h.workspace_of(zoom), Some((0, 1)), "managed and placed by the user's rule");
 }
 
 /// Review 3 R-1: clear-workspace-rules also removes rules that target the workspace by name.

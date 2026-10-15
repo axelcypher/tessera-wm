@@ -53,6 +53,17 @@ struct Desktop {
     stalled: BTreeSet<WindowId>,
     /// `Platform::adopt_hidden` calls.
     adopted: Vec<(WindowId, HidingBehaviour)>,
+    /// Answers of the community rules downloads.
+    http: Arc<Mutex<std::collections::VecDeque<Result<crate::community::HttpResponse, String>>>>,
+}
+
+/// The HTTP client of the simulated desktop: answers from `Desktop::http`.
+struct ScriptedHttp(Arc<Mutex<std::collections::VecDeque<Result<crate::community::HttpResponse, String>>>>);
+
+impl crate::community::Http for ScriptedHttp {
+    fn get(&mut self, _: &crate::community::HttpRequest) -> Result<crate::community::HttpResponse, String> {
+        self.0.lock().unwrap().pop_front().unwrap_or_else(|| Err("offline".into()))
+    }
 }
 
 struct FakeChild(Arc<Mutex<Option<i32>>>);
@@ -221,6 +232,9 @@ impl Platform for Desktop {
     }
     fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
         self.adopted.push((window, how));
+    }
+    fn community_http(&self) -> Box<dyn crate::community::Http> {
+        Box::new(ScriptedHttp(Arc::clone(&self.http)))
     }
 }
 
@@ -1793,8 +1807,47 @@ fn community_status(m: &mut Manager<Desktop>) -> tessera_config::community::Comm
     serde_json::from_value(value).unwrap()
 }
 
-/// The cached community rules apply from the start, below the configured rules (a user rule
-/// wins over a community `ignore`); `exclude` and `enabled` take effect on reload.
+/// A manager with the community rules updater thread (its HTTP answers come from
+/// `Desktop::http`) and the receiver of its messages.
+fn community_manager(env: &Env, desktop: Desktop) -> (Manager<Desktop>, crossbeam_channel::Receiver<Msg>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let (notifications, _) = broadcast::channel(16);
+    let options = Options { community_updates: true, ..env.options() };
+    (Manager::new(desktop, env.loaded(), options, notifications, Some(tx)).unwrap(), rx)
+}
+
+/// Handles the manager's messages (from the updater thread) until `done` holds.
+fn pump_until(
+    m: &mut Manager<Desktop>,
+    rx: &crossbeam_channel::Receiver<Msg>,
+    what: &str,
+    done: impl Fn(&Manager<Desktop>) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done(m) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(msg) => {
+                m.handle(msg);
+                m.flush();
+            }
+            Err(e) => panic!("{what}: {e}"),
+        }
+    }
+}
+
+fn http_ok(d: &Desktop, text: &str) {
+    d.http.lock().unwrap().push_back(Ok(crate::community::HttpResponse {
+        status: 200,
+        etag: Some("\"x\"".into()),
+        last_modified: None,
+        body: text.as_bytes().to_vec(),
+    }));
+}
+
+/// The cached community rules are compiled on the updater thread and apply from the start,
+/// below the configured rules (a user rule wins over a community `ignore`); `exclude`, `enabled`
+/// and new versions take effect on the managed windows too.
 #[test]
 fn community_rules_apply_below_the_configured_rules() {
     let env = Env::new("community");
@@ -1805,9 +1858,9 @@ fn community_rules_apply_below_the_configured_rules() {
     let calc = d.add(1, "calc.exe");
     let ghost = d.add(2, "ghost.exe");
     let mine = d.add(3, "mine.exe");
-    let mut m = env.manager(d);
+    let (mut m, rx) = community_manager(&env, d);
     m.start();
-    assert_eq!(m.wm().community_rules().len(), 3);
+    assert_eq!(m.wm().community_rules().len(), 3, "compiled on the updater thread, applied before the windows");
     assert!(matches!(m.wm().locate(calc), Some(tessera_core::wm::Location::Floating { .. })), "community float");
     assert!(!m.wm().is_managed(ghost), "community ignore");
     assert!(m.wm().is_managed(mine), "the user's manage rule wins over the community ignore");
@@ -1815,21 +1868,31 @@ fn community_rules_apply_below_the_configured_rules() {
     assert!(status.enabled && !status.locked);
     assert_eq!((status.entries, status.rules, status.excluded), (3, 3, 0));
     assert_eq!(status.last_check, Some(1_700_000_000));
+    assert_eq!(status.overridden.len(), 1, "{:?}", status.overridden);
+    assert_eq!((status.overridden[0].entry.as_str(), status.overridden[0].instead.as_str()), ("Mine", "manage"));
 
-    // Excluding an entry removes its rules (existing windows are evaluated again).
-    env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nexclude = [\"Calculator\"]\n"));
+    // Excluding an entry removes its rules: the window it ignored is managed now (P8-N1).
+    env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nexclude = [\"Ghost\"]\n"));
     m.handle(Msg::ConfigChanged);
-    assert_eq!(m.wm().community_rules().len(), 2);
+    assert!(community_status(&mut m).preparing, "the updater converts the rules again");
+    pump_until(&mut m, &rx, "exclude", |m| m.wm().community_rules().len() == 2);
+    assert!(m.wm().is_managed(ghost), "managed once the community no longer ignores it");
     let status = community_status(&mut m);
-    assert_eq!((status.rules, status.excluded), (2, 1));
+    assert_eq!((status.rules, status.excluded, status.preparing), (2, 1, false));
 
-    // A new download (from the updater thread) replaces the rules.
-    let v2 = COMMUNITY
-        .replace("\"Ghost\"", "\"Zoom\": {\"floating\": [{\"kind\": \"Exe\", \"id\": \"zoom.exe\"}]},\n\"Ghost\"");
-    m.handle(Msg::CommunityRules(Box::new(community_cache(&v2))));
-    assert_eq!(m.wm().community_rules().len(), 3, "Calculator stays excluded");
+    // A new version (downloaded by the updater thread) replaces the rules; a managed window it
+    // ignores now is released (P8-N1).
+    let v2 = COMMUNITY.replace(
+        "\"Ghost\"",
+        "\"Zoom\": {\"ignore\": [{\"kind\": \"Exe\", \"id\": \"zoom.exe\"}]},\n\"Calc\": {\"ignore\": [{\"kind\": \"Exe\", \"id\": \"calc.exe\"}]},\n\"Ghost\"",
+    );
+    http_ok(&m.platform, &v2);
+    let Response::Ok { .. } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected ok") };
+    pump_until(&mut m, &rx, "download", |m| m.wm().community_rules().len() == 4);
+    assert!(!m.wm().is_managed(calc), "released: the new version ignores it");
+    assert!(m.platform.visible(calc), "and it stays visible");
 
-    // Disabled: no community rules, and `rules update` is refused.
+    // Disabled: no community rules at once, and `rules update` is refused.
     env.write_config(&format!("{BASE_CONFIG}{user_rule}[community_rules]\nenabled = false\n"));
     m.handle(Msg::ConfigChanged);
     assert!(m.wm().community_rules().is_empty());
@@ -1837,14 +1900,15 @@ fn community_rules_apply_below_the_configured_rules() {
     assert!(message.contains("disabled ([community_rules] enabled = false)"), "{message}");
     let status = community_status(&mut m);
     assert!(!status.enabled && status.next_check.is_none());
-    // Enabled again: the cache in memory applies at once.
+    // Enabled again: the cache applies again.
     env.write_config(&format!("{BASE_CONFIG}{user_rule}"));
     m.handle(Msg::ConfigChanged);
-    assert_eq!(m.wm().community_rules().len(), 4);
+    pump_until(&mut m, &rx, "enabled again", |m| m.wm().community_rules().len() == 5);
 }
 
-/// Without a cache Tessera runs without community rules; a configuration that cannot be loaded
-/// keeps them.
+/// Without a cache Tessera runs without community rules; the first download applies to the
+/// windows that are managed already (P8-N1); a configuration that cannot be loaded keeps them.
+/// Without the updater thread `rules update` says so.
 #[test]
 fn community_rules_without_cache_or_with_broken_configuration() {
     let env = Env::new("community-none");
@@ -1852,32 +1916,81 @@ fn community_rules_without_cache_or_with_broken_configuration() {
     std::fs::write(env.dir.join("community-rules.json"), b"{ broken").unwrap();
     let mut d = Desktop::with_monitors(1);
     let ghost = d.add(1, "ghost.exe");
-    let mut m = env.manager(d);
+    let calc = d.add(2, "calc.exe");
+    let (mut m, rx) = community_manager(&env, d);
     m.start();
     assert!(m.wm().community_rules().is_empty());
     assert!(m.wm().is_managed(ghost));
+    assert!(matches!(m.wm().locate(calc), Some(tessera_core::wm::Location::Tiled { .. })));
     let status = community_status(&mut m);
     assert_eq!((status.rules, status.last_check), (0, None));
-    let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
-    assert!(message.contains("not running"), "{message}");
-    m.handle(Msg::CommunityRules(Box::new(community_cache(COMMUNITY))));
-    assert_eq!(m.wm().community_rules().len(), 3);
+    http_ok(&m.platform, COMMUNITY);
+    let Response::Ok { .. } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected ok") };
+    pump_until(&mut m, &rx, "download", |m| m.wm().community_rules().len() == 3);
+    assert!(!m.wm().is_managed(ghost), "released");
+    assert!(matches!(m.wm().locate(calc), Some(tessera_core::wm::Location::Floating { .. })), "floated");
     env.write_config("[community_rules]\ninterval_hours = 0\n");
     m.handle(Msg::ConfigChanged);
     assert_eq!(m.wm().community_rules().len(), 3, "an invalid configuration changes nothing");
+
+    let env = Env::new("community-no-updater");
+    env.write_config(BASE_CONFIG);
+    let mut m = env.manager(Desktop::with_monitors(1));
+    m.start();
+    let Response::Error { message } = ipc(&mut m, Request::UpdateCommunityRules) else { panic!("expected an error") };
+    assert_eq!(message, crate::community::NOT_RUNNING);
 }
 
-/// The machine policy can switch the community rules off; the user file cannot switch them on.
+/// P8-N5: after an internal error the restarted window manager keeps the compiled community
+/// rules (the same layer, not compiled again) and applies them to the windows it manages again.
+#[test]
+fn community_rules_survive_the_restart_after_an_internal_error() {
+    let env = Env::new("community-panic");
+    env.write_config(BASE_CONFIG);
+    write_community_cache(&env, COMMUNITY);
+    let mut d = Desktop::with_monitors(1);
+    let calc = d.add(1, "calc.exe");
+    let ghost = d.add(2, "ghost.exe");
+    let other = d.add(3, "other.exe");
+    let explode = Arc::clone(&d.explode);
+    let (mut m, _rx) = community_manager(&env, d);
+    m.start();
+    let layer = Arc::clone(m.wm().community_rules());
+    assert_eq!(layer.len(), 3);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    explode.store(true, Ordering::SeqCst);
+    let result =
+        catch_unwind(AssertUnwindSafe(|| m.handle(Msg::Raw(RawEvent { kind: RawKind::Shown, window: other }))));
+    std::panic::set_hook(previous);
+    assert!(result.is_err());
+    m.recover_from_panic();
+    assert!(Arc::ptr_eq(m.wm().community_rules(), &layer), "the compiled layer is reused");
+    assert!(matches!(m.wm().locate(calc), Some(tessera_core::wm::Location::Floating { .. })));
+    assert!(!m.wm().is_managed(ghost));
+    assert!(m.wm().is_managed(other));
+    assert_eq!(community_status(&mut m).rules, 3);
+}
+
+/// The machine policy (a real `policy.toml`) can switch the community rules off; the user file
+/// cannot switch them on.
 #[test]
 fn community_rules_can_be_disabled_by_policy() {
     let env = Env::new("community-policy");
     env.write_config(&format!("{BASE_CONFIG}[community_rules]\nenabled = true\n"));
+    std::fs::write(env.dir.join("policy.toml"), "[community_rules]\nenabled = false\n").unwrap();
     write_community_cache(&env, COMMUNITY);
-    let mut loaded = env.loaded();
-    loaded.config.community_rules.enabled = false;
-    loaded.locked_keys = vec!["community_rules.enabled".into()];
+    let sources = tessera_config::Sources {
+        machine_defaults: None,
+        user: env.dir.join("tessera.toml"),
+        policy: Some(env.dir.join("policy.toml")),
+    };
+    let loaded = tessera_config::load_from_with(&sources, &tessera_config::LoadOptions::unverified()).unwrap();
+    assert!(!loaded.config.community_rules.enabled);
     let (tx, _) = broadcast::channel(16);
-    let mut m = Manager::new(Desktop::with_monitors(1), loaded, env.options(), tx, None).unwrap();
+    let (msg_tx, _msg_rx) = crossbeam_channel::unbounded();
+    let options = Options { community_updates: true, ..env.options() };
+    let mut m = Manager::new(Desktop::with_monitors(1), loaded, options, tx, Some(msg_tx)).unwrap();
     m.start();
     assert!(m.wm().community_rules().is_empty());
     let status = community_status(&mut m);
