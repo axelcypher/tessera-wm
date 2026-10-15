@@ -42,11 +42,14 @@ saved, all within the few seconds Windows allows.
 to `tesserac.exe`, followed by `--config <file>` (made absolute) when given. `disable` removes
 it, `status` prints it. `tesserac enable-autostart` and `disable-autostart` are the same
 commands under their komorebic names. The entry is per user and needs no administrator rights.
+Windows replaces `%NAME%` (environment variables) in the entry when it runs it; a path that
+contains the name of a defined variable between `%` signs is therefore refused.
 
 The switch **Start Tessera when I sign in** on the **Daemon** page of the settings application
 manages the same entry (see [settings.md](settings.md#start-at-sign-in)); it also tells you when
 the entry starts another `tessera.exe` (an old install location) or another configuration file,
-and rewrites it with **Fix**.
+and rewrites it with **Fix**. When a scheduled task starts Tessera elevated
+([Running elevated](installation.md#running-elevated)), it advises leaving the switch off.
 
 To start Tessera elevated, or for every user of the computer, see
 [installation.md](installation.md#start-at-login).

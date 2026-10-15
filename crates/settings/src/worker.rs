@@ -113,6 +113,9 @@ pub enum Job {
         /// The cache file.
         cache: PathBuf,
     },
+    /// Look for a scheduled task that starts Tessera elevated at sign-in (only reads the Task
+    /// Scheduler).
+    ElevatedTask,
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -173,6 +176,8 @@ pub enum Event {
     CommunityUpdate(Result<Option<String>, String>),
     /// Result of [`Job::CommunityList`] (`None`: there is no cache yet).
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
+    /// Result of [`Job::ElevatedTask`]: the path of the task (`None`: there is none).
+    ElevatedTask(Result<Option<String>, String>),
 }
 
 /// Wakes the user interface.
@@ -341,6 +346,9 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         Job::CommunityList { cache } => {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
+        Job::ElevatedTask => vec![Event::ElevatedTask(
+            tessera_common::autostart::find_elevated_task().map(|t| t.map(|t| t.path)).map_err(|e| e.to_string()),
+        )],
         Job::Command { command, reason } => {
             let result = ipc::command(&command).map_err(|e| e.to_string());
             vec![Event::Command { command, reason, result }]
@@ -476,7 +484,12 @@ mod tests {
         let Event::Packages(p) = next_event(&worker) else { panic!() };
         assert!(p.wallpaper("aurora").is_some());
 
-        assert!(wakes.load(Ordering::SeqCst) >= 4);
+        // Reads the Task Scheduler on Windows (on this thread, off the UI thread).
+        worker.send(Job::ElevatedTask);
+        let Event::ElevatedTask(found) = next_event(&worker) else { panic!() };
+        assert!(found.is_ok(), "{found:?}");
+
+        assert!(wakes.load(Ordering::SeqCst) >= 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

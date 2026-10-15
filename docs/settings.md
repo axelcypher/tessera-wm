@@ -461,12 +461,25 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
   location, a launcher of another tool) or another configuration file than the one being
   edited, it says what differs and **Fix** rewrites the entry for this installation and file.
   Entries written by hand or by other tools are understood (unquoted paths with spaces,
-  `--config=<file>`, `-c <file>`).
+  `--config=<file>`, `-c <file>`, the long path forms `\\?\C:\…` and `\\?\UNC\server\share\…`,
+  and environment variables such as `%LOCALAPPDATA%`, which Windows replaces when it runs the
+  entry; the line shows the entry as stored).
+* A configuration file whose path contains `%NAME%` of a defined environment variable (e.g. a
+  folder named `%USERNAME%`) cannot be registered: Windows would replace it at sign-in and
+  start another file. The notice says so; rename the folder or use another path.
 * The entry is read again whenever you open the Daemon page, so changes made with `tesserac`
   meanwhile show up there.
+* **Elevated scheduled task:** when you open the Daemon page, the settings application also
+  looks (in the background, read only) for a scheduled task that starts Tessera with the
+  highest privileges at sign-in, as described in
+  [Running elevated](installation.md#running-elevated): a task in the root folder of the Task
+  Scheduler named `Tessera` or starting a `tessera.exe`. If there is one, a note below the
+  status says to leave the switch off, and warns when it is on: with both, two instances start
+  at sign-in, and if the one from the Run key is first, Tessera runs without administrator
+  rights and cannot manage elevated windows. Turn the switch off then; the task is not changed.
 * On other systems than Windows the switch is greyed out ("Only on Windows").
-* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) or an
-  elevated scheduled task is not shown here (see [installation.md](installation.md#start-at-login)).
+* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) is not
+  shown here (see [installation.md](installation.md#start-at-login)).
 
 ## Troubleshooting
 
@@ -481,7 +494,8 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
 | A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
 | Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
 | A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
-| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. |
+| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. "Windows would replace %…% in the path": the path of the configuration file (or of the installation) contains the name of an environment variable between `%` signs; use a path without it. |
+| "The scheduled task … starts Tessera elevated" under the switch | Tessera is started elevated by a scheduled task ([Running elevated](installation.md#running-elevated)); leave the switch off. |
 | The wallpaper/effect list shows only names | The FX service is not running; enable wallpapers or RGB, save, and press **Refresh** once it started. |
 
 The settings application logs to the Tessera log folder (`tessera-settings.<date>.log`; File →

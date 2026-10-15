@@ -956,7 +956,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
 fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
     let config = explicit_config(config)?;
     let target = autostart::Target::this_installation(config.as_deref());
-    autostart::enable(&autostart::RegistryRunKey, &target)?;
+    autostart::enable(&autostart::RegistryRunKey::run(), &target)?;
     outln!("Tessera starts at login ({})", target.exe.display());
     Ok(())
 }
@@ -1086,10 +1086,10 @@ fn run(cli: Cli) -> Result<()> {
             match action {
                 AutostartAction::Enable { config } => cmd_autostart_enable(config)?,
                 AutostartAction::Disable => {
-                    autostart::disable(&autostart::RegistryRunKey)?;
+                    autostart::disable(&autostart::RegistryRunKey::run())?;
                     outln!("autostart disabled");
                 }
-                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey)? {
+                AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey::run())? {
                     Some(entry) => outln!("enabled: {}", entry.command_line),
                     None => outln!("disabled"),
                 },
@@ -1104,7 +1104,7 @@ fn run(cli: Cli) -> Result<()> {
             cmd_autostart_enable(config)
         }
         Sub::DisableAutostart => {
-            autostart::disable(&autostart::RegistryRunKey)?;
+            autostart::disable(&autostart::RegistryRunKey::run())?;
             outln!("autostart disabled");
             Ok(())
         }

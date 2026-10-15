@@ -5,6 +5,11 @@
 //! a change takes effect at once and never marks the document as changed. The entry is read
 //! when the application starts, when the Daemon page is shown and after every change; each is
 //! a single registry call that takes microseconds, so it runs on the UI thread.
+//!
+//! When the Daemon page is shown, the worker thread also looks for the elevated scheduled task
+//! of "Running elevated" ([`tessera_common::autostart::find_elevated_task`], which asks the Task
+//! Scheduler and is too slow for the UI thread); [`Autostart::task_text`] then advises leaving the
+//! switch off.
 
 use std::path::{Path, PathBuf};
 
@@ -63,11 +68,17 @@ pub struct Autostart {
     key: Box<dyn RunKey + Send>,
     target: Target,
     state: State,
+    /// The path of the scheduled task that starts Tessera elevated at sign-in (as last found).
+    elevated_task: Option<String>,
 }
 
 impl std::fmt::Debug for Autostart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Autostart").field("target", &self.target).field("state", &self.state).finish_non_exhaustive()
+        f.debug_struct("Autostart")
+            .field("target", &self.target)
+            .field("state", &self.state)
+            .field("elevated_task", &self.elevated_task)
+            .finish_non_exhaustive()
     }
 }
 
@@ -75,7 +86,7 @@ impl Autostart {
     /// The switch for `target`, read from `key`.
     #[must_use]
     pub fn new(key: Box<dyn RunKey + Send>, target: Target) -> Self {
-        let mut autostart = Self { key, target, state: State::Off };
+        let mut autostart = Self { key, target, state: State::Off, elevated_task: None };
         autostart.refresh();
         autostart
     }
@@ -85,13 +96,41 @@ impl Autostart {
     #[must_use]
     pub fn for_file(edited: &Path) -> Self {
         let target = Target::this_installation(Some(edited)).without_default_config();
-        Self::new(Box::new(shared::RegistryRunKey), target)
+        Self::new(Box::new(shared::RegistryRunKey::run()), target)
     }
 
     /// The entry as last read.
     #[must_use]
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Remembers what the search for the elevated scheduled task found: its path (`\Tessera`),
+    /// or `None`.
+    pub fn set_elevated_task(&mut self, task: Option<String>) {
+        self.elevated_task = task;
+    }
+
+    /// The path of the scheduled task that starts Tessera elevated at sign-in, if one was found.
+    #[must_use]
+    pub fn elevated_task(&self) -> Option<&str> {
+        self.elevated_task.as_deref()
+    }
+
+    /// The advice shown when a scheduled task starts Tessera elevated at sign-in (`None`: there
+    /// is none). With the switch on as well, two instances start; whichever is first stays, so
+    /// Tessera may run without administrator rights.
+    #[must_use]
+    pub fn task_text(&self) -> Option<String> {
+        let task = self.elevated_task.as_deref()?;
+        Some(if self.state.is_on() {
+            format!(
+                "The scheduled task {task} also starts Tessera, elevated, when you sign in. With both, Tessera may \
+                 start without administrator rights and then cannot manage elevated windows: turn this switch off."
+            )
+        } else {
+            format!("The scheduled task {task} starts Tessera elevated when you sign in. Leave this switch off.")
+        })
     }
 
     /// The configuration file passed with `--config` (`None`: the default file).
@@ -247,5 +286,43 @@ mod tests {
         let a = Autostart::new(Box::new(MemoryRunKey::unavailable()), target(None));
         assert_eq!(a.state(), &State::Unavailable);
         assert_eq!(a.status_text(), "Only on Windows.");
+    }
+
+    /// P6v5-N2: with an elevated scheduled task, the switch advises staying off, and warns when
+    /// it is on.
+    #[test]
+    fn an_elevated_task_is_pointed_out() {
+        let key = MemoryRunKey::default();
+        let mut a = Autostart::new(Box::new(key.clone()), target(None));
+        assert_eq!(a.task_text(), None);
+        a.set_elevated_task(Some(r"\Tessera".into()));
+        assert_eq!(a.elevated_task(), Some(r"\Tessera"));
+        assert_eq!(
+            a.task_text().as_deref(),
+            Some(r"The scheduled task \Tessera starts Tessera elevated when you sign in. Leave this switch off.")
+        );
+        assert!(a.apply(Request::Enable).ok, "the switch still works");
+        assert!(a.task_text().is_some_and(|t| t.contains("also starts Tessera") && t.contains("turn this switch off")));
+        // The task is kept when the entry is read again; the search sets it.
+        a.refresh();
+        assert!(a.task_text().is_some());
+        a.set_elevated_task(None);
+        assert_eq!(a.task_text(), None);
+    }
+
+    /// P6v5-N3: a configuration file whose path Windows would change at sign-in is not written.
+    #[test]
+    fn a_path_with_a_variable_is_refused() {
+        let key = MemoryRunKey::default();
+        key.set_variable("USERNAME", "me");
+        let mut a = Autostart::new(Box::new(key.clone()), target(Some(r"D:\%USERNAME%\tessera.toml")));
+        let outcome = a.apply(Request::Enable);
+        assert!(!outcome.ok);
+        assert!(
+            outcome.text.starts_with("Cannot write the sign-in entry: Windows would replace %USERNAME%"),
+            "{outcome:?}"
+        );
+        assert_eq!(key.value(VALUE_NAME), None);
+        assert_eq!(a.state(), &State::Off);
     }
 }

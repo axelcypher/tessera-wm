@@ -1,6 +1,7 @@
-//! The Startup group of the Daemon page: the "Start Tessera when I sign in" switch, its status
-//! and "Fix" for an entry that starts another installation or another configuration file. The
-//! switch acts at once (see [`crate::autostart`]); it never changes the document.
+//! The Startup group of the Daemon page: the "Start Tessera when I sign in" switch, its status,
+//! "Fix" for an entry that starts another installation or another configuration file, and a
+//! note when a scheduled task starts Tessera elevated. The switch acts at once (see
+//! [`crate::autostart`]); it never changes the document.
 
 use eframe::egui::{self, Response, RichText, Ui};
 
@@ -16,6 +17,8 @@ pub(crate) struct Controls {
     pub toggle: Response,
     /// "Fix" (shown for an entry that starts something else).
     pub fix: Option<Response>,
+    /// The note about the elevated scheduled task (shown when there is one).
+    pub task: Option<Response>,
 }
 
 pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> Controls {
@@ -29,7 +32,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
     }
     if !available {
         widgets::hint(ui, &autostart.status_text());
-        return Controls { toggle, fix: None };
+        return Controls { toggle, fix: None, task: None };
     }
     widgets::hint(ui, s::AUTOSTART_HELP);
     if let Some(config) = autostart.config() {
@@ -55,7 +58,15 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
             ui.label(RichText::new(autostart.status_text()).weak());
         }
     }
-    Controls { toggle, fix }
+    // Found by the worker thread when the page was opened; nothing is looked up here.
+    let task = autostart.task_text().map(|text| {
+        if state.is_on() {
+            ui.label(RichText::new(format!("⚠ {text}")).color(widgets::WARNING))
+        } else {
+            ui.label(RichText::new(text).weak())
+        }
+    });
+    Controls { toggle, fix, task }
 }
 
 #[cfg(test)]
@@ -91,26 +102,27 @@ mod tests {
         }
     }
 
-    /// One frame of the group with `events`; the areas of the switch and of "Fix".
+    /// One frame of the group with `events`; the areas of the switch, of "Fix" and of the note
+    /// about the elevated scheduled task.
     fn frame(
         c: &egui::Context,
         events: Vec<egui::Event>,
         d: &mut Document,
         state: &mut UiState,
         a: &Autostart,
-    ) -> (egui::Rect, Option<egui::Rect>) {
+    ) -> (egui::Rect, Option<egui::Rect>, Option<egui::Rect>) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
             events,
             ..egui::RawInput::default()
         };
-        let mut rects = (egui::Rect::NOTHING, None);
+        let mut rects = (egui::Rect::NOTHING, None, None);
         let _ = c.run(input, |c| {
             egui::CentralPanel::default().show(c, |ui| {
                 let live = Live::default();
                 let mut ctx = Ctx { doc: d, state, live: &live };
                 let controls = section(ui, &mut ctx, a);
-                rects = (controls.toggle.rect, controls.fix.map(|f| f.rect));
+                rects = (controls.toggle.rect, controls.fix.map(|f| f.rect), controls.task.map(|t| t.rect));
             });
         });
         rects
@@ -152,15 +164,43 @@ mod tests {
             (failing, None),
         ];
         for (key, config) in keys {
-            let a = Autostart::new(Box::new(key), target(config));
-            let mut d = doc();
-            let mut state = UiState::default();
-            let c = egui::Context::default();
-            let (_, fix) = frame(&c, Vec::new(), &mut d, &mut state, &a);
-            assert_eq!(fix.is_some(), matches!(a.state(), State::Different { .. }), "{:?}", a.state());
-            assert!(state.actions.is_empty(), "rendering asks for nothing");
-            assert!(!d.is_dirty(), "rendering changes nothing");
+            for task in [None, Some(r"\Tessera")] {
+                let mut a = Autostart::new(Box::new(key.clone()), target(config));
+                a.set_elevated_task(task.map(str::to_owned));
+                let mut d = doc();
+                let mut state = UiState::default();
+                let c = egui::Context::default();
+                let (_, fix, note) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+                assert_eq!(fix.is_some(), matches!(a.state(), State::Different { .. }), "{:?}", a.state());
+                let available = !matches!(a.state(), State::Unavailable);
+                assert_eq!(note.is_some(), task.is_some() && available, "{:?} {task:?}", a.state());
+                assert!(state.actions.is_empty(), "rendering asks for nothing");
+                assert!(!d.is_dirty(), "rendering changes nothing");
+            }
         }
+    }
+
+    /// P6v5-N2: the note about the elevated scheduled task is shown below the status, also while
+    /// the switch is on; the switch keeps working.
+    #[test]
+    fn the_elevated_task_is_pointed_out() {
+        let key = MemoryRunKey::default();
+        let mut a = Autostart::new(Box::new(key.clone()), target(None));
+        a.set_elevated_task(Some(r"\Tessera".to_owned()));
+        let mut d = doc();
+        let mut state = UiState::default();
+        let c = egui::Context::default();
+        let (toggle, _, note) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+        let note = note.unwrap_or(egui::Rect::NOTHING);
+        assert!(note.is_positive() && note.top() > toggle.bottom(), "{note:?} below {toggle:?}");
+
+        click(&c, toggle.center(), &mut d, &mut state, &a);
+        let outcomes = process(&mut state, &mut a);
+        assert!(outcomes[0].ok);
+        assert_eq!(key.value(VALUE_NAME).as_deref(), Some(r#""C:\Program Files\Tessera\tessera.exe""#));
+        let (_, _, note) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+        assert!(note.is_some_and(|n| n.is_positive()), "still shown while the switch is on");
+        assert!(a.task_text().is_some_and(|t| t.contains("turn this switch off")));
     }
 
     /// Switching on and off writes and removes the entry at once, with a notice, and never marks
@@ -173,7 +213,7 @@ mod tests {
         let mut state = UiState::default();
         let c = egui::Context::default();
 
-        let (toggle, _) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+        let (toggle, _, _) = frame(&c, Vec::new(), &mut d, &mut state, &a);
         click(&c, toggle.center(), &mut d, &mut state, &a);
         let outcomes = process(&mut state, &mut a);
         assert_eq!(outcomes.len(), 1);
@@ -194,7 +234,7 @@ mod tests {
         // An entry of an old install location, written by another tool without quotes.
         key.set(VALUE_NAME, r"C:\Old Place\tessera.exe").ok();
         a.refresh();
-        let (_, fix) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+        let (_, fix, _) = frame(&c, Vec::new(), &mut d, &mut state, &a);
         let fix = fix.unwrap_or(egui::Rect::NOTHING);
         assert!(fix.is_positive(), "Fix is shown");
         click(&c, fix.center(), &mut d, &mut state, &a);
@@ -202,7 +242,7 @@ mod tests {
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].text, r"The sign-in entry now starts this installation, with D:\My Files\tessera.toml.");
         assert!(matches!(a.state(), State::On(_)));
-        let (_, fix) = frame(&c, Vec::new(), &mut d, &mut state, &a);
+        let (_, fix, _) = frame(&c, Vec::new(), &mut d, &mut state, &a);
         assert!(fix.is_none(), "nothing left to fix");
 
         // A registry failure is reported.

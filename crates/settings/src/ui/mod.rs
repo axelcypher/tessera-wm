@@ -379,6 +379,13 @@ impl App {
                             Some(format!("The cached community rules cannot be read: {e}"));
                     }
                 },
+                Event::ElevatedTask(result) => {
+                    let task = result.unwrap_or_else(|e| {
+                        tracing::info!("cannot look for the elevated scheduled task: {e}");
+                        None
+                    });
+                    self.autostart.set_elevated_task(task);
+                }
             }
         }
     }
@@ -946,6 +953,8 @@ impl App {
         if self.page == Page::Daemon {
             // `tesserac autostart` may have changed the entry meanwhile.
             self.autostart.refresh();
+            // The elevated scheduled task, on the worker thread (the Task Scheduler is slow).
+            self.worker.send(Job::ElevatedTask);
         }
         match self.page {
             Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper
