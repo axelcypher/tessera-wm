@@ -147,6 +147,13 @@ impl WindowManager {
             // Shown (e.g. by Tessera as the next window of a stack) while the shell keeps it on
             // another virtual desktop: it must not hold a tile and the focus here.
             self.consume(w, PendingKind::Show);
+            if self.hide_outstanding(w) {
+                // Stale: visible only until Tessera's hide request, issued after this show, is
+                // processed. The window stays where it is, hidden by Tessera (also on another
+                // virtual desktop); it is parked when a show of Tessera's makes it visible.
+                self.update_info(&info);
+                return false;
+            }
             // It is shown now (also if Tessera had hidden it and its application showed it).
             self.known_visible.insert(w, true);
             self.self_hidden.remove(&w);
@@ -181,6 +188,18 @@ impl WindowManager {
             // event follows when the window really appears.
             if managed {
                 self.update_info(&info);
+                if info.flags.visible
+                    && !self.hide_outstanding(w)
+                    && self.self_hidden.get(&w) == Some(&HidingBehaviour::Hide)
+                {
+                    // Shown in the minimized state (its application showed the window Tessera hid
+                    // with `SW_HIDE`, and the user minimized it): that hide is no longer in
+                    // effect. A later hide notification is the application's, and a minimize the
+                    // user's; taking it for one of a window hidden with `SW_HIDE` would show the
+                    // window again, also after its application hid it again. (Only if the window
+                    // is visible now: a stale notification may also predate Tessera's hide.)
+                    self.self_hidden.remove(&w);
+                }
             }
             return false;
         }
