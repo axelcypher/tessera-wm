@@ -36,8 +36,18 @@ such as `-rc.1`.
   Existing devices with `x`, `y`, `width` and `height` work as before.
 * `[[rgb.devices]]`: new backend `gigabyte-fusion2`; for it `zone` names a zone of the board
   (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
+* New key `stack` of `[[rules]]` (stack groups, see below).
 
 ### Added
+
+* Window rules: **stack groups** (`stack = "chat"` in `[[rules]]`). A tiled window of a group
+  that Tessera places on a workspace (when it starts managing it, or when an
+  `enforce = "always"` rule brings it there) joins the stack of another window of its group on
+  that workspace, the one focused last if there are several; without one it gets a tile of its
+  own as before. The group goes before `general.new_window` and `slot`; floating, sticky and
+  ignored windows are not stacked, and `tesserac check` warns about such rules and about empty
+  group names. Stacks the user takes apart stay apart; session restore and reconnected monitors
+  keep the stacks. The *App rules* page edits the group with suggestions of the groups in use.
 
 * Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
   WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
