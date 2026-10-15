@@ -33,6 +33,7 @@ use crate::backend::config as adapter;
 use crate::backend::ipc::DaemonStatus;
 use crate::document::{Document, Origin};
 use crate::raw_text::{self, PendingText, RawText, SavePlan};
+use crate::session_end::SessionEnd;
 use crate::storage::{DiskState, StorageError};
 use crate::strings as s;
 use crate::validation::Severity;
@@ -154,6 +155,8 @@ struct App {
     community_wait: Option<(u64, Instant)>,
     /// When to ask for the status of the desktop icons (while their tab is shown).
     icons_refresh: desktop_icons::StatusRefresh,
+    /// Requests of installers to close the window ([`crate::session_end`]).
+    session_end: Arc<SessionEnd>,
 }
 
 /// How often the status of the community rules is asked for while a check runs.
@@ -185,6 +188,9 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         let egui_ctx = cc.egui_ctx.clone();
         let worker = Worker::start(&startup.path, Arc::new(move || egui_ctx.request_repaint()));
+        let egui_ctx = cc.egui_ctx.clone();
+        let session_end = SessionEnd::new(move || egui_ctx.request_repaint());
+        crate::session_end::watch(&session_end);
         worker.send(Job::Ping);
         cc.egui_ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
         let page = match startup.page.as_deref().map(Page::parse) {
@@ -217,6 +223,7 @@ impl App {
             community_follow: None,
             community_wait: None,
             icons_refresh: desktop_icons::StatusRefresh::default(),
+            session_end,
         };
         app.search_index = search::index(app.doc.schema());
         if let Some(e) = app.load_error.clone() {
@@ -661,6 +668,18 @@ impl App {
             }) {
                 self.doc.redo();
             }
+        }
+    }
+
+    /// An installer that needs the files closes the window when nothing is unsaved; otherwise
+    /// the user is asked to save or discard the changes ([`crate::session_end`]).
+    fn installer_requests(&mut self, ctx: &egui::Context) {
+        if self.session_end.take_refused() {
+            self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
+        }
+        if self.session_end.take_close() {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -1222,6 +1241,7 @@ impl eframe::App for App {
             hotkeys_page::capture_window(ctx, &mut c);
         }
         self.shortcuts(ctx);
+        self.installer_requests(ctx);
         self.close_requests(ctx);
         self.page_entered();
         self.community_tick(ctx);
@@ -1257,6 +1277,8 @@ impl eframe::App for App {
         // After the page: it may have switched the tab.
         self.icons_tick(ctx);
         self.doc.refresh();
+        // What an installer that wants to close the window would drop.
+        self.session_end.set_state(self.doc.is_dirty() || self.raw.has_unapplied(), self.saving);
     }
 }
 

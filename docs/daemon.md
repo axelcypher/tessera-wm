@@ -33,7 +33,10 @@ Only one instance runs per user session; a second start reports "already running
 
 Tessera stops cleanly when you sign out or shut down: the session end is handled before any
 other pending notification, all windows are made visible and opaque again and the arrangement is
-saved, all within the few seconds Windows allows.
+saved, all within the few seconds Windows allows. When an installer needs its files (an
+upgrade with the MSI, through the Windows Restart Manager), it stops the same way, as with
+`tesserac stop`, and is started again with the same `--config` once the installation is done
+(see [installation.md](installation.md#upgrading-with-the-installer)).
 
 ### Start at sign-in
 

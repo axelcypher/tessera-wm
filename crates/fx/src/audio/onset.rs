@@ -11,12 +11,12 @@
 //!
 //! To be a beat rather than any onset:
 //!
-//! * The low bands must rise by themselves ([`MIN_LOW_RISE`]): a kick drum or a bass note
+//! * The low bands must rise by themselves (`MIN_LOW_RISE`): a kick drum or a bass note
 //!   counts; a hi-hat, a clap or a hiss alone does not. Exception: on a confirmed beat grid
 //!   (one to four beat periods after the last beat, where an onset has come before, and at most
-//!   [`GRID_SNAP`] off it) any onset counts, so that a kick drum under a held bass is not lost.
-//! * After an onset, the next one within [`REFRACTORY`] (0.32 s) needs 1.5 times its flux,
-//!   unless it comes one beat period (at least [`MIN_BEAT_PERIOD`]) after it. Onsets closer
+//!   `GRID_SNAP` off it) any onset counts, so that a kick drum under a held bass is not lost.
+//! * After an onset, the next one within `REFRACTORY` (0.32 s) needs 1.5 times its flux,
+//!   unless it comes one beat period (at least `MIN_BEAT_PERIOD`) after it. Onsets closer
 //!   than [`MIN_INTERVAL`] need the same. Such a beat is a hit between two beats (a kick drum on
 //!   the "and"): it sets no beat period.
 //! * A stronger onset with a bass part soon after a beat makes no beat but moves the beat
@@ -28,7 +28,7 @@
 //! because it hardly raises the levels of the low bands. An off-beat bass as strong as the kick
 //! can take the beat, and a hit shortly before the downbeat takes its place. Below about
 //! 100 BPM two hits an eighth note apart (a kick drum on the "and" of 3 and the snare on 4) are
-//! further apart than [`REFRACTORY`] and make the eighth note the beat period: an off-beat
+//! further apart than `REFRACTORY` and make the eighth note the beat period: an off-beat
 //! hi-hat on that grid then pulses now and then (in synthetic pop at 75–95 BPM 1 to 6 times in
 //! 10 s).
 

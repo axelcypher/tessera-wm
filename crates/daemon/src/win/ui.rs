@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
+use tessera_common::end_session::EndSession;
 use tessera_config::Hotkey;
 use tessera_config::hotkey::Modifiers;
 use tessera_core::Color;
@@ -74,6 +75,15 @@ const WTS_SESSION_UNLOCK: usize = 0x8;
 const DBT_DEVNODES_CHANGED: usize = 0x0007;
 /// Upper bound for waiting on the manager when the session ends.
 const END_SESSION_WAIT: Duration = Duration::from_secs(4);
+
+/// Whether `WM_ENDSESSION` has to wait until the manager restored the windows before it
+/// returns. Only at the end of the session: Windows terminates the process right after the
+/// message. An installer (the Restart Manager) does not terminate it but waits for Tessera to
+/// exit by itself; there the message returns at once and Tessera stops the regular way (the
+/// manager restores the windows and then ends the message loop).
+fn end_session_waits(end: EndSession) -> bool {
+    end.terminates_process()
+}
 
 /// Commands for the platform thread.
 #[derive(Debug, Clone)]
@@ -918,17 +928,23 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(1)
         }
+        // Tessera never refuses: neither the end of the session nor an installer that needs its
+        // files (the Restart Manager, with ENDSESSION_CLOSEAPP).
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
-            if wparam.0 != 0 {
-                // The process is terminated after this message returns: restore the windows now,
-                // ahead of the notifications still queued.
+            let end = EndSession::end(wparam.0, lparam.0);
+            if end.stops() {
+                tracing::info!(reason = end.reason(), "stopping");
+                // Restore the windows ahead of the notifications still queued.
                 STOP.with(|s| {
                     if let Some(s) = s.get() {
-                        s.request("session end");
+                        s.request(end.reason());
                     }
                 });
-                send(Msg::Shutdown("session end"));
+                send(Msg::Shutdown(end.reason()));
+            }
+            if end_session_waits(end) {
+                // The process is terminated when this message returns: wait for the manager.
                 DONE_RX.with(|rx| {
                     if let Some(rx) = rx.get() {
                         let _ = rx.recv_timeout(END_SESSION_WAIT);
@@ -970,5 +986,38 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             // SAFETY: default processing.
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tessera_common::end_session::{ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF};
+
+    use super::*;
+
+    const CLOSEAPP: isize = ENDSESSION_CLOSEAPP as isize;
+    const LOGOFF: isize = ENDSESSION_LOGOFF as isize;
+
+    /// V2-M1: the window procedure blocks for the manager only when Windows terminates the
+    /// process afterwards. An installer's request returns at once: the Restart Manager waits for
+    /// the process to exit, and the manager ends the message loop once the windows are restored.
+    #[test]
+    fn only_the_end_of_the_session_waits_for_the_manager() {
+        let installer = EndSession::end(1, CLOSEAPP);
+        assert!(installer.stops());
+        assert!(!end_session_waits(installer));
+        for lparam in [0, LOGOFF] {
+            let end = EndSession::end(1, lparam);
+            assert!(end.stops() && end_session_waits(end), "{lparam:#x}");
+        }
+        let cancelled = EndSession::end(0, CLOSEAPP);
+        assert!(!cancelled.stops() && !end_session_waits(cancelled));
+    }
+
+    /// The stop reason names the installer, so the log tells an upgrade from a sign-out.
+    #[test]
+    fn the_stop_reason_names_the_installer() {
+        assert!(EndSession::end(1, CLOSEAPP).reason().contains("installer"));
+        assert_eq!(EndSession::end(1, LOGOFF).reason(), "session end");
     }
 }

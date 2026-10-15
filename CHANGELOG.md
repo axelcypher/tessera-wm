@@ -134,6 +134,19 @@ such as `-rc.1`.
   regular expressions and their compiled size, see `[community_rules]` in
   docs/configuration.md); a file that exceeds them is rejected and the last good version stays.
 
+* All five programs carry a Windows version resource and the Tessera icon: product *Tessera*,
+  manufacturer *Tessera contributors*, a description, the copyright, the product version (e.g.
+  `0.2.0-rc.1`) and a numeric file version equal to the MSI version (`0.2.0.<build>`), for
+  Explorer (*Properties → Details*), software inventories and AppLocker/WDAC file rules.
+* Upgrading with the MSI while Tessera runs: the settings application now closes when Windows
+  Installer asks it to (through the Restart Manager) and is opened again after the
+  installation, unless it has unsaved changes: then it stays open, says so, and the installer
+  lists it as a program in use. Like the window manager, it registers with the Restart Manager
+  for this.
+* docs/releasing.md: branches, making a release, and what signing the release with a signing
+  service (the keys of public code signing certificates cannot be exported any more) would
+  take.
+
 ### Changed
 
 * **IPC, for scripts:** the `wallpaper-changed` notification of the FX service writes `span` like
@@ -195,6 +208,14 @@ such as `-rc.1`.
   Firefox's dialogs keeps the window ignored), takes rules of yours with regular expressions
   into account, and is computed about twenty times faster (a migrated community file as your
   rules: from about 300 ms to about 15 ms).
+* Release channel `main`: CI runs on pushes to `main` and `dev` and runs every job for every
+  pull request, also for one from a branch of this repository such as `dev` → `main` (those
+  jobs were skipped and counted as passed). Dependabot's update pull requests go to `dev`. The
+  release workflow publishes only a tag on a commit of `main`.
+* When an installer closes the window manager (an MSI upgrade), it no longer blocks its window
+  procedure for up to four seconds while the windows are restored (that is only needed at the
+  end of the session, when Windows terminates the process right afterwards); it stops the
+  regular way, as with `tesserac stop`, while the installer waits for the process to exit.
 
 ### Fixed
 
@@ -252,6 +273,12 @@ such as `-rc.1`.
   effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
   shapes stay round (over three monitors they were about 1.8 times as wide as high), and
   `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
+* Upgrading with the MSI while Tessera runs: the wallpaper/RGB service did not exit when the
+  installer asked it to close (it only stopped rendering, as at the end of a session, and kept
+  running). It now stops the regular way: the RGB devices are released, the wallpaper is
+  removed and the process exits.
+* `THIRD-PARTY-NOTICES.html`: the anchors are unique (every MIT text had `id="MIT"`), and the
+  overview links to the first text of each license.
 
 ## [0.1.0] — first release (not yet published)
 

@@ -27,6 +27,7 @@
 //! | [`backend`] | The **only** modules that call `tessera_config` and `tessera_ipc`. |
 //! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
 //! | [`autostart`] | The "Start Tessera when I sign in" switch (the login entry shared with `tesserac autostart`). |
+//! | [`session_end`] | Closing when an installer (Restart Manager) needs the files, unless something is unsaved; restart afterwards. |
 //!
 //! ## Saving
 //!
@@ -57,6 +58,7 @@ pub mod platform;
 pub mod raw_text;
 pub mod rules;
 pub mod schema;
+pub mod session_end;
 pub mod storage;
 pub mod strings;
 pub mod ui;
@@ -106,6 +108,9 @@ pub fn run() -> ExitCode {
             None
         }
     };
+
+    // An installer that closes the window to replace the files opens it again afterwards.
+    tessera_common::end_session::register_restart(&session_end::restart_arguments(args.config.as_deref()));
 
     let path = args.config.clone().unwrap_or_else(adapter::default_config_path);
     let layers = Arc::new(adapter::machine_layers(&path));

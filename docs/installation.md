@@ -29,7 +29,7 @@ Every [release](https://github.com/axelcypher/windowmanager/releases) has three 
 | File | Content |
 |---|---|
 | `Tessera-<version>-windows-x64.msi` | The installer. |
-| `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md` and the documentation (`docs\`). |
+| `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md`, `SECURITY.md` and the documentation (`docs\`). |
 | `SHA256SUMS.txt` | The SHA-256 checksums of both (see [Verifying a download](#verifying-a-download)). |
 
 Both contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
@@ -69,9 +69,14 @@ protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App
 allow Tessera with path or hash rules, not with a publisher rule. The release workflow has an
 optional signing step for a certificate supplied as a `.pfx` file; publicly trusted code signing
 certificates issued since June 2023 keep their key in hardware or a cloud signing service and
-cannot be exported that way, so signing official builds will need such a service instead.
-Whether a file is signed shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or
-`NotSigned`).
+cannot be exported that way, so signing official builds will need such a service instead (what
+it takes is described in [releasing.md](releasing.md#code-signing)). Whether a file is signed
+shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+
+**Version information:** every program carries a version resource (Explorer: *Properties →
+Details*; PowerShell: `(Get-Item .\tessera.exe).VersionInfo`): product *Tessera*, the
+manufacturer *Tessera contributors*, the product version (e.g. `0.2.0-rc.1`) and a numeric file
+version that equals the version of the MSI (`<major>.<minor>.<patch>.<build>`).
 
 **Checksums:** `SHA256SUMS.txt` lists the SHA-256 checksum of every file of the release. Check
 the files you downloaded with PowerShell (in the download folder):
@@ -238,15 +243,25 @@ the old version first. The new version replaces the old one in the same folder.
   tesserac start
   ```
 
-* **If Tessera is running** when the installer replaces its files, Windows Installer asks it to
-  close through the Windows Restart Manager. *This path has not been verified on Windows yet;
-  until it has, stop Tessera before upgrading as shown above.* Tessera handles the request like
-  the end of a session: it restores every window and exits; the bar and the wallpaper/RGB
-  service close as well. The settings application does not react to it yet: close it before
-  upgrading. Tessera registers itself for this case, so Windows starts it again
-  when the installation is done (with the same `--config`, and the window arrangement of the
-  session is restored). With the full user interface Windows may first show which programs it
-  will close.
+* **If Tessera is running** when the installer replaces its files, Windows Installer asks the
+  programs to close through the Windows Restart Manager. *This path has not been verified with a
+  real upgrade on Windows yet; until it has, stop Tessera before upgrading as shown above.* The
+  programs handle the request (`ENDSESSION_CLOSEAPP`) like a regular stop:
+  * the window manager restores every window, saves the arrangement and exits, as with
+    `tesserac stop`;
+  * the bar gives its screen space back and exits;
+  * the wallpaper/RGB service releases the RGB devices (they return to their own lighting),
+    removes the wallpaper and exits;
+  * the settings application closes, unless it has unsaved changes: then it stays open and says
+    so. Save or discard the changes, close it, and choose to retry in the installer; a silent
+    installation cannot wait for that and ends as described in the next point.
+
+  The window manager and the settings application register themselves for this case, so
+  Windows starts them again when the installation is done (with the same `--config`; the window
+  manager restores the arrangement of the session and starts the new bar and wallpaper/RGB
+  service). With the full user interface Windows may first show which programs it will close.
+  To keep the installer from closing programs at all, pass `MSIRESTARTMANAGERCONTROL=Disable`;
+  files in use are then replaced at the next restart (exit code 3010, as below).
 * **If Windows cannot close it** — Tessera runs in another user's session (several users signed
   in, Remote Desktop servers), or the installation runs as `SYSTEM` from a deployment tool — the
   installer replaces the files anyway: the old files are moved aside and deleted at the next
@@ -306,7 +321,8 @@ Stop Tessera and turn off its autostart (for every user who enabled it), then un
 tesserac stop
 tesserac autostart disable
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
-# With the MSI file of the installed version:
+# With the MSI file of the installed build (every build has its own product code, so another
+# MSI file of the same version does not uninstall it):
 msiexec /x Tessera-0.1.0-windows-x64.msi /qn /norestart
 # Without it (any installed build):
 Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |

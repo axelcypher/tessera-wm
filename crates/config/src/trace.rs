@@ -20,7 +20,7 @@
 //! coarsely instead of being cut off. Every corner of a pulse (dip, spike, overshoot, end) gets
 //! a sample of its own in place of the next regular one, so the spikes keep their height at any
 //! sampling. The corner samples run at most a few intervals ahead of the regular ones
-//! ([`CORNER_LEAD`]), so the ring budget holds at any beat rate; only when the corners come
+//! (`CORNER_LEAD`), so the ring budget holds at any beat rate; only when the corners come
 //! more often than the sampling allows do some dips, overshoots or ends go without a sample of
 //! their own (the spikes come first).
 //!
@@ -52,11 +52,11 @@ const SAMPLE_SPACING: f32 = 0.001;
 /// ([`MAX_SAMPLES`]) stretches the longest one.
 const SAMPLE_INTERVAL: (f32, f32) = (1.0 / 480.0, 1.0 / 100.0);
 /// The most samples kept (the oldest go first). The sample interval is chosen so that the whole
-/// trail fits ([`TraceSettings::interval`]). A visible sample is only dropped for a moment after
+/// trail fits (`TraceSettings::interval`). A visible sample is only dropped for a moment after
 /// the settings or the monitor size changed.
 pub const MAX_SAMPLES: usize = 8192;
 /// Samples of the ring budget kept in reserve: the corner samples run up to `CORNER_LEAD + 2`
-/// intervals ahead of the regular ones (see [`CORNER_LEAD`]), the oldest sample stays while its
+/// intervals ahead of the regular ones (see `CORNER_LEAD`), the oldest sample stays while its
 /// neighbour is visible, and the division rounds.
 const SAMPLE_RESERVE: usize = 16;
 /// How far the corner samples of the pulses may run ahead of the regular samples, in sample
@@ -381,7 +381,7 @@ impl Trace {
     }
 
     /// Advances the simulation by `dt` seconds (at most [`MAX_STEP`], in sub-steps of at most
-    /// [`SUB_STEP`]) with the audio of this frame, on a monitor of `size` pixels. The loudness
+    /// `SUB_STEP`) with the audio of this frame, on a monitor of `size` pixels. The loudness
     /// changes linearly from the previous frame's over the step.
     pub fn step(&mut self, dt: f32, input: &AudioInput, size: [f32; 2]) {
         let dt = finite_clamp(dt, 0.0, MAX_STEP, 0.0);
@@ -475,7 +475,7 @@ impl Trace {
     }
 
     /// The earliest corner of a pulse ([`PULSE_KEYS`] but the start) after `after` and not after
-    /// `until` that may take the place of the next regular sample (at most [`CORNER_LEAD`]
+    /// `until` that may take the place of the next regular sample (at most `CORNER_LEAD`
     /// sample intervals before it, the spike one more).
     fn next_corner(&self, after: f64, until: f64, interval: f64) -> Option<f64> {
         self.pulses
