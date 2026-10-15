@@ -63,7 +63,7 @@ fn walk(out: &mut Vec<Entry>, node: Node<'_>, path: &KeyPath, key: &str, target:
         out.push(Entry {
             label: label(path, key),
             key: key.to_owned(),
-            description: format!("{} {help}", node.description().unwrap_or_default()),
+            description: plain(&format!("{} {help}", node.description().unwrap_or_default())),
             page: Page::for_path(path),
             target: target.clone(),
         });
@@ -119,25 +119,61 @@ fn label(path: &KeyPath, key: &str) -> String {
     }
 }
 
-/// The entries that match `query`, best first: every word of the query is in the label, the key
-/// or the description; matches of the label come before matches of the key, and those before
-/// matches of the description.
+/// A schema description as plain text for the tooltip: no code formatting, and "not set"
+/// instead of `None`.
+fn plain(text: &str) -> String {
+    text.replace("`None`", "not set").replace('`', "").trim().to_owned()
+}
+
+/// A word without its plural ending, so that "gaps" also finds "Gap" and "opacities" finds
+/// "opacity" (the words are compared as parts of the text).
+fn stem(word: &str) -> &str {
+    let cut = if word.len() > 4 && word.ends_with("ies") {
+        3
+    } else if word.len() > 4 && ["sses", "ches", "shes", "xes", "zes"].iter().any(|end| word.ends_with(end)) {
+        2
+    } else if word.len() > 3 && word.ends_with('s') && !["ss", "us", "is"].iter().any(|end| word.ends_with(end)) {
+        1
+    } else {
+        0
+    };
+    &word[..word.len() - cut]
+}
+
+/// What a setting inside a list or a table with chosen names belongs to ("per monitor", "per
+/// workspace", "per scene"), from keys like `monitors[].workspaces[].name`; `None` for a global
+/// setting.
+pub(crate) fn scope(key: &str) -> Option<String> {
+    let end = [key.rfind("[]"), key.rfind(".<name>")].into_iter().flatten().max()?;
+    let list = key[..end].rsplit('.').next().unwrap_or_default();
+    Some(format!("per {}", stem(&list.replace('_', " "))))
+}
+
+/// The entries that match `query`, best first: every word of the query (or the word without its
+/// plural ending) is in the label, the key or the description. An exact label or setting name
+/// comes first, then labels that start with the query, other matches of the label, matches of
+/// the key and matches of the description. Among equal matches, global settings come before
+/// settings of list elements (per monitor, per rule).
 pub(crate) fn find<'a>(index: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
     }
     let words: Vec<&str> = query.split_whitespace().collect();
-    let mut found: Vec<(u8, usize, &Entry)> = index
+    let spaced_query = query.replace(['_', '-'], " ");
+    let mut found: Vec<(u8, bool, usize, &Entry)> = index
         .iter()
         .filter_map(|e| {
             let label = e.label.to_lowercase();
             // `focus_follows_mouse` is also found as "follows mouse".
             let key = e.key.to_lowercase();
             let spaced = key.replace(['_', '.', '-'], " ");
+            // The name of the setting itself (`workspace_padding` of `layout.workspace_padding`).
+            let name = key.rsplit('.').next().unwrap_or_default().replace(['_', '-'], " ");
             let description = e.description.to_lowercase();
-            let all_in = |text: &str| words.iter().all(|w| text.contains(w));
-            let rank = if label == query {
+            let has = |text: &str, w: &str| text.contains(w) || text.contains(stem(w));
+            let all_in = |text: &str| words.iter().all(|w| has(text, w));
+            let rank = if label == query || (!name.is_empty() && name == spaced_query) {
                 0
             } else if label.starts_with(&query) {
                 1
@@ -145,16 +181,16 @@ pub(crate) fn find<'a>(index: &'a [Entry], query: &str) -> Vec<&'a Entry> {
                 2
             } else if key == query || key.ends_with(&format!(".{query}")) || all_in(&key) || all_in(&spaced) {
                 3
-            } else if words.iter().all(|w| label.contains(w) || spaced.contains(w) || description.contains(w)) {
+            } else if words.iter().all(|w| has(&label, w) || has(&spaced, w) || has(&description, w)) {
                 4
             } else {
                 return None;
             };
-            Some((rank, e.key.len(), e))
+            Some((rank, scope(&e.key).is_some(), e.key.len(), e))
         })
         .collect();
-    found.sort_by_key(|(rank, len, _)| (*rank, *len));
-    found.into_iter().map(|(_, _, e)| e).collect()
+    found.sort_by_key(|(rank, nested, len, _)| (*rank, *nested, *len));
+    found.into_iter().map(|(_, _, _, e)| e).collect()
 }
 
 /// The search box and, while it has text, the matches instead of the pages. Returns the entry
@@ -207,7 +243,19 @@ fn result(ui: &mut Ui, e: &Entry) -> egui::Response {
     let resp = ui
         .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(&e.label).strong()).selectable(false).wrap());
+            // Settings of list elements say what they belong to: "Workspace padding (per workspace)".
+            let mut label = egui::text::LayoutJob::default();
+            let (style, align) = (ui.style(), egui::Align::Center);
+            RichText::new(&e.label).strong().append_to(&mut label, style, egui::FontSelection::Default, align);
+            if let Some(scope) = scope(&e.key) {
+                RichText::new(format!(" ({scope})")).weak().append_to(
+                    &mut label,
+                    style,
+                    egui::FontSelection::Default,
+                    align,
+                );
+            }
+            ui.add(egui::Label::new(label).selectable(false).wrap());
             let key = if e.key.is_empty() { "page" } else { &e.key };
             let place = RichText::new(format!("{} · {key}", e.page.title())).small().weak();
             ui.add(egui::Label::new(place).selectable(false).truncate());
@@ -279,5 +327,67 @@ mod tests {
         for (key, label, _) in s::SETTINGS {
             assert_eq!(by_key(key).label, *label);
         }
+    }
+
+    /// Every entry jumps to a page, and its target is the entry itself or a list or table that
+    /// contains it (so the page can scroll there). From the follow-up review of phase 6.
+    #[test]
+    fn every_entry_has_a_reachable_target() {
+        let index = index();
+        assert!(index.len() > 200, "{}", index.len());
+        for e in &index {
+            if e.key.is_empty() {
+                continue;
+            }
+            let key = KeyPath::parse(&e.key.replace("[]", "").replace(".<name>", ""));
+            assert!(key.starts_with(&e.target), "{} jumps to {}", e.key, e.target);
+            assert!(!e.label.trim().is_empty(), "{} has no label", e.key);
+        }
+    }
+
+    /// "gaps" (the word of the page title "Layout & gaps") finds the two gap sizes, whose labels
+    /// say "Gap" (P6v4-N2).
+    #[test]
+    fn search_for_gaps_finds_the_gap_sizes() {
+        let index = index();
+        let found: Vec<&str> = find(&index, "gaps").iter().map(|e| e.key.as_str()).collect();
+        for key in ["layout.container_padding", "layout.workspace_padding"] {
+            assert!(found.contains(&key), "'gaps' does not find {key}: {found:?}");
+        }
+    }
+
+    /// Searching for a key name puts the global setting first, not a per-monitor or per-element
+    /// field whose label happens to be derived from the same key (P6v4-N3).
+    #[test]
+    fn key_search_puts_the_global_setting_first() {
+        let index = index();
+        let first = find(&index, "workspace padding").first().map(|e| e.key.clone());
+        assert_eq!(first.as_deref(), Some("layout.workspace_padding"), "{:?}", find(&index, "workspace padding"));
+    }
+
+    /// Typical queries: plurals, words of a section and its settings, global before per element.
+    #[test]
+    fn typical_queries_find_the_global_setting_first() {
+        let index = index();
+        assert_eq!(first(&index, "border").key, "border");
+        assert_eq!(first(&index, "borders").key, "border");
+        assert_eq!(first(&index, "transparency").key, "transparency");
+        assert_eq!(first(&index, "container padding").key, "layout.container_padding");
+        assert_eq!(first(&index, "padding").key, "bar.padding");
+        assert_eq!(first(&index, "startup").page, Page::Daemon);
+        assert!(find(&index, "windows").iter().any(|e| e.key == "general.float_override"), "plural of 'window'");
+        assert!(find(&index, "opacities").iter().any(|e| e.key.ends_with("layers[].opacity")));
+        // Settings of list elements are marked as such; tooltips have no code formatting.
+        assert_eq!(scope("monitors[].workspaces[].workspace_padding").as_deref(), Some("per workspace"));
+        assert_eq!(scope("monitors[].name").as_deref(), Some("per monitor"));
+        assert_eq!(scope("wallpaper.scenes.<name>.background").as_deref(), Some("per scene"));
+        assert_eq!(scope("wallpaper.scenes.<name>.layers[].depth").as_deref(), Some("per layer"));
+        assert_eq!(scope("layout.workspace_padding"), None);
+        assert!(index.iter().all(|e| !e.description.contains('`')), "code formatting in a tooltip");
+        assert_eq!(plain("(`None` uses `layout.workspace_padding`)"), "(not set uses layout.workspace_padding)");
+        for (word, stemmed) in [("gaps", "gap"), ("opacities", "opacit"), ("boxes", "box"), ("class", "class")] {
+            assert_eq!(stem(word), stemmed);
+        }
+        assert_eq!((stem("axis"), stem("status"), stem("bus")), ("axis", "status", "bus"));
     }
 }
