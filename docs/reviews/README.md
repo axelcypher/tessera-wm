@@ -49,6 +49,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
+| 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -226,7 +227,18 @@ abgelegt und begründet die vergebene Note.
     `SharedClock::continue_from`.
 - **Phase 12:** Versuch 1 (RGB-Canvas: Geräte in Desktop-Pixeln, Editor „Device layout“,
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
-  (20 000 Property-Fälle, keine Neuberechnung pro Frame). Vor dem Release-PR zu beheben:
+  (20 000 Property-Fälle, keine Neuberechnung pro Frame). Die Befunde unten sind in `4ded1db`
+  bzw. (M1) `833aea5` behoben, nachgeprüft in Versuch 2 (8.9). Offen aus Versuch 2, alle
+  niedrig:
+  - P12v2-N1: Monitor-Aliasnamen werden nach Platz statt nach Monitor-ID zugeordnet; tauschen
+    zwei gleich große Monitore die Plätze, trägt jeder den Namen des anderen.
+  - P12v2-N2: Bei zwei gleichen RAM-Riegeln bindet „… #2“ den ersten Riegel, wenn es zuerst
+    gezogen wird; der Editor bietet „… #2“ danach weiter an, die Riegel zeigen vertauschte
+    Farben. Betrifft den Auftraggeber.
+  - P12v2-N3: Ansicht passt sich nach einer Anordnungsänderung während eines Zugs nie an;
+    veralteter Kommentar `IDLE_POLL`; regulärer Test für `DeviceStatus.controller` fehlt.
+
+  Befunde aus Versuch 1:
   - P12-M1 (Mittel): „Found by OpenRGB“ zeigt konfigurierte Geräte erneut, wenn ihr Name ihr
     `match` nicht enthält; bei gleichnamigen Controllern (RAM-Riegel) entsteht „… #2“ ohne
     `match`. Beides erzeugt Geräte ohne Controller.
