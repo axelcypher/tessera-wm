@@ -84,7 +84,7 @@ abgelegt und begründet die vergebene Note.
 - **Phase 6:** Mit 8.6 bestanden; der Nachtrag (Versuch 4: Szenen-Editor, Suche, Umbau der
   Seiten, P6-N20/N21) ebenfalls mit 8.6. Dessen niedrige Befunde (N1 Merge nach Undo über ein
   automatisches Neuladen, N2/N3 Suche, N4 „Ebene hinzufügen“, N5 Bilddekodierung im UI-Thread)
-  werden gerade behoben.
+  und die kleinen Bedienungsreste sind in `2b5f5dd`, `494311a`, `de93c58` und `6b3c3c4` behoben.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
   Szenen mit Parallax) ist mit 8.2 nicht bestanden. Die Korrekturen laufen: M1 (QMK-Keepalive
   bei stehendem Bild), M2 (CoolIT-Kühler `1b1c:0c04`, vermutlich die H110i des Auftraggebers,
