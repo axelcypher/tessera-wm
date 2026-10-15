@@ -18,6 +18,7 @@ mod leds;
 mod log;
 #[cfg(test)]
 mod reference;
+mod usb;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -282,6 +283,14 @@ enum FxAction {
         #[arg(long)]
         positions: bool,
     },
+    /// List the USB and HID devices of this PC (vendor:product id, usage page, interfaces, name)
+    /// and the RGB devices among them that Tessera recognises. Works without a running Tessera
+    /// (Windows only); send the output when asking for support for a device.
+    UsbDevices {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Pause rendering.
     Pause,
     /// Resume rendering.
@@ -355,6 +364,20 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
     } else {
         let value = if positions { value } else { leds::without_positions(value) };
         outln!("{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
+}
+
+fn cmd_usb_devices(json: bool) -> Result<()> {
+    let hid = tessera_rgb::hid_devices().context("cannot list the HID devices")?;
+    let usb = tessera_rgb::usb_devices().unwrap_or_else(|e| {
+        errln!("cannot list the USB devices: {e}");
+        Vec::new()
+    });
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&usb::json(&hid, &usb))?);
+    } else {
+        outln!("{}", usb::report(&hid, &usb));
     }
     Ok(())
 }
@@ -923,6 +946,7 @@ fn run(cli: Cli) -> Result<()> {
                 FxAction::Effect { name } => FxRequest::SetEffect { name },
                 FxAction::Effects => FxRequest::ListEffects,
                 FxAction::Devices { leds, positions } => return cmd_fx_devices(leds, positions),
+                FxAction::UsbDevices { json } => return cmd_usb_devices(json),
                 FxAction::Pause => FxRequest::SetPaused { paused: true },
                 FxAction::Resume => FxRequest::SetPaused { paused: false },
             };

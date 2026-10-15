@@ -1,0 +1,183 @@
+//! `tesserac fx usb-devices`: the USB and HID devices of this PC with vendor and product id,
+//! usage page and name, and the RGB devices among them that Tessera recognises. It enumerates
+//! the devices itself (Windows only), so the RGB service does not need to run; the output is
+//! what to send when asking for support for a device.
+
+use serde_json::{Value, json};
+use tessera_rgb::{HidDevice, Known, UsbDevice};
+
+/// `vid:pid` in hex.
+fn id(vid: u16, pid: u16) -> String {
+    format!("{vid:04x}:{pid:04x}")
+}
+
+/// The recognised devices, once per vendor and product id, in id order.
+fn recognised(hid: &[HidDevice], usb: &[UsbDevice]) -> Vec<(u16, u16, Known)> {
+    let mut out: Vec<(u16, u16, Known)> = Vec::new();
+    let found = hid.iter().map(|d| (d.vid, d.pid, d.known())).chain(usb.iter().map(|d| (d.vid, d.pid, d.known())));
+    for (vid, pid, known) in found {
+        if let Some(known) = known
+            && !out.iter().any(|(v, p, k)| (*v, *p) == (vid, pid) && k.model == known.model)
+        {
+            out.push((vid, pid, known));
+        }
+    }
+    out.sort_by(|a, b| (a.0, a.1, &a.2.model).cmp(&(b.0, b.1, &b.2.model)));
+    out
+}
+
+fn sorted_hid(hid: &[HidDevice]) -> Vec<&HidDevice> {
+    let mut list: Vec<&HidDevice> = hid.iter().collect();
+    list.sort_by_key(|d| (d.vid, d.pid, d.interface, d.usage_page, d.usage));
+    list
+}
+
+fn sorted_usb(usb: &[UsbDevice]) -> Vec<&UsbDevice> {
+    let mut list: Vec<&UsbDevice> = usb.iter().collect();
+    list.sort_by_key(|d| (d.vid, d.pid, d.interface));
+    list
+}
+
+/// "Manufacturer Product", or "-".
+fn name(manufacturer: &str, product: &str) -> String {
+    let name = format!("{} {}", manufacturer.trim(), product.trim());
+    if name.trim().is_empty() { "-".into() } else { name.trim().to_owned() }
+}
+
+fn interface(i: Option<u8>) -> String {
+    i.map_or_else(|| "-".into(), |i| i.to_string())
+}
+
+/// The text report.
+pub(crate) fn report(hid: &[HidDevice], usb: &[UsbDevice]) -> String {
+    let mut out = String::from("Recognised RGB devices:\n");
+    let known = recognised(hid, usb);
+    if known.is_empty() {
+        out.push_str(
+            "  none (devices driven through OpenRGB, WLED, Razer Synapse, Nanoleaf or Govee are not listed)\n",
+        );
+    }
+    for (vid, pid, k) in &known {
+        out.push_str(&format!("  {} {}: {}\n", id(*vid, *pid), k.model, k.note));
+    }
+    out.push_str("\nHID interfaces (if: USB interface; report sizes in bytes):\n");
+    out.push_str("  vid:pid    page:usage  if  input output feature  name\n");
+    for d in sorted_hid(hid) {
+        out.push_str(&format!(
+            "  {}  {:04x}:{:04x}   {:<3} {:>5} {:>6} {:>7}  {}\n",
+            id(d.vid, d.pid),
+            d.usage_page,
+            d.usage,
+            interface(d.interface),
+            d.input_len,
+            d.output_len,
+            d.feature_len,
+            name(&d.manufacturer, &d.product)
+        ));
+    }
+    out.push_str("\nUSB devices and interfaces (all classes):\n");
+    out.push_str("  vid:pid    if  driver        name\n");
+    for d in sorted_usb(usb) {
+        let driver = if d.driver.is_empty() { "-" } else { &d.driver };
+        out.push_str(&format!(
+            "  {}  {:<3} {driver:<13} {}\n",
+            id(d.vid, d.pid),
+            interface(d.interface),
+            name("", &d.description)
+        ));
+    }
+    out.trim_end().to_owned()
+}
+
+/// The JSON report (`--json`).
+pub(crate) fn json(hid: &[HidDevice], usb: &[UsbDevice]) -> Value {
+    let recognised: Vec<Value> = recognised(hid, usb)
+        .into_iter()
+        .map(|(vid, pid, k)| json!({ "id": id(vid, pid), "model": k.model, "backend": k.backend, "note": k.note }))
+        .collect();
+    json!({ "recognised": recognised, "hid": sorted_hid(hid), "usb": sorted_usb(usb) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> (Vec<HidDevice>, Vec<UsbDevice>) {
+        let hid = vec![
+            HidDevice {
+                vid: 0x1E7D,
+                pid: 0x2E27,
+                usage_page: 0x0B,
+                interface: Some(0),
+                manufacturer: "ROCCAT".into(),
+                product: "ROCCAT Kone AIMO".into(),
+                feature_len: 47,
+                ..HidDevice::default()
+            },
+            HidDevice {
+                vid: 0x1E7D,
+                pid: 0x2E27,
+                usage_page: 0x01,
+                usage: 0x02,
+                interface: Some(0),
+                input_len: 8,
+                ..HidDevice::default()
+            },
+            HidDevice { vid: 0x046D, pid: 0xC52B, usage_page: 0xFF00, usage: 1, input_len: 20, ..HidDevice::default() },
+        ];
+        let usb = vec![
+            UsbDevice {
+                vid: 0x1B1C,
+                pid: 0x0C07,
+                description: "Corsair Hydro Series 7289 USB Device".into(),
+                driver: "WinUSB".into(),
+                ..UsbDevice::default()
+            },
+            UsbDevice {
+                vid: 0x1E7D,
+                pid: 0x2E27,
+                description: "USB Composite Device".into(),
+                driver: "usbccgp".into(),
+                ..UsbDevice::default()
+            },
+        ];
+        (hid, usb)
+    }
+
+    #[test]
+    fn text_report() {
+        let (hid, usb) = sample();
+        let text = report(&hid, &usb);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "Recognised RGB devices:");
+        assert!(
+            lines[1].starts_with("  1b1c:0c07 Corsair Hydro H110i GTX: not supported: it is made by Asetek"),
+            "{text}"
+        );
+        assert_eq!(lines[2], "  1e7d:2e27 Roccat Kone Aimo: backend = \"roccat\"", "listed once: {text}");
+        assert!(text.contains("  046d:c52b  ff00:0001   -      20      0       0  -\n"), "{text}");
+        assert!(
+            text.contains("  1e7d:2e27  000b:0000   0       0      0      47  ROCCAT ROCCAT Kone AIMO\n"),
+            "{text}"
+        );
+        assert!(text.ends_with("  1e7d:2e27  -   usbccgp       USB Composite Device"), "{text}");
+        let none = report(&[], &[]);
+        assert!(none.contains("  none (devices driven through OpenRGB"), "{none}");
+    }
+
+    #[test]
+    fn json_report() {
+        let (hid, usb) = sample();
+        let value = json(&hid, &usb);
+        assert_eq!(
+            value["recognised"][1],
+            json!({
+                "id": "1e7d:2e27", "model": "Roccat Kone Aimo", "backend": "roccat", "note": "backend = \"roccat\""
+            })
+        );
+        assert_eq!(value["recognised"][0]["backend"], Value::Null);
+        assert_eq!(value["hid"][0]["vid"], 0x046D);
+        assert_eq!(value["hid"][2]["usage_page"], 0x0B);
+        assert_eq!(value["usb"][0]["driver"], "WinUSB");
+    }
+}

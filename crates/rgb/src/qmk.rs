@@ -33,15 +33,14 @@ use tracing::debug;
 
 use crate::DeviceStatus;
 use crate::color::Rgb;
+use crate::hid::{HidBus, HidDevice, HidFilter, HidLink};
 use crate::mapping::AutoGeometry;
 use crate::spec::DeviceSpec;
 use crate::worker::{Backend, Ctx, Derived, Discovered, Entry, Frame, Link, Sink, StatusKey, Target, WorkerError};
 
 /// Raw HID usage page of QMK's raw HID interface.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const USAGE_PAGE: u16 = 0xFF60;
 /// Raw HID usage of QMK's raw HID interface.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const USAGE: u16 = 0x61;
 /// Payload size of a raw HID report (QMK's `RAW_EPSIZE`).
 pub(crate) const REPORT_LEN: usize = 32;
@@ -254,98 +253,6 @@ fn drop_trailing_commas(text: &str) -> String {
     })
 }
 
-/// A raw HID interface on the system.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HidDevice {
-    /// Platform path used to open it.
-    pub path: String,
-    pub vid: u16,
-    pub pid: u16,
-    pub manufacturer: String,
-    pub product: String,
-}
-
-impl HidDevice {
-    /// "Manufacturer Product (vid:pid)".
-    pub(crate) fn label(&self) -> String {
-        let name = format!("{} {}", self.manufacturer.trim(), self.product.trim());
-        format!("{} ({:04x}:{:04x})", name.trim(), self.vid, self.pid)
-    }
-
-    /// Whether the device matches the configured `match` text: `vid:pid` in hex, or a
-    /// case-insensitive part of "manufacturer product".
-    pub(crate) fn matches(&self, matcher: &str) -> bool {
-        let m = matcher.trim().to_lowercase();
-        if let Some((v, p)) = m.split_once(':')
-            && let (Ok(v), Ok(p)) = (u16::from_str_radix(v.trim(), 16), u16::from_str_radix(p.trim(), 16))
-        {
-            return (v, p) == (self.vid, self.pid);
-        }
-        format!("{} {}", self.manufacturer, self.product).to_lowercase().contains(&m)
-    }
-}
-
-/// An open raw HID interface.
-pub(crate) trait HidLink: Send {
-    /// Sends one report.
-    fn write(&mut self, report: &Report) -> io::Result<()>;
-    /// Receives the next report, `None` after `timeout`.
-    fn read(&mut self, timeout: Duration) -> io::Result<Option<Report>>;
-}
-
-/// Lists and opens raw HID interfaces.
-pub(crate) trait HidBus: Send + Sync {
-    /// The raw HID interfaces of QMK keyboards (usage page/usage of [`USAGE_PAGE`]/[`USAGE`]).
-    fn devices(&self) -> io::Result<Vec<HidDevice>>;
-    /// Opens one of them.
-    fn open(&self, device: &HidDevice) -> io::Result<Box<dyn HidLink>>;
-}
-
-/// The HID bus the workers use (the system's; tests substitute a simulated one).
-#[derive(Clone)]
-pub(crate) struct BusHandle(pub Arc<dyn HidBus>);
-
-impl BusHandle {
-    /// The system's HID devices.
-    pub(crate) fn system() -> Self {
-        Self(Arc::new(SystemBus))
-    }
-}
-
-impl fmt::Debug for BusHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("BusHandle")
-    }
-}
-
-/// The platform's HID devices.
-struct SystemBus;
-
-impl HidBus for SystemBus {
-    fn devices(&self) -> io::Result<Vec<HidDevice>> {
-        #[cfg(windows)]
-        {
-            crate::qmk_hid::devices()
-        }
-        #[cfg(not(windows))]
-        {
-            Err(io::Error::new(io::ErrorKind::Unsupported, "QMK keyboards are only supported on Windows"))
-        }
-    }
-
-    fn open(&self, device: &HidDevice) -> io::Result<Box<dyn HidLink>> {
-        #[cfg(windows)]
-        {
-            crate::qmk_hid::open(device)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = device;
-            Err(io::Error::new(io::ErrorKind::Unsupported, "QMK keyboards are only supported on Windows"))
-        }
-    }
-}
-
 /// A keyboard after the handshake.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Keyboard {
@@ -424,7 +331,9 @@ impl Qmk {
         bus: &dyn HidBus,
         layout: Option<&[[f32; 2]]>,
     ) -> Result<(Box<dyn HidLink>, Keyboard), WorkerError> {
-        let all = bus.devices().map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
+        let all = bus
+            .devices(&HidFilter { usage_page: Some(USAGE_PAGE), usage: Some(USAGE), ..HidFilter::default() })
+            .map_err(|e| WorkerError::Failed(format!("cannot list the HID devices: {e}")))?;
         let candidates: Vec<&HidDevice> =
             all.iter().filter(|d| self.matcher.as_deref().is_none_or(|m| d.matches(m))).collect();
         let mut problems = Vec::new();
@@ -453,7 +362,7 @@ impl Qmk {
         let label = session.label.clone();
         let failed = |e: io::Error| WorkerError::Failed(format!("cannot send to {label}: {e}"));
         if session.protocol == Protocol::SignalRgb && !session.mode_on {
-            session.link.write(&srgb_command(SRGB_ENABLE)).map_err(failed)?;
+            send_report(session.link.as_mut(), &srgb_command(SRGB_ENABLE)).map_err(failed)?;
             session.mode_on = true;
         }
         let previous = session.sent.as_deref().filter(|p| p.len() == colors.len());
@@ -471,12 +380,27 @@ impl Qmk {
                     srgb_stream(u8::try_from(start).map_err(|_| WorkerError::Failed("too many LEDs".into()))?, part)
                 }
             };
-            session.link.write(&report).map_err(failed)?;
+            send_report(session.link.as_mut(), &report).map_err(failed)?;
         }
         session.sent = Some(colors.to_vec());
         session.last_send = Some(Instant::now());
         Ok(())
     }
+}
+
+/// Sends one raw HID report (report id 0, then the payload).
+fn send_report(link: &mut dyn HidLink, report: &Report) -> io::Result<()> {
+    let mut buf = [0u8; REPORT_LEN + 1];
+    buf[1..].copy_from_slice(report);
+    link.write(&buf)
+}
+
+/// Receives the next raw HID report (without its report id), `None` after `timeout`. Shorter
+/// reports are passed on as empty ones, which no parser accepts.
+fn receive_report(link: &mut dyn HidLink, timeout: Duration) -> io::Result<Option<Report>> {
+    Ok(link
+        .read(timeout)?
+        .map(|r| r.get(1..=REPORT_LEN).and_then(|p| Report::try_from(p).ok()).unwrap_or([0; REPORT_LEN])))
 }
 
 /// Opens `device`, finds out which firmware module it has and reads the LED positions.
@@ -485,14 +409,18 @@ fn handshake(
     device: &HidDevice,
     layout: Option<&[[f32; 2]]>,
 ) -> Result<(Box<dyn HidLink>, Keyboard), String> {
+    let min = u16::try_from(REPORT_LEN + 1).unwrap_or(u16::MAX);
+    if device.input_len < min || device.output_len < min {
+        return Err(format!("unexpected report sizes {}/{}", device.input_len, device.output_len));
+    }
     let mut link = bus.open(device).map_err(|e| format!("cannot open it: {e}"))?;
-    link.write(&hello()).map_err(|e| format!("cannot send to it: {e}"))?;
+    send_report(link.as_mut(), &hello()).map_err(|e| format!("cannot send to it: {e}"))?;
     if let Some(hello) = request(link.as_mut(), parse_hello)? {
         return tessera_keyboard(link, device, hello);
     }
-    link.write(&srgb_command(SRGB_PROTOCOL_VERSION)).map_err(|e| format!("cannot send to it: {e}"))?;
+    send_report(link.as_mut(), &srgb_command(SRGB_PROTOCOL_VERSION)).map_err(|e| format!("cannot send to it: {e}"))?;
     if request(link.as_mut(), parse_srgb_version)?.is_some() {
-        link.write(&srgb_command(SRGB_TOTAL_LEDS)).map_err(|e| format!("cannot send to it: {e}"))?;
+        send_report(link.as_mut(), &srgb_command(SRGB_TOTAL_LEDS)).map_err(|e| format!("cannot send to it: {e}"))?;
         let count = request(link.as_mut(), parse_srgb_total)?
             .ok_or_else(|| "its SignalRGB module did not report its LED count".to_owned())?;
         if count == 0 {
@@ -533,7 +461,7 @@ fn tessera_keyboard(
     let mut points = Vec::with_capacity(usize::from(hello.led_count));
     while points.len() < usize::from(hello.led_count) {
         let start = u16::try_from(points.len()).map_err(|_| "too many LEDs".to_owned())?;
-        link.write(&led_info(start)).map_err(|e| format!("cannot send to it: {e}"))?;
+        send_report(link.as_mut(), &led_info(start)).map_err(|e| format!("cannot send to it: {e}"))?;
         let batch = request(link.as_mut(), |r| parse_led_info(r, start))?
             .ok_or_else(|| "it did not report its LED positions".to_owned())?;
         if batch.is_empty() {
@@ -556,7 +484,7 @@ fn request<T>(link: &mut dyn HidLink, parse: impl Fn(&Report) -> Option<T>) -> R
         if left.is_zero() {
             return Ok(None);
         }
-        match link.read(left).map_err(|e| format!("cannot read from it: {e}"))? {
+        match receive_report(link, left).map_err(|e| format!("cannot read from it: {e}"))? {
             Some(r) => {
                 if let Some(v) = parse(&r) {
                     return Ok(Some(v));
@@ -589,7 +517,7 @@ impl Backend for Qmk {
     type Session = Session;
 
     fn open(&mut self, ctx: &mut Ctx) -> Result<Session, WorkerError> {
-        let bus = ctx.timing.qmk_bus.clone();
+        let bus = ctx.timing.hid_bus.clone();
         let layout = match ctx.specs().first().and_then(|s| s.layout_file.clone()) {
             Some(path) => Some(read_layout_file(&path)?),
             None => None,
@@ -634,7 +562,7 @@ impl Backend for Qmk {
             Protocol::Tessera => release(),
             Protocol::SignalRgb => srgb_command(SRGB_DISABLE),
         };
-        if let Err(e) = session.link.write(&report) {
+        if let Err(e) = send_report(session.link.as_mut(), &report) {
             debug!("{}: cannot give the LEDs back: {e}", session.label);
         }
     }
@@ -696,23 +624,5 @@ mod tests {
         assert!(layout_points(r#"{"rgb_matrix": {}}"#).unwrap_err().contains("no rgb_matrix.layout"));
         assert!(layout_points(r#"{"rgb_matrix": {"layout": [{"x": 1}]}}"#).unwrap_err().contains("LED 0"));
         assert_eq!(strict_json(r#"{"a": "x // y, ]", "b": [1,],}"#), r#"{"a": "x // y, ]", "b": [1]}"#);
-    }
-
-    #[test]
-    fn devices_match_by_name_or_id() {
-        let d = HidDevice {
-            path: "p".into(),
-            vid: 0xFEED,
-            pid: 0x6060,
-            manufacturer: "Keebs Inc".into(),
-            product: "Corne RGB".into(),
-        };
-        assert!(d.matches("corne"));
-        assert!(d.matches("keebs inc corne"));
-        assert!(d.matches("FEED:6060"));
-        assert!(d.matches(" feed : 6060 "));
-        assert!(!d.matches("feed:6061"));
-        assert!(!d.matches("planck"));
-        assert_eq!(d.label(), "Keebs Inc Corne RGB (feed:6060)");
     }
 }

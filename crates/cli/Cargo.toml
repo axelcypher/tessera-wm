@@ -17,6 +17,7 @@ tessera-core.workspace = true
 tessera-config.workspace = true
 tessera-ipc.workspace = true
 tessera-common.workspace = true
+tessera-rgb.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

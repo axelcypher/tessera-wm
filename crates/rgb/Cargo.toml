@@ -1,6 +1,6 @@
 [package]
 name = "tessera-rgb"
-description = "RGB device control (OpenRGB, WLED, QMK, Razer Chroma) for Tessera"
+description = "RGB device control (OpenRGB, WLED, QMK, Roccat, Corsair Hydro, Razer Chroma) for Tessera"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

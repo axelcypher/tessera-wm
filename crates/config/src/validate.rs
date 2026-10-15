@@ -543,6 +543,16 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
             c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
         }
+        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro) {
+            let name = backend_name(d.backend);
+            let unused = [("host", d.host.is_some()), ("port", d.port.is_some()), ("led_count", d.led_count.is_some())];
+            for (key, _) in unused.iter().filter(|(_, set)| *set) {
+                c.warn(
+                    format!("{base}.{key}"),
+                    format!("{key} is not used by {name} devices (USB; the LED count comes from the device)"),
+                );
+            }
+        }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
         }
@@ -576,6 +586,8 @@ const fn backend_name(backend: RgbBackend) -> &'static str {
         RgbBackend::Nanoleaf => "Nanoleaf",
         RgbBackend::Govee => "Govee",
         RgbBackend::Qmk => "QMK",
+        RgbBackend::Roccat => "Roccat",
+        RgbBackend::CorsairHydro => "Corsair Hydro",
     }
 }
 
@@ -864,6 +876,24 @@ mod tests {
         );
         let e = errors("[[rgb.devices]]\nname = \"g\"\nbackend = \"govee\"");
         assert!(e[0].contains("Govee devices need a host"), "{e:?}");
+    }
+
+    #[test]
+    fn usb_rgb_devices() {
+        for backend in ["roccat", "corsair-hydro", "qmk"] {
+            let device = format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{backend}\"\n");
+            assert!(errors(&device).is_empty() && warnings(&device).is_empty(), "{backend}");
+            let matched = format!("{device}match = \"1e7d:2e27\"\n");
+            assert!(errors(&matched).is_empty() && warnings(&matched).is_empty(), "{backend}");
+            let w = warnings(&format!("{device}host = \"10.0.0.2\"\nled_count = 12\n"));
+            assert_eq!(w.len(), 2, "{w:?}");
+            assert!(w[0].contains(".host") && w[0].contains("not used by"), "{w:?}");
+            assert!(w[1].contains(".led_count") && w[1].contains("comes from the device"), "{w:?}");
+        }
+        let w = warnings("[[rgb.devices]]\nname = \"m\"\nbackend = \"roccat\"\nlayout_file = \"k.json\"\n");
+        assert!(w[0].contains("only used by QMK"), "{w:?}");
+        let unknown = parse_str("[[rgb.devices]]\nname = \"m\"\nbackend = \"roccat-kone\"\n", "test");
+        assert!(unknown.is_err(), "unknown backends are refused");
     }
 
     #[test]

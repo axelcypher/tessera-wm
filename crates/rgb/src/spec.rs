@@ -47,7 +47,7 @@ pub(crate) struct DeviceSpec {
     pub razer: Option<RazerDevice>,
     /// Nanoleaf: the API token.
     pub token: Option<Token>,
-    /// QMK: the configured `match` text (without the fallback to the name).
+    /// QMK, Roccat, Corsair: the configured `match` text (without the fallback to the name).
     pub hid_match: Option<String>,
     /// QMK: the keyboard's `keyboard.json` (LED positions for SignalRGB's module).
     pub layout_file: Option<String>,
@@ -103,6 +103,10 @@ pub(crate) enum WorkerKey {
     /// One QMK keyboard (`match` text, or the first keyboard with a module); the layout file is
     /// part of the key, so changing it reconnects.
     Qmk { matcher: Option<String>, layout_file: Option<String> },
+    /// One Roccat Kone Aimo mouse (`match` text, or the first one found).
+    Roccat { matcher: Option<String> },
+    /// One Corsair Hydro Platinum / Pro XT / Elite RGB cooler (`match` text, or the first one).
+    CorsairHydro { matcher: Option<String> },
 }
 
 impl WorkerKey {
@@ -114,6 +118,8 @@ impl WorkerKey {
             Self::Nanoleaf { .. } => RgbBackend::Nanoleaf,
             Self::Govee { .. } => RgbBackend::Govee,
             Self::Qmk { .. } => RgbBackend::Qmk,
+            Self::Roccat { .. } => RgbBackend::Roccat,
+            Self::CorsairHydro { .. } => RgbBackend::CorsairHydro,
         }
     }
 
@@ -139,6 +145,8 @@ impl WorkerKey {
             Self::Nanoleaf { host, port, .. } => format!("rgb-nanoleaf-{}", crate::net::peer(host, *port)),
             Self::Govee { host, port } => format!("rgb-govee-{}", crate::net::peer(host, *port)),
             Self::Qmk { .. } => "rgb-qmk".into(),
+            Self::Roccat { .. } => "rgb-roccat".into(),
+            Self::CorsairHydro { .. } => "rgb-corsair".into(),
         }
     }
 
@@ -152,6 +160,10 @@ impl WorkerKey {
             Self::Govee { host, port } => format!("Govee light {}", crate::net::peer(host, *port)),
             Self::Qmk { matcher: Some(m), .. } => format!("QMK keyboard '{m}'"),
             Self::Qmk { matcher: None, .. } => "QMK keyboard".into(),
+            Self::Roccat { matcher: Some(m) } => format!("Roccat mouse '{m}'"),
+            Self::Roccat { matcher: None } => "Roccat mouse".into(),
+            Self::CorsairHydro { matcher: Some(m) } => format!("Corsair cooler '{m}'"),
+            Self::CorsairHydro { matcher: None } => "Corsair cooler".into(),
         }
     }
 }
@@ -316,8 +328,13 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 }
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
-            RgbBackend::Qmk => {
-                let key = WorkerKey::Qmk { matcher: spec.hid_match.clone(), layout_file: spec.layout_file.clone() };
+            RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro => {
+                let matcher = spec.hid_match.clone();
+                let key = match d.backend {
+                    RgbBackend::Qmk => WorkerKey::Qmk { matcher, layout_file: spec.layout_file.clone() },
+                    RgbBackend::Roccat => WorkerKey::Roccat { matcher },
+                    _ => WorkerKey::CorsairHydro { matcher },
+                };
                 if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
                     let message = format!("{} is already driven by device '{}'", key.label(), other.specs[0].name);
                     plan.statuses.push((index, failed(d, message)));
@@ -473,6 +490,27 @@ mod tests {
             WorkerKey::Nanoleaf { host: "10.0.0.5".into(), port: 16021, token: Token("abc123".into()) }
         );
         assert!(plan.statuses.is_empty());
+    }
+
+    #[test]
+    fn usb_device_plans() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "Mouse", "backend": "roccat" },
+                { "name": "Mouse 2", "backend": "roccat" },
+                { "name": "Remastered", "backend": "roccat", "match": " 1E7D:2E2C " },
+                { "name": "AIO", "backend": "corsair-hydro" },
+                { "name": "AIO 2", "backend": "corsair-hydro", "match": "" }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["Roccat mouse", "Roccat mouse '1e7d:2e2c'", "Corsair cooler"]);
+        assert_eq!(plan.workers[0].key.backend(), RgbBackend::Roccat);
+        assert_eq!(plan.workers[2].key.thread_name(), "rgb-corsair");
+        let errors: Vec<(usize, String)> =
+            plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors[0], (1, "Roccat mouse is already driven by device 'Mouse'".into()));
+        assert_eq!(errors[1], (4, "Corsair cooler is already driven by device 'AIO'".into()));
     }
 
     #[test]
