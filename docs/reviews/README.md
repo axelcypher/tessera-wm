@@ -159,14 +159,12 @@ abgelegt und begründet die vergebene Note.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
-- **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
-  (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
-  die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
-  nachrangig). Die AIO ist eine Corsair H110i; die Tastatur ist eine eigene QMK-Tastatur mit
-  selbst geflashter Firmware (Vorschlag: nativer QMK-Treiber über Raw HID mit dem
-  OpenRGB-QMK-Protokoll, das in die Firmware eingebaut wird). Offen: genaues Mainboard und
-  Mausmodell, H110i-Variante (H110i, H110i GT oder Platinum) und ob OpenRGB als Zwischenschicht
-  akzeptabel ist oder native Treiber gewünscht sind.
+- **RGB-Geräte des Auftraggebers (Stand 15.10.2026):** WLED, eine eigene QMK-Tastatur mit
+  SignalRGB-Firmware (Tessera spricht deren Protokoll), Roccat Kone Aimo und Corsair H110i
+  (vermutlich CoolIT `1b1c:0c04`; bestätigen mit `tesserac fx usb-devices`). Alle Treiber sind
+  eingebaut, aber nur gegen simulierte Geräte getestet. Nanoleaf, Govee und Razer sind
+  irrelevant. Offen: das Gigabyte-Mainboard (Modell unbekannt, nicht mehr in der letzten
+  Geräteliste genannt).
 - **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
   XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
   bleibt bei TranslucentTB.

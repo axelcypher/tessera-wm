@@ -1,5 +1,8 @@
 # Arbeitsregeln für dieses Repository
 
+Den aktuellen Arbeitsstand, die nächsten Schritte und die Test-Checkliste enthält
+[`HANDOFF.md`](HANDOFF.md).
+
 ## Abnahme durch Review-Agenten (verbindlich)
 
 Jedes neue Feature und jede wesentliche Änderung gilt erst als fertig, wenn ein **unabhängiger
