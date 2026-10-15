@@ -1560,8 +1560,10 @@ impl Renderer {
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
 
-        // Image layers appear, change or go.
-        match (&sp.layers, surface.layers.as_mut()) {
+        // Image layers appear, change or go (without the composite shader, scenes show their
+        // background alone).
+        let wanted_layers = sp.layers.as_ref().filter(|_| gpu.can_composite());
+        match (wanted_layers, surface.layers.as_mut()) {
             (None, Some(_)) => {
                 surface.layers = None;
                 surface.needs_frame = true;
