@@ -22,8 +22,9 @@ Die Doku liegt in `docs/`. Eine Funktionsliste steht im README.
 
 ## Branches
 
-- **Release-Kanal:** `claude/windows-window-manager-multimonitor-c4z0gh`, der Standard-Branch.
-  Releases entstehen nur durch ein Versions-Tag dort.
+- **Release-Kanal:** `main`, der Standard-Branch (seit 15.10.2026, vorher
+  `claude/windows-window-manager-multimonitor-c4z0gh`). Releases entstehen nur durch ein
+  Versions-Tag dort.
 - **Entwicklung:** `dev`. Alles hier ist bis einschließlich dieses Dokuments abgenommen, siehe
   unten.
 - **Übernahme:** per Pull Request `dev` → Release-Kanal, erst nach bestandenem Review. Der
@@ -137,12 +138,13 @@ cargo fmt --all -- --check
 
 ## Offene Fragen an den Auftraggeber
 
-- Ausgabe von `tesserac fx usb-devices` (H110i-Variante).
-- Gigabyte-Mainboard: Ist RGB Fusion noch gewünscht? Wenn ja, welches Modell?
+- Ausgabe von `tesserac fx usb-devices` (H110i-Variante, Gigabyte-Controller).
+- Gigabyte-Mainboard: RGB Fusion ist weiterhin gewünscht (15.10.2026). Welches Modell?
 
 ## Hinweise für die nächste Session
 
-- **Agenten:** höchstens 5 gleichzeitig, sparsam mit Kontingent.
+- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10; sparsam mit
+  Kontingent.
 - **Kein Code im Explorer-Prozess:** Eine Sicherheitsprüfung hat das Bauen einer Explorer-DLL
   für die Taskleiste gestoppt. Solche Funktionen nicht erneut versuchen.
 - **Reviews:** Reviewer schreiben nur Bericht und Tests (`review-tests/`). Wer Befunde behebt,

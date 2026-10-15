@@ -163,8 +163,8 @@ abgelegt und begründet die vergebene Note.
   SignalRGB-Firmware (Tessera spricht deren Protokoll), Roccat Kone Aimo und Corsair H110i
   (vermutlich CoolIT `1b1c:0c04`; bestätigen mit `tesserac fx usb-devices`). Alle Treiber sind
   eingebaut, aber nur gegen simulierte Geräte getestet. Nanoleaf, Govee und Razer sind
-  irrelevant. Offen: das Gigabyte-Mainboard (Modell unbekannt, nicht mehr in der letzten
-  Geräteliste genannt).
+  irrelevant. Das Gigabyte-Mainboard (RGB Fusion 2) ist weiterhin gewünscht (15.10.2026);
+  das Modell ist noch unbekannt.
 - **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
   XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
   bleibt bei TranslucentTB.

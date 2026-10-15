@@ -25,9 +25,9 @@ brauchen keine Abnahme.
 
 ## Branches und Releases
 
-- **Release-Kanal:** `claude/windows-window-manager-multimonitor-c4z0gh` ist der Standard-Branch
-  und der Release-Kanal. Der Name bleibt so. Releases entstehen durch ein Versions-Tag auf diesem
-  Branch.
+- **Release-Kanal:** `main` ist der Standard-Branch und der Release-Kanal (seit 15.10.2026; der
+  frühere Branch `claude/windows-window-manager-multimonitor-c4z0gh` wird nicht mehr genutzt).
+  Releases entstehen durch ein Versions-Tag auf `main`.
 - **Entwicklung:** auf dem Branch `dev`. Nichts direkt in den Release-Kanal pushen.
 - **Übernahme:** Erst wenn der Review bestanden ist, wird ein Pull Request von `dev` in den
   Release-Kanal geöffnet. Gemergt wird er vom Auftraggeber.
@@ -39,10 +39,10 @@ brauchen keine Abnahme.
 - **Migration nachrangig:** Befunde zur Migration von komorebi, whkd oder yasb zählen höchstens
   als „Niedrig“.
 - **RGB-Geräte:** Benötigt werden WLED, QMK (eigene Tastatur mit SignalRGB-Firmware), Roccat
-  Kone Aimo und Corsair H110i (vermutlich CoolIT, `1b1c:0c04`). Nanoleaf, Govee und Razer sind
-  irrelevant.
-- **Agenten:** höchstens 5 gleichzeitig. Mit Kontingent sparsam umgehen: keine optionale
-  Politur ohne Auftrag.
+  Kone Aimo, Corsair H110i (vermutlich CoolIT, `1b1c:0c04`) und das Gigabyte-Mainboard über RGB
+  Fusion 2 (Modell noch offen). Nanoleaf, Govee und Razer sind irrelevant.
+- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10. Mit Kontingent
+  sparsam umgehen: keine optionale Politur ohne Auftrag.
 - **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten. Ausgenommen ist die vorgeschriebene
   `Co-Authored-By`-Zeile am Ende der Commit-Nachrichten.
 
