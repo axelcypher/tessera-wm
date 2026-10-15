@@ -410,6 +410,9 @@ pub enum RgbBackend {
     /// H80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the
     /// product id.
     CorsairHydro,
+    /// A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the
+    /// upper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.
+    HyperxMic,
 }
 
 /// Razer Chroma device categories.

@@ -21,8 +21,19 @@ such as `-rc.1`.
   `enabled = false` (also in `policy.toml`) to switch it off.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
+* New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 
 ### Added
+
+* RGB: HyperX microphones over USB HID (`backend = "hyperx-mic"`), without NGENUITY or OpenRGB:
+  the QuadCast S (Kingston and HP ids, e.g. `03f0:028c`) and DuoCast with their upper and lower
+  zone, the QuadCast 2 S with its 108 LEDs. Only the lighting collection of the microphone's LED
+  controller is opened; the audio device is never touched, and nothing but lighting reports is
+  sent (no gain, mute or saved settings). The colours are repeated as the microphone needs it
+  (QuadCast S every 40 ms, QuadCast 2 S once a second); when Tessera stops, the microphone
+  returns to its own lighting. `tesserac fx usb-devices` names the LED controller and the audio
+  device, and the original QuadCast and the QuadCast 2 as not controllable. Not yet tried on a
+  real microphone; docs/rgb.md lists what needs verification.
 
 * Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows

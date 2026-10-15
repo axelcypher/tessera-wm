@@ -1,5 +1,6 @@
 //! USB HID access shared by the backends that talk to devices directly (QMK keyboards, Roccat
-//! mice, Corsair coolers), and the device listing behind `tesserac fx usb-devices`.
+//! mice, Corsair coolers, HyperX microphones), and the device listing behind
+//! `tesserac fx usb-devices`.
 //!
 //! A device is found by its HID interfaces (top-level collections): vendor and product id,
 //! usage page and usage, USB interface number and report lengths. A backend asks the [`HidBus`]
@@ -121,7 +122,9 @@ pub struct Known {
 
 /// The model of a USB device by its vendor and product id, if Tessera recognises it.
 pub fn identify(vid: u16, pid: u16) -> Option<Known> {
-    crate::roccat::identify(vid, pid).or_else(|| crate::corsair::identify(vid, pid))
+    crate::roccat::identify(vid, pid)
+        .or_else(|| crate::corsair::identify(vid, pid))
+        .or_else(|| crate::hyperx::identify(vid, pid))
 }
 
 /// Every HID interface present, with its strings (Windows only).
