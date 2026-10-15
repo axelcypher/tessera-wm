@@ -59,6 +59,7 @@ mod commands;
 mod events;
 mod monitors;
 mod session;
+mod stack_groups;
 #[cfg(test)]
 mod tests;
 
@@ -1353,10 +1354,23 @@ impl WindowManager {
                 ws.floating.push(FloatingWindow { id: w, pending_rect });
             }
         } else {
-            let append = self.new_window == NewWindowBehaviour::Append;
+            // A window of a stack group joins the group's stack on the workspace (before
+            // `new_window` and `slot`); without one it gets a tile of its own.
+            let group = outcome.stack.as_deref();
+            let joined = group.and_then(|g| {
+                let ws = self.monitors.get(mi).and_then(|m| m.workspaces.get(wi))?;
+                self.stack_group_container(ws, g, w)
+            });
+            let append = self.new_window == NewWindowBehaviour::Append && group.is_none();
             let position = self.settings.general.new_window_position;
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
-                if append && outcome.slot.is_none() && !ws.containers().is_empty() {
+                if let Some(ci) = joined {
+                    // Like `append`: on top of the stack, with the focus of the workspace.
+                    if let Some(c) = ws.container_mut(ci) {
+                        c.push(w);
+                    }
+                    ws.set_focused(ci);
+                } else if append && outcome.slot.is_none() && !ws.containers().is_empty() {
                     if let Some(c) = ws.focused_container_mut() {
                         c.push(w);
                     }

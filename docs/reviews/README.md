@@ -13,6 +13,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
+| 1 – tessera-core (Nachprüfung: RV6-1, T-4) | 7 | 8.9 | **bestanden** | [phase-1-attempt-7.md](phase-1-attempt-7.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -23,6 +24,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v4-N1, `unmaximize_now`) | 5 | 8.8 | **bestanden** | [phase-3-attempt-5.md](phase-3-attempt-5.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -35,6 +37,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: HyperX-Mikrofone, Gigabyte RGB Fusion 2) | 5 | 8.4 | nicht bestanden | [phase-5-attempt-5.md](phase-5-attempt-5.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v7-N1/N2) | 8 | 9.1 | **bestanden** | [phase-5-attempt-8.md](phase-5-attempt-8.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -53,20 +56,25 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
 | 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
+| 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
 | 9 – Wallpaper-Widgets (Nachtrag: P9v4-N1/N2) | 5 | 8.9 | **bestanden** | [phase-9-attempt-5.md](phase-9-attempt-5.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v5-N1/N2) | 6 | 9.0 | **bestanden** | [phase-9-attempt-6.md](phase-9-attempt-6.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
 | 10 – Desktop-Icons (Nachtrag: P10v3-N1 bis N3, Testisolation) | 4 | 9.0 | **bestanden** | [phase-10-attempt-4.md](phase-10-attempt-4.md) |
+| 10 – Desktop-Icons (Nachprüfung: P10v4-N1, P10v3-N2-Rest) | 5 | 9.1 | **bestanden** | [phase-10-attempt-5.md](phase-10-attempt-5.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
+| 11 – Wallpaper-Canvas (Nachprüfung: P11v2-M1, N1–N3, Controller ohne Dateisystem-Wartezeit) | 3 | 9.1 | **bestanden** | [phase-11-attempt-3.md](phase-11-attempt-3.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
+| 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -86,6 +94,21 @@ abgelegt und begründet die vergebene Note.
     Kachel (`core/src/wm/mod.rs:834-847`, `daemon/src/win/platform.rs:369-376`).
   - T-4: Das Gerüst wendet `Unmaximize` sofort an und verdeckt RV6-1; der Übergang Vollbild →
     maximiert wird nicht mehr erzeugt.
+- **Nachprüfung Kern und Daemon (Versuche 1/7, 3/5, 8/6, 10/5):** `ee8907f` ist bestanden
+  (8.9, 8.8, 8.8, 9.1); RV6-1, T-4, P3v4-N1, P8v5-N1/N2, P10v4-N1 und die beiden Vermutungen
+  sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Neu, alle niedrig
+  (in Arbeit): D-4 (Modul-Doku von `wm/mod.rs` nennt die Freigabe nicht), P3v5-N1 (ein minimiert
+  verstecktes Fenster ist beim Zeigen kurz maximiert sichtbar; besser sofort `RestoreToNormal`),
+  P8v6-N1 (der Fix für P8v5-N1 wirkt in beide Richtungen: `title contains " - "` +
+  `class != "Chrome_WidgetWin_1"` hebt 66 statt 11 von 143 `ignore`s auf).
+- **Nachprüfung fx und RGB (Versuche 5/8, 9/6, 11/3, 12/4):** `580798a`, `09c5977` und
+  `7fade73` sind bestanden (9.1, 9.0, 9.1, 9.1). P11v2-M1 ist auf Render- und Controller-Thread
+  behoben (`open` auf `\\192.0.2.1\…` 0,12 ms, langsamste Status-Antwort 6,3 ms bei totem
+  Netzpfad), Fusion 2 dunkelt die Zonen auch nach abgelehnten Reports ab. Neu, alle niedrig (in
+  Arbeit): P11v3-N1 (`fx wallpapers`/`wallpaper set` antworten aus dem vorigen Scan), P11v3-N2
+  (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
+  P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
+  (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
