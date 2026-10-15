@@ -483,6 +483,10 @@ Other details:
   it and say so; Undo goes back to your version (saving that is a conflict, see above). With
   unsaved changes a message offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
+* When an installer needs the program's files (an upgrade with the MSI), the window closes by
+  itself and opens again after the installation, unless there are unsaved changes (also typed
+  text): then it stays open and says so; save or discard them, close the window and retry in the
+  installer (see [installation.md](installation.md#upgrading-with-the-installer)).
 
 ### Backups
 
