@@ -54,19 +54,22 @@ abgelegt und begründet die vergebene Note.
 
 ## Offene Punkte (Stand 15.10.2026)
 
-- **Phase 1:** Mit 8.5 bestanden. Offen sind nur niedrige Befunde: RV5-1 (nach Neustart oder
-  Reload kann ein nativ maximiertes, verstecktes Fenster in Kachelgröße maximiert bleiben),
-  RV5-2 (Parken + App-Hide im Minimize-Modus), RV5-3 (geparkte Fenster verlieren ihren Platz
-  über Neustart bzw. Monitor-Trennung), D-3 (Doku-Reste) und T-3 (Testlücken; das Orakel
-  „maximiert füllt den Monitor“ der erweiterten Property-Tests scheitert bei 300 000+ Fällen
-  gelegentlich). Die erweiterten Property-Tests sind weiter `#[ignore]`, laufen aber seit
-  Phase 7 nachts: ohne dieses Orakel blockierend, mit ihm nur als Bericht.
-- **Phase 2:** Versuch 4 mit 8.7 bestanden. Offen sind nur niedrige Befunde: V4-N1
-  (`append = ["monitors"]` schaltet die Workspace-Sperre aus), V4-N2 (Maschinenordner, dessen
-  Rechte Benutzer nicht lesen dürfen, macht die Policy unwirksam; dokumentiert, README zu weit),
-  V4-N3 (Owner-Fallback der IPC-Serverprüfung ohne Integritätsprüfung, vermutet), V4-N4 (Bar lädt
-  beim Hot-Reload strikt) sowie Windows-Integrationstests für Rechteprüfung, Shell-Token und
-  Pipe-Fallback.
+- **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
+  behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
+  verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
+  RV5-3 (geparkte Fenster sind jetzt Teil der Session und der Monitor-Blueprints), D-3 und T-3.
+  Ursachen von T-3: das Testgerüst erzeugte Fenster, die zugleich maximiert und im Vollbild
+  waren; dazu RV5-1 und zwei danach sichtbare Code-Fehler (maximiert geöffnete Floating-Fenster
+  wurden auf ihre Regel-Geometrie verschoben; maximierte Floating-/Sticky-Fenster wurden
+  maximiert verschoben). Die erweiterten Property-Tests laufen jetzt ohne `#[ignore]` mit allen
+  Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt.
+- **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
+  (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
+  (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
+  (Datei sperren, nicht den Ordner); Warnung im erhöhten `tesserac check` und ein
+  HKLM-Vertrauensanker fehlen. Offen bleiben Windows-Integrationstests für Rechteprüfung,
+  Shell-Token und Pipe-Fallback. Neu: Alle Tests nutzen einen eigenen IPC-Namespace
+  (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr.
 - **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Nach dem
   Review behoben, nicht nachgeprüft:
   - R3-1 (Wiederherstellen schob nicht verwaltete Fenster auf ihre alte Kachel): `1c51084`, mit
@@ -75,15 +78,21 @@ abgelegt und begründet die vergebene Note.
     Fall (nach einem Absturz als versteckt wiederhergestelltes, inzwischen sichtbares Fenster);
   - R3-4 und R3-6 (Doku): `350e165`.
 
-  Offen bleiben:
-  - R3-1, Teilfall 5 (vermutet): verwaltete Floating-Fenster, die ohne MoveSize-Ereignis bewegt
-    wurden (Win+Pfeil, die Anwendung selbst), springen beim Wiederherstellen eventuell an die
-    zuletzt angeforderte Position zurück;
-  - R3-3: zwei akzeptierte Wettläufe sind unterscheidbar;
-  - R3-5: Pass-through am Ende eines Oneshot-Modus;
-  - R3-7: kein Integrationstest des echten Executors auf Windows.
-- **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
-  zur Migration) sowie die `--stats`-Messung unter Windows.
+  Danach in `c8e6f7d` behoben, nicht nachgeprüft:
+  - R3-1, Teilfall 5 (war echt, der Simulationstest schlug ohne Fix fehl): Floating-Fenster,
+    die ohne MoveSize-Ereignis bewegt wurden (Win+Pfeil, die Anwendung selbst), sprangen beim
+    Wiederherstellen zurück; neue Plattform-Methode `moved_elsewhere`;
+  - R3-3 teilweise: Fall 3 behoben, Fall 4 (übersprungenes Minimieren) nur in der Doku als
+    vereinfacht markiert;
+  - R3-5: Pass-through am Ende eines Oneshot-Modus.
+
+  Offen bleibt R3-7: kein Integrationstest des echten Executors auf Windows (bräuchte den
+  UI-Thread mit Tray, globalen Hooks und echten Fenstern).
+- **Phase 4:** Mit 8.7 bestanden. V3-N1 bis V3-N5 sind nach dem Review in `199d498` behoben,
+  nicht nachgeprüft (Poller der Helligkeit, Wetter-Abruf nach einer Vorhersage, Prüfung der
+  schwebenden Leiste mit Overrides und physischen Pixeln, Doku, Migration der unteren Leiste).
+  V3-N6 (Migration, Absicht des Nutzers unklar) bleibt bewusst offen, ebenso die
+  `--stats`-Messung unter Windows.
 - **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
   dem Review bearbeitet, nicht nachgeprüft:
   - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
