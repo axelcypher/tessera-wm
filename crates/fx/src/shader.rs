@@ -601,6 +601,53 @@ impl DownsampleConstants {
     }
 }
 
+/// The most image layers [`COMPOSITE_PS`] draws.
+pub const MAX_LAYERS: usize = 4;
+
+/// Draws the image layers of a scene over its background (`t0`, the background frame; `t1` to
+/// `t4`, the layers as premultiplied RGBA; a linear clamping sampler). A layer is visible where
+/// its texture coordinates lie inside the image; unused layers have opacity 0 and no texture.
+pub const COMPOSITE_PS: &str = r"
+cbuffer Layers : register(b0)
+{
+    float4 transform[4];   // layer uv = uv * xy + zw
+    float4 opacity;        // per layer (0 = unused)
+};
+Texture2D background : register(t0);
+Texture2D layer0 : register(t1);
+Texture2D layer1 : register(t2);
+Texture2D layer2 : register(t3);
+Texture2D layer3 : register(t4);
+SamplerState samp : register(s0);
+float3 over(float3 c, Texture2D t, float2 uv, float4 tr, float alpha)
+{
+    float2 luv = uv * tr.xy + tr.zw;
+    float2 inside = step(float2(0.0, 0.0), luv) * step(luv, float2(1.0, 1.0));
+    float4 s = t.Sample(samp, luv) * (alpha * inside.x * inside.y);
+    return c * (1.0 - s.a) + s.rgb;
+}
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float3 c = background.SampleLevel(samp, uv, 0).rgb;
+    c = over(c, layer0, uv, transform[0], opacity.x);
+    c = over(c, layer1, uv, transform[1], opacity.y);
+    c = over(c, layer2, uv, transform[2], opacity.z);
+    c = over(c, layer3, uv, transform[3], opacity.w);
+    return float4(c, 1.0);
+}
+";
+
+/// Constants of [`COMPOSITE_PS`] (`cbuffer Layers`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LayerConstants {
+    /// Per layer: texture coordinates `uv * [x, y] + [z, w]`
+    /// ([`tessera_config::parallax::uv_transform`]).
+    pub transform: [[f32; 4]; MAX_LAYERS],
+    /// Per layer opacity (0 = not drawn).
+    pub opacity: [f32; MAX_LAYERS],
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::{offset_of, size_of};
@@ -795,6 +842,14 @@ mod tests {
         assert_eq!(f.get(a), None, "the oldest entry is forgotten first");
         assert_eq!(f.get(0), Some("0"));
         assert_eq!(f.entries.len(), FAILURE_CACHE_SIZE);
+    }
+
+    #[test]
+    fn layer_constants() {
+        assert_eq!(size_of::<LayerConstants>(), 80);
+        assert_eq!(offset_of!(LayerConstants, opacity), 64);
+        let (offsets, size) = hlsl_offsets(&[("float4", 4), ("float4", 0)]);
+        assert_eq!((offsets, size), (vec![0, 64], 80));
     }
 
     #[test]

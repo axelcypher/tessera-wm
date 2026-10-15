@@ -23,6 +23,8 @@
 //!   a [`plan::WindowConfig`] and whether audio capture runs.
 //! * [`pause::decide`] — the pause policy as a pure function; [`monitors`] — monitor order and
 //!   coverage geometry; [`host`] — choosing the desktop window that hosts the wallpaper.
+//! * [`layers`] — scenes: when a surface with image layers renders its background, composites
+//!   and looks at the cursor (the parallax math itself is `tessera_config::parallax`).
 //! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain); [`canvas`] — bilinear
 //!   sampling of the RGB canvas and the workspace flash; [`schedule`] — frame pacing and clocks.
 //! * [`control`] — the controller thread, IPC routing and the daemon subscription.
@@ -72,6 +74,7 @@ pub mod cli;
 pub mod control;
 pub mod gpu_guard;
 pub mod host;
+pub mod layers;
 pub mod monitors;
 pub mod package;
 pub mod pause;

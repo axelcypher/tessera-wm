@@ -41,7 +41,8 @@ use super::util::{OwnedHandle, from_wide};
 use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
-    BLIT_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, PIXEL_TARGET, VERTEX_TARGET,
+    BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
+    MAX_LAYERS, PIXEL_TARGET, VERTEX_TARGET,
 };
 
 /// A GPU error: the device is gone (recreate everything) or a single operation failed.
@@ -294,11 +295,16 @@ pub(crate) struct Gpu {
     vs: ID3D11VertexShader,
     blit_ps: ID3D11PixelShader,
     downsample_ps: ID3D11PixelShader,
+    composite_ps: ID3D11PixelShader,
     wrap: ID3D11SamplerState,
     clamp: ID3D11SamplerState,
     frame_cb: ID3D11Buffer,
     downsample_cb: ID3D11Buffer,
+    layers_cb: ID3D11Buffer,
 }
+
+/// The textures of a composite: the background frame and the scene layers.
+pub(crate) type CompositeTextures = [Option<ID3D11ShaderResourceView>; 1 + MAX_LAYERS];
 
 fn create_device(
     adapter: Option<&IDXGIAdapter>,
@@ -447,11 +453,13 @@ impl Gpu {
         let vs = internal_shader(cache, FULLSCREEN_VS, VERTEX_TARGET, |b| create_vertex_shader(&device, b))?;
         let blit_ps = internal_shader(cache, BLIT_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b))?;
         let downsample_ps = internal_shader(cache, DOWNSAMPLE_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b))?;
+        let composite_ps = internal_shader(cache, COMPOSITE_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b))?;
         let gpu = Self {
             wrap: sampler(&device, D3D11_TEXTURE_ADDRESS_WRAP)?,
             clamp: sampler(&device, D3D11_TEXTURE_ADDRESS_CLAMP)?,
             frame_cb: constant_buffer(&device, std::mem::size_of::<FrameConstants>())?,
             downsample_cb: constant_buffer(&device, std::mem::size_of::<DownsampleConstants>())?,
+            layers_cb: constant_buffer(&device, std::mem::size_of::<LayerConstants>())?,
             device,
             context,
             factory,
@@ -461,6 +469,7 @@ impl Gpu {
             vs,
             blit_ps,
             downsample_ps,
+            composite_ps,
         };
         tracing::info!(adapter = %gpu.adapter, software = gpu.software, "Direct3D 11 device created");
         Ok(gpu)
@@ -784,7 +793,7 @@ impl Gpu {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
-        let unbind: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let unbind: [Option<ID3D11ShaderResourceView>; 8] = Default::default();
         // SAFETY: all objects belong to this device and are used on the render thread; the
         // vertex shader generates the triangle from SV_VertexID, so no input layout is needed.
         unsafe {
@@ -823,6 +832,20 @@ impl Gpu {
     pub(crate) fn blit(&self, source: &RenderTexture, target: &ID3D11RenderTargetView, width: u32, height: u32) {
         let textures = [Some(source.srv.clone()), None, None, None];
         self.draw(target, (width, height), &self.blit_ps, &self.frame_cb, &self.clamp, &textures);
+    }
+
+    /// Draws the layers of a scene over its background frame (`textures[0]`) into `target`.
+    pub(crate) fn composite(
+        &self,
+        target: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+        textures: &CompositeTextures,
+        constants: &LayerConstants,
+    ) -> Result<(), GpuError> {
+        self.upload(&self.layers_cb, constants)?;
+        self.draw(target, (width, height), &self.composite_ps, &self.layers_cb, &self.clamp, textures);
+        Ok(())
     }
 
     /// Box-filters a region of `source` into `target` (the RGB canvas).

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use tessera_config::RgbConfig;
+use tessera_config::parallax;
 use tessera_core::Rect;
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
@@ -32,21 +33,22 @@ use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::capture::ScreenCapture;
-use super::compile::{PrepareJob, Prepared, ShaderCache, spawn_worker};
+use super::compile::{LoadedImage, PrepareJob, Prepared, ShaderCache, WorkerJob, spawn_worker};
 use super::gpu::{
-    AdapterId, Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN, SwapTarget,
-    hardware_adapters,
+    AdapterId, CompositeTextures, Gpu, GpuError, GpuTimer, Probe, Readback, RenderTexture, STALLED_SWAP_CHAIN,
+    SwapTarget, hardware_adapters,
 };
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
 use crate::gpu_guard::{self, GpuGuard, HardwareRecheck, LossCause, PROBE_SIZE, PROBE_TIMEOUT, ProgramRun};
+use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
-    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, RenderPlan, ShaderStatus, SharedTelemetry, SurfaceKey,
-    SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
+    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, RenderPlan, ShaderStatus,
+    SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
 };
 use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
@@ -54,7 +56,7 @@ use crate::schedule::{
     DeviceState, FrameStats, Pacer, Retry, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
 };
 use crate::service::Input;
-use crate::shader::FrameConstants;
+use crate::shader::{FrameConstants, MAX_LAYERS};
 
 /// Shown by a wallpaper whose program cannot run (a calm dark grey, close to most themes).
 const WALLPAPER_FALLBACK: [f32; 4] = [0.059, 0.063, 0.078, 1.0];
@@ -102,6 +104,8 @@ pub(crate) enum RenderCommand {
     Windows(Vec<SurfaceWindow>),
     /// A program prepared by the worker.
     Prepared(Box<Prepared>),
+    /// A scene layer image decoded by the worker.
+    Image(Box<LoadedImage>),
     /// The PC is suspending: switch the LEDs off (with `off_when_idle`) and confirm through the
     /// event once they were sent black (or after a short timeout).
     Suspend(Arc<Event>),
@@ -244,6 +248,57 @@ const fn showing(shown: Option<&Rc<GpuProgram>>, fallback: bool) -> Showing {
     }
 }
 
+/// A scene layer image on the GPU.
+#[derive(Debug)]
+enum LayerImage {
+    /// Being decoded by the worker.
+    Pending,
+    /// Uploaded (premultiplied alpha, with mips).
+    Ready { srv: ID3D11ShaderResourceView, size: [u32; 2] },
+    /// Cannot be shown (the reason; the layer is left out).
+    Failed(String),
+}
+
+/// The image layers of a surface (a scene): the background program renders into `background`
+/// at its own rate, and the layers are composited over it at the window resolution
+/// ([`crate::layers`]).
+#[derive(Debug)]
+struct SurfaceLayers {
+    plan: Arc<LayerPlan>,
+    motion: LayerMotion,
+    /// Paces the background program; the surface's pacer paces the ticks.
+    background_pacer: Pacer,
+    /// The tick rate decided by the last tick.
+    tick_fps: u32,
+    /// The background frame (at the internal render resolution).
+    background: Option<RenderTexture>,
+    /// The composited frame, only while the RGB canvas samples the surface.
+    composite: Option<RenderTexture>,
+    /// The layers changed (an image was loaded, the plan was edited) since the last composite.
+    dirty: bool,
+}
+
+impl SurfaceLayers {
+    fn new(plan: Arc<LayerPlan>) -> Self {
+        Self {
+            tick_fps: plan.fps,
+            plan,
+            motion: LayerMotion::default(),
+            background_pacer: Pacer::new(30),
+            background: None,
+            composite: None,
+            dirty: true,
+        }
+    }
+
+    /// Drops the GPU objects (the motion state stays).
+    fn release(&mut self) {
+        self.background = None;
+        self.composite = None;
+        self.dirty = true;
+    }
+}
+
 /// Inputs every frame of this loop iteration shares.
 struct FrameInputs<'a> {
     now: Instant,
@@ -266,6 +321,8 @@ struct Surface {
     stats: FrameStats,
     timer: Option<GpuTimer>,
     paused: bool,
+    /// Image layers drawn over the program (a scene).
+    layers: Option<SurfaceLayers>,
     /// Render one frame even while paused (new or resized swap chain, new program).
     needs_frame: bool,
     /// We hold a frame slot of the latency waitable object (waited but not yet presented).
@@ -287,6 +344,7 @@ impl Surface {
             stats: FrameStats::default(),
             timer: None,
             paused: false,
+            layers: None,
             needs_frame: true,
             token: false,
             not_ready_since: None,
@@ -301,6 +359,7 @@ impl Surface {
             has_swap_chain: self.swap.is_some(),
             swap_retry: self.swap_retry.next(),
             deadline: self.pacer.deadline(),
+            layered: self.layers.is_some(),
         }
     }
 
@@ -365,6 +424,83 @@ impl Surface {
         }
     }
 
+    /// Draws one frame of a surface with image layers: renders the background program into its
+    /// texture (when `render_background`, or when the texture is new) and composites the
+    /// layers over it into `backbuffer` (through the composite texture when the RGB canvas
+    /// samples this surface).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layered(
+        &mut self,
+        gpu: &Gpu,
+        plan: &SurfacePlan,
+        (backbuffer, width, height): (&ID3D11RenderTargetView, u32, u32),
+        scale: f32,
+        rgb: Option<(&mut Canvas, [f32; 4])>,
+        inputs: &FrameInputs<'_>,
+        images: &HashMap<ImageKey, LayerImage>,
+        mut render_background: bool,
+    ) -> Result<(), GpuError> {
+        self.offscreen = None;
+        let Some(layers) = self.layers.as_mut() else { return Ok(()) };
+        let size = (scaled(width, scale), scaled(height, scale));
+        if layers.background.as_ref().is_none_or(|t| (t.width, t.height) != size) {
+            layers.background = Some(gpu.render_texture(size.0, size.1)?);
+            render_background = true;
+        }
+        let Some(background) = layers.background.as_ref() else { return Ok(()) };
+        if render_background {
+            match self.shown.as_ref() {
+                Some(program) => {
+                    let constants = frame_constants(
+                        &mut self.clock,
+                        program,
+                        &plan.params,
+                        plan.monitor_index,
+                        size,
+                        plan.workspace,
+                        Some(&self.window.screen),
+                        inputs,
+                    );
+                    gpu.draw_program(&background.rtv, size.0, size.1, &program.ps, &program.textures, &constants)?;
+                }
+                None => gpu.clear(&background.rtv, WALLPAPER_FALLBACK),
+            }
+            layers.background_pacer.frame_done(inputs.now);
+        }
+        let mut textures: CompositeTextures = Default::default();
+        textures[0] = Some(background.srv.clone());
+        let mut sizes = Vec::with_capacity(layers.plan.layers.len());
+        for (i, key) in layers.plan.images().enumerate() {
+            match images.get(&key) {
+                Some(LayerImage::Ready { srv, size }) if i < MAX_LAYERS => {
+                    textures[i + 1] = Some(srv.clone());
+                    sizes.push(Some(*size));
+                }
+                _ => sizes.push(None),
+            }
+        }
+        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position());
+        match rgb {
+            Some((canvas, region)) => {
+                if layers.composite.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
+                    layers.composite = Some(gpu.render_texture(width, height)?);
+                }
+                let Some(target) = layers.composite.as_ref() else { return Ok(()) };
+                gpu.composite(&target.rtv, width, height, &textures, &constants)?;
+                gpu.blit(target, backbuffer, width, height);
+                gpu.downsample(target, &canvas.target, region)?;
+                canvas.readback.copy_from(gpu, &canvas.target.texture);
+            }
+            None => {
+                layers.composite = None;
+                gpu.composite(backbuffer, width, height, &textures, &constants)?;
+            }
+        }
+        layers.motion.drawn();
+        layers.dirty = false;
+        Ok(())
+    }
+
     fn drop_swap_chain(&mut self) {
         self.swap = None;
         self.offscreen = None;
@@ -380,6 +516,9 @@ impl Surface {
         self.swap_retry.succeeded();
         self.shown = None;
         self.timer = None;
+        if let Some(layers) = self.layers.as_mut() {
+            layers.release();
+        }
     }
 }
 
@@ -466,11 +605,13 @@ struct Renderer {
     rx: Receiver<RenderCommand>,
     wake: Arc<Event>,
     timer: WaitableTimer,
-    jobs: Sender<PrepareJob>,
+    jobs: Sender<WorkerJob>,
     control: Sender<ControlEvent>,
     telemetry: SharedTelemetry,
     audio: SharedAudio,
     cache: ShaderCache,
+    /// Scene layer images (one entry per version of a file in the plan).
+    images: HashMap<ImageKey, LayerImage>,
     plan: RenderPlan,
     windows: Vec<SurfaceWindow>,
     gpu: Option<Gpu>,
@@ -510,7 +651,7 @@ impl Renderer {
         rx: Receiver<RenderCommand>,
         wake: Arc<Event>,
         timer: WaitableTimer,
-        jobs: Sender<PrepareJob>,
+        jobs: Sender<WorkerJob>,
         control: Sender<ControlEvent>,
         telemetry: SharedTelemetry,
         audio: SharedAudio,
@@ -524,6 +665,7 @@ impl Renderer {
             telemetry,
             audio,
             cache: ShaderCache::default(),
+            images: HashMap::new(),
             plan: RenderPlan::default(),
             windows: Vec::new(),
             gpu: None,
@@ -591,6 +733,7 @@ impl Renderer {
             RenderCommand::Plan(plan) => self.apply_plan(*plan),
             RenderCommand::Windows(windows) => self.apply_windows(windows),
             RenderCommand::Prepared(prepared) => self.prepared(*prepared),
+            RenderCommand::Image(loaded) => self.image_loaded(*loaded),
             RenderCommand::Suspend(done) => {
                 self.suspend();
                 done.set();
@@ -638,6 +781,8 @@ impl Renderer {
             self.programs.retain(|_, e| !matches!(e.state, ProgramState::Failed));
             self.gpu_retry = None;
             self.gpu_backoff = GPU_RETRY_MIN;
+            // Images that failed (a file that was fixed meanwhile) are loaded again.
+            self.images.retain(|_, i| !matches!(i, LayerImage::Failed(_)));
         }
         self.apply_rgb(&plan);
         // A covered wallpaper rendered for the LEDs continues the surface's animation, and the
@@ -685,6 +830,68 @@ impl Renderer {
         self.plan = plan;
         self.request_programs();
         self.evict_programs();
+        self.request_images();
+    }
+
+    /// Every version of an image file the plan's layers show.
+    fn wanted_images(&self) -> Vec<ImageKey> {
+        self.plan.surfaces.iter().filter_map(|s| s.layers.as_ref()).flat_map(|l| l.images()).collect()
+    }
+
+    /// Asks the worker for the layer images of the plan that are not known yet (only while a
+    /// device exists) and forgets the ones no longer shown.
+    fn request_images(&mut self) {
+        let wanted = self.wanted_images();
+        self.images.retain(|key, _| wanted.contains(key));
+        if self.gpu.is_none() {
+            return;
+        }
+        for key in wanted {
+            if self.images.contains_key(&key) {
+                continue;
+            }
+            let state = if self.jobs.send(WorkerJob::Image(key.clone())).is_ok() {
+                LayerImage::Pending
+            } else {
+                LayerImage::Failed("the image worker is not running".into())
+            };
+            self.images.insert(key, state);
+        }
+    }
+
+    /// A layer image was decoded: upload it and redraw the surfaces that show it.
+    fn image_loaded(&mut self, loaded: LoadedImage) {
+        let LoadedImage { key, result } = loaded;
+        if !matches!(self.images.get(&key), Some(LayerImage::Pending)) {
+            return;
+        }
+        let Some(gpu) = self.gpu.as_ref() else { return };
+        let uploaded = match result {
+            Ok(image) => gpu.image_texture(image.width, image.height, &image.rgba).map(|srv| {
+                tracing::debug!(path = %key.0.display(), width = image.width, height = image.height, "layer image loaded");
+                LayerImage::Ready { srv, size: [image.width, image.height] }
+            }),
+            Err(e) => Ok(LayerImage::Failed(e)),
+        };
+        let state = match uploaded {
+            Ok(state) => state,
+            Err(GpuError::Failed(e)) => LayerImage::Failed(e),
+            Err(lost) => {
+                self.handle_gpu_error(lost);
+                return;
+            }
+        };
+        if let LayerImage::Failed(e) = &state {
+            tracing::warn!("scene layer image cannot be shown: {e}");
+        }
+        self.images.insert(key.clone(), state);
+        for s in &mut self.surfaces {
+            if let Some(layers) = s.layers.as_mut()
+                && layers.plan.images().any(|k| k == key)
+            {
+                layers.dirty = true;
+            }
+        }
     }
 
     fn apply_rgb(&mut self, plan: &RenderPlan) {
@@ -832,7 +1039,7 @@ impl Renderer {
                 "trying a program suspected of a GPU timeout on its own"
             );
         }
-        if self.jobs.send(PrepareJob { program: Arc::clone(program), skip_cache: false }).is_err() {
+        if self.jobs.send(WorkerJob::Program(PrepareJob { program: Arc::clone(program), skip_cache: false })).is_err() {
             tracing::error!("the shader worker is not running");
             return ProgramState::Failed;
         }
@@ -966,7 +1173,8 @@ impl Renderer {
                     if let Some(entry) = self.programs.get_mut(&prepared.hash) {
                         entry.recompiled = true;
                     }
-                    if self.jobs.send(PrepareJob { program: Arc::clone(&program_arc), skip_cache: true }).is_ok() {
+                    let job = PrepareJob { program: Arc::clone(&program_arc), skip_cache: true };
+                    if self.jobs.send(WorkerJob::Program(job)).is_ok() {
                         Outcome::Recompiling
                     } else {
                         Outcome::Failed("the shader worker is not running".into())
@@ -1121,6 +1329,7 @@ impl Renderer {
                 self.gpu_retry = None;
                 self.gpu_created = Some(now);
                 self.request_programs();
+                self.request_images();
             }
             Err(e) => {
                 tracing::error!("cannot create the GPU device: {e}; retrying in {:?}", self.gpu_backoff);
@@ -1142,6 +1351,7 @@ impl Renderer {
         self.shader.release();
         self.probe_target = None;
         self.programs.clear();
+        self.images.clear();
         if let Some(gpu) = &self.gpu {
             gpu.flush();
         }
@@ -1333,10 +1543,27 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
+
+        // Image layers appear, change or go.
+        match (&sp.layers, surface.layers.as_mut()) {
+            (None, Some(_)) => {
+                surface.layers = None;
+                surface.needs_frame = true;
+            }
+            (Some(wanted), None) => {
+                surface.layers = Some(SurfaceLayers::new(Arc::clone(wanted)));
+                surface.needs_frame = true;
+            }
+            (Some(wanted), Some(layers)) if layers.plan != *wanted => {
+                layers.plan = Arc::clone(wanted);
+                layers.dirty = true;
+            }
+            _ => {}
+        }
 
         // Pause transitions.
         if sp.paused != surface.paused {
@@ -1344,14 +1571,27 @@ impl Renderer {
             if sp.paused {
                 surface.clock.pause();
                 surface.stats.idle();
+                if let Some(layers) = surface.layers.as_mut() {
+                    layers.motion.pause();
+                }
             } else {
                 surface.pacer.reset();
             }
         }
         // The software rasterizer renders on the CPU: fewer, smaller frames.
         let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height);
-        surface.pacer.set_fps(fps);
-        surface.clock.set_interval(surface.pacer.interval());
+        match surface.layers.as_mut() {
+            Some(layers) => {
+                // The surface ticks at the rate the last tick chose; the background has its own.
+                layers.background_pacer.set_fps(fps);
+                surface.pacer.set_fps(layers.tick_fps);
+                surface.clock.set_interval(layers.background_pacer.interval());
+            }
+            None => {
+                surface.pacer.set_fps(fps);
+                surface.clock.set_interval(surface.pacer.interval());
+            }
+        }
 
         // Program switches.
         match resolve(programs, sp.program.hash, surface.shown.as_ref()) {
@@ -1377,6 +1617,43 @@ impl Renderer {
 
         if !surface.frame(sp.paused).due(now) {
             return Ok(());
+        }
+        let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
+
+        // Image layers: follow the cursor and decide what this tick draws (often nothing).
+        let mut render_background = true;
+        if let Some(layers) = surface.layers.as_mut() {
+            let size = [surface.window.width as f32, surface.window.height as f32];
+            let target = cursor().map_or_else(
+                || layers.motion.target(),
+                |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
+            );
+            let moving = layers.motion.update(&layers.plan, target, size, now);
+            let background_size = (scaled(surface.window.width, scale), scaled(surface.window.height, scale));
+            // Within half a frame counts as due: the tick and the background pacers drift apart
+            // by a little when the tick rate changes.
+            let half = layers.background_pacer.interval() / 2;
+            let (layer_fps, _) = gpu_guard::wallpaper_limits(gpu.software, layers.plan.fps, plan.max_render_height);
+            let tick = plan_tick(&TickInputs {
+                needs_frame: surface.needs_frame || layers.dirty,
+                needs_background: surface.needs_frame
+                    || layers.background.as_ref().is_none_or(|t| (t.width, t.height) != background_size),
+                animated: surface.shown.is_some(),
+                background_due: layers.background_pacer.deadline().is_none_or(|d| now + half >= d),
+                moved: layers.motion.changed(&layers.plan, size),
+                moving,
+                background_fps: fps,
+                layer_fps,
+            });
+            if tick.fps != layers.tick_fps {
+                layers.tick_fps = tick.fps;
+                surface.pacer.set_fps(tick.fps);
+            }
+            if !tick.composite {
+                surface.pacer.frame_done(now);
+                return Ok(());
+            }
+            render_background = tick.background;
         }
 
         // Swap chain.
@@ -1444,13 +1721,16 @@ impl Renderer {
             }
             _ => None,
         };
-        let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
         if surface.timer.is_none() && surface.shown.is_some() {
             surface.timer = GpuTimer::new(gpu).inspect_err(|e| tracing::debug!("no GPU timing: {e}")).ok();
         }
         let measurement = surface.timer.as_mut().and_then(|t| t.begin(gpu));
         let inputs = FrameInputs { now, local, audio };
-        let drawn = surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs);
+        let drawn = if surface.layers.is_some() {
+            surface.draw_layered(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs, images, render_background)
+        } else {
+            surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs)
+        };
         if let (Some(timer), Some(m)) = (surface.timer.as_mut(), measurement) {
             timer.end(gpu, m);
         }
@@ -1522,6 +1802,7 @@ impl Renderer {
             has_swap_chain: true,
             swap_retry: None,
             deadline: pacer.deadline(),
+            layered: false,
         };
         if !frame.due(now) {
             return Ok(());
@@ -1730,6 +2011,7 @@ impl Renderer {
                     has_swap_chain: true,
                     swap_retry: None,
                     deadline: pacer.deadline(),
+                    layered: false,
                 };
                 // A proxy target that could not be created waits for its retry.
                 let retry = matches!(self.plan.canvas(), Some(CanvasSource::Proxy(_)))
@@ -1811,9 +2093,24 @@ impl Renderer {
                 let (width, height) = s
                     .offscreen
                     .as_ref()
+                    .or_else(|| s.layers.as_ref().and_then(|l| l.background.as_ref()))
                     .map(|t| (t.width, t.height))
                     .or_else(|| s.swap.as_ref().map(|t| (t.width, t.height)))
                     .unwrap_or((s.window.width, s.window.height));
+                let layer_errors = s
+                    .layers
+                    .as_ref()
+                    .map(|l| {
+                        l.plan
+                            .images()
+                            .enumerate()
+                            .filter_map(|(i, key)| match self.images.get(&key) {
+                                Some(LayerImage::Failed(e)) => Some(format!("layers[{i}]: {e}")),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 SurfaceTelemetry {
                     key: s.window.key.clone(),
                     width,
@@ -1822,6 +2119,7 @@ impl Renderer {
                     frame_ms: s.stats.frame_ms,
                     gpu_ms: s.stats.gpu_ms,
                     frames: s.stats.frames,
+                    layer_errors,
                 }
             })
             .collect();
@@ -1893,14 +2191,25 @@ fn scaled(size: u32, scale: f32) -> u32 {
     ((size as f32 * scale).round() as u32).clamp(1, size.max(1))
 }
 
-/// The cursor position relative to `screen`, normalized (may lie outside 0..1).
-fn mouse_in(screen: &Rect) -> [f32; 2] {
+/// The cursor position in screen coordinates (physical pixels; the process is per-monitor DPI
+/// aware), `None` while it cannot be read (e.g. on the secure desktop).
+fn cursor() -> Option<[f64; 2]> {
     let mut pt = POINT::default();
     // SAFETY: `pt` outlives the call.
-    if unsafe { GetCursorPos(&raw mut pt) }.is_err() || screen.is_empty() {
-        return [0.0; 2];
-    }
-    [(pt.x - screen.x) as f32 / screen.width as f32, (pt.y - screen.y) as f32 / screen.height as f32]
+    unsafe { GetCursorPos(&raw mut pt) }.ok()?;
+    Some([f64::from(pt.x), f64::from(pt.y)])
+}
+
+/// A screen rectangle as `[x, y, width, height]`.
+fn screen_area(r: &Rect) -> [f64; 4] {
+    [f64::from(r.x), f64::from(r.y), f64::from(r.width), f64::from(r.height)]
+}
+
+/// The cursor position relative to `screen`, normalized (may lie outside 0..1).
+fn mouse_in(screen: &Rect) -> [f32; 2] {
+    let Some(c) = cursor().filter(|_| !screen.is_empty()) else { return [0.0; 2] };
+    let a = screen_area(screen);
+    [((c[0] - a[0]) / a[2]) as f32, ((c[1] - a[1]) / a[3]) as f32]
 }
 
 /// Builds the constant buffer of one frame (advancing the shader clock).
