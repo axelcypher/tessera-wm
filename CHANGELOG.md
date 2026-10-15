@@ -146,6 +146,14 @@ such as `-rc.1`.
 * docs/releasing.md: branches, making a release, and what signing the release with a signing
   service (the keys of public code signing certificates cannot be exported any more) would
   take.
+* Releases of the public repository carry a build provenance attestation for the zip and the
+  MSI (`gh attestation verify <file> --repo axelcypher/windowmanager`, see docs/installation.md,
+  "Verifying a download"). While the repository is private there is none; the release does not
+  depend on it.
+* docs/installation.md describes a forced shutdown by an installer (`MSIRMSHUTDOWN=1` ends the
+  settings application after about 30 s even with unsaved changes) and another program's
+  installer closing only the bar or the wallpaper/RGB service (the window manager does not
+  start them again by itself).
 
 ### Changed
 
@@ -219,6 +227,16 @@ such as `-rc.1`.
 
 ### Fixed
 
+* Upgrading with the MSI while the settings application is open: a key combination typed into
+  a field that still had the focus, or a complete new binding that was not added yet, was
+  dropped when the installer closed the window, and a change made while the installer asked
+  could be lost as well. They now keep the window open like other unsaved changes; the window
+  checks again with its current state right before it closes, the same way as when you close
+  it. A `--config` path too long to register for the restart after the installation is logged
+  instead of being skipped silently.
+* Building from source on a network share or a mapped network drive failed (`rc.exe`: file not
+  found, the icon path had become relative), and on ARM64 Windows with only the x64 tools of
+  the Windows SDK `rc.exe` was not found.
 * Audio trace widget: off-beat hi-hats no longer pulse at 100 to 110 BPM or after a tempo
   change (but for at most one pulse in its first two seconds), and in trap a hi-hat no longer
   pulses right before the 808. A kick drum on the "and" that counts only for being stronger no

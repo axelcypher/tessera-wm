@@ -94,6 +94,17 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 Every file must show `OK`. The checksums come from the same release page as the files: they
 detect a damaged download, not a tampered release.
 
+**Build provenance:** releases of the public repository carry a build provenance attestation
+for the zip and the MSI. It proves that the file was built by the release workflow of this
+repository from the tagged commit; check it with the [GitHub CLI](https://cli.github.com/):
+
+```powershell
+gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager
+```
+
+While the repository is private, releases have no attestation (see
+[releasing.md](releasing.md#build-provenance)).
+
 ### From source
 
 ```powershell
@@ -262,6 +273,19 @@ the old version first. The new version replaces the old one in the same folder.
   service). With the full user interface Windows may first show which programs it will close.
   To keep the installer from closing programs at all, pass `MSIRESTARTMANAGERCONTROL=Disable`;
   files in use are then replaced at the next restart (exit code 3010, as below).
+
+  A *forced* shutdown does not wait for anyone: with `MSIRMSHUTDOWN=1` (the Restart Manager's
+  `RmForceShutdown`) Windows ends the settings application after about 30 seconds even when it
+  refused because of unsaved changes, and those changes are lost. Do not force it while someone
+  may be editing the settings; stop Tessera first instead.
+* **Another program's installer** may close only the bar or only the wallpaper/RGB service
+  through the Restart Manager, when it replaces a file that only this process has loaded. They
+  exit as on a regular stop (exit code 0), and the window manager, which keeps running, treats
+  that like any deliberate exit of a companion: it does not start them again by itself (see
+  [daemon.md](daemon.md#bar-and-fx-companions)), and neither registers itself with Windows for a
+  restart (only the window manager and the settings application do). The bar stays away and the
+  wallpaper and RGB effects stay off until the configuration changes or you choose *Restart bar
+  and FX* in the tray menu (or run `tesserac stop` and `tesserac start`).
 * **If Windows cannot close it** — Tessera runs in another user's session (several users signed
   in, Remote Desktop servers), or the installation runs as `SYSTEM` from a deployment tool — the
   installer replaces the files anyway: the old files are moved aside and deleted at the next
