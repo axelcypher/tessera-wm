@@ -202,11 +202,110 @@ pub struct WallpaperSchedule {
 pub struct WallpaperMonitor {
     /// Monitor index (same order as the window manager).
     pub monitor: usize,
-    /// Name of the wallpaper package.
+    /// Name of the wallpaper package or scene (empty or omitted: `default` and the schedule
+    /// decide, e.g. for an entry that only sets `span`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wallpaper: String,
+    /// How this monitor takes part in spanning (overrides `[wallpaper] span` for this monitor):
+    /// `"desktop"` joins the desktop canvas, `"monitor"` keeps a picture of its own. Not used
+    /// with `[wallpaper] span = true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<WallpaperSpan>,
     /// Parameter overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, ParamValue>,
+}
+
+/// How wallpapers are laid out over several monitors (`[wallpaper] span` and the `span` of a
+/// `[[wallpaper.monitors]]` entry).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WallpaperSpan {
+    /// Every monitor shows a complete wallpaper of its own (`false` or `"monitor"`; the default).
+    #[default]
+    Monitor,
+    /// One canvas over the whole desktop (`"desktop"`): every monitor renders its own part of
+    /// it, at its own resolution, so wallpapers, scenes and their time continue seamlessly from
+    /// one monitor to the next (see `tessera_core::canvas`).
+    Desktop,
+    /// One window over the bounding box of all monitors (`true`; the original span mode,
+    /// kept for existing configurations).
+    Window,
+}
+
+impl WallpaperSpan {
+    /// The value as written in the file.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Monitor => "monitor",
+            Self::Desktop => "desktop",
+            Self::Window => "true",
+        }
+    }
+}
+
+impl Serialize for WallpaperSpan {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // `false` and `true` keep files written before the desktop canvas unchanged.
+        match self {
+            Self::Monitor => serializer.serialize_bool(false),
+            Self::Window => serializer.serialize_bool(true),
+            Self::Desktop => serializer.serialize_str("desktop"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WallpaperSpan {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = WallpaperSpan;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("\"desktop\", \"monitor\", true or false")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<WallpaperSpan, E> {
+                Ok(if v { WallpaperSpan::Window } else { WallpaperSpan::Monitor })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<WallpaperSpan, E> {
+                match v {
+                    "desktop" => Ok(WallpaperSpan::Desktop),
+                    "monitor" => Ok(WallpaperSpan::Monitor),
+                    other => Err(E::custom(format!(
+                        "unknown span '{other}' (expected \"desktop\", \"monitor\", true or false)"
+                    ))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+impl JsonSchema for WallpaperSpan {
+    fn schema_name() -> Cow<'static, str> {
+        "WallpaperSpan".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "How wallpapers are laid out over several monitors",
+            "anyOf": [
+                {
+                    "description": "One canvas over the whole desktop, rendered per monitor (\"desktop\"), or a complete wallpaper per monitor (\"monitor\")",
+                    "type": "string",
+                    "enum": ["desktop", "monitor"]
+                },
+                {
+                    "description": "true: one window over the bounding box of all monitors (the original span mode); false: a wallpaper per monitor",
+                    "type": "boolean"
+                }
+            ]
+        })
+    }
 }
 
 /// The most image layers a scene can have.
@@ -316,8 +415,11 @@ pub struct WallpaperConfig {
     /// with the default), which keeps the GPU load of soft, shader-generated wallpapers
     /// independent of the monitor resolution.
     pub max_render_height: u32,
-    /// Render one wallpaper spanning all monitors instead of one per monitor.
-    pub span: bool,
+    /// How wallpapers are laid out over several monitors: `false` (or `"monitor"`) shows a
+    /// complete wallpaper on every monitor, `"desktop"` one seamless canvas over all monitors
+    /// (each renders its own part), `true` one window over the bounding box of all monitors
+    /// (the original span mode).
+    pub span: WallpaperSpan,
     /// Wallpaper used for monitors without an explicit assignment.
     pub default: String,
     /// Explicit wallpaper assignments per monitor.
@@ -352,7 +454,7 @@ impl Default for WallpaperConfig {
             fps: 30,
             render_scale: 1.0,
             max_render_height: 1080,
-            span: false,
+            span: WallpaperSpan::Monitor,
             default: "aurora".into(),
             monitors: Vec::new(),
             schedule: Vec::new(),
@@ -366,6 +468,24 @@ impl Default for WallpaperConfig {
             audio: true,
             widgets: Vec::new(),
         }
+    }
+}
+
+impl WallpaperConfig {
+    /// How monitor `index` takes part in spanning: [`WallpaperSpan::Window`] for every monitor
+    /// with `span = true`; otherwise the `span` of its `[[wallpaper.monitors]]` entry, or
+    /// `[wallpaper] span`.
+    #[must_use]
+    pub fn monitor_span(&self, index: usize) -> WallpaperSpan {
+        if self.span == WallpaperSpan::Window {
+            return WallpaperSpan::Window;
+        }
+        self.monitors
+            .iter()
+            .find(|m| m.monitor == index)
+            .and_then(|m| m.span)
+            .filter(|s| *s != WallpaperSpan::Window)
+            .unwrap_or(self.span)
     }
 }
 
@@ -641,6 +761,48 @@ mod tests {
             toml::from_str("[params.aurora]\nspeed = 2\ntint = \"#ff8800\"\nv = [1, 0.5]\n").unwrap();
         assert_eq!(cfg.params["aurora"]["speed"], ParamValue::Number(2.0));
         assert_eq!(cfg.params["aurora"]["v"], ParamValue::List(vec![1.0, 0.5]));
+    }
+
+    /// `false` and `true` keep their meaning (existing files look as before), `"desktop"` and
+    /// `"monitor"` are new; files are written back the way they were.
+    #[test]
+    fn span_modes() {
+        let parse = |s: &str| toml::from_str::<WallpaperConfig>(s).map(|c| c.span);
+        assert_eq!(parse("").unwrap(), WallpaperSpan::Monitor, "the default is a wallpaper per monitor");
+        assert_eq!(parse("span = false").unwrap(), WallpaperSpan::Monitor);
+        assert_eq!(parse("span = true").unwrap(), WallpaperSpan::Window, "the original span mode");
+        assert_eq!(parse("span = \"desktop\"").unwrap(), WallpaperSpan::Desktop);
+        assert_eq!(parse("span = \"monitor\"").unwrap(), WallpaperSpan::Monitor);
+        let e = parse("span = \"all\"").unwrap_err().to_string();
+        assert!(e.contains("unknown span 'all'"), "{e}");
+        assert!(parse("span = 1").unwrap_err().to_string().contains("\"desktop\", \"monitor\", true or false"));
+        let written = |span| toml::to_string(&WallpaperConfig { span, ..WallpaperConfig::default() }).unwrap();
+        assert!(written(WallpaperSpan::Monitor).contains("span = false\n"));
+        assert!(written(WallpaperSpan::Window).contains("span = true\n"));
+        assert!(written(WallpaperSpan::Desktop).contains("span = \"desktop\"\n"));
+        let schema = serde_json::to_string(&schemars::schema_for!(WallpaperSpan)).unwrap();
+        assert!(schema.contains("\"desktop\"") && schema.contains("boolean"), "{schema}");
+    }
+
+    #[test]
+    fn monitor_spans() {
+        let cfg: WallpaperConfig = toml::from_str(
+            "span = \"desktop\"\n[[monitors]]\nmonitor = 1\nspan = \"monitor\"\n\
+             [[monitors]]\nmonitor = 2\nwallpaper = \"plasma\"\n[[monitors]]\nmonitor = 3\nspan = true\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.monitors[0].wallpaper, "", "an entry may set span alone");
+        let spans: Vec<WallpaperSpan> = (0..5).map(|i| cfg.monitor_span(i)).collect();
+        use WallpaperSpan::{Desktop, Monitor, Window};
+        assert_eq!(spans, [Desktop, Monitor, Desktop, Desktop, Desktop], "true per monitor is ignored");
+        let per_monitor = WallpaperConfig { span: Monitor, ..cfg.clone() };
+        let entry =
+            |m: usize, s| WallpaperMonitor { monitor: m, wallpaper: String::new(), span: s, params: BTreeMap::new() };
+        let joined =
+            WallpaperConfig { monitors: vec![entry(0, Some(Desktop)), entry(1, Some(Desktop))], ..per_monitor };
+        assert_eq!((0..3).map(|i| joined.monitor_span(i)).collect::<Vec<_>>(), [Desktop, Desktop, Monitor]);
+        let window = WallpaperConfig { span: Window, ..cfg };
+        assert!((0..4).all(|i| window.monitor_span(i) == Window), "one window covers every monitor");
     }
 
     #[test]

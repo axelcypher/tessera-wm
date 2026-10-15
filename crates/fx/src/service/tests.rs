@@ -174,12 +174,91 @@ fn span_mode() {
     assert!(e.contains("span"), "{e}");
     f.ok(FxRequest::SetWallpaper { monitor: None, name: "waves".into() });
     assert_eq!(f.names(), ["waves"]);
+    assert_eq!(f.plan().surfaces[0].canvas, None, "one window is its own canvas");
+    assert!(f.service.emitted.windows.unwrap().span);
     // The span surface pauses only when every monitor is paused.
     let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
     assert!(!f.plan().surfaces[0].paused);
     let _ =
         f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into(), "B".into()], ..DesktopState::default() }));
     assert!(f.plan().surfaces[0].paused);
+}
+
+/// `span = "desktop"`: a surface per monitor, each with its part of one canvas over all of
+/// them; per-monitor pausing and per-monitor wallpapers keep working.
+#[test]
+fn desktop_canvas_gives_every_monitor_its_part() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"plasma\"\n",
+    );
+    let plan = f.plan().clone();
+    assert_eq!(plan.surfaces.len(), 2, "one window per monitor");
+    assert_eq!(f.names(), ["aurora", "plasma"], "per-monitor wallpapers apply");
+    let canvas = tessera_core::DesktopCanvas::new(Rect::new(0, 0, 3840, 1080));
+    let views: Vec<Option<CanvasPlacement>> = plan.surfaces.iter().map(|s| s.canvas).collect();
+    assert_eq!(
+        views,
+        [
+            Some(CanvasPlacement::new(canvas, Rect::new(0, 0, 1920, 1080))),
+            Some(CanvasPlacement::new(canvas, Rect::new(1920, 0, 1920, 1080)))
+        ]
+    );
+    assert_eq!(views[1].unwrap().view.offset, [1920.0, 0.0]);
+    assert!(!f.service.emitted.windows.unwrap().span, "no window over the bounding box");
+    // Pausing stays per monitor.
+    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
+    let paused: Vec<bool> = f.plan().surfaces.iter().map(|s| s.paused).collect();
+    assert_eq!(paused, [true, false]);
+    // `--monitor` works (each monitor has its own surface).
+    f.ok(FxRequest::SetWallpaper { monitor: Some(0), name: "waves".into() });
+    assert_eq!(f.names(), ["waves", "plasma"]);
+    let status = f.status();
+    assert_eq!(status["wallpaper"]["span"], "desktop");
+    assert_eq!(status["wallpaper"]["monitors"][1]["canvas"]["rect"], json!([0, 0, 3840, 1080]));
+    assert_eq!(status["wallpaper"]["monitors"][1]["canvas"]["view"], json!([1920.0, 0.0, 1920.0, 1080.0]));
+}
+
+/// The canvas follows hot-plug and arrangement changes, includes negative coordinates and only
+/// the monitors that take part in it.
+#[test]
+fn desktop_canvas_follows_the_monitors_and_overrides() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 2\nspan = \"monitor\"\n",
+    );
+    // A portrait monitor left of the primary one, one to the right, and a third further right
+    // that keeps a picture of its own.
+    let portrait = MonitorInfo { rect: Rect::new(-1080, -420, 1080, 1920), ..monitor("P", -1080) };
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), portrait, monitor("C", 1920)]));
+    let plan = f.plan().clone();
+    let keys: Vec<SurfaceKey> = plan.surfaces.iter().map(|s| s.key.clone()).collect();
+    assert_eq!(
+        keys,
+        [SurfaceKey::Monitor("P".into()), SurfaceKey::Monitor("A".into()), SurfaceKey::Monitor("C".into())]
+    );
+    let canvas = tessera_core::DesktopCanvas::new(Rect::new(-1080, -420, 3000, 1920));
+    assert_eq!(plan.surfaces[0].canvas, Some(CanvasPlacement::new(canvas, Rect::new(-1080, -420, 1080, 1920))));
+    assert_eq!(plan.surfaces[1].canvas.unwrap().view.offset, [1080.0, 420.0], "the primary monitor inside the canvas");
+    assert_eq!(plan.surfaces[2].canvas, None, "monitor 2 keeps its own picture");
+    assert_eq!(f.names(), ["aurora", "aurora", "aurora"], "an entry may set span alone");
+    // Unplugging the portrait monitor: C becomes monitor 1 (the entry for monitor 2 no longer
+    // applies), and the canvas covers A and C.
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), monitor("C", 1920)]));
+    let plan = f.plan();
+    let wide = tessera_core::DesktopCanvas::new(Rect::new(0, 0, 3840, 1080));
+    assert_eq!(plan.surfaces[1].canvas, Some(CanvasPlacement::new(wide, Rect::new(1920, 0, 1920, 1080))));
+    // A canvas of a single monitor is that monitor.
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0)]));
+    assert!(f.plan().surfaces[0].canvas.unwrap().view.is_whole());
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), monitor("C", 1920)]));
+    // Without "desktop" nothing changes for existing configurations: no canvas at all.
+    let _ = f.input(Input::Config(Ok(Box::new(config(ENABLED)))));
+    assert!(f.plan().surfaces.iter().all(|s| s.canvas.is_none()));
+    // Single monitors can join a canvas while the rest keep their own pictures.
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[[wallpaper.monitors]]\nmonitor = 1\nspan = \"desktop\"\n",
+    )))));
+    let canvases: Vec<bool> = f.plan().surfaces.iter().map(|s| s.canvas.is_some()).collect();
+    assert_eq!(canvases, [false, true]);
 }
 
 #[test]

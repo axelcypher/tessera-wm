@@ -214,6 +214,8 @@ cbuffer Frame : register(b0)
     float local_time;           // seconds since local midnight
     uint4 date;                 // year, month, day, weekday (0 = Monday)
     float4 params[16];          // package parameters (use the #defines below)
+    float4 canvas_rect;         // this surface in the canvas: offset xy, size zw
+    float2 canvas_size;         // canvas size in pixels (span = "desktop": all monitors)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -221,6 +223,8 @@ Texture2D t2 : register(t2);
 Texture2D t3 : register(t3);
 SamplerState samp : register(s0);  // linear filtering, wrap addressing
 float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }
+float2 canvas_pos(float2 uv) { return canvas_rect.xy + uv * canvas_rect.zw; }  // canvas pixels
+float2 canvas_uv(float2 uv) { return canvas_pos(uv) / max(canvas_size, 1.0); }  // 0..1 over the canvas
 #define color params[0]  // float4
 #line 1 "shader.hlsl"
 ```
@@ -239,17 +243,60 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 | `audio_level` | `float` | 32 | Overall loudness 0..1. 0 unless `audio = true`. |
 | `audio_bass`, `audio_mid`, `audio_treble` | `float` | 36, 40, 44 | Averages of bands 0–4 (40–260 Hz), 5–11 (260 Hz–3.6 kHz) and 12–15 (3.6–16 kHz). |
 | `audio_bands[4]` | `float4[4]` | 48 | 16 logarithmically spaced bands from 40 Hz to 16 kHz, four per element; read them with `audio_band(i)` (`i` = 0…15, clamped). |
-| `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 in span mode). Useful to vary a wallpaper per monitor. |
+| `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 with `span = true`). Useful to vary a wallpaper per monitor. |
 | `aspect` | `float` | 116 | `resolution.x / resolution.y`. Multiply `uv.x` by it for round shapes. |
-| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). In span mode and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
+| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). With `span = true` and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
 | `workspace_count` | `uint` | 124 | The number of workspaces of that monitor; 0 while the window manager is not running (use it to tell "workspace 0" from "unknown"). |
 | `workspace_changed` | `float` | 128 | Seconds since the shown workspace of that monitor last changed, counted in real time also while the wallpaper is paused; 86400 (one day, "long ago") before the first switch. `saturate(workspace_changed / 0.5)` is a half-second transition. |
 | `local_time` | `float` | 132 | Seconds since local midnight (0–86399.999; follows daylight saving changes). `local_time / 3600` is the hour of the day. |
 | `date` | `uint4` | 144 | The local date: `.x` year, `.y` month (1–12), `.z` day (1–31), `.w` weekday (0 = Monday … 6 = Sunday). |
 | `params[16]` | `float4[16]` | 160 | Parameters in declaration order; use the generated `#define`s. |
+| `canvas_rect` | `float4` | 416 | This surface in the canvas, in canvas pixels: offset (`.xy`) and size (`.zw`). See [Canvas coordinates](#canvas-coordinates-seamless-across-monitors). |
+| `canvas_size` | `float2` | 432 | The size of the canvas in canvas pixels. |
 
-The constant buffer is 416 bytes; the offsets follow the HLSL packing rules and are verified by
-the test suite (and were checked against the DXC reflection output).
+The constant buffer is 448 bytes; the offsets follow the HLSL packing rules and are verified by
+the test suite (and were checked against the DXC reflection output). `canvas_rect` and
+`canvas_size` were added after `params`, so the offsets of the older members did not change.
+
+### Canvas coordinates (seamless across monitors)
+
+With `span = "desktop"` (see [Multiple monitors](#multiple-monitors-and-span-mode)) all monitors
+share one *canvas*, and every monitor renders its own part of it. A shader that computes its
+picture from canvas coordinates instead of `uv` continues seamlessly from one monitor to the
+next: the pixels on both sides of the edge between two monitors are neighbouring canvas pixels,
+and every monitor shows the same `time`. Two helpers of the preamble do the conversion:
+
+* `canvas_pos(uv)`: the canvas pixel of the surface position `uv`.
+* `canvas_uv(uv)`: the same as 0..1 over the whole canvas. `canvas_size.x / canvas_size.y` is
+  the canvas' aspect ratio.
+
+```hlsl
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 c = canvas_uv(uv);                                    // 0..1 over the canvas
+    float2 p = (c - 0.5) * float2(canvas_size.x / canvas_size.y, 1.0);
+    float wave = 0.5 + 0.5 * sin(p.x * 12.0 + time * speed);    // continues across monitors
+    return float4(tint.rgb * wave, 1.0);
+}
+```
+
+* Canvas pixels are physical pixels of the desktop (the definition is in
+  [Multiple monitors](#the-desktop-canvas)). One render pixel is `canvas_rect.w / resolution.y`
+  canvas pixels: more than one when `render_scale` or `max_render_height` lower the internal
+  resolution. Anti-aliasing widths should use that instead of `1.0 / resolution.y`, as the
+  built-ins do.
+* Without the desktop canvas (`span = false` or `true`, every RGB effect, and a monitor that keeps
+  its own picture) the surface is its own canvas: `canvas_rect` is `(0, 0, resolution)` and
+  `canvas_size` is `resolution`, so `canvas_uv(uv)` is `uv` and `canvas_pos(uv)` is `pos.xy`. A
+  canvas-aware shader therefore looks exactly as before in these modes.
+* Shaders that use only `uv`, `pos`, `aspect` and `resolution` keep working everywhere; on the
+  desktop canvas they draw a complete picture on every monitor, as with `span = false`.
+* `mouse` stays relative to the surface; in canvas pixels the cursor is
+  `canvas_rect.xy + mouse * canvas_rect.zw`.
+* Keep per-pixel noise such as dithering on `pos.xy`: it needs no continuity, and the pixel grid
+  is the render target's.
+* The names `canvas_rect`, `canvas_size`, `canvas_pos` and `canvas_uv` are reserved like the
+  other preamble names: they cannot be parameter ids.
 
 A wallpaper that reacts to workspace switches, for example a short brightening sweep:
 
@@ -461,7 +508,10 @@ that, so the service guards against it:
 | `nebula` | Domain-warped noise clouds; the heaviest (24 fps) | `speed`, `scale`, `color_a`, `color_b`, `color_c` |
 
 Their sources are in `crates/fx/assets/wallpapers/` and make good starting points: copy one
-into your wallpapers folder under a new name and edit it.
+into your wallpapers folder under a new name and edit it. They all draw in
+[canvas coordinates](#canvas-coordinates-seamless-across-monitors): with `span = "desktop"` they
+continue seamlessly across the monitors, otherwise they look as they did before the canvas
+existed.
 
 ## When wallpapers pause
 
@@ -505,9 +555,91 @@ monitor = 0
 wallpaper = "starfield"
 ```
 
-`span = true` renders one wallpaper across the bounding box of all monitors (`monitor_index` is
-0, `resolution` is the whole area), for designs that flow from one screen to the next. In span
-mode `--monitor` and per-monitor entries other than `monitor = 0` do not apply.
+`[wallpaper] span` decides how wallpapers are laid out over several monitors:
+
+| `span` | Windows | What the shader sees |
+|---|---|---|
+| `false` or `"monitor"` (default) | one per monitor | its monitor: every monitor shows a complete picture |
+| `"desktop"` | one per monitor | its part of one canvas over all monitors (the [desktop canvas](#the-desktop-canvas)) |
+| `true` | one over the bounding box of all monitors | the whole bounding box (`monitor_index` is 0, `resolution` the whole area) |
+
+```toml
+[wallpaper]
+enabled = true
+default = "aurora"
+span = "desktop"               # one seamless picture over all monitors
+
+[[wallpaper.monitors]]
+monitor = 2                    # the vertical monitor on the side keeps a picture of its own
+span = "monitor"
+wallpaper = "starfield"        # optional: an entry may also set span alone
+```
+
+**`span = "desktop"`** is the way to let wallpapers flow from one monitor to the next. Every
+monitor still renders only its own pixels, at its own resolution, `render_scale` and
+`max_render_height`, and pauses on its own (fullscreen, covered); what changes is what it
+renders:
+
+* Shaders get the monitor's part of the canvas (`canvas_rect`, `canvas_size`, see
+  [Canvas coordinates](#canvas-coordinates-seamless-across-monitors)). All built-in wallpapers use
+  them, so aurora curtains, waves and nebulae continue across the edges. A shader that ignores
+  them shows a complete picture on every monitor, as before.
+* The monitors that show the same wallpaper share its `time`. It runs while any of them renders;
+  a monitor that was paused (covered, fullscreen) continues at the others' time when it resumes,
+  so the edges stay continuous. Their frames are rendered on a common grid (at the same moments),
+  so both sides of an edge show the same instant.
+* The layers of a [scene](#scenes-image-layers-with-parallax) lie on the whole canvas and follow
+  the cursor over all of its monitors, so a layer that crosses an edge moves as one piece.
+* `monitor_index`, `workspace_*`, the pause rules, schedules and per-monitor entries work per
+  monitor as with `span = false`. Different monitors can show different wallpapers; only
+  monitors that show the same one look continuous.
+* [Widgets](#widgets-an-audio-trace-like-a-heart-monitor) stay on their monitor, as with
+  `span = false`: their position is relative to it and the trace leaves it at its edge.
+* The canvas follows the monitors: connecting or removing a monitor and changing a resolution,
+  the scaling or the arrangement updates it within a moment.
+* Cost: the same as `span = false` (each monitor renders its own pixels, gaps between monitors
+  are not rendered). See [Performance tips](#performance-tips).
+
+A `[[wallpaper.monitors]]` entry overrides `span` for its monitor: `span = "monitor"` keeps a
+picture of its own (for example a portrait monitor on the side), `span = "desktop"` lets single
+monitors share a canvas while `[wallpaper] span` stays `false`. The canvas is the bounding box of
+the monitors that take part. An entry may set `span` alone, without `wallpaper`.
+
+**`span = true`** is the original span mode, kept unchanged for existing configurations: one
+window covers the bounding box of all monitors, including the gaps between them, and the shader
+renders that whole area as one surface (at one DPI; it pauses only when every monitor is
+paused). In this mode `--monitor` and per-monitor entries other than `monitor = 0` do not apply.
+`"desktop"` gives the same seamless picture with less work and per-monitor pausing.
+
+### The desktop canvas
+
+The canvas uses *virtual desktop coordinates*: the coordinates of the Windows virtual screen in
+physical pixels, as Windows arranges the monitors in its display settings.
+
+* The origin is the top-left corner of the primary monitor; `x` grows to the right, `y`
+  downwards. Monitors left of or above the primary monitor have negative coordinates.
+* Every monitor is the rectangle Windows reports for it, one unit per physical pixel of that
+  monitor whatever its scaling: a 4K monitor at 150 % is 3840 units wide. A rotated monitor is
+  its rotated rectangle (a portrait monitor is taller than wide), addressed upright.
+* The canvas is the bounding box of its monitors. Canvas pixels are physical pixels counted from
+  its top-left corner; `canvas_uv` runs 0..1 over it.
+* Gaps between monitors and monitors offset against each other are part of the canvas: the
+  picture continues behind a gap, like behind the bezels, and a monitor that is lower than its
+  neighbour shows the part of the canvas that lies there.
+
+**Why physical pixels:** they are the coordinates in which Windows arranges the monitors, so
+monitors that touch in the display settings share an edge exactly and the picture needs no
+correction there (in scaled pixels, monitors with different scaling can overlap or leave gaps
+that do not exist on the desk). A pixel of the canvas is also a pixel of the screen, so images
+shown at their size stay sharp. The cost: on a monitor with a higher pixel density a pattern of a
+fixed size in canvas pixels looks physically smaller than on its neighbour. The built-in
+wallpapers size their stars and edges in render pixels (`canvas_rect.w / resolution.y` canvas
+pixels each), so they look the same on every monitor.
+
+`tesserac fx status` shows the canvas of every monitor (`canvas.rect`: the canvas in virtual
+desktop coordinates; `canvas.view`: the monitor's part in canvas pixels). The definition lives in
+`tessera_core::canvas`, which other parts of Tessera (for example a layout of RGB devices around
+the monitors) use as well.
 
 ## Schedules and playlists
 
@@ -537,7 +669,7 @@ shuffle = true
 
 | Key | Type | Meaning |
 |---|---|---|
-| `monitor` | integer | Only this monitor (window manager order). Omitted: every monitor. In span mode the entries for monitor 0 (and those without `monitor`) apply. |
+| `monitor` | integer | Only this monitor (window manager order). Omitted: every monitor. With `span = true` the entries for monitor 0 (and those without `monitor`) apply. |
 | `from`, `to` | `"HH:MM"` | Daily local time range, `from` inclusive, `to` exclusive, `"00:00"` to `"24:00"`. Set both or neither (neither = all day). |
 | `wallpaper` | string | The wallpaper to show. |
 | `playlist` | list of strings | Wallpapers shown in turn (instead of `wallpaper`). |
@@ -610,11 +742,13 @@ onto it.
 **Placement.** With `scale = 1` an image covers the whole screen like the Windows *Fill* mode
 (aspect ratio kept, centred, cropped where it does not fit), and it is enlarged by
 `2 × strength × |depth|` so that its edges never show, however far it moves. An overlay made for
-the monitor's resolution (or, in span mode, for the size of all monitors together) fits best.
-`scale` below 1 and `offset` place a smaller image anywhere; then the background shows around it.
+the monitor's resolution (or, with `span = true` or `"desktop"`, for the size of all monitors
+together) fits best. `scale` below 1 and `offset` place a smaller image anywhere; then the
+background shows around it. With `span = "desktop"` the layers lie on the whole canvas and every
+monitor shows its part of them.
 
-**Movement.** The cursor position relative to the centre of the monitor (in span mode: of all
-monitors) decides where the layers are: at the right edge, a layer at depth 1 is
+**Movement.** The cursor position relative to the centre of the monitor (with `span = true` or
+`"desktop"`: of all monitors) decides where the layers are: at the right edge, a layer at depth 1 is
 `strength × width` to the left of its resting place (to the right with `invert = true`). While
 the cursor is on another monitor, the layers there stay at the edge closest to it. `depth`
 scales the movement per layer: 0 keeps a layer still, values above 1 move it more, negative
@@ -798,7 +932,8 @@ main hits that pulse; extra pulses are beats where the music has no main hit):
 * Widgets pause with their wallpaper (fullscreen, lock screen, battery, covered, `tesserac fx
   pause`) and never keep it from pausing; after a pause the line continues where it was. Audio
   capture runs while an unpaused monitor shows an audio widget and `[wallpaper] audio = true`.
-* In span mode a widget is drawn in the area of every monitor it applies to.
+* With `span = true` a widget is drawn in the area of every monitor it applies to; with
+  `span = "desktop"` every monitor draws its own widgets, as with `span = false`.
 * `[rgb] source = "wallpaper"` samples the wallpaper without its widgets.
 
 **Problems.** Without an audio device the line stays flat, runs out and the widget waits. With
@@ -832,7 +967,7 @@ enabled = false              # the service stays idle (no GPU device) while ever
 fps = 30                     # 1-240; a package's own `fps` can only lower it
 render_scale = 1.0           # 0.1-1.0
 max_render_height = 1080     # 240-4320, or 0 for no limit (see Performance tips)
-span = false
+span = false                 # or "desktop" (one seamless canvas) or true, see Multiple monitors
 default = "aurora"
 directories = []             # extra package folders (highest priority)
 # [[wallpaper.monitors]], [[wallpaper.schedule]], [wallpaper.scenes.<name>] and

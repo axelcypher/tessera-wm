@@ -580,6 +580,46 @@ impl Gpu {
         Self::finish(cache, device, context, true)
     }
 
+    /// The pixels of an RGBA8 render texture (tests; waits for the GPU).
+    #[cfg(test)]
+    pub(crate) fn read_pixels(&self, source: &RenderTexture) -> Result<Vec<u8>, GpuError> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: source.width,
+            Height: source.height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let staging = self.texture(&desc)?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures belong to this device and have the same size and format; the
+        // staging texture is mapped for reading (waiting for the copy) and unmapped below.
+        unsafe {
+            self.context.CopyResource(&staging, &source.texture);
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
+                .map_err(|e| gpu_error("Map", &e))?;
+        }
+        let (w, h) = (source.width as usize * 4, source.height as usize);
+        let pitch = mapped.RowPitch as usize;
+        let mut out = Vec::with_capacity(w * h);
+        if !mapped.pData.is_null() && pitch >= w {
+            // SAFETY: a mapped staging texture provides `RowPitch` bytes for each of its rows.
+            let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * (h - 1) + w) };
+            for row in 0..h {
+                out.extend_from_slice(&data[row * pitch..row * pitch + w]);
+            }
+        }
+        // SAFETY: unmapping the subresource mapped above.
+        unsafe { self.context.Unmap(&staging, 0) };
+        Ok(out)
+    }
+
     /// Creates a device on a specific adapter (screen capture needs the adapter that drives
     /// the captured monitor).
     pub(crate) fn on_adapter(cache: &ShaderCache, adapter: &IDXGIAdapter) -> Result<Self, GpuError> {

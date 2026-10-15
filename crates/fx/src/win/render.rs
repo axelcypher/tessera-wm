@@ -49,13 +49,15 @@ use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
-    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, RenderPlan, ShaderStatus,
-    SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
+    CanvasPlacement, CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, RenderPlan,
+    ShaderStatus, SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale,
+    proxy_size,
 };
 use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
 use crate::schedule::{
-    DeviceState, FrameStats, Pacer, Retry, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
+    DeviceState, FrameStats, Pacer, Retry, ShaderClock, SharedClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot,
+    next_deadline,
 };
 use crate::service::Input;
 use crate::shader::{FrameConstants, MAX_LAYERS};
@@ -402,7 +404,8 @@ impl Surface {
     }
 
     /// Draws one frame into `backbuffer` (through the offscreen texture when scaling or when the
-    /// RGB canvas samples this surface).
+    /// RGB canvas samples this surface). `shared` is the time base of the program on the desktop
+    /// canvas.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
@@ -412,6 +415,7 @@ impl Surface {
         scale: f32,
         rgb: Option<(&mut Canvas, [f32; 4])>,
         inputs: &FrameInputs<'_>,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
         let Some(program) = self.shown.clone() else {
             gpu.clear(backbuffer, WALLPAPER_FALLBACK);
@@ -428,13 +432,10 @@ impl Surface {
         }
         let (rw, rh) = self.offscreen.as_ref().map_or((width, height), |t| (t.width, t.height));
         let constants = frame_constants(
-            &mut self.clock,
+            ClockSource { own: &mut self.clock, shared },
             &program,
-            &plan.params,
-            plan.monitor_index,
+            &ShaderInputs::of(plan, Some(&self.window.screen)),
             (rw, rh),
-            plan.workspace,
-            Some(&self.window.screen),
             inputs,
         );
         match &self.offscreen {
@@ -466,6 +467,7 @@ impl Surface {
         inputs: &FrameInputs<'_>,
         images: &HashMap<ImageKey, LayerImage>,
         mut render_background: bool,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
         self.offscreen = None;
         let Some(layers) = self.layers.as_mut() else { return Ok(()) };
@@ -479,13 +481,10 @@ impl Surface {
             match self.shown.as_ref() {
                 Some(program) => {
                     let constants = frame_constants(
-                        &mut self.clock,
+                        ClockSource { own: &mut self.clock, shared },
                         program,
-                        &plan.params,
-                        plan.monitor_index,
+                        &ShaderInputs::of(plan, Some(&self.window.screen)),
                         size,
-                        plan.workspace,
-                        Some(&self.window.screen),
                         inputs,
                     );
                     gpu.draw_program(&background.rtv, size.0, size.1, &program.ps, &program.textures, &constants)?;
@@ -512,7 +511,8 @@ impl Surface {
                 _ => sizes.push(None),
             }
         }
-        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position());
+        let view = plan.canvas.as_ref().map(|c| &c.view);
+        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position(), view);
         match rgb {
             Some((canvas, region)) => {
                 if layers.composite.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
@@ -724,6 +724,10 @@ struct Renderer {
     local: LocalTime,
     published: Option<Instant>,
     telemetry_dirty: bool,
+    /// The grid the frames of the desktop canvas are rendered on (see [`Pacer::set_anchor`]).
+    epoch: Instant,
+    /// The time base of every program shown on the desktop canvas, by program name.
+    clocks: HashMap<String, SharedClock>,
 }
 
 impl Renderer {
@@ -772,6 +776,8 @@ impl Renderer {
             local: SystemClock.now(),
             published: None,
             telemetry_dirty: true,
+            epoch: Instant::now(),
+            clocks: HashMap::new(),
         }
     }
 
@@ -908,6 +914,10 @@ impl Renderer {
             self.shader.proxy_retry.succeeded();
         }
         self.plan = plan;
+        // The time of a program that left the desktop canvas starts again when it returns.
+        let shared: Vec<&str> =
+            self.plan.surfaces.iter().filter(|s| s.canvas.is_some()).map(|s| s.program.name.as_str()).collect();
+        self.clocks.retain(|name, _| shared.contains(&name.as_str()));
         self.request_programs();
         self.evict_programs();
         self.request_images();
@@ -1210,7 +1220,7 @@ impl Renderer {
                 self.windows.iter().map(|w| (w.width, w.height)).max_by_key(|(w, h)| w * h).unwrap_or((1920, 1080))
             }
         };
-        FrameConstants {
+        let mut constants = FrameConstants {
             time: 1.0,
             delta: 1.0 / 30.0,
             frame: 1,
@@ -1221,7 +1231,11 @@ impl Renderer {
             date: self.local.date(),
             params,
             ..FrameConstants::default()
-        }
+        };
+        // The canvas of the surface the program runs on (loops may depend on its size too).
+        let placement = self.plan.surfaces.iter().find(|s| s.program.hash == hash).and_then(|s| s.canvas);
+        constants.set_canvas(placement.as_ref().map(|p| &p.view));
+        constants
     }
 
     fn prepared(&mut self, prepared: Prepared) {
@@ -1631,10 +1645,12 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
+        // The surfaces of the desktop canvas render on a common grid with a common time base.
+        let anchor = sp.canvas.is_some().then_some(*epoch);
 
         surface.widgets.sync(&sp.widgets);
         surface.widgets.set_audio(sp.widget_audio);
@@ -1685,9 +1701,11 @@ impl Renderer {
         }
         // The software rasterizer renders on the CPU: fewer, smaller frames.
         let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height);
+        surface.pacer.set_anchor(anchor);
         match surface.layers.as_mut() {
             Some(layers) => {
                 // The surface ticks at the rate the last tick chose; the background has its own.
+                layers.background_pacer.set_anchor(anchor);
                 layers.background_pacer.set_fps(fps);
                 surface.pacer.set_fps(layers.tick_fps);
                 surface.clock.set_interval(layers.background_pacer.interval());
@@ -1732,14 +1750,18 @@ impl Renderer {
         // Image layers: follow the cursor and decide what this tick draws (often nothing).
         let mut render_background = true;
         if let Some(layers) = surface.layers.as_mut() {
-            let size = [surface.window.width as f32, surface.window.height as f32];
+            // On the desktop canvas the layers lie on the canvas and follow the cursor over all
+            // of its monitors.
+            let (size, area) = match &sp.canvas {
+                Some(c) => ([c.view.canvas[0] as f32, c.view.canvas[1] as f32], screen_area(&c.canvas.rect)),
+                None => {
+                    ([surface.window.width as f32, surface.window.height as f32], screen_area(&surface.window.screen))
+                }
+            };
             // Layers that cannot move do not need the cursor.
             let can_move = parallax::max_shift_px(&layers.plan.parallax, &layers.plan.layers, size) > 0.0;
             let target = if can_move {
-                cursor().map_or_else(
-                    || layers.motion.target(),
-                    |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
-                )
+                cursor().map_or_else(|| layers.motion.target(), |c| parallax::cursor_position(c, area))
             } else {
                 layers.motion.target()
             };
@@ -1848,10 +1870,12 @@ impl Renderer {
         }
         let measurement = surface.timer.as_mut().and_then(|t| t.begin(gpu));
         let inputs = FrameInputs { now, local, audio };
+        let shared = sp.canvas.is_some().then(|| clocks.entry(sp.program.name.clone()).or_default());
+        let target = (&backbuffer, width, height);
         let drawn = if surface.layers.is_some() {
-            surface.draw_layered(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs, images, render_background)
+            surface.draw_layered(gpu, sp, target, scale, rgb, &inputs, images, render_background, shared)
         } else {
-            surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs)
+            surface.draw(gpu, sp, target, scale, rgb, &inputs, shared)
         };
         let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer) {
             Err(GpuError::Failed(e)) => {
@@ -1888,14 +1912,14 @@ impl Renderer {
 
     /// Renders the effect, or the wallpaper of a covered surface, into the RGB canvas.
     fn render_canvas(&mut self, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, programs, plan, canvas, shader, audio, local, .. } = self;
+        let Self { gpu, programs, plan, canvas, shader, audio, local, clocks, .. } = self;
         let (Some(gpu), Some(canvas)) = (gpu.as_ref(), canvas.as_mut()) else { return Ok(()) };
         let (program, params, fps, monitor_index, workspace, proxy) = match plan.canvas() {
             Some(CanvasSource::Effect { program, params, fps, workspace }) => {
                 (program, **params, *fps, 0, *workspace, None)
             }
             Some(CanvasSource::Proxy(p)) => {
-                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region)))
+                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region, p.canvas)))
             }
             _ => return Ok(()),
         };
@@ -1938,7 +1962,7 @@ impl Renderer {
         }
         let started = Instant::now();
         let target = &canvas.target;
-        if let Some((surface, region)) = proxy {
+        if let Some((surface, region, _)) = proxy {
             let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), proxy_max);
             if shader.proxy_target.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
                 shader.proxy_target = None;
@@ -1976,16 +2000,23 @@ impl Renderer {
                 let measurement = shader.timer.as_mut().and_then(|t| t.begin(gpu));
                 let inputs = FrameInputs { now, local, audio };
                 let drawn = match proxy {
-                    Some((_, region)) => match &shader.proxy_target {
+                    Some((_, region, placement)) => match &shader.proxy_target {
                         Some(t) => {
-                            let c = frame_constants(
-                                &mut shader.clock,
-                                &p,
-                                &params,
+                            // On the desktop canvas the LEDs see the monitor's part of it, at the
+                            // time the other monitors show.
+                            let shared = placement.map(|_| clocks.entry(p.name.clone()).or_default());
+                            let inputs_of = ShaderInputs {
+                                params: &params,
                                 monitor_index,
-                                (t.width, t.height),
                                 workspace,
-                                None,
+                                screen: None,
+                                canvas: placement.as_ref(),
+                            };
+                            let c = frame_constants(
+                                ClockSource { own: &mut shader.clock, shared },
+                                &p,
+                                &inputs_of,
+                                (t.width, t.height),
                                 &inputs,
                             );
                             gpu.draw_program(&t.rtv, t.width, t.height, &p.ps, &p.textures, &c)
@@ -1994,14 +2025,13 @@ impl Renderer {
                         None => Ok(()),
                     },
                     None => {
+                        let inputs_of =
+                            ShaderInputs { params: &params, monitor_index, workspace, screen: None, canvas: None };
                         let c = frame_constants(
-                            &mut shader.clock,
+                            ClockSource { own: &mut shader.clock, shared: None },
                             &p,
-                            &params,
-                            monitor_index,
+                            &inputs_of,
                             (target.width, target.height),
-                            workspace,
-                            None,
                             &inputs,
                         );
                         gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
@@ -2342,36 +2372,66 @@ fn mouse_in(screen: &Rect) -> [f32; 2] {
     [((c[0] - a[0]) / a[2]) as f32, ((c[1] - a[1]) / a[3]) as f32]
 }
 
-/// Builds the constant buffer of one frame (advancing the shader clock).
-#[allow(clippy::too_many_arguments)]
-fn frame_constants(
-    clock: &mut ShaderClock,
-    program: &GpuProgram,
-    params: &PackedParams,
+/// The clock of a shader instance and, on the desktop canvas, the time base it shares.
+struct ClockSource<'a> {
+    own: &'a mut ShaderClock,
+    shared: Option<&'a mut SharedClock>,
+}
+
+/// What a shader instance shows: its parameters and where.
+struct ShaderInputs<'a> {
+    params: &'a PackedParams,
     monitor_index: u32,
-    (width, height): (u32, u32),
     workspace: WorkspaceInputs,
-    screen: Option<&Rect>,
+    /// The surface in screen coordinates (for the `mouse` input; `None` for the RGB canvas).
+    screen: Option<&'a Rect>,
+    /// The surface's part of the desktop canvas (`None`: its own canvas).
+    canvas: Option<&'a CanvasPlacement>,
+}
+
+impl<'a> ShaderInputs<'a> {
+    fn of(plan: &'a SurfacePlan, screen: Option<&'a Rect>) -> Self {
+        Self {
+            params: &plan.params,
+            monitor_index: plan.monitor_index,
+            workspace: plan.workspace,
+            screen,
+            canvas: plan.canvas.as_ref(),
+        }
+    }
+}
+
+/// Builds the constant buffer of one frame (advancing the shader clock).
+fn frame_constants(
+    clock: ClockSource<'_>,
+    program: &GpuProgram,
+    shader: &ShaderInputs<'_>,
+    (width, height): (u32, u32),
     inputs: &FrameInputs<'_>,
 ) -> FrameConstants {
-    let tick = clock.tick(inputs.now);
+    let tick = match clock.shared {
+        Some(shared) => clock.own.tick_shared(inputs.now, shared),
+        None => clock.own.tick(inputs.now),
+    };
+    let workspace = shader.workspace;
     let mut c = FrameConstants {
         time: tick.time,
         delta: tick.delta,
         frame: tick.frame,
         resolution: [width as f32, height as f32],
-        monitor_index,
+        monitor_index: shader.monitor_index,
         aspect: width as f32 / height.max(1) as f32,
         workspace_index: workspace.index,
         workspace_count: workspace.count,
         workspace_changed: workspace.seconds_since_change(inputs.now),
         local_time: inputs.local.seconds(),
         date: inputs.local.date(),
-        params: *params,
+        params: *shader.params,
         ..FrameConstants::default()
     };
+    c.set_canvas(shader.canvas.map(|p| &p.view));
     if program.mouse
-        && let Some(screen) = screen
+        && let Some(screen) = shader.screen
     {
         c.mouse = mouse_in(screen);
     }

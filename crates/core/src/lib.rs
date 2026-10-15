@@ -7,9 +7,13 @@
 //! [`event::Event`]s and [`command::Command`]s into a [`wm::WindowManager`] and applies the
 //! resulting [`event::Effect`]s. This separation makes the complete window management behaviour
 //! deterministic and testable on any platform.
+//!
+//! [`canvas`] defines virtual desktop coordinates and the desktop canvas that pictures and device
+//! layouts spanning several monitors share.
 
 #![warn(missing_docs)]
 
+pub mod canvas;
 pub mod color;
 pub mod command;
 pub mod event;
@@ -23,6 +27,7 @@ pub mod snapshot;
 pub mod window;
 pub mod wm;
 
+pub use canvas::{CanvasView, DesktopCanvas};
 pub use color::Color;
 pub use command::Command;
 pub use event::{BorderKind, Effect, Event, Stackbar, StackbarTab};

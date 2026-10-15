@@ -17,6 +17,8 @@
 mod audio;
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod canvas_tests;
 mod capture;
 mod compile;
 mod desktop;

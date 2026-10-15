@@ -42,8 +42,30 @@ pub(crate) fn directories(ctx: &Ctx<'_>) -> Vec<std::path::PathBuf> {
 
 /// A combo box of package names, with the `scenes` first.
 pub(crate) fn package_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, packages: &[Package], scenes: &[String]) {
+    package_combo_with(ui, ctx, path, packages, scenes, None);
+}
+
+/// [`package_combo`] with an entry `unset` (its label) at the top that removes the value.
+pub(crate) fn package_combo_with(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    packages: &[Package],
+    scenes: &[String],
+    unset: Option<&str>,
+) {
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-    egui::ComboBox::from_id_salt(path).selected_text(&current).width(200.0).show_ui(ui, |ui| {
+    let shown = match unset {
+        Some(label) if current.is_empty() => label.to_owned(),
+        _ => current.clone(),
+    };
+    egui::ComboBox::from_id_salt(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+        if let Some(label) = unset {
+            if ui.selectable_label(current.is_empty(), label).clicked() && !current.is_empty() {
+                ctx.reset(path);
+            }
+            ui.separator();
+        }
         for name in scenes {
             let resp = ui.selectable_label(*name == current, format!("{name} (scene)"));
             if resp.on_hover_text("A scene: a background with layers (Scenes tab)").clicked() && *name != current {
@@ -159,6 +181,68 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
     }
 }
 
+/// How `[wallpaper] span` is explained (the tooltip of its row).
+const SPAN_HELP: &str = "A wallpaper per monitor: every monitor shows a complete picture (span = false).\n\
+     One canvas over the desktop: every monitor renders its part of one picture, so wallpapers, \
+     scene layers and their animation continue across the edges (span = \"desktop\").\n\
+     One window over all monitors: the original span mode, one surface over the bounding box of \
+     all monitors (span = true).";
+
+/// A choice of a span selector: its label and the value written (`None` removes the key).
+type SpanChoice = (&'static str, Option<fn() -> Value>);
+
+/// The choices of `[wallpaper] span`.
+const GLOBAL_SPANS: [SpanChoice; 3] = [
+    ("A wallpaper per monitor", Some(|| Value::Boolean(false))),
+    ("One canvas over the desktop", Some(|| Value::String("desktop".into()))),
+    ("One window over all monitors", Some(|| Value::Boolean(true))),
+];
+
+/// The choices of the `span` of a `[[wallpaper.monitors]]` entry.
+const MONITOR_SPANS: [SpanChoice; 3] = [
+    ("spanned like the others", None),
+    ("with a picture of its own", Some(|| Value::String("monitor".into()))),
+    ("as part of the desktop canvas", Some(|| Value::String("desktop".into()))),
+];
+
+/// The choice that `value` (the key's current value) is, if any.
+fn span_choice(choices: &[SpanChoice], value: Option<&Value>) -> Option<usize> {
+    // `"monitor"` and `false` mean the same.
+    let normal = |v: Value| match v {
+        Value::String(s) if s == "monitor" => Value::Boolean(false),
+        other => other,
+    };
+    let written = |c: &SpanChoice| c.1.map(|f| normal(f()));
+    match value {
+        // Unset: the choice that removes the key, or the default (`false`).
+        None => choices
+            .iter()
+            .position(|c| c.1.is_none())
+            .or_else(|| choices.iter().position(|c| written(c) == Some(Value::Boolean(false)))),
+        Some(v) => {
+            let v = normal(v.clone());
+            choices.iter().position(|c| written(c).as_ref() == Some(&v))
+        }
+    }
+}
+
+/// A selector of a span value (`[wallpaper] span` or a monitor's override).
+fn span_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, choices: &[SpanChoice]) {
+    let current = ctx.value(path);
+    let selected = span_choice(choices, current.as_ref());
+    let text = selected.and_then(|i| choices.get(i)).map_or("(unknown value)", |c| c.0);
+    egui::ComboBox::from_id_salt((path, "span")).selected_text(text).width(220.0).show_ui(ui, |ui| {
+        for (i, choice) in choices.iter().enumerate() {
+            if ui.selectable_label(selected == Some(i), choice.0).clicked() && selected != Some(i) {
+                match choice.1 {
+                    Some(value) => ctx.set(path, value()),
+                    None => ctx.reset(path),
+                }
+            }
+        }
+    });
+}
+
 /// The tabs of the wallpaper page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum WallpaperTab {
@@ -184,7 +268,7 @@ fn tab_for(path: &KeyPath) -> (WallpaperTab, Option<String>) {
     match keys.get(1).copied() {
         Some("scenes") => (WallpaperTab::Scenes, keys.get(2).map(|s| (*s).to_owned())),
         Some("widgets") => (WallpaperTab::Widgets, None),
-        Some("enabled" | "default" | "monitors" | "params") => (WallpaperTab::Wallpaper, None),
+        Some("enabled" | "default" | "monitors" | "params" | "span") => (WallpaperTab::Wallpaper, None),
         _ => (WallpaperTab::Options, None),
     }
 }
@@ -229,7 +313,7 @@ pub(crate) fn wallpaper(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 ui,
                 ctx,
                 &wp,
-                &["enabled", "default", "monitors", "params", "scenes", "widgets", "directories"],
+                &["enabled", "default", "monitors", "params", "scenes", "widgets", "directories", "span"],
             );
             ui.separator();
             generic::fields(ui, ctx, &wp, &["directories"]);
@@ -248,6 +332,16 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
         widgets::row(ui, ctx, &p, "Wallpaper", Some("Used on monitors without an assignment below."), |ui, ctx| {
             package_combo(ui, ctx, &p, packages, &scenes);
         });
+        let p = wp.key("span");
+        widgets::row_with_help(
+            ui,
+            ctx,
+            &p,
+            "Several monitors",
+            Some("\"One canvas\" lets wallpapers flow seamlessly from one monitor to the next."),
+            Some(SPAN_HELP),
+            |ui, ctx| span_combo(ui, ctx, &p, &GLOBAL_SPANS),
+        );
     });
     widgets::section_title(ui, "Per monitor", Some("A different wallpaper (and parameters) for single monitors."));
     let list = wp.key("monitors");
@@ -270,7 +364,8 @@ fn wallpaper_tab(ui: &mut Ui, ctx: &mut Ctx<'_>, wp: &KeyPath, packages: &[Packa
                     ui.label(RichText::new(name).weak());
                 }
                 ui.label("shows");
-                package_combo(ui, ctx, &p.key("wallpaper"), packages, &scenes);
+                package_combo_with(ui, ctx, &p.key("wallpaper"), packages, &scenes, Some("the default"));
+                span_combo(ui, ctx, &p.key("span"), &MONITOR_SPANS);
                 widgets::problem_icon(ui, ctx, &p);
                 if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this assignment")) {
                     widgets::apply_element_op(ctx, &list, i, op);
@@ -354,4 +449,27 @@ pub(crate) fn rgb(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             });
         });
     generic::section(ui, ctx, &rgb, &["enabled", "source", "effect", "effect_params"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The span selectors show what the file says, in any of its spellings.
+    #[test]
+    fn span_choices_follow_the_file() {
+        let s = |v: &str| Value::String(v.into());
+        assert_eq!(span_choice(&GLOBAL_SPANS, None), Some(0), "the default: a wallpaper per monitor");
+        assert_eq!(span_choice(&GLOBAL_SPANS, Some(&Value::Boolean(false))), Some(0));
+        assert_eq!(span_choice(&GLOBAL_SPANS, Some(&s("monitor"))), Some(0));
+        assert_eq!(span_choice(&GLOBAL_SPANS, Some(&s("desktop"))), Some(1));
+        assert_eq!(span_choice(&GLOBAL_SPANS, Some(&Value::Boolean(true))), Some(2));
+        assert_eq!(span_choice(&GLOBAL_SPANS, Some(&s("sideways"))), None);
+        assert_eq!(span_choice(&MONITOR_SPANS, None), Some(0), "unset: like the others");
+        assert_eq!(span_choice(&MONITOR_SPANS, Some(&s("monitor"))), Some(1));
+        assert_eq!(span_choice(&MONITOR_SPANS, Some(&Value::Boolean(false))), Some(1));
+        assert_eq!(span_choice(&MONITOR_SPANS, Some(&s("desktop"))), Some(2));
+        assert_eq!(GLOBAL_SPANS[1].1.map(|f| f()), Some(s("desktop")), "written as in the docs");
+        assert!(MONITOR_SPANS[0].1.is_none(), "removes the override");
+    }
 }

@@ -80,9 +80,15 @@ pub(crate) fn measure(gpu: &Gpu, mut draw: impl FnMut(u32)) -> Measured {
     Measured { gpu_ms: gpu_ms / frames, cpu_us: cpu.as_secs_f64() * 1e6 / frames }
 }
 
-/// The constants of frame `i` of a wallpaper rendered at `size` (30 fps).
-fn constants(i: u32, size: (u32, u32), params: &params::PackedParams) -> FrameConstants {
-    FrameConstants {
+/// The constants of frame `i` of a wallpaper rendered at `size` (30 fps), on its own canvas or
+/// in the part `view` of the desktop canvas.
+pub(crate) fn constants(
+    i: u32,
+    size: (u32, u32),
+    params: &params::PackedParams,
+    view: Option<&tessera_core::CanvasView>,
+) -> FrameConstants {
+    let mut c = FrameConstants {
         time: i as f32 / 30.0,
         delta: 1.0 / 30.0,
         frame: i,
@@ -93,14 +99,22 @@ fn constants(i: u32, size: (u32, u32), params: &params::PackedParams) -> FrameCo
         date: [2026, 10, 15, 3],
         params: *params,
         ..FrameConstants::default()
-    }
+    };
+    c.set_canvas(view);
+    c
 }
 
-/// Renders every built-in wallpaper at `size` on `gpu` and prints the times.
+/// Renders every built-in wallpaper at `size` on `gpu` and prints the times: on its own canvas
+/// (as with `span = false`), and as the right monitor of a desktop canvas of two such monitors
+/// (`span = "desktop"`).
 fn bench_wallpapers(gpu: &Gpu, cache: &ShaderCache, size: (u32, u32)) {
     let target: RenderTexture = gpu.render_texture(size.0, size.1).unwrap();
+    let (w, h) = (i32::try_from(size.0).unwrap(), i32::try_from(size.1).unwrap());
+    let right = tessera_core::Rect::new(0, 0, w, h);
+    let canvas = tessera_core::DesktopCanvas::bounding([tessera_core::Rect::new(-w, 0, w, h), right]);
+    let view = canvas.view(right);
     println!("\n{} ({}x{}, software: {})", gpu.adapter, size.0, size.1, gpu.software);
-    println!("{:<10} {:>10} {:>10}", "wallpaper", "gpu ms", "cpu us");
+    println!("{:<10} {:>10} {:>10} {:>14} {:>14}", "wallpaper", "gpu ms", "cpu us", "desktop gpu ms", "desktop cpu us");
     for b in WALLPAPERS {
         let package = Package::load_builtin(b);
         let program = package.program();
@@ -111,10 +125,14 @@ fn bench_wallpapers(gpu: &Gpu, cache: &ShaderCache, size: (u32, u32)) {
         let packed = params::resolve(&specs, &[]).packed();
         let textures = Default::default();
         let m = measure(gpu, |i| {
-            let c = constants(i, size, &packed);
+            let c = constants(i, size, &packed, None);
             gpu.draw_program(&target.rtv, size.0, size.1, &ps, &textures, &c).unwrap();
         });
-        println!("{:<10} {:>10.3} {:>10.1}", b.name, m.gpu_ms, m.cpu_us);
+        let d = measure(gpu, |i| {
+            let c = constants(i, size, &packed, Some(&view));
+            gpu.draw_program(&target.rtv, size.0, size.1, &ps, &textures, &c).unwrap();
+        });
+        println!("{:<10} {:>10.3} {:>10.1} {:>14.3} {:>14.1}", b.name, m.gpu_ms, m.cpu_us, d.gpu_ms, d.cpu_us);
     }
 }
 

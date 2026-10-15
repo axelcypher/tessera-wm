@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime};
 use serde::Serialize;
 use tessera_config::RgbConfig;
 use tessera_config::fx::{Parallax, WallpaperLayer};
-use tessera_core::{MonitorInfo, Rect};
+use tessera_core::{CanvasView, DesktopCanvas, MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
 use crate::package::params::PackedParams;
@@ -52,6 +52,26 @@ pub enum SurfaceKey {
     Monitor(String),
     /// One window spanning all monitors.
     Span,
+}
+
+/// Where a surface lies in the desktop canvas (`span = "desktop"`, see
+/// [`tessera_core::canvas`]): its shaders get canvas coordinates, its scene layers are placed on
+/// the canvas and follow the cursor over the whole canvas, and it shares its time with the other
+/// surfaces of the canvas that show the same program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasPlacement {
+    /// The canvas: the bounding box of the monitors that share it (virtual desktop coordinates).
+    pub canvas: DesktopCanvas,
+    /// The part of the canvas this surface shows.
+    pub view: CanvasView,
+}
+
+impl CanvasPlacement {
+    /// The placement of a surface covering `area` (virtual desktop coordinates) in `canvas`.
+    #[must_use]
+    pub fn new(canvas: DesktopCanvas, area: Rect) -> Self {
+        Self { canvas, view: canvas.view(area) }
+    }
 }
 
 /// The image layers a surface draws over its program (a scene, see
@@ -109,6 +129,8 @@ pub struct SurfacePlan {
     /// Audio capture is on (`[wallpaper] audio`): audio widgets wait for audio. Without it they
     /// do not look for it at all.
     pub widget_audio: bool,
+    /// The surface's part of the desktop canvas (`None`: the surface is its own canvas).
+    pub canvas: Option<CanvasPlacement>,
 }
 
 /// A wallpaper program rendered straight into the RGB canvas (at a few thousand pixels),
@@ -132,6 +154,9 @@ pub struct ProxyPlan {
     pub region: [f32; 4],
     /// Workspace inputs of the shader.
     pub workspace: WorkspaceInputs,
+    /// The surface's part of the desktop canvas, so that the LEDs see the same picture and time
+    /// as the monitor.
+    pub canvas: Option<CanvasPlacement>,
 }
 
 /// What the RGB canvas shows.
@@ -271,7 +296,8 @@ pub fn effective_scale(render_scale: f32, max_height: u32, height: u32) -> f32 {
 pub struct WindowConfig {
     /// Create wallpaper windows.
     pub enabled: bool,
-    /// One window spanning all monitors.
+    /// One window spanning all monitors (`span = true`; the desktop canvas uses a window per
+    /// monitor).
     pub span: bool,
     /// Poll window coverage once per second (fallback without the daemon).
     pub poll_coverage: bool,

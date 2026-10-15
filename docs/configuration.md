@@ -988,7 +988,7 @@ packages and their parameters.
 | `render_scale` | number | `1.0` | Internal render resolution relative to the monitor (0.1–1.0). |
 | `scenes` | table of WallpaperScene | `{}` | Composed wallpapers: a background with image layers that follow the mouse (see below). |
 | `schedule` | list of WallpaperSchedule | `[]` | Time-of-day schedules and rotating playlists (the first matching entry wins). |
-| `span` | bool | `false` | Render one wallpaper spanning all monitors instead of one per monitor. |
+| `span` | bool or string | `false` | How wallpapers are laid out over several monitors: `false` (or `"monitor"`) a complete wallpaper per monitor; `"desktop"` one seamless canvas over all monitors, every monitor rendering its own part; `true` one window over the bounding box of all monitors (the original span mode). See [wallpapers.md](wallpapers.md#multiple-monitors-and-span-mode). |
 | `widgets` | list of WallpaperWidget | `[]` | Widgets drawn over the wallpaper on chosen monitors, e.g. an audio trace like a heart monitor (see below). |
 
 ### [[wallpaper.monitors]]
@@ -996,8 +996,9 @@ packages and their parameters.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `monitor` | integer |  | Monitor index (same order as the window manager). |
-| `params` | table of ParamValue |  | Parameter overrides. |
-| `wallpaper` | string |  | Name of the wallpaper package. |
+| `params` | table of ParamValue |  | Parameter overrides (of the wallpaper of this entry). |
+| `span` | string |  | `"desktop"`: this monitor is part of the desktop canvas; `"monitor"`: it keeps a picture of its own. Overrides `[wallpaper] span` for this monitor (not with `span = true`). |
+| `wallpaper` | string | `""` | Name of the wallpaper package or scene; empty or omitted: `default` and the schedule decide (an entry may set `span` alone). |
 
 ### [wallpaper.scenes.\<name>]
 

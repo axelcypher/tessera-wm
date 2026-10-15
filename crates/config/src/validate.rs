@@ -556,8 +556,19 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     let mut seen = BTreeSet::new();
     for (i, m) in w.monitors.iter().enumerate() {
+        let base = format!("wallpaper.monitors[{i}]");
         if !seen.insert(m.monitor) {
-            c.error(format!("wallpaper.monitors[{i}].monitor"), format!("monitor {} is assigned twice", m.monitor));
+            c.error(format!("{base}.monitor"), format!("monitor {} is assigned twice", m.monitor));
+        }
+        wallpaper_monitor_span(c, w, m, &base);
+        let unnamed = m.wallpaper.trim().is_empty();
+        if unnamed && !m.params.is_empty() {
+            c.warn(
+                format!("{base}.params"),
+                "parameters belong to the wallpaper of the entry; without wallpaper they are ignored",
+            );
+        } else if unnamed && m.span.is_none() {
+            c.warn(&base, "changes nothing: set wallpaper or span");
         }
     }
     wallpaper_schedule(c, w);
@@ -626,6 +637,26 @@ fn fx(c: &mut Checker, cfg: &Config) {
         if let Some(n) = d.led_count {
             c.range_i(&format!("{base}.led_count"), i64::from(n), 1, 10_000);
         }
+    }
+}
+
+/// The `span` of a `[[wallpaper.monitors]]` entry.
+fn wallpaper_monitor_span(
+    c: &mut Checker,
+    w: &crate::fx::WallpaperConfig,
+    m: &crate::fx::WallpaperMonitor,
+    base: &str,
+) {
+    use crate::fx::WallpaperSpan;
+    match (m.span, w.span) {
+        (Some(WallpaperSpan::Window), _) => c.error(
+            format!("{base}.span"),
+            "true (one window over all monitors) can only be set in [wallpaper] span; use \"desktop\" or \"monitor\"",
+        ),
+        (Some(_), WallpaperSpan::Window) => {
+            c.warn(format!("{base}.span"), "has no effect while [wallpaper] span = true (one window over all monitors)")
+        }
+        _ => {}
     }
 }
 
@@ -810,7 +841,7 @@ fn wallpaper_schedule(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
         if s.shuffle && s.playlist.len() < 2 {
             c.warn(format!("{base}.shuffle"), "only used by a playlist with two or more wallpapers");
         }
-        if w.span && s.monitor.is_some_and(|m| m != 0) {
+        if w.span == crate::fx::WallpaperSpan::Window && s.monitor.is_some_and(|m| m != 0) {
             c.warn(format!("{base}.monitor"), "in span mode the wallpaper follows the entries for monitor 0");
         }
         // An earlier entry without a time range for the same monitors always matches first.
@@ -1250,5 +1281,36 @@ mod tests {
         );
         assert_eq!(w.len(), 3, "{w:#?}");
         assert!(w[0].contains("shuffle") && w[1].contains("span mode") && w[2].contains("never applies"), "{w:#?}");
+    }
+
+    #[test]
+    fn span_modes_and_monitor_overrides() {
+        // The desktop canvas with one monitor keeping its own picture; an entry may set span alone.
+        let ok = "[wallpaper]\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 2\nspan = \"monitor\"\n\
+                  [[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"plasma\"\nparams = { speed = 2 }\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let cfg = parse_str(ok, "test").unwrap();
+        assert_eq!(cfg.wallpaper.span, crate::fx::WallpaperSpan::Desktop);
+        assert_eq!(cfg.wallpaper.monitors[0].wallpaper, "", "the wallpaper of an entry is optional");
+        // Per-monitor schedules apply in the desktop canvas (every monitor has its surface).
+        let desktop_schedule =
+            "[wallpaper]\nspan = \"desktop\"\n[[wallpaper.schedule]]\nmonitor = 2\nwallpaper = \"a\"\n";
+        assert!(warnings(desktop_schedule).is_empty());
+        // `true` per monitor is refused; overrides do nothing under `span = true`.
+        let e = errors("[[wallpaper.monitors]]\nmonitor = 1\nspan = true\n");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with("error: wallpaper.monitors[0].span: true (one window over all monitors)"), "{e:?}");
+        let w = warnings("[wallpaper]\nspan = true\n[[wallpaper.monitors]]\nmonitor = 1\nspan = \"monitor\"\n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("wallpaper.monitors[0].span: has no effect while [wallpaper] span = true"), "{w:?}");
+        // Entries without a wallpaper: parameters have nothing to apply to, nothing at all changes nothing.
+        let w = warnings(
+            "[[wallpaper.monitors]]\nmonitor = 1\nparams = { speed = 1 }\n[[wallpaper.monitors]]\nmonitor = 2\n",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("wallpaper.monitors[0].params: parameters belong to the wallpaper"), "{w:?}");
+        assert!(w[1].contains("wallpaper.monitors[1]: changes nothing"), "{w:?}");
+        let e = crate::parse_str("[wallpaper]\nspan = \"everywhere\"\n", "test").unwrap_err().to_string();
+        assert!(e.contains("unknown span 'everywhere'"), "{e}");
     }
 }

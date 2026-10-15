@@ -19,10 +19,16 @@ float2 hash22(float2 p)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed;
-    float2 p = pos.xy / max(resolution.y, 1.0); // aspect correct, 0..1 vertically
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor):
+    // aspect correct, 0..1 vertically.
+    float height = max(canvas_size.y, 1.0);
+    float2 p = canvas_pos(uv) / height;
+    float2 c = canvas_uv(uv);
+    // One render pixel in units of the canvas height.
+    float texel = canvas_rect.w / (max(resolution.y, 1.0) * height);
 
-    float3 col = tint.rgb * (0.6 + 0.4 * uv.y);
-    col += float3(0.03, 0.01, 0.05) * exp(-abs(uv.y - 0.55) * 4.0); // faint galactic band
+    float3 col = tint.rgb * (0.6 + 0.4 * c.y);
+    col += float3(0.03, 0.01, 0.05) * exp(-abs(c.y - 0.55) * 4.0); // faint galactic band
 
     [unroll] for (int i = 0; i < 4; i++)
     {
@@ -36,7 +42,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
         float present = step(1.0 - density, hash12(cell + 91.0 + fi));
         float2 offset = (h - 0.5) * 0.6;     // keep the star inside its cell
         float d = length(f - offset);
-        float pixel = scale / max(resolution.y, 1.0); // one pixel in cell units
+        float pixel = scale * texel; // one render pixel in cell units
         float size = max((0.035 + 0.05 * h.y) * (1.0 - fi * 0.15), 1.2 * pixel);
         float core = saturate(1.0 - d / size);
         float halo = 0.04 * size / (d + size);

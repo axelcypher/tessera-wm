@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::bar::MonitorFacts;
-use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene};
+use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene, WallpaperSpan};
 use tessera_config::widget::WallpaperWidget;
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
-use tessera_core::{MonitorInfo, Rect, StateSnapshot};
+use tessera_core::{DesktopCanvas, MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Notification, Response};
 
 use crate::audio::{AudioFrame, AudioStatus};
@@ -32,8 +32,8 @@ use crate::package::params::{self, PackedParams};
 use crate::package::{PackageKind, Program, Registry, SearchDir};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, ProxyPlan, RenderPlan, RgbPlan,
-    ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
+    CanvasPlacement, CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, ProxyPlan, RenderPlan,
+    RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
 use crate::widgets::WidgetPlan;
@@ -164,6 +164,8 @@ struct Assignment {
     size: [u32; 2],
     /// The widgets drawn over the wallpaper.
     widgets: Vec<WidgetPlan>,
+    /// The surface's part of the desktop canvas.
+    canvas: Option<CanvasPlacement>,
 }
 
 /// Where a monitor's wallpaper comes from (highest precedence first).
@@ -268,6 +270,16 @@ fn devices_json(telemetry: &Telemetry) -> Value {
         })
         .collect();
     Value::Array(list)
+}
+
+/// A surface's place in the desktop canvas for the status: the canvas in virtual desktop
+/// coordinates (`[x, y, width, height]`) and the surface in canvas pixels (`view`).
+fn canvas_json(c: &CanvasPlacement) -> Value {
+    let r = c.canvas.rect;
+    json!({
+        "rect": [r.x, r.y, r.width, r.height],
+        "view": [c.view.offset[0], c.view.offset[1], c.view.size[0], c.view.size[1]],
+    })
 }
 
 impl Service {
@@ -528,11 +540,12 @@ impl Service {
         if let Some((entry, name)) = playlist::pick(&self.wallpaper.schedule, index, self.local.wall) {
             return Choice { name: name.trim().to_owned(), schedule: Some(entry) };
         }
+        // An entry without a wallpaper (one that only sets `span`) leaves the choice to `default`.
         let name = self
             .wallpaper
             .monitors
             .iter()
-            .find(|m| m.monitor == index)
+            .find(|m| m.monitor == index && !m.wallpaper.trim().is_empty())
             .map_or_else(|| self.wallpaper.default.clone(), |e| e.wallpaper.clone());
         Choice { name, schedule: None }
     }
@@ -629,6 +642,7 @@ impl Service {
         let size = |r: &tessera_core::Rect| {
             [u32::try_from(r.width).unwrap_or(1).max(1), u32::try_from(r.height).unwrap_or(1).max(1)]
         };
+        let window_span = self.wallpaper.span == WallpaperSpan::Window;
         #[allow(clippy::type_complexity)]
         let targets: Vec<(
             usize,
@@ -637,7 +651,7 @@ impl Service {
             Option<PauseReason>,
             WorkspaceInputs,
             [u32; 2],
-        )> = if self.wallpaper.span {
+        )> = if window_span {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             vec![(0, SurfaceKey::Span, None, decision.span(), self.focused_workspace_inputs(), size(&bbox))]
         } else {
@@ -651,10 +665,15 @@ impl Service {
                 })
                 .collect()
         };
-        let span_box = self.wallpaper.span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let span_box = window_span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let canvas = self.desktop_canvas();
         targets
             .into_iter()
             .map(|(index, key, monitor, pause, workspace, size)| {
+                let canvas = monitor
+                    .as_ref()
+                    .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
+                    .map(|m| CanvasPlacement::new(canvas, m.info.rect));
                 let widgets = self.widget_plans(monitor.as_ref(), span_box);
                 let (choice, scene, package, layers) = self.wallpaper_for(index);
                 let image_layers = scene.and_then(|s| self.layer_plan(&choice.name, s));
@@ -675,9 +694,22 @@ impl Service {
                     workspace,
                     size,
                     widgets,
+                    canvas,
                 }
             })
             .collect()
+    }
+
+    /// The desktop canvas: the bounding box of the monitors that take part in it
+    /// (`span = "desktop"`, or their `[[wallpaper.monitors]]` entry says so). It follows the
+    /// monitors: hot-plug, resolution and arrangement changes arrive as [`Input::Monitors`].
+    fn desktop_canvas(&self) -> DesktopCanvas {
+        DesktopCanvas::bounding(
+            self.monitors
+                .iter()
+                .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
+                .map(|m| m.info.rect),
+        )
     }
 
     /// The widgets of a surface: those of `monitor`, or of every monitor in its area of the
@@ -732,7 +764,7 @@ impl Service {
             return None;
         }
         let (monitor, note) = self.sample_monitor()?;
-        if self.wallpaper.span {
+        if self.wallpaper.span == WallpaperSpan::Window {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             assignments.iter().find(|a| a.key == SurfaceKey::Span)?;
             return Some((SurfaceKey::Span, region_in(&monitor.info.rect, &bbox), note));
@@ -783,6 +815,7 @@ impl Service {
                     surface: a.size,
                     region,
                     workspace: a.workspace,
+                    canvas: a.canvas,
                 };
                 return (Some(CanvasSource::Proxy(Box::new(proxy))), Value::Null, note);
             }
@@ -831,6 +864,7 @@ impl Service {
                 widgets: a.widgets.clone(),
                 widget_fps: self.wallpaper.fps.max(1),
                 widget_audio: self.wallpaper.audio,
+                canvas: a.canvas,
             })
             .collect();
         let rgb = self.rgb.enabled.then(|| RgbPlan {
@@ -888,7 +922,7 @@ impl Service {
         let enabled = self.wallpaper.enabled && self.gpu_disabled.is_none();
         let windows = WindowConfig {
             enabled,
-            span: self.wallpaper.span,
+            span: self.wallpaper.span == WallpaperSpan::Window,
             poll_coverage: enabled && self.wallpaper.pause_when_covered && self.daemon.is_none(),
             track_fullscreen: enabled && self.wallpaper.pause_on_fullscreen,
         };
@@ -896,6 +930,7 @@ impl Service {
         let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.program.name.clone())).collect();
         if self.emitted.wallpapers.as_ref().is_some_and(|w| *w != wallpapers) {
             let list: Vec<Value> = wallpapers.iter().map(|(i, n)| json!({ "monitor": i, "name": n })).collect();
+            // `span` is written like in the file: false, true or "desktop".
             notifications
                 .push(notification("wallpaper-changed", json!({ "span": self.wallpaper.span, "monitors": list })));
         }
@@ -1045,7 +1080,7 @@ impl Service {
             }
         }
         let target = match monitor {
-            Some(_) if self.wallpaper.span => {
+            Some(_) if self.wallpaper.span == WallpaperSpan::Window => {
                 return Response::error("span mode shows a single wallpaper on all monitors; omit --monitor");
             }
             Some(i) if !self.monitors.is_empty() && i >= self.monitors.len() => {
@@ -1149,6 +1184,7 @@ impl Service {
                     "id": a.monitor.as_ref().map(|m| m.info.id.clone()),
                     "name": a.monitor.as_ref().map(|m| m.info.name.clone()),
                     "span": a.key == SurfaceKey::Span,
+                    "canvas": a.canvas.map(|c| canvas_json(&c)),
                     "wallpaper": a.program.name,
                     "scene": a.layers.as_ref().map(|l| l.scene.clone()),
                     "origin": a.program.origin,

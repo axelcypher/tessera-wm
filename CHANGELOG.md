@@ -21,8 +21,23 @@ such as `-rc.1`.
   `enabled = false` (also in `policy.toml`) to switch it off.
 * New section `[desktop_icons]` (`opacity`, `hidden`, `auto_hide`, `auto_hide_delay`, `fade`).
   The defaults leave the desktop icons alone.
+* `[wallpaper] span` also takes `"desktop"` (one seamless canvas over all monitors) and
+  `"monitor"` (the same as `false`). `false` stays the default and `true` keeps its meaning (one
+  window over all monitors), so existing files look as before. `[[wallpaper.monitors]]` entries
+  have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
 
 ### Added
+
+* Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
+  its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
+  the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
+  preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
+  show the same wallpaper share its time and render on a common frame grid. All built-in
+  wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
+  coordinates in physical pixels (negative left of and above the primary monitor; see
+  docs/wallpapers.md, "The desktop canvas", and `tessera_core::canvas`) and follows hot-plug and
+  arrangement changes. The settings application has a selector on the Wallpaper tab and per
+  monitor.
 
 * Settings application: **Start Tessera when I sign in** on the Daemon page (the per user
   login entry of `tesserac autostart`, no administrator rights needed). It acts at once, shows
