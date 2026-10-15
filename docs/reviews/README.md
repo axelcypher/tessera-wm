@@ -21,6 +21,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
+| 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -47,6 +48,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
+| 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -55,6 +57,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
+| 10 – Desktop-Icons (Nachtrag: P10v3-N1 bis N3, Testisolation) | 4 | 9.0 | **bestanden** | [phase-10-attempt-4.md](phase-10-attempt-4.md) |
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
@@ -107,7 +110,12 @@ abgelegt und begründet die vergebene Note.
   - R3-5: Pass-through am Ende eines Oneshot-Modus.
 
   Offen bleibt R3-7: kein Integrationstest des echten Executors auf Windows (bräuchte den
-  UI-Thread mit Tray, globalen Hooks und echten Fenstern).
+  UI-Thread mit Tray, globalen Hooks und echten Fenstern). Nachgeprüft in Versuch 4 (8.7;
+  Simulation mit 25 000 Fällen je Modus grün). Offen aus Versuch 4, niedrig (in Arbeit):
+  P3v4-N1 (Fenster eines Arbeitsbereichs ohne Kachelung zählen als `Location::Tiled` und
+  springen nach Win+Pfeil beim Wiederherstellen zurück, `manager.rs:1097`); vermutet: beim
+  Zeigen minimiert versteckter, nativ maximierter Fenster prüft `unmaximize_now` zu früh, ob
+  das Fenster noch minimiert ist.
 - **Phase 4:** Mit 8.7 bestanden. V3-N1 bis V3-N5 sind nach dem Review in `199d498` behoben,
   nicht nachgeprüft (Poller der Helligkeit, Wetter-Abruf nach einer Vorhersage, Prüfung der
   schwebenden Leiste mit Overrides und physischen Pixeln, Doku, Migration der unteren Leiste).
@@ -246,7 +254,12 @@ abgelegt und begründet die vergebene Note.
   migrierte Datei 387–426 ms → 13–18 ms, Auswertung pro Fenster unverändert). Die niedrigen
   Befunde aus Versuch 4 sind nach dem Review in `9b46f1c` behoben, nicht nachgeprüft (negierte
   Bedingungen zählen nur noch neben `exe`/Pfad als Abdeckung, die Probe kennt alle üblichen
-  Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus):
+  Orte, `exclude` nimmt geteilte Host-Prozesse nicht mehr heraus). Nachgeprüft in Versuch 5
+  (9.0; an der echten `applications.json` belegt, Kompilierzeit unverändert). Offen aus
+  Versuch 5, niedrig (in Arbeit): P8v5-N1 (eigene Regel mit genau den Bedingungen eines
+  Community-`ignore`s aus Klasse plus negiertem Titel hebt es nicht auf; nur Ableton Live) und
+  P8v5-N2 (die Probe kennt nur `C:\Users\Public`; ein Pfad im echten Benutzerprofil hebt z. B.
+  Zooms `ignore` auf). Die Befunde aus Versuch 4:
   - P8v4-N1: Negierte Klassen- oder Titelbedingungen zählen immer als Abdeckung, auch wenn jedes
     Fenster sie erfüllt (`class != ""` hebt 54 von 168 `ignore`s auf); die Doku sagt das
     Gegenteil.
@@ -284,7 +297,11 @@ abgelegt und begründet die vergebene Note.
   (P10v2-N1 bis N4) sind in `585a4e4` behoben, nachgeprüft in Versuch 3 (8.9). Die Befunde aus
   Versuch 3 sind nach dem Review behoben, nicht nachgeprüft: N1 und N2 in `ae5ef05`, N3 und die
   Testisolation in `f1c6798` (eigener IPC-Namespace `TESSERA_IPC_NAMESPACE` für alle Tests; eine
-  ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Die Befunde:
+  ungültige Angabe ergibt einen abgeleiteten Namespace, nie die Standardnamen). Nachgeprüft in
+  Versuch 4 (9.0). Offen aus Versuch 4, niedrig (in Arbeit): P10v4-N1 (zurückgehaltene Eingabe
+  wird nicht verworfen, wenn die folgende nicht zählt, und später ohne erneute Prüfung von
+  Fokus und Cursor gemeldet); vermutet: ein sehr kleines Zeitfenster zwischen neuer
+  Icon-Ansicht und `Found` im Manager. Die Befunde aus Versuch 3:
   - P10v3-N1: Ein Modifikator, der vor einem Tessera-Hotkey gedrückt wird, zählt als Aktivität
     (15 von 25 Drücken bei 150 ms Vorlauf); die Doku verspricht mehr.
   - P10v3-N2: `observe_icons` deutet weiter die aktuelle Ansicht; das 2-s-Polling des Tabs lässt
