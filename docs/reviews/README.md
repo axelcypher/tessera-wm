@@ -42,7 +42,10 @@ abgelegt und begründet die vergebene Note.
   Style-Worker, M4 Property-Test, N1–N7).
 - **Phase 4:** Mit 8.7 bestanden. Offen sind nur niedrige Befunde (V3-N1 bis V3-N6, davon zwei
   zur Migration) sowie die `--stats`-Messung unter Windows.
-- **Phase 6:** Korrekturen für Versuch 3 umgesetzt (alle Befunde aus Versuch 2); Review steht aus.
+- **Phase 6:** Mit 8.6 bestanden. Offen: P6-N20 (automatisches Neuladen und das nächste Undo
+  fassen zwei Änderungen zusammen), P6-N21 (Dialogtext) und die Vorschläge zur
+  Übersichtlichkeit (Icon-Gruppen pro Zeile, Gruppierung der allgemeinen Seite, Suche über alle
+  Einstellungen, einzeilige Eingabe neuer Tastenbelegungen).
 - **Phase 5 (Windows):** Zwei Nanoleaf-Reconnect-Tests laufen unter Windows nicht, weil ihr
   Auslöser (Senden schlägt nach ICMP „port unreachable“ fehl) Linux-Verhalten ist. Zu prüfen:
   Ob der Reconnect unter Windows auch ohne Sendefehler ausgelöst wird (z. B. über die HTTP-API).
