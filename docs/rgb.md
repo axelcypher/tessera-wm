@@ -20,9 +20,10 @@ shared, animated picture. These backends are supported:
 Philips Hue (Entertainment API, DTLS) and the vendors' own SDKs (Corsair iCUE, Logitech G HUB)
 are not supported directly; use OpenRGB for other Corsair and Logitech devices (the
 Asetek-made Corsair coolers, the H110i GTX among them, are recognised but not supported: see [A
-Corsair liquid cooler](#a-corsair-liquid-cooler)). Unlike SignalRGB
-there is no graphical layout editor: devices are placed with coordinates in `tessera.toml`,
-and `tesserac fx devices --leds` shows the result as a text drawing
+Corsair liquid cooler](#a-corsair-liquid-cooler)). Like in SignalRGB,
+the devices are arranged on a canvas: in the settings app's **Device layout** (RGB page, see
+[settings.md](settings.md#device-layout)) with the mouse, or with coordinates in `tessera.toml`;
+`tesserac fx devices --leds` shows the result as a text drawing
 ([Checking the layout](#checking-the-layout)).
 
 RGB is off by default. Turn it on with `[rgb] enabled = true` in `tessera.toml`; the
@@ -53,6 +54,65 @@ and may stick out of the canvas (LEDs outside sample the nearest edge).
       └──────────────────────────────────────────┘ (1,1)
 ```
 
+These *canvas coordinates* cover one monitor. To light devices beside and below the monitors,
+or devices on more than one monitor, place them on the desktop instead
+([Placing devices on the desktop](#placing-devices-on-the-desktop)).
+
+### Placing devices on the desktop
+
+With `position` and `size` a device is placed in **desktop pixels**: the coordinates Windows
+gives the monitors (Settings → System → Display arrangement), the same coordinates the window
+manager and the wallpapers use. The origin is the top-left corner of the primary monitor; a
+monitor left of or above it has negative coordinates, a monitor turned to portrait is simply a
+tall rectangle, and every monitor counts in its own physical pixels whatever its scaling. A
+device can lie on a monitor, beside it (a microphone) or below it (the keyboard, the mouse):
+
+```text
+                                                             ┌──────────┐
+               ┌─────────────────────────────────────────────┤monitor 2 │
+┌──────────────┤  monitor 1 (primary): (0, 0)                │(portrait)│
+│ monitor 0    │                                             │          │
+│ (-1920, 300) │   ● ● ● ● ● ● ●   strip   ● ● ● ● ● ● ●     │          │
+└──────────────┴─────────────────────────────────────────────┤          │
+ ┌─┐          ┌──── keyboard ─────┐  ┌mouse┐                 │          │
+ │●│          │ ● ● ● ● ● ● ● ● ● │  │ ● ● │                 └──────────┘
+ └─┘          └───────────────────┘  └─────┘
+ mic
+```
+
+```toml
+[[rgb.devices]]
+name = "Keyboard"
+backend = "qmk"
+position = [300, 1520]     # top-left corner, desktop pixels
+size = [1700, 560]         # width, height in desktop pixels
+rotation = -4              # turned slightly anticlockwise
+```
+
+The canvas then covers the desktop (`tesserac fx status` shows it under `rgb.frame`):
+
+* **Effects** cover the monitors and all devices. An effect is a picture of its own, so a wave
+  that leaves the monitors simply continues across the keyboard and the microphone.
+* **Wallpaper and screen**: there is only a picture where there is a monitor. A device beside or
+  below the monitors takes the colour of the **nearest point of the nearest monitor**, like an
+  ambient light, and never the colour of an empty corner between monitors of different sizes.
+  With a wallpaper that spans all monitors (`[wallpaper] span = true`) the whole span is
+  sampled, so every device follows the monitor it is next to and an effect that runs across the
+  monitors runs across the devices. With one wallpaper per monitor (and with `source =
+  "screen"`), only `sample_monitor` is sampled: devices next to other monitors take the colour
+  of its nearest edge.
+
+As soon as one device has a `position`, devices with canvas coordinates (`x`, `y`, `width`,
+`height`) are placed on `sample_monitor` (with an effect as well: then they are no longer on the
+2:1 effect canvas but on that monitor). Without any `position` nothing changes.
+
+The device positions are not tied to a monitor: if you rearrange the monitors in Windows or make
+another monitor the primary one, the desktop coordinates of the monitors change, and the devices
+need to be moved too (the device layout shows where they are now).
+
+All LED positions are computed when the configuration, a device's LED count or the monitors
+change, never per frame.
+
 ### Sources
 
 `[rgb] source` selects what is painted on the canvas:
@@ -77,14 +137,19 @@ and may stick out of the canvas (LEDs outside sample the nearest edge).
 | `ring`       | Around the edge of the rectangle, **clockwise starting at the top-left corner**: along the top edge to the right, down the right edge, back along the bottom, up the left edge. LEDs are spaced evenly along the *physical* perimeter, taking the canvas aspect ratio into account, so a 16:9 rectangle gets more LEDs on its long edges. |
 | `circle`     | Evenly on the ellipse inscribed in the rectangle (fans, round lamps), **clockwise starting at the top** (12 o'clock). `rotation` moves the first LED clockwise. |
 | `custom`     | At the positions listed in `leds = [[x, y], …]`, in LED order, relative to the rectangle (`[0, 0]` its top-left, `[1, 1]` its bottom-right corner). LEDs beyond the list sample the centre of the rectangle. |
+| `matrix`     | Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel; without `columns` about square). |
+| `point`      | Every LED at the centre of the rectangle: one colour (a lamp, a single LED). |
 
 `reverse = true` inverts the LED order of any layout (a `ring` then runs counter-clockwise,
-ending at the top-left corner).
+ending at the top-left corner). `flip_x = true` mirrors the LED positions left to right inside
+the rectangle, `flip_y = true` top to bottom (a device seen from behind, a strip mounted upside
+down); mirroring happens before the rotation.
 
 `rotation` (degrees, −360 to 360) turns the LED positions clockwise around the centre of the
 rectangle. The turn happens in physical units, so `rotation = 90` makes a horizontal strip
 vertical even on a wide canvas; for `circle` it moves where the first LED sits instead. Points
-rotated out of the canvas sample its nearest edge.
+rotated out of the canvas sample its nearest edge. A device placed on the desktop (`position`)
+turns as a whole, also a `circle`.
 
 A `circle` is only round if its rectangle is square on the canvas. The canvas has the aspect
 ratio of the sampled monitor with `source = "wallpaper"` or `"screen"` (16:9: use a `height` of
@@ -98,11 +163,12 @@ zone's matrix, if it has one.
 
 ### Checking the layout
 
-There is no graphical layout editor (as in SignalRGB): devices are placed with the numbers
-above. To check the result, `tesserac fx devices --leds` draws where the running service put
-every LED (after `auto` layouts, rotation and the canvas aspect ratio are applied), one letter
-per device, the first LED of each device in lower case so the direction shows, `*` where
-devices overlap:
+The settings app's **Device layout** (RGB page) shows the monitors and every device with its
+LEDs, in the colours the running service gives them ([settings.md](settings.md#device-layout)).
+On the command line, `tesserac fx devices --leds` draws where the running service samples every
+LED on the canvas (after `auto` layouts, rotation, the canvas aspect ratio and, for devices on
+the desktop, the nearest monitor are applied), one letter per device, the first LED of each
+device in lower case so the direction shows, `*` where devices overlap:
 
 ```text
 LED positions on the RGB canvas (x to the right, y down; lower case: the first LED of a device, *: LEDs of several devices)
@@ -237,13 +303,17 @@ One table per device. Keys that only apply to some backends are marked.
 | `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). **gigabyte-fusion2**: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [A Gigabyte mainboard](#a-gigabyte-mainboard-rgb-fusion-2)). |
 | `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). **gigabyte-fusion2** D_LED zones: the number of LEDs on the strip (at most 1024; 256 on the 5711 and 8950). |
 | `razer_device` | string          | –            | **razer** (required): `keyboard`, `mouse`, `mousepad`, `headset`, `keypad` or `chromalink`. |
-| `x`, `y`       | float −1.0–2.0  | `0.0`        | Top-left corner of the device on the canvas. |
-| `width`        | float 0.0–4.0   | `1.0`        | Width on the canvas. |
-| `height`       | float 0.0–4.0   | `0.1`        | Height on the canvas. |
-| `layout`       | string          | `"auto"`     | `auto`, `horizontal`, `vertical`, `ring`, `circle` or `custom` (see [Layouts](#layouts)). |
+| `x`, `y`       | float −1.0–2.0  | `0.0`        | Top-left corner of the device on the canvas. Not used with `position`. |
+| `width`        | float 0.0–4.0   | `1.0`        | Width on the canvas. Not used with `position`. |
+| `height`       | float 0.0–4.0   | `0.1`        | Height on the canvas. Not used with `position`. |
+| `position`     | `[x, y]`, ±100000 | –          | Places the device on the desktop: the top-left corner of its rectangle in desktop pixels, before the rotation (see [Placing devices on the desktop](#placing-devices-on-the-desktop)). Needs `size`. |
+| `size`         | `[width, height]`, 1–100000 | – | With `position`: the size of the rectangle in desktop pixels. |
+| `layout`       | string          | `"auto"`     | `auto`, `horizontal`, `vertical`, `ring`, `circle`, `custom`, `matrix` or `point` (see [Layouts](#layouts)). |
+| `columns`      | integer 1–10000 | –            | `layout = "matrix"`: LEDs per row (default: about square). |
 | `leds`         | list of `[x, y]`| `[]`         | `layout = "custom"` (required there): LED positions relative to the rectangle, each coordinate −1.0–2.0. |
-| `rotation`     | float −360–360  | `0`          | Clockwise rotation in degrees around the centre of the rectangle (for `circle`: where the first LED sits). |
+| `rotation`     | float −360–360  | `0`          | Clockwise rotation in degrees around the centre of the rectangle (for `circle` on the canvas: where the first LED sits; with `position` the whole device turns). |
 | `reverse`      | bool            | `false`      | Invert the LED order. |
+| `flip_x`, `flip_y` | bool        | `false`      | Mirror the LED positions left to right (`flip_x`) or top to bottom (`flip_y`) inside the rectangle, before the rotation. |
 | `brightness`   | float 0.0–1.0   | `1.0`        | Device brightness, multiplied with `[rgb] brightness`. |
 | `gamma`        | float 0.1–5.0   | `1.0`        | Gamma exponent applied after brightness and white point. |
 | `white_point`  | colour          | `"#ffffff"`  | What pure white is scaled to, per channel (`"#ffd0a0"` warms the device up). |
@@ -256,7 +326,9 @@ Rules per backend:
   `zone`s can share one controller. A device with a `zone` only ever updates that zone; the
   controller's other zones keep what OpenRGB shows there. Each driven controller is switched to
   its *Direct* mode once after connecting. When the controller list changes (a device is
-  plugged in, or OpenRGB rescans), the devices are matched again without reconnecting.
+  plugged in, or OpenRGB rescans), the devices are matched again without reconnecting. Every
+  device (one controller, or one zone of it) is placed on its own, also on the desktop: the
+  graphics card's zones, each RAM stick, a fan header.
 * **WLED.** Each controller (`host` and `port`) can be used by one device. Enable *Sync
   interfaces → Realtime → Receive UDP realtime* in WLED (it is on by default).
 * **Razer.** All Razer devices share one Chroma SDK session; each `razer_device` type can be

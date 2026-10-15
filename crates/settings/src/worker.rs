@@ -113,6 +113,8 @@ pub enum Job {
         /// The cache file.
         cache: PathBuf,
     },
+    /// Ask the FX service for the RGB canvas (the device layout and its live colours).
+    RgbPreview,
     /// Look for a scheduled task that starts Tessera elevated at sign-in (only reads the Task
     /// Scheduler).
     ElevatedTask,
@@ -176,6 +178,8 @@ pub enum Event {
     CommunityUpdate(Result<Option<String>, String>),
     /// Result of [`Job::CommunityList`] (`None`: there is no cache yet).
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
+    /// Result of [`Job::RgbPreview`].
+    RgbPreview(Box<crate::device_layout::Fetched>),
     /// Result of [`Job::ElevatedTask`]: the path of the task (`None`: there is none).
     ElevatedTask(Result<Option<String>, String>),
 }
@@ -346,6 +350,7 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         Job::CommunityList { cache } => {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
+        Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
         Job::ElevatedTask => vec![Event::ElevatedTask(
             tessera_common::autostart::find_elevated_task().map(|t| t.map(|t| t.path)).map_err(|e| e.to_string()),
         )],

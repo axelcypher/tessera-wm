@@ -113,7 +113,7 @@ your file.
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. **Desktop icons**: see below. |
-| **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
+| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
@@ -187,6 +187,54 @@ Tessera does with the icons (shown, at which opacity, hidden, faded out by auto-
 whether the opacity is not available on the system and why. It is asked for again every two
 seconds while the tab is shown, and at once after saving or a button, so it follows auto-hide,
 hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed.
+
+### Device layout
+
+The **Device layout** tab of the RGB page places the RGB devices where they are in front of you,
+so that the lighting continues the effect or the wallpaper beyond the screens
+([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor in its real
+size and place (as arranged in Windows: monitors left of or above the primary one, portrait
+monitors, any number of them) with its number and name, the primary and the sampled monitor
+marked, and the devices on and around them as shapes with their LEDs as dots; the first LED of a
+device is ringed, so its direction shows.
+
+* **List** (left): the devices on the canvas, and below them the devices *not placed yet*: those
+  with canvas coordinates (drawn dashed where they sample now, on the sampled monitor) and the
+  OpenRGB controllers the FX service added by itself. Click a device to select it; drag one onto
+  the canvas, or press **Place** to put it on the desktop where it samples now. A dropped device
+  gets the default shape of its kind (a keyboard, a mouse, a strip, a microphone…) at a size that
+  fits the monitor next to it. A dropped OpenRGB controller becomes a new device of your file.
+* **Canvas**: drag a device to move it, its corner handles to resize it (Shift keeps the
+  proportions), and the round handle above it to turn it. Edges and centres snap to the edges of
+  the monitors and of other devices (a line shows where), otherwise the corner snaps to the grid;
+  rotation snaps to multiples of 15°. Hold Alt to place freely. Ctrl + mouse wheel zooms, dragging
+  the background (or with the middle button) pans, **Fit** shows everything, and the arrow keys
+  move the selected device by a pixel (with Shift by the grid step) while the pointer is over
+  the canvas.
+* **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
+  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
+  its columns, one point, custom), the LED order, and which monitor the device is near. For
+  OpenRGB devices also the controller (`match`), and for devices with zones (OpenRGB, the headers
+  of a Gigabyte board, …) the zone; **Duplicate for another zone** (⋯ menu) copies the device
+  with its own name for the same controller, so the zones of a graphics card or a mainboard and
+  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
+  canvas coordinates.
+* **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
+  gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
+  image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
+  colour of the current canvas at its new place (after saving, an effect's canvas also grows to
+  cover devices beyond the monitors). The image is asked for once a second while the tab is shown
+  and the window has the focus (the window then redraws once a second; every five seconds while
+  the service shows no colours); untick **Live colours** for a static preview. Without the
+  service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
+  LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
+  come from the service.
+
+Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
+arrow-key moves is one step as well); **Save** writes
+`position`, `size`, `rotation` and the other keys of the device into `tessera.toml` and keeps the
+rest of the file as it is. The monitors come from the running window manager, else from the FX
+service, else from Windows directly.
 
 ### Rules
 

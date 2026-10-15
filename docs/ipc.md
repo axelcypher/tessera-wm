@@ -172,6 +172,7 @@ Examples:
 | `{"type":"set-effect","name":"rainbow"}` | `ok` / `error` |
 | `{"type":"list-effects"}` | `json` |
 | `{"type":"list-devices"}` | `json` |
+| `{"type":"rgb-preview"}` | `json` |
 | `{"type":"set-paused","paused":true}` | `ok` |
 | `{"type":"status"}` | `json` |
 | `{"type":"subscribe"}` | `ok`, then notifications |
@@ -180,7 +181,17 @@ Examples:
 The content of the `json` responses is described in [wallpapers.md](wallpapers.md) and
 [rgb.md](rgb.md). Each entry of `list-devices` also carries `leds`: the canvas position of every
 LED in LED order as `[x, y]`, from 0 to 1 measured from the top-left corner of the canvas
-(`tesserac fx devices --leds` draws them).
+(`tesserac fx devices --leds` draws them), and `geometry`: the geometry the device reports for
+`layout = "auto"` (`"line"`, `{"zones": [{"leds": n, "matrix": {"width", "height", "map"}}]}` or
+`{"points": {"points": [[x, y], …], "aspect": a}}`).
+
+`rgb-preview` is the live preview of the settings app's device layout: `monitors` (`index`,
+`id`, `name`, `primary`, `rect` = `[x, y, width, height]` in desktop pixels), `sample_monitor`,
+`frame` (where the RGB canvas lies on the desktop: `area`, `legacy` = the rectangle canvas
+coordinates refer to, `visible` = the rectangles an LED outside is moved onto; each
+`{"x", "y", "width", "height"}`), `image` (the last canvas image the devices were fed:
+`width`, `height` and `rgb`, 8-bit RGB as hexadecimal text, row by row; `null` while the LEDs are
+off) and `devices` (as `list-devices`). It is refreshed about once a second.
 
 ## Responses
 

@@ -455,6 +455,10 @@ pub enum LedLayout {
     Circle,
     /// At the positions listed in `leds` (relative to the rectangle).
     Custom,
+    /// Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel).
+    Matrix,
+    /// Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).
+    Point,
 }
 
 /// One RGB device placed on the effect canvas.
@@ -502,33 +506,54 @@ pub struct RgbDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub razer_device: Option<RazerDevice>,
     /// Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,
-    /// which covers the wallpaper).
+    /// which covers the wallpaper). Not used with `position`.
     #[serde(default)]
     pub x: f32,
-    /// Vertical position of the top edge on the canvas (−1.0–2.0).
+    /// Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.
     #[serde(default)]
     pub y: f32,
-    /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas).
+    /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "one")]
     pub width: f32,
-    /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas).
+    /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "tenth")]
     pub height: f32,
+    /// Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in
+    /// desktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner
+    /// of the primary monitor; negative left of and above it). Replaces `x`, `y`, `width` and
+    /// `height`; needs `size`. The settings app's device layout writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[f32; 2]>,
+    /// With `position`: the size `[width, height]` of the device rectangle in desktop pixels,
+    /// before `rotation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
     /// How the LEDs are laid out within the rectangle.
     #[serde(default)]
     pub layout: LedLayout,
+    /// `layout = "matrix"`: LEDs per row (default: as many as make the matrix about square).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
     /// `layout = "custom"`: the position of every LED in LED order, `[x, y]` relative to the
     /// rectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the
     /// list sample the centre of the rectangle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leds: Vec<[f32; 2]>,
     /// Rotates the LED positions clockwise around the centre of the rectangle, in degrees
-    /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).
+    /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With
+    /// `position` the whole device turns.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation: f32,
     /// Reverse the LED order.
     #[serde(default)]
     pub reverse: bool,
+    /// Mirror the LED positions left to right inside the rectangle (before `rotation`), e.g. for
+    /// a device seen from behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_x: bool,
+    /// Mirror the LED positions top to bottom inside the rectangle (before `rotation`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_y: bool,
     /// Per-device brightness multiplier.
     #[serde(default = "one")]
     pub brightness: f32,

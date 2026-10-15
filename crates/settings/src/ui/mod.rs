@@ -9,6 +9,7 @@
 mod advanced;
 mod bar;
 mod desktop_icons;
+mod device_layout;
 mod fx;
 mod generic;
 mod hotkeys_page;
@@ -345,6 +346,11 @@ impl App {
                         dialog.pending = false;
                         dialog.result = Some(result.map(|b| *b));
                     }
+                }
+                Event::RgbPreview(fetched) => {
+                    self.live.rgb = Some(*fetched);
+                    self.live.rgb_pending = false;
+                    self.live.rgb_seq = self.live.rgb_seq.wrapping_add(1);
                 }
                 Event::CommunityStatus(result) => self.community_status(result),
                 Event::DesktopIcons(result) => {
@@ -957,7 +963,7 @@ impl App {
             self.worker.send(Job::ElevatedTask);
         }
         match self.page {
-            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper
+            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper | Page::Rgb
                 if self.live.running() && self.live.snapshot.is_none() =>
             {
                 self.fetch_state();
@@ -1153,6 +1159,9 @@ impl App {
                         }
                         if matches!(job, Job::Packages { .. }) {
                             self.live.packages_pending = true;
+                        }
+                        if matches!(job, Job::RgbPreview) {
+                            self.live.rgb_pending = true;
                         }
                         self.worker.send(job);
                     }

@@ -73,6 +73,10 @@ pub(crate) struct Live {
     /// What the daemon does with the desktop icons.
     pub desktop_icons: Option<tessera_config::desktop_icons::DesktopIconsStatus>,
     pub desktop_icons_error: Option<String>,
+    /// The RGB canvas of the FX service (the device layout); `rgb_seq` counts the answers.
+    pub rgb: Option<crate::device_layout::Fetched>,
+    pub rgb_pending: bool,
+    pub rgb_seq: u64,
 }
 
 impl Live {
@@ -160,6 +164,10 @@ pub(crate) struct UiState {
     pub scene: super::scene::SceneEditor,
     /// The widgets tab of the wallpaper page.
     pub widget_editor: super::widget_editor::WidgetEditor,
+    /// The tab of the RGB page.
+    pub rgb_tab: super::fx::RgbTab,
+    /// The device layout tab of the RGB page.
+    pub device_layout: super::device_layout::DeviceLayoutEditor,
     pub actions: Vec<Action>,
 }
 

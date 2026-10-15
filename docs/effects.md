@@ -14,7 +14,10 @@ on a monitor (see the end of this page).
 * The canvas is 128 × 64 pixels and covers the whole device layout: device positions in
   `[[rgb.devices]]` are normalized (0..1) canvas coordinates, origin top-left. In the shader,
   `uv` is the same coordinate system, so `uv.x` runs from the left edge of your layout to the
-  right edge.
+  right edge. Once devices are placed on the desktop (`position`, see
+  [rgb.md](rgb.md#placing-devices-on-the-desktop)), the canvas covers the bounding box of all
+  monitors and devices instead: `uv` `[0, 0]` is its top-left corner, so an effect continues
+  from the monitors to the devices beside and below them.
 * `resolution` is `(128, 64)`, `aspect` is 2, `monitor_index` is 0 and `mouse` is always 0.
   `workspace_index`, `workspace_count` and `workspace_changed` describe the focused monitor's
   workspace; `local_time` and `date` work like for wallpapers.

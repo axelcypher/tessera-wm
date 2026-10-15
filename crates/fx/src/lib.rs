@@ -26,8 +26,9 @@
 //! * [`layers`] — scenes: when a surface with image layers renders its background, composites
 //!   and looks at the cursor (the parallax math itself is `tessera_config::parallax`).
 //! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain, beat detection);
-//!   [`canvas`] — bilinear sampling of the RGB canvas and the workspace flash; [`schedule`] —
-//!   frame pacing and clocks.
+//!   [`canvas`] — bilinear sampling of the RGB canvas and the workspace flash; [`rgb_frame`] —
+//!   where the RGB canvas lies on the desktop for devices placed in desktop coordinates;
+//!   [`schedule`] — frame pacing and clocks.
 //! * [`widgets`] — widgets over the wallpaper (`[[wallpaper.widgets]]`): their placement per
 //!   monitor, their simulation per frame and their draw lists (the audio trace itself is
 //!   `tessera_config::trace`).
@@ -84,6 +85,7 @@ pub mod package;
 pub mod pause;
 pub mod plan;
 pub mod playlist;
+pub mod rgb_frame;
 pub mod schedule;
 pub mod service;
 pub mod shader;

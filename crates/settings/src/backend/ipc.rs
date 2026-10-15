@@ -151,6 +151,16 @@ pub fn fx_packages(kind: PackageKind) -> Result<serde_json::Value, IpcError> {
     }
 }
 
+/// The RGB canvas of the FX service for the live preview of the device layout (`rgb-preview`:
+/// monitors, canvas frame and image, devices with their geometry).
+pub fn rgb_preview() -> Result<serde_json::Value, IpcError> {
+    match request(SERVICE_FX, &FxRequest::RgbPreview, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => Ok(value),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

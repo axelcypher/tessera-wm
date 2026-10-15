@@ -1,0 +1,1108 @@
+//! The "Device layout" tab of the RGB page: the monitors in their real arrangement and the RGB
+//! devices on and around them, placed with the mouse. The logic (zoom, hit tests, snapping, the
+//! tables written to the file, the live data) is [`crate::device_layout`]; this module draws
+//! it and turns pointer input into its edits.
+//!
+//! Every drag is one undo step: while it lasts, the device's table in `rgb.devices` is replaced
+//! (consecutive edits of one value form one step) and the step ends when the button is released.
+//! The canvas draws only on input and, while the live colours are on and the window has the
+//! focus, once a second with the colours the FX service reports.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use tessera_config::desktop_space::DesktopRect;
+use tessera_config::fx::{LedLayout, RgbBackend};
+use toml::{Table, Value};
+
+use crate::device_layout::{self as layout, Fetched, Guide, Item, LiveData, LiveDevice, Monitor, SnapTargets, View};
+use crate::keypath::KeyPath;
+use crate::worker::Job;
+
+use super::widgets::{self, Action, Ctx};
+
+/// Height of the canvas in points.
+const CANVAS_HEIGHT: f32 = 460.0;
+/// Width of the device list beside the canvas.
+const LIST_WIDTH: f32 = 230.0;
+/// Margin around the content when the view is fitted.
+const FIT_MARGIN: f32 = 28.0;
+/// Radius of the handles in points.
+const HANDLE: f32 = 5.0;
+/// Distance of the rotation handle above the top edge, in points.
+const ROTATE_DISTANCE: f32 = 26.0;
+/// Snapping distance in points.
+const SNAP_POINTS: f32 = 8.0;
+/// How often the live colours are asked for.
+const LIVE_POLL: Duration = Duration::from_secs(1);
+/// How often the FX service is asked while it shows no colours (not running, RGB off).
+const IDLE_POLL: Duration = Duration::from_secs(5);
+/// The grid sizes to choose from, in desktop pixels.
+const GRIDS: [f32; 5] = [5.0, 10.0, 20.0, 50.0, 100.0];
+
+/// A drag on the canvas in progress.
+#[derive(Debug, Clone)]
+enum Drag {
+    /// Moving a device; `grab` is where the pointer took it (desktop pixels).
+    Move { index: usize, start: DesktopRect, rotation: f32, grab: [f32; 2], table: Table },
+    /// Resizing a device at one of its corners.
+    Resize { index: usize, corner: usize, start: DesktopRect, rotation: f32, table: Table },
+    /// Turning a device with its rotation handle.
+    Rotate { index: usize, start: DesktopRect, table: Table },
+    /// Moving the picture.
+    Pan,
+}
+
+/// What is dragged from the device list onto the canvas.
+#[derive(Debug, Clone)]
+enum Payload {
+    /// A device of the file (index in `rgb.devices`).
+    Device(usize),
+    /// A controller the FX service found by itself.
+    Found { name: String, backend: RgbBackend },
+}
+
+/// State of the device layout tab (not part of the configuration).
+pub(crate) struct DeviceLayoutEditor {
+    view: Option<View>,
+    /// Fit the view to the content on the next frame.
+    fit: bool,
+    selected: Option<usize>,
+    drag: Option<Drag>,
+    guides: Vec<Guide>,
+    snap_grid: bool,
+    grid: f32,
+    snap_edges: bool,
+    live_colors: bool,
+    /// When the FX service was last asked.
+    polled: Option<Instant>,
+    /// The canvas image as a texture, and the answer it belongs to.
+    texture: Option<(egui::TextureHandle, u64)>,
+}
+
+impl Default for DeviceLayoutEditor {
+    fn default() -> Self {
+        Self {
+            view: None,
+            fit: true,
+            selected: None,
+            drag: None,
+            guides: Vec::new(),
+            snap_grid: true,
+            grid: 10.0,
+            snap_edges: true,
+            live_colors: true,
+            polled: None,
+            texture: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for DeviceLayoutEditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceLayoutEditor")
+            .field("view", &self.view)
+            .field("selected", &self.selected)
+            .field("drag", &self.drag)
+            .field("snap_grid", &self.snap_grid)
+            .field("grid", &self.grid)
+            .field("snap_edges", &self.snap_edges)
+            .field("live_colors", &self.live_colors)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Everything one frame of the editor works with.
+struct Scene<'a> {
+    list: KeyPath,
+    items: Vec<Item>,
+    monitors: Vec<Monitor>,
+    legacy: DesktopRect,
+    sample_monitor: usize,
+    live: Option<&'a LiveData>,
+    /// The whole list is locked by the machine policy.
+    locked: bool,
+}
+
+impl Scene<'_> {
+    fn live_device(&self, item: &Item) -> Option<&LiveDevice> {
+        self.live.and_then(|l| l.device(&item.device.name, item.device.backend))
+    }
+
+    fn item(&self, index: usize) -> Option<&Item> {
+        self.items.iter().find(|i| i.index == index)
+    }
+
+    fn editable(&self, ctx: &Ctx<'_>, index: usize) -> bool {
+        let path = self.list.index(index);
+        !self.locked && !ctx.locked(&path) && ctx.doc.lock_inside(&path).is_none()
+    }
+}
+
+/// The monitors: from the window manager (its order and names), else from the FX service, else
+/// as the settings app finds them.
+fn monitors(ctx: &Ctx<'_>, fetched: Option<&Fetched>) -> Vec<Monitor> {
+    if let Some(snapshot) = ctx.live.snapshot.as_ref().filter(|s| !s.monitors.is_empty()) {
+        return snapshot
+            .monitors
+            .iter()
+            .map(|m| Monitor {
+                index: m.index,
+                name: m.alias.clone().unwrap_or_else(|| m.name.clone()),
+                rect: DesktopRect::from_rect(&m.rect),
+                primary: m.rect.x == 0 && m.rect.y == 0,
+            })
+            .collect();
+    }
+    match fetched {
+        Some(Fetched { live: Ok(live), .. }) if !live.monitors.is_empty() => live.monitors.clone(),
+        Some(f) => f.local_monitors.clone(),
+        None => Vec::new(),
+    }
+}
+
+/// Asks the FX service when the tab is shown, and for the live colours while the window has the
+/// focus: once a second while it shows colours, every few seconds while it does not run or has
+/// no colours to show (RGB off), so that the preview starts when it does.
+fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
+    let now = Instant::now();
+    let live = ed.live_colors && ui.input(|i| i.focused);
+    let showing = matches!(&ctx.live.rgb, Some(Fetched { live: Ok(l), .. }) if l.image.is_some());
+    let interval = if showing { LIVE_POLL } else { IDLE_POLL };
+    let due = match ed.polled {
+        None => true,
+        Some(at) => live && now >= at + interval,
+    };
+    if due && !ctx.live.rgb_pending {
+        ed.polled = Some(now);
+        ctx.act(Action::Job(Job::RgbPreview));
+    }
+    if live {
+        let next = ed.polled.map_or(interval, |at| (at + interval).saturating_duration_since(now));
+        ui.ctx().request_repaint_after(next.max(Duration::from_millis(100)));
+    }
+}
+
+/// The device layout tab of the RGB page.
+pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let mut ed = std::mem::take(&mut ctx.state.device_layout);
+    body(ui, ctx, &mut ed);
+    ctx.state.device_layout = ed;
+}
+
+fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
+    poll(ui, ctx, ed);
+    let fetched = ctx.live.rgb.clone();
+    let list = KeyPath::parse("rgb.devices");
+    let items = layout::items(&ctx.doc.own_items(&list));
+    let monitors = monitors(ctx, fetched.as_ref());
+    let sample_monitor = ctx
+        .value(&KeyPath::parse("rgb.sample_monitor"))
+        .and_then(|v| v.as_integer())
+        .and_then(|i| usize::try_from(i).ok())
+        .unwrap_or(0);
+    let legacy = layout::legacy_rect(&monitors, sample_monitor);
+    let live = fetched.as_ref().and_then(|f| f.live.as_ref().ok());
+    let locked = ctx.locked(&list);
+    let scene = Scene { list, items, monitors, legacy, sample_monitor, live, locked };
+    if ed.selected.is_some_and(|i| scene.item(i).is_none()) {
+        ed.selected = None;
+    }
+
+    widgets::hint(
+        ui,
+        "Place your devices where they are in front of you: on, beside or below the monitors. Every LED takes \
+         the colour the effect or the wallpaper has at its place, so that the lighting continues the picture \
+         beyond the screens.",
+    );
+    toolbar(ui, ed, &scene, fetched.as_ref());
+    ui.add_space(4.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui(Vec2::new(LIST_WIDTH, CANVAS_HEIGHT), |ui| {
+            ui.set_width(LIST_WIDTH);
+            device_list(ui, ctx, ed, &scene);
+        });
+        canvas(ui, ctx, ed, &scene);
+    });
+    ui.add_space(6.0);
+    match ed.selected.and_then(|i| scene.item(i)) {
+        Some(item) => inspector(ui, ctx, &scene, item),
+        None => {
+            widgets::hint(ui, "Select a device (in the list or on the canvas) to set its exact place, size and shape.")
+        }
+    }
+    let appended = ctx.doc.appended_items(&scene.list).len();
+    if appended > 0 {
+        widgets::hint(ui, &format!("{appended} device(s) added by your administrator are not shown here."));
+    }
+}
+
+fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched: Option<&Fetched>) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Fit").on_hover_text("Show all monitors and devices").clicked() {
+            ed.fit = true;
+        }
+        let zoom = ed.view.map_or(0.0, |v| v.scale * 100.0);
+        if ui.small_button("−").on_hover_text("Zoom out (or Ctrl + mouse wheel over the canvas)").clicked()
+            && let Some(v) = ed.view.as_mut()
+        {
+            v.scale = (v.scale / 1.25).max(layout::MIN_SCALE);
+        }
+        ui.label(RichText::new(format!("{zoom:.0} %")).weak())
+            .on_hover_text("Points on the screen per 100 desktop pixels");
+        if ui.small_button("+").on_hover_text("Zoom in (or Ctrl + mouse wheel over the canvas)").clicked()
+            && let Some(v) = ed.view.as_mut()
+        {
+            v.scale = (v.scale * 1.25).min(layout::MAX_SCALE);
+        }
+        ui.separator();
+        ui.checkbox(&mut ed.snap_grid, "Snap to grid");
+        egui::ComboBox::from_id_salt("device-layout-grid")
+            .width(70.0)
+            .selected_text(format!("{} px", ed.grid))
+            .show_ui(ui, |ui| {
+                for g in GRIDS {
+                    ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
+                }
+            });
+        ui.checkbox(&mut ed.snap_edges, "Snap to edges").on_hover_text(
+            "Edges and centres snap to the edges of monitors and other devices. Hold Alt to place freely.",
+        );
+        ui.separator();
+        ui.checkbox(&mut ed.live_colors, "Live colours").on_hover_text(
+            "Show each LED in the colour the running FX service gives it (asked for once a second while this \
+             window has the focus).",
+        );
+        if ui.small_button(crate::strings::REFRESH).on_hover_text("Ask the FX service again").clicked() {
+            // Asked on the next frame.
+            ed.polled = None;
+            ui.ctx().request_repaint();
+        }
+        let status = match fetched.map(|f| &f.live) {
+            None => RichText::new("asking the FX service…").weak(),
+            Some(Ok(live)) if live.image.is_some() && ed.live_colors => RichText::new("● live").color(widgets::OK),
+            Some(Ok(_)) if !ed.live_colors => RichText::new("static preview").weak(),
+            Some(Ok(_)) => RichText::new("static preview: the LEDs are off or RGB is disabled").weak(),
+            Some(Err(_)) => RichText::new("static preview: the FX service is not running").weak(),
+        };
+        let resp = ui.label(status);
+        if let Some(Err(e)) = fetched.map(|f| &f.live) {
+            resp.on_hover_text(e);
+        }
+        if scene.monitors.is_empty() {
+            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::WARNING));
+        }
+    });
+}
+
+/// The state of a device as a coloured sign.
+fn state_sign(live: Option<&LiveDevice>) -> RichText {
+    match live.map(|l| l.state.as_str()) {
+        Some("connected") => RichText::new("●").color(widgets::OK),
+        Some("failed") => RichText::new("⚠").color(widgets::ERROR),
+        Some("disabled") => RichText::new("–").weak(),
+        Some(_) => RichText::new("○").weak(),
+        None => RichText::new(" ").weak(),
+    }
+}
+
+fn device_tooltip(item: &Item, live: Option<&LiveDevice>) -> String {
+    let backend = serde_json::to_value(item.device.backend).ok().and_then(|v| v.as_str().map(str::to_owned));
+    let mut text = format!("{} ({})", item.device.name, backend.unwrap_or_default());
+    match live {
+        Some(l) => {
+            text.push_str(&format!("\n{}", l.state));
+            if let Some(n) = l.led_count {
+                text.push_str(&format!(", {n} LEDs"));
+            }
+            if let Some(e) = &l.error {
+                text.push_str(&format!("\n{e}"));
+            }
+        }
+        None => text.push_str("\nNot reported by the FX service (not running, or RGB is disabled)."),
+    }
+    text
+}
+
+fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>) {
+    egui::ScrollArea::vertical().id_salt("device-layout-list").max_height(CANVAS_HEIGHT).show(ui, |ui| {
+        ui.label(RichText::new("On the canvas").strong());
+        let placed: Vec<&Item> = scene.items.iter().filter(|i| i.on_desktop()).collect();
+        if placed.is_empty() {
+            widgets::hint(ui, "None yet: drag a device from below onto the canvas.");
+        }
+        for item in placed {
+            ui.horizontal(|ui| {
+                let live = scene.live_device(item);
+                ui.label(state_sign(live));
+                let selected = ed.selected == Some(item.index);
+                if ui.selectable_label(selected, &item.device.name).on_hover_text(device_tooltip(item, live)).clicked()
+                {
+                    ed.selected = Some(item.index);
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Not placed yet").strong()).on_hover_text(
+            "Devices with canvas coordinates (x, y, width, height) or without a place. They are drawn dashed where \
+             they sample now (on the sampled monitor). Drag one onto the canvas or press Place.",
+        );
+        let unplaced: Vec<&Item> = scene.items.iter().filter(|i| !i.on_desktop()).collect();
+        let found = scene.live.map(|l| layout::found_controllers(l, &scene.items)).unwrap_or_default();
+        if unplaced.is_empty() && found.is_empty() {
+            widgets::hint(ui, "Every device is placed.");
+        }
+        for item in unplaced {
+            let editable = scene.editable(ctx, item.index);
+            ui.horizontal(|ui| {
+                ui.label(state_sign(scene.live_device(item)));
+                let id = egui::Id::new(("device-layout-drag", item.index));
+                let label = |ui: &mut Ui| {
+                    let selected = ed.selected == Some(item.index);
+                    ui.selectable_label(selected, format!("⠿ {}", item.device.name))
+                };
+                let resp = if editable {
+                    ui.dnd_drag_source(id, Payload::Device(item.index), label).response
+                } else {
+                    label(ui)
+                };
+                if resp.on_hover_text(device_tooltip(item, scene.live_device(item))).clicked() {
+                    ed.selected = Some(item.index);
+                }
+                if ui
+                    .add_enabled(editable, egui::Button::new("Place").small())
+                    .on_hover_text("Put it on the desktop canvas where it samples now")
+                    .clicked()
+                {
+                    let rect = item.rect(&scene.legacy);
+                    let table = layout::placed_table(&item.table, &rect, item.rotation());
+                    ctx.set(&scene.list.index(item.index), Value::Table(table));
+                    ctx.doc.end_edit();
+                    ed.selected = Some(item.index);
+                }
+            });
+        }
+        for (k, device) in found.into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(state_sign(Some(device)));
+                // Identical controllers have the same name.
+                let id = egui::Id::new(("device-layout-found", k, &device.name));
+                let payload = Payload::Found { name: device.name.clone(), backend: device.backend };
+                let resp = if scene.locked {
+                    ui.label(format!("⠿ {}", device.name))
+                } else {
+                    ui.dnd_drag_source(id, payload, |ui| ui.label(format!("⠿ {}", device.name))).response
+                };
+                resp.on_hover_text(
+                    "Found by OpenRGB and added automatically. Drag it onto the canvas to place it: that adds it to \
+                     the devices of your file.",
+                );
+            });
+        }
+    });
+}
+
+/// The screen position of desktop point `p`.
+fn screen(view: &View, origin: Pos2, p: [f32; 2]) -> Pos2 {
+    let [x, y] = view.to_screen([origin.x, origin.y], p);
+    Pos2::new(x, y)
+}
+
+/// The topmost device under `p` (the selected one is drawn on top).
+fn device_at(scene: &Scene<'_>, selected: Option<usize>, p: [f32; 2], tolerance: f32) -> Option<usize> {
+    let hit = |i: &&Item| layout::contains(&i.rect(&scene.legacy), i.rotation(), p, tolerance);
+    if let Some(item) = selected.and_then(|s| scene.item(s)).filter(hit) {
+        return Some(item.index);
+    }
+    scene.items.iter().rev().find(hit).map(|i| i.index)
+}
+
+/// Snapping for this drag: the edges of the monitors and of the devices that do not move, and
+/// the grid (Alt turns both off).
+fn snapping(ed: &DeviceLayoutEditor, scene: &Scene<'_>, moving: usize, alt: bool) -> (SnapTargets, Option<f32>) {
+    if alt {
+        return (SnapTargets::default(), None);
+    }
+    let targets = if ed.snap_edges {
+        let others = scene
+            .items
+            .iter()
+            .filter(|i| i.index != moving && i.on_desktop())
+            .map(|i| i.rect(&scene.legacy).rotated_bounds(i.rotation()));
+        SnapTargets::edges(scene.monitors.iter().map(|m| m.rect).chain(others))
+    } else {
+        SnapTargets::default()
+    };
+    (targets, ed.snap_grid.then_some(ed.grid))
+}
+
+/// Starts a drag at desktop point `p`: a handle of the selected device, a device, or the
+/// picture.
+fn start_drag(ctx: &Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, view: &View, p: [f32; 2]) -> Drag {
+    let tolerance = view.px(HANDLE + 2.0);
+    if let Some(item) = ed.selected.and_then(|s| scene.item(s)).filter(|i| scene.editable(ctx, i.index)) {
+        let rect = item.rect(&scene.legacy);
+        let handle = layout::rotation_handle(&rect, item.rotation(), view.px(ROTATE_DISTANCE));
+        if (handle[0] - p[0]).hypot(handle[1] - p[1]) <= tolerance {
+            return Drag::Rotate { index: item.index, start: rect, table: item.table.clone() };
+        }
+        if let Some(corner) = layout::corner_at(&rect, item.rotation(), p, tolerance) {
+            return Drag::Resize {
+                index: item.index,
+                corner,
+                start: rect,
+                rotation: item.rotation(),
+                table: item.table.clone(),
+            };
+        }
+    }
+    match device_at(scene, ed.selected, p, view.px(2.0)) {
+        Some(index) => {
+            ed.selected = Some(index);
+            match scene.item(index).filter(|_| scene.editable(ctx, index)) {
+                Some(item) => Drag::Move {
+                    index,
+                    start: item.rect(&scene.legacy),
+                    rotation: item.rotation(),
+                    grab: p,
+                    table: item.table.clone(),
+                },
+                None => Drag::Pan,
+            }
+        }
+        None => Drag::Pan,
+    }
+}
+
+/// Applies a drag to desktop point `p`: the new table of the device.
+fn drag_to(
+    ctx: &mut Ctx<'_>,
+    ed: &mut DeviceLayoutEditor,
+    scene: &Scene<'_>,
+    view: &View,
+    p: [f32; 2],
+    mods: egui::Modifiers,
+) {
+    let threshold = view.px(SNAP_POINTS);
+    let (index, table) = match ed.drag.clone() {
+        Some(Drag::Move { index, start, rotation, grab, table }) => {
+            let (targets, grid) = snapping(ed, scene, index, mods.alt);
+            let (rect, guides) =
+                layout::moved(&start, rotation, [p[0] - grab[0], p[1] - grab[1]], &targets, threshold, grid);
+            ed.guides = guides;
+            (index, layout::placed_table(&table, &rect, rotation))
+        }
+        Some(Drag::Resize { index, corner, start, rotation, table }) => {
+            let (targets, grid) = snapping(ed, scene, index, mods.alt);
+            // The dragged corner snaps to edges while the device is not turned.
+            let mut p = p;
+            ed.guides.clear();
+            if rotation == 0.0 {
+                let point = DesktopRect::new(p[0], p[1], 0.0, 0.0);
+                let ([dx, dy], guides) = layout::snap_move(&point, &targets, threshold, None);
+                p = [p[0] + dx, p[1] + dy];
+                ed.guides = guides;
+            }
+            let rect = layout::resized(&start, rotation, corner, p, mods.shift, grid);
+            (index, layout::placed_table(&table, &rect, rotation))
+        }
+        Some(Drag::Rotate { index, start, table }) => {
+            let rotation = layout::rotation_towards(start.center(), p, !mods.alt);
+            ed.guides.clear();
+            (index, layout::placed_table(&table, &start, rotation))
+        }
+        Some(Drag::Pan) | None => return,
+    };
+    ctx.set(&scene.list.index(index), Value::Table(table));
+}
+
+/// Places a device dropped from the list at desktop point `p`.
+fn drop_at(ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, payload: &Payload, p: [f32; 2]) {
+    match payload {
+        Payload::Device(index) => {
+            let Some(item) = scene.item(*index) else { return };
+            let rect = layout::default_rect(item.device.backend, item.device.razer_device, p, &scene.monitors);
+            ctx.set(&scene.list.index(*index), Value::Table(layout::placed_table(&item.table, &rect, item.rotation())));
+            ed.selected = Some(*index);
+        }
+        Payload::Found { name, backend } => {
+            let rect = layout::default_rect(*backend, None, p, &scene.monitors);
+            let len = ctx.doc.own_items(&scene.list).len();
+            ctx.insert(&scene.list, len, Value::Table(layout::new_device(name, *backend, &rect, &scene.items)));
+            ed.selected = Some(len);
+        }
+    }
+    ctx.doc.end_edit();
+}
+
+#[allow(clippy::too_many_lines)]
+fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>) {
+    let width = ui.available_width().max(240.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, CANVAS_HEIGHT), Sense::click_and_drag());
+    let origin = rect.min;
+    if ed.fit || ed.view.is_none() {
+        let rects: Vec<(DesktopRect, f32)> =
+            scene.items.iter().map(|i| (i.rect(&scene.legacy), i.rotation())).collect();
+        ed.view =
+            Some(View::fit(layout::content_bounds(&scene.monitors, &rects), [rect.width(), rect.height()], FIT_MARGIN));
+        ed.fit = false;
+    }
+    let mut view = ed.view.unwrap_or_default();
+    let to_desktop = |view: &View, s: Pos2| view.to_desktop([origin.x, origin.y], [s.x, s.y]);
+
+    // Zoom with Ctrl + wheel (or a pinch) around the pointer.
+    if let Some(at) = resp.hover_pos() {
+        let zoom = ui.input(|i| i.zoom_delta());
+        if zoom != 1.0 {
+            view.zoom_at([origin.x, origin.y], [at.x, at.y], zoom);
+        }
+    }
+    let mods = ui.input(|i| i.modifiers);
+    if resp.drag_started() {
+        let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+        ed.drag = Some(match press {
+            Some(p) if !resp.dragged_by(egui::PointerButton::Middle) => {
+                start_drag(ctx, ed, scene, &view, to_desktop(&view, p))
+            }
+            _ => Drag::Pan,
+        });
+    }
+    if resp.dragged() {
+        match ed.drag {
+            Some(Drag::Pan) => {
+                let d = resp.drag_delta();
+                view.pan([d.x, d.y]);
+            }
+            Some(_) => {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    drag_to(ctx, ed, scene, &view, to_desktop(&view, p), mods);
+                }
+            }
+            None => {}
+        }
+    }
+    if resp.drag_stopped() {
+        ctx.doc.end_edit();
+        ed.drag = None;
+        ed.guides.clear();
+    }
+    if resp.clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        ed.selected = device_at(scene, ed.selected, to_desktop(&view, p), view.px(2.0));
+    }
+    // Arrow keys move the selected device by a pixel (with Shift by the grid step).
+    if resp.hovered()
+        && ed.drag.is_none()
+        && ui.ctx().memory(|m| m.focused().is_none())
+        && let Some(item) = ed.selected.and_then(|s| scene.item(s)).filter(|i| scene.editable(ctx, i.index))
+    {
+        let step = if mods.shift { ed.grid } else { 1.0 };
+        let mut delta = [0.0, 0.0];
+        ui.input_mut(|i| {
+            for (key, d) in [
+                (egui::Key::ArrowLeft, [-step, 0.0]),
+                (egui::Key::ArrowRight, [step, 0.0]),
+                (egui::Key::ArrowUp, [0.0, -step]),
+                (egui::Key::ArrowDown, [0.0, step]),
+            ] {
+                if i.consume_key(mods, key) {
+                    delta = [delta[0] + d[0], delta[1] + d[1]];
+                }
+            }
+        });
+        if delta != [0.0, 0.0] {
+            let r = item.rect(&scene.legacy);
+            let moved = DesktopRect::new(r.x + delta[0], r.y + delta[1], r.width, r.height);
+            ctx.set(
+                &scene.list.index(item.index),
+                Value::Table(layout::placed_table(&item.table, &moved, item.rotation())),
+            );
+        }
+    }
+    // While something is dragged from the list the canvas is not "hovered": take the pointer.
+    let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p));
+    let hover_payload = resp.dnd_hover_payload::<Payload>();
+    if let Some(payload) = resp.dnd_release_payload::<Payload>()
+        && let Some(p) = pointer
+    {
+        drop_at(ctx, ed, scene, &payload, to_desktop(&view, p));
+    }
+    ed.view = Some(view);
+
+    // ---- drawing ----------------------------------------------------------------------------
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals().clone();
+    painter.rect_filled(rect, 4.0, visuals.extreme_bg_color);
+    draw_grid(&painter, ed, &view, rect);
+    let text = visuals.text_color();
+    let weak = visuals.weak_text_color();
+    let accent = visuals.selection.stroke.color;
+    for m in &scene.monitors {
+        let r = Rect::from_min_max(
+            screen(&view, origin, [m.rect.x, m.rect.y]),
+            screen(&view, origin, [m.rect.right(), m.rect.bottom()]),
+        );
+        painter.rect(r, 2.0, visuals.faint_bg_color, Stroke::new(1.5_f32, weak), egui::StrokeKind::Inside);
+        let mut label = format!("{}  {}\n{} × {}", m.index, m.name, m.rect.width, m.rect.height);
+        if m.primary {
+            label.push_str("  · primary");
+        }
+        if m.index == scene.sample_monitor {
+            label.push_str("  · sampled");
+        }
+        painter.text(r.left_top() + Vec2::new(6.0, 4.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), weak);
+    }
+    draw_canvas_image(ui, &painter, ed, &view, origin, ctx.live.rgb_seq, scene.live);
+    for item in
+        scene.items.iter().filter(|i| ed.selected != Some(i.index)).chain(ed.selected.and_then(|s| scene.item(s)))
+    {
+        draw_device(&painter, ed, scene, &view, origin, item, text, accent);
+    }
+    if let Some(item) = ed.selected.and_then(|s| scene.item(s)).filter(|i| scene.editable(ctx, i.index)) {
+        draw_handles(&painter, &view, origin, item, &scene.legacy, accent);
+    }
+    for guide in &ed.guides {
+        let stroke = Stroke::new(1.0_f32, accent);
+        match *guide {
+            Guide::Vertical(x) => {
+                let s = screen(&view, origin, [x, 0.0]).x;
+                painter.vline(s, rect.y_range(), stroke);
+            }
+            Guide::Horizontal(y) => {
+                let s = screen(&view, origin, [0.0, y]).y;
+                painter.hline(rect.x_range(), s, stroke);
+            }
+        }
+    }
+    if let (Some(payload), Some(p)) = (hover_payload, pointer) {
+        let at = to_desktop(&view, p);
+        let r = match &*payload {
+            Payload::Device(index) => scene
+                .item(*index)
+                .map(|i| layout::default_rect(i.device.backend, i.device.razer_device, at, &scene.monitors)),
+            Payload::Found { backend, .. } => Some(layout::default_rect(*backend, None, at, &scene.monitors)),
+        };
+        if let Some(r) = r {
+            let s =
+                Rect::from_min_max(screen(&view, origin, [r.x, r.y]), screen(&view, origin, [r.right(), r.bottom()]));
+            painter.rect_stroke(s, 2.0, Stroke::new(1.5_f32, accent), egui::StrokeKind::Middle);
+        }
+    }
+    painter.text(
+        rect.left_bottom() + Vec2::new(8.0, -6.0),
+        Align2::LEFT_BOTTOM,
+        "Drag devices to move them · corners resize · the round handle turns · Ctrl + wheel zooms · drag the \
+         background to pan · arrow keys nudge",
+        FontId::proportional(11.0),
+        weak,
+    );
+}
+
+/// The grid of the snapping, where its lines are at least a few points apart.
+fn draw_grid(painter: &egui::Painter, ed: &DeviceLayoutEditor, view: &View, rect: Rect) {
+    if !ed.snap_grid || view.scale <= 0.0 {
+        return;
+    }
+    let mut step = ed.grid;
+    while step * view.scale < 16.0 {
+        step *= 5.0;
+        if step > 1.0e6 {
+            return;
+        }
+    }
+    let stroke = Stroke::new(1.0_f32, painter.ctx().style().visuals.weak_text_color().gamma_multiply(0.18));
+    let top_left = view.to_desktop([rect.min.x, rect.min.y], [rect.min.x, rect.min.y]);
+    let bottom_right = view.to_desktop([rect.min.x, rect.min.y], [rect.max.x, rect.max.y]);
+    let mut x = (top_left[0] / step).floor() * step;
+    while x <= bottom_right[0] {
+        painter.vline(rect.min.x + (x - view.offset[0]) * view.scale, rect.y_range(), stroke);
+        x += step;
+    }
+    let mut y = (top_left[1] / step).floor() * step;
+    while y <= bottom_right[1] {
+        painter.hline(rect.x_range(), rect.min.y + (y - view.offset[1]) * view.scale, stroke);
+        y += step;
+    }
+}
+
+/// The last canvas image of the FX service, faintly where it lies on the desktop.
+fn draw_canvas_image(
+    ui: &Ui,
+    painter: &egui::Painter,
+    ed: &mut DeviceLayoutEditor,
+    view: &View,
+    origin: Pos2,
+    seq: u64,
+    live: Option<&LiveData>,
+) {
+    let (Some(live), true) = (live, ed.live_colors) else { return };
+    let (Some(image), Some(frame)) = (&live.image, &live.frame) else { return };
+    // A new texture only for a new answer of the FX service.
+    if !matches!(&ed.texture, Some((_, at)) if *at == seq) {
+        let color = egui::ColorImage::from_rgb(image.size(), &image.rgb_bytes());
+        match &mut ed.texture {
+            Some((texture, at)) => {
+                texture.set(color, egui::TextureOptions::LINEAR);
+                *at = seq;
+            }
+            None => ed.texture = Some((ui.ctx().load_texture("rgb-canvas", color, egui::TextureOptions::LINEAR), seq)),
+        }
+    }
+    if let Some((texture, _)) = &ed.texture {
+        let a = frame.area;
+        let r = Rect::from_min_max(screen(view, origin, [a.x, a.y]), screen(view, origin, [a.right(), a.bottom()]));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(texture.id(), r, uv, Color32::from_white_alpha(70));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_device(
+    painter: &egui::Painter,
+    ed: &DeviceLayoutEditor,
+    scene: &Scene<'_>,
+    view: &View,
+    origin: Pos2,
+    item: &Item,
+    text: Color32,
+    accent: Color32,
+) {
+    let rect = item.rect(&scene.legacy);
+    let corners: Vec<Pos2> = rect.rotated_corners(item.rotation()).iter().map(|c| screen(view, origin, *c)).collect();
+    let selected = ed.selected == Some(item.index);
+    let outline = if selected { accent } else { text.gamma_multiply(0.7) };
+    let stroke = Stroke::new(if selected { 2.0_f32 } else { 1.2 }, outline);
+    if item.on_desktop() {
+        painter.add(Shape::convex_polygon(corners.clone(), accent.gamma_multiply(0.12), stroke));
+    } else {
+        // Canvas coordinates: dashed, where it samples now.
+        let mut closed = corners.clone();
+        closed.push(corners[0]);
+        painter.extend(Shape::dashed_line(&closed, stroke, 6.0, 4.0));
+    }
+    // The LEDs, in the colour the FX service gives them (if it is known).
+    let live = scene.live_device(item);
+    let points = layout::led_points(item, live, &scene.legacy);
+    let spacing = rect.width.min(rect.height).max(1.0) * view.scale / (points.len() as f32).sqrt().max(1.0);
+    let radius = (spacing * 0.35).clamp(1.5, 5.0);
+    let colors = scene.live.filter(|_| ed.live_colors);
+    for (i, p) in points.iter().enumerate() {
+        let s = screen(view, origin, *p);
+        let fill = colors
+            .and_then(|l| l.color_at(*p))
+            .map_or_else(|| text.gamma_multiply(0.55), |[r, g, b]| Color32::from_rgb(r, g, b));
+        painter.circle_filled(s, radius, fill);
+        if i == 0 {
+            // The first LED is ringed, so the direction shows.
+            painter.circle_stroke(s, radius + 2.0, Stroke::new(1.0_f32, outline));
+        }
+    }
+    let top_left =
+        corners.iter().fold(Pos2::new(f32::INFINITY, f32::INFINITY), |a, c| Pos2::new(a.x.min(c.x), a.y.min(c.y)));
+    painter.text(
+        top_left + Vec2::new(0.0, -2.0),
+        Align2::LEFT_BOTTOM,
+        &item.device.name,
+        FontId::proportional(12.0),
+        outline,
+    );
+}
+
+fn draw_handles(
+    painter: &egui::Painter,
+    view: &View,
+    origin: Pos2,
+    item: &Item,
+    legacy: &DesktopRect,
+    accent: Color32,
+) {
+    let rect = item.rect(legacy);
+    let stroke = Stroke::new(1.5_f32, accent);
+    for c in rect.rotated_corners(item.rotation()) {
+        let s = screen(view, origin, c);
+        painter.rect(
+            Rect::from_center_size(s, Vec2::splat(HANDLE * 2.0)),
+            1.0,
+            Color32::WHITE,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+    }
+    let center = rect.center();
+    let top = tessera_config::desktop_space::rotate_point([center[0], rect.y], center, item.rotation());
+    let handle = layout::rotation_handle(&rect, item.rotation(), view.px(ROTATE_DISTANCE));
+    let (a, b) = (screen(view, origin, top), screen(view, origin, handle));
+    painter.line_segment([a, b], stroke);
+    painter.circle(b, HANDLE + 1.0, Color32::WHITE, stroke);
+}
+
+/// One labelled row of the inspector.
+fn row(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    label: &str,
+    help: &str,
+    editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
+) {
+    widgets::row(ui, ctx, path, label, Some(help), editor);
+}
+
+/// Two numbers stored as `[a, b]` (whole pixels).
+fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], labels: [&str; 2], min: f64) {
+    let mut v = current.map(f64::from);
+    let mut changed = false;
+    let mut stopped = false;
+    ui.horizontal(|ui| {
+        for (value, label) in v.iter_mut().zip(labels) {
+            let resp = ui.add(
+                egui::DragValue::new(value)
+                    .speed(1.0)
+                    .range(min..=100_000.0)
+                    .max_decimals(0)
+                    .prefix(format!("{label} "))
+                    .suffix(" px"),
+            );
+            changed |= resp.changed();
+            stopped |= resp.drag_stopped() || resp.lost_focus();
+        }
+    });
+    if changed {
+        ctx.set(path, Value::Array(v.iter().map(|x| Value::Integer(x.round() as i64)).collect()));
+    }
+    if stopped {
+        ctx.doc.end_edit();
+    }
+}
+
+/// Whether a device is (or can be) one zone of a controller, so that zones are placed one by one:
+/// OpenRGB devices, and devices of any backend that name a `zone`.
+fn zoned(item: &Item) -> bool {
+    item.device.backend == RgbBackend::Openrgb || item.device.zone.is_some()
+}
+
+/// The LED shapes with their names in the editor.
+const SHAPES: [(LedLayout, &str, &str); 8] = [
+    (
+        LedLayout::Auto,
+        "As on the device",
+        "The device's own geometry (keys of a keyboard, LEDs of a mouse or cooler); a line without one",
+    ),
+    (LedLayout::Horizontal, "Line, left to right", "A strip through the middle of the rectangle"),
+    (LedLayout::Vertical, "Line, top to bottom", "A strip through the middle of the rectangle"),
+    (LedLayout::Ring, "Around the edge", "Clockwise from the top-left corner, e.g. a monitor backlight"),
+    (LedLayout::Circle, "Circle", "Clockwise from the top, e.g. a fan"),
+    (LedLayout::Matrix, "Matrix", "Rows of LEDs (set the columns)"),
+    (LedLayout::Point, "One point", "Every LED at the centre: one colour, e.g. a lamp or a microphone"),
+    (
+        LedLayout::Custom,
+        "Custom positions",
+        "The positions listed in leds = [[x, y], …] (edit them on the Lighting tab)",
+    ),
+];
+
+fn layout_name(layout: LedLayout) -> &'static str {
+    SHAPES.iter().find(|(l, _, _)| *l == layout).map_or("", |(_, name, _)| *name)
+}
+
+fn layout_value(layout: LedLayout) -> Value {
+    Value::String(serde_json::to_value(layout).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
+}
+
+#[allow(clippy::too_many_lines)]
+fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
+    let path = scene.list.index(item.index);
+    let editable = scene.editable(ctx, item.index);
+    let live = scene.live_device(item);
+    ui.horizontal(|ui| {
+        ui.label(state_sign(live));
+        ui.label(RichText::new(&item.device.name).strong().size(widgets::SECTION_SIZE))
+            .on_hover_text(device_tooltip(item, live));
+        if let Some(n) = live.and_then(|l| l.led_count) {
+            ui.label(RichText::new(format!("{n} LEDs")).weak());
+        }
+        widgets::problem_icon(ui, ctx, &path);
+        if !editable {
+            ui.label(
+                RichText::new(format!("{} locked by your administrator", crate::strings::LOCKED))
+                    .color(widgets::WARNING),
+            );
+        }
+        let mut items = vec![
+            widgets::MenuItem::new(0, "Remove from the canvas")
+                .hint("It uses canvas coordinates (x, y, width, height) on the sampled monitor again")
+                .disabled_if((!item.on_desktop()).then_some("It is not on the canvas.")),
+            widgets::MenuItem::new(1, "Turn back upright")
+                .disabled_if((item.rotation() == 0.0).then_some("It is not turned.")),
+        ];
+        if zoned(item) {
+            items.push(
+                widgets::MenuItem::new(2, "Duplicate for another zone")
+                    .hint(
+                        "A copy with its own name for the same controller: give it another zone (or, with OpenRGB, \
+                         use it for a second identical controller) and place it on its own",
+                    )
+                    .separated(),
+            );
+        }
+        if editable && let Some(choice) = widgets::menu(ui, &items) {
+            match choice {
+                2 => {
+                    let copy = layout::duplicate(item, &scene.items, &scene.legacy);
+                    ctx.insert(&scene.list, item.index + 1, Value::Table(copy));
+                }
+                0 => ctx.set(&path, Value::Table(layout::unplaced_table(&item.table))),
+                _ => ctx.set(&path, Value::Table(layout::placed_table(&item.table, &item.rect(&scene.legacy), 0.0))),
+            }
+            ctx.doc.end_edit();
+        }
+    });
+    if !item.on_desktop() {
+        ui.horizontal(|ui| {
+            widgets::hint(
+                ui,
+                &format!(
+                    "Uses canvas coordinates on monitor {} (drawn dashed). Put it on the desktop to place it freely.",
+                    scene.sample_monitor
+                ),
+            );
+            if ui.add_enabled(editable, egui::Button::new("Place on the desktop")).clicked() {
+                let table = layout::placed_table(&item.table, &item.rect(&scene.legacy), item.rotation());
+                ctx.set(&path, Value::Table(table));
+                ctx.doc.end_edit();
+            }
+        });
+        return;
+    }
+    let rect = item.rect(&scene.legacy);
+    if let Some((monitor, offset)) = layout::monitor_of(&scene.monitors, &rect) {
+        widgets::hint(
+            ui,
+            &format!(
+                "Near monitor {} ({}): {:.0} px right and {:.0} px below its top-left corner.",
+                monitor.index, monitor.name, offset[0], offset[1]
+            ),
+        );
+    }
+    ui.add_enabled_ui(editable, |ui| {
+        widgets::grid(ui, (&path, "device-layout"), |ui| {
+            let p = path.key("position");
+            row(ui, ctx, &p, "Position", "Top-left corner in desktop pixels (before the rotation).", |ui, ctx| {
+                pair(ui, ctx, &p, [rect.x, rect.y], ["x", "y"], -100_000.0);
+            });
+            let p = path.key("size");
+            row(ui, ctx, &p, "Size", "Width and height in desktop pixels.", |ui, ctx| {
+                pair(ui, ctx, &p, [rect.width, rect.height], ["w", "h"], 1.0);
+            });
+            let p = path.key("rotation");
+            row(ui, ctx, &p, "Rotation", "Clockwise, in degrees, around the centre.", |ui, ctx| {
+                let mut v = f64::from(item.rotation());
+                let resp =
+                    ui.add(egui::DragValue::new(&mut v).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix(" °"));
+                if resp.changed() {
+                    let table = layout::placed_table(&item.table, &rect, v as f32);
+                    ctx.set(&path, Value::Table(table));
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    ctx.doc.end_edit();
+                }
+            });
+            let p = path.key("flip_x");
+            row(
+                ui,
+                ctx,
+                &p,
+                "Mirror",
+                "Mirror the LED positions inside the rectangle (e.g. a device seen from behind).",
+                |ui, ctx| {
+                    ui.horizontal(|ui| {
+                        for (key, label, current) in [
+                            ("flip_x", "left ↔ right", item.device.flip_x),
+                            ("flip_y", "top ↕ bottom", item.device.flip_y),
+                        ] {
+                            let mut v = current;
+                            if ui.checkbox(&mut v, label).changed() {
+                                let k = path.key(key);
+                                if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
+                            }
+                        }
+                    });
+                },
+            );
+            let p = path.key("layout");
+            row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
+                let current = item.device.layout;
+                egui::ComboBox::from_id_salt(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
+                    for (shape, name, help) in SHAPES {
+                        let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
+                        let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));
+                        if resp.on_hover_text(help).clicked() && current != shape {
+                            ctx.set(&p, layout_value(shape));
+                        }
+                    }
+                });
+            });
+            if item.device.layout == LedLayout::Matrix {
+                let p = path.key("columns");
+                row(ui, ctx, &p, "Columns", "LEDs per row of the matrix.", |ui, ctx| {
+                    let current = i64::from(item.device.columns.unwrap_or(0));
+                    widgets::edit_int(ui, ctx, &p, current, Some(1), Some(10_000));
+                });
+            }
+            let p = path.key("reverse");
+            row(ui, ctx, &p, "Reverse order", "The last LED first (a strip that runs the other way).", |ui, ctx| {
+                widgets::edit_bool(ui, ctx, &p, item.device.reverse);
+            });
+            if item.device.backend == RgbBackend::Openrgb {
+                let p = path.key("match");
+                row(
+                    ui,
+                    ctx,
+                    &p,
+                    "Controller",
+                    "Part of the controller name in OpenRGB (default: the name).",
+                    |ui, ctx| {
+                        let current = item.device.matcher.clone().unwrap_or_default();
+                        widgets::edit_string(ui, ctx, &p, &current, &item.device.name);
+                    },
+                );
+            }
+            if zoned(item) {
+                let p = path.key("zone");
+                row(
+                    ui,
+                    ctx,
+                    &p,
+                    "Zone",
+                    "Only this zone of the controller, as its backend names it (OpenRGB's zone names; D_LED1 or \
+                     LED1 of a Gigabyte board, see docs/rgb.md).",
+                    |ui, ctx| {
+                        let current = item.device.zone.clone().unwrap_or_default();
+                        widgets::edit_string(ui, ctx, &p, &current, "e.g. Logo");
+                    },
+                );
+            }
+            if item.device.backend == RgbBackend::Qmk {
+                let p = path.key("layout_file");
+                row(
+                    ui,
+                    ctx,
+                    &p,
+                    "Layout file",
+                    "keyboard.json of a QMK keyboard with SignalRGB's module (the key positions).",
+                    |ui, ctx| {
+                        let current = item.device.layout_file.clone().unwrap_or_default();
+                        widgets::edit_string(
+                            ui,
+                            ctx,
+                            &p,
+                            &current,
+                            "C:\\Users\\me\\qmk_firmware\\keyboards\\…\\keyboard.json",
+                        );
+                    },
+                );
+            }
+        });
+    });
+}

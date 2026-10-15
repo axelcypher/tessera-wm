@@ -1202,25 +1202,30 @@ Nanoleaf, Govee) by `tessera-fx`; see [rgb.md](rgb.md).
 |---|---|---|---|
 | `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"roccat"` \| `"corsair-hydro"` \| `"hyperx-mic"` \| `"gigabyte-fusion2"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
+| `columns` | integer |  | `layout = "matrix"`: LEDs per row (1–10000; default: about square). |
 | `enabled` | bool | `true` | Drive this device. |
+| `flip_x` | bool | `false` | Mirror the LED positions left to right inside the rectangle (before `rotation`). |
+| `flip_y` | bool | `false` | Mirror the LED positions top to bottom inside the rectangle (before `rotation`). |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
-| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). |
+| `height` | number | `0.1` | Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`. |
 | `host` | string |  | Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server. |
-| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
+| `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` \| `"matrix"` \| `"point"` | `"auto"` | How the LEDs are laid out within the rectangle. |
 | `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
 | `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
 | `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX microphones: part of the device's manufacturer and product name, or `vid:pid` in hex (`tesserac fx usb-devices` lists them); without it the first keyboard with Tessera's module, the first Kone Aimo, the first cooler or the first microphone. |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
+| `position` | `[x, y]` |  | Places the device on the desktop: the top-left corner of its rectangle in desktop pixels (the coordinates of the monitors, origin at the top-left corner of the primary monitor; −100000–100000). Replaces `x`, `y`, `width` and `height`; needs `size`. See [rgb.md](rgb.md#placing-devices-on-the-desktop). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |
 | `reverse` | bool | `false` | Reverse the LED order. |
-| `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). |
+| `rotation` | number | `0.0` | Rotates the LED positions clockwise around the centre of the rectangle, in degrees (−360–360). With `position` the whole device turns. |
+| `size` | `[width, height]` |  | With `position`: the size of the device rectangle in desktop pixels (1–100000). |
 | `token` | string |  | Nanoleaf: the auth token of the local OpenAPI (see [rgb.md](rgb.md#nanoleaf-panels)). |
 | `white_point` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | White point calibration: the colour the device shows for pure white is scaled by this. |
-| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). |
-| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). |
-| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). |
+| `width` | number | `1.0` | Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`. |
+| `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). Not used with `position`. |
+| `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`. |
 | `zone` | string |  | OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [rgb.md](rgb.md#a-gigabyte-mainboard-rgb-fusion-2)). |
 
 ## Value types

@@ -526,6 +526,7 @@ fn lists_status_and_devices() {
                 name: "Strip".into(),
                 backend: tessera_config::fx::RgbBackend::Wled,
                 positions: vec![[0.25, 0.05], [0.333_333_34, 0.05]],
+                geometry: tessera_config::rgb_layout::AutoGeometry::grid(1, 2),
             }],
             ..Telemetry::default()
         },
@@ -535,7 +536,80 @@ fn lists_status_and_devices() {
     assert_eq!(value[0]["name"], "Strip");
     assert_eq!(value[0]["leds"], serde_json::json!([[0.25, 0.05], [0.3333, 0.05]]));
     assert_eq!(value[0]["led_count"], 2);
+    assert_eq!(value[0]["geometry"]["zones"][0]["leds"], 2, "the device geometry for the layout editor: {value}");
     assert!(value[1].get("leds").is_none(), "not known yet: {value}");
+}
+
+/// Devices placed in desktop coordinates get a canvas frame in the plan: an effect covers the
+/// monitors and the devices, a spanned wallpaper is sampled as a whole (so devices on other
+/// monitors sample their own monitor) and one monitor's wallpaper is its own frame. Without
+/// desktop placements the plan is unchanged (no frame, the sampled monitor's part of a span).
+#[test]
+fn desktop_placements_frame_the_rgb_canvas() {
+    const DEVICES: &str = "[[rgb.devices]]\nname = \"Mic\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n\
+                           position = [-400, 100]\nsize = [200, 300]\n";
+    let frame = |f: &Fixture| f.plan().rgb.as_ref().unwrap().frame.clone();
+    let canvas = |f: &Fixture| f.plan().rgb.as_ref().unwrap().canvas.clone();
+    // Monitors: A at 0..1920, B at 1920..3840 (both 1080 high).
+    let mut f = Fixture::new(&format!("[rgb]\nenabled = true\n{DEVICES}"));
+    let effect = frame(&f).unwrap();
+    assert_eq!(effect.area, DesktopRect::new(-400.0, 0.0, 4240.0, 1080.0));
+    assert!(effect.visible.is_empty());
+    assert_eq!(effect.legacy, DesktopRect::new(0.0, 0.0, 1920.0, 1080.0), "sample_monitor = 0");
+    assert_eq!(f.status()["rgb"]["frame"]["area"]["x"], -400.0);
+
+    let span =
+        "[wallpaper]\nenabled = true\nspan = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n";
+    let _ = f.input(Input::Config(Ok(Box::new(config(&format!("{span}{DEVICES}"))))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: FULL_REGION }));
+    let spanned = frame(&f).unwrap();
+    assert_eq!(spanned.area, DesktopRect::new(0.0, 0.0, 3840.0, 1080.0));
+    assert_eq!(spanned.legacy, DesktopRect::new(1920.0, 0.0, 1920.0, 1080.0));
+    assert_eq!(spanned.visible.len(), 2);
+    // The paused span is rendered into the canvas as a whole as well.
+    f.ok(FxRequest::SetPaused { paused: true });
+    let Some(CanvasSource::Proxy(proxy)) = canvas(&f) else { panic!("{:?}", canvas(&f)) };
+    assert_eq!(proxy.region, FULL_REGION);
+    assert_eq!(frame(&f), Some(spanned));
+    f.ok(FxRequest::SetPaused { paused: false });
+
+    let one = "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n";
+    let _ = f.input(Input::Config(Ok(Box::new(config(&format!("{one}{DEVICES}"))))));
+    let b = DesktopRect::new(1920.0, 0.0, 1920.0, 1080.0);
+    assert_eq!(frame(&f), Some(CanvasFrame { area: b, legacy: b, visible: vec![b] }));
+
+    // Canvas coordinates only: no frame, and the span keeps sampling the monitor's part.
+    let _ = f.input(Input::Config(Ok(Box::new(config(span)))));
+    assert_eq!(frame(&f), None);
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: [0.5, 0.0, 0.5, 1.0] }));
+}
+
+/// `rgb-preview` gives the settings app the monitors, the frame (also without desktop
+/// placements: the sampled monitor), the last canvas image as hexadecimal RGB and the devices.
+#[test]
+fn rgb_preview_for_the_layout_editor() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    );
+    let mut image = crate::canvas::CpuImage::from_rgba8(2, 1, 8, &[255, 0, 16, 255, 0, 128, 255, 255]).unwrap();
+    let info = |image: &crate::canvas::CpuImage| RuntimeInfo {
+        telemetry: Telemetry { canvas_image: Some(image.clone()), ..Telemetry::default() },
+        ..RuntimeInfo::default()
+    };
+    let (Response::Json { value }, _) = f.service.request(FxRequest::RgbPreview, &info(&image)) else { panic!() };
+    assert_eq!(value["monitors"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["monitors"][1]["rect"], serde_json::json!([1920, 0, 1920, 1080]));
+    assert_eq!(value["sample_monitor"], 1);
+    assert_eq!(value["frame"]["area"], serde_json::json!({ "x": 1920.0, "y": 0.0, "width": 1920.0, "height": 1080.0 }));
+    assert_eq!(value["frame"]["visible"].as_array().map(Vec::len), Some(1));
+    assert_eq!(value["image"], serde_json::json!({ "width": 2, "height": 1, "rgb": "ff00100080ff" }));
+    assert_eq!(value["devices"], serde_json::json!([]));
+    // While the LEDs are off there is no image to show.
+    let _ = f.input(Input::System(SystemUpdate::Locked(true)));
+    image = crate::canvas::CpuImage::solid([1.0; 3]);
+    let (Response::Json { value }, _) = f.service.request(FxRequest::RgbPreview, &info(&image)) else { panic!() };
+    assert!(value["image"].is_null(), "{value}");
+    assert_eq!(hex(&[0, 9, 10, 255]), "00090aff");
 }
 
 #[test]

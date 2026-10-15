@@ -10,7 +10,7 @@ use tessera_config::fx::{RgbBackend, RgbSource};
 use tracing::{error, info};
 
 use crate::color::Calibration;
-use crate::mapping::{self, DEFAULT_ASPECT};
+use crate::mapping::{self, AutoGeometry, CanvasFrame, DEFAULT_ASPECT};
 use crate::spec::{self, DeviceSpec};
 use crate::worker::{Frame, Handle, Shared, StatusKey, Timing};
 use crate::{ConnectionState, DeviceStatus};
@@ -24,6 +24,10 @@ pub struct DeviceLeds {
     pub backend: RgbBackend,
     /// Canvas position (`[x, y]`, normalized, origin top-left) of every LED, in LED order.
     pub positions: Vec<[f32; 2]>,
+    /// The geometry the device reports for itself (`layout = "auto"`), so that a preview can
+    /// place its LEDs anywhere with the same code ([`tessera_config::rgb_layout`]).
+    #[serde(default)]
+    pub geometry: AutoGeometry,
 }
 
 /// A render target with precomputed LED positions.
@@ -32,19 +36,22 @@ struct Mapped {
     name: String,
     calibration: Calibration,
     positions: Vec<[f32; 2]>,
+    geometry: Arc<AutoGeometry>,
 }
 
-/// The render mapping of one worker, rebuilt when its targets or the canvas aspect change.
+/// The render mapping of one worker, rebuilt when its targets, the canvas aspect or the canvas
+/// frame change.
 #[derive(Debug, Default)]
 struct RenderMap {
     topo_gen: Option<u64>,
     aspect: f32,
+    frame_gen: u64,
     targets: Vec<Mapped>,
 }
 
 impl RenderMap {
-    fn sync(&mut self, shared: &Shared, aspect: f32) {
-        if self.topo_gen == Some(shared.topo_gen()) && self.aspect == aspect {
+    fn sync(&mut self, shared: &Shared, aspect: f32, frame: Option<&CanvasFrame>, frame_gen: u64) {
+        if self.topo_gen == Some(shared.topo_gen()) && self.aspect == aspect && self.frame_gen == frame_gen {
             return;
         }
         let (targets, generation) = shared.targets();
@@ -53,11 +60,13 @@ impl RenderMap {
             .map(|t| Mapped {
                 name: t.name.clone(),
                 calibration: t.calibration,
-                positions: mapping::positions(&t.placement, t.led_count, &t.geometry, aspect),
+                positions: mapping::sample_positions(&t.placement, t.led_count, &t.geometry, aspect, frame),
+                geometry: Arc::clone(&t.geometry),
             })
             .collect();
         self.topo_gen = Some(generation);
         self.aspect = aspect;
+        self.frame_gen = frame_gen;
     }
 }
 
@@ -81,6 +90,10 @@ pub struct DeviceManager {
     config: RgbConfig,
     timing: Timing,
     aspect: f32,
+    /// How the canvas lies on the desktop (`None` while every device uses canvas coordinates).
+    frame: Option<CanvasFrame>,
+    /// Changes with every new `frame`, so the render maps are rebuilt.
+    frame_gen: u64,
     workers: Vec<Worker>,
     /// Stopped workers that are still turning their LEDs off.
     retiring: Vec<Handle>,
@@ -110,6 +123,8 @@ impl DeviceManager {
             config: config.clone(),
             timing,
             aspect: DEFAULT_ASPECT,
+            frame: None,
+            frame_gen: 0,
             workers: Vec::new(),
             retiring: Vec::new(),
             statuses: Vec::new(),
@@ -216,7 +231,7 @@ impl DeviceManager {
             if !shared.is_active() {
                 continue;
             }
-            worker.map.sync(shared, self.aspect);
+            worker.map.sync(shared, self.aspect, self.frame.as_ref(), self.frame_gen);
             if worker.map.targets.is_empty() {
                 continue;
             }
@@ -301,16 +316,29 @@ impl DeviceManager {
         self.aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.1, 10.0) } else { DEFAULT_ASPECT };
     }
 
+    /// Sets how the canvas `render` samples lies on the desktop, once a device is placed in
+    /// desktop coordinates (`position`): its desktop rectangle, the rectangle canvas
+    /// coordinates refer to and where it shows a picture. `None` (the default) keeps the
+    /// canvas coordinates of every device as they are. The LED positions are computed again
+    /// only when the frame changes.
+    pub fn set_canvas_frame(&mut self, frame: Option<&CanvasFrame>) {
+        if self.frame.as_ref() != frame {
+            self.frame = frame.cloned();
+            self.frame_gen = self.frame_gen.wrapping_add(1);
+        }
+    }
+
     /// The canvas position of every LED of every device that has a known LED count.
     pub fn led_positions(&mut self) -> Vec<DeviceLeds> {
         let mut out = Vec::new();
         for worker in &mut self.workers {
-            worker.map.sync(&worker.handle.shared, self.aspect);
+            worker.map.sync(&worker.handle.shared, self.aspect, self.frame.as_ref(), self.frame_gen);
             let backend = worker.handle.key().backend();
             out.extend(worker.map.targets.iter().map(|t| DeviceLeds {
                 name: t.name.clone(),
                 backend,
                 positions: t.positions.clone(),
+                geometry: (*t.geometry).clone(),
             }));
         }
         out

@@ -152,6 +152,52 @@ fn devices_are_listed_in_configuration_order_with_positions() {
     assert!(m.devices().is_empty());
 }
 
+/// Devices placed in desktop pixels are mapped onto the canvas through the frame the FX service
+/// sets; devices with canvas coordinates map through the sampled monitor. The positions are
+/// computed when the frame changes, and the device reports its geometry for previews.
+#[test]
+fn desktop_placements_follow_the_canvas_frame() {
+    use tessera_config::desktop_space::DesktopRect;
+    use tessera_config::rgb_layout::{AutoGeometry, CanvasFrame};
+
+    let (below, canvas) = (UdpMock::new(), UdpMock::new());
+    let mut m = manager(&config(json!({
+        "enabled": true,
+        "openrgb": { "enabled": false },
+        "devices": [
+            // A strip below the left monitor, 1000 x 20 px, two LEDs.
+            { "name": "Desk", "backend": "wled", "host": "127.0.0.1", "port": below.port(), "led_count": 2,
+              "position": [-1500.0, 1200.0], "size": [1000.0, 20.0] },
+            // The old way: the top tenth of the sampled monitor.
+            { "name": "Top", "backend": "wled", "host": "127.0.0.1", "port": canvas.port(), "led_count": 2 }
+        ]
+    })));
+    wait_state(&m, "Desk", ConnectionState::Connected);
+    wait_state(&m, "Top", ConnectionState::Connected);
+    let positions = |m: &mut crate::DeviceManager, name: &str| {
+        m.led_positions().into_iter().find(|l| l.name == name).map(|l| l.positions).unwrap_or_default()
+    };
+    // Without a frame a desktop placement has no place on the canvas: it samples the centre.
+    assert_eq!(positions(&mut m, "Desk"), [[0.5, 0.5]; 2]);
+    assert_eq!(positions(&mut m, "Top"), [[0.25, 0.05], [0.75, 0.05]]);
+
+    // A wallpaper spanning two monitors; the right one is sampled by canvas coordinates.
+    let left = DesktopRect::new(-2000.0, 0.0, 2000.0, 1000.0);
+    let right = DesktopRect::new(0.0, 0.0, 2000.0, 1000.0);
+    let frame =
+        CanvasFrame { area: DesktopRect::new(-2000.0, 0.0, 4000.0, 1000.0), legacy: right, visible: vec![left, right] };
+    m.set_canvas_frame(Some(&frame));
+    // The strip's LEDs at x = -1250 and -750 sample the bottom edge of the left monitor.
+    assert_eq!(positions(&mut m, "Desk"), [[0.1875, 1.0], [0.3125, 1.0]]);
+    // The top strip stays on the right monitor: x 0.25 and 0.75 of it.
+    assert_eq!(positions(&mut m, "Top"), [[0.625, 0.05], [0.875, 0.05]]);
+    let leds = m.led_positions();
+    assert!(leds.iter().all(|l| l.geometry == AutoGeometry::Line), "{leds:?}");
+    // Removing the frame brings the canvas coordinates back.
+    m.set_canvas_frame(None);
+    assert_eq!(positions(&mut m, "Top"), [[0.25, 0.05], [0.75, 0.05]]);
+}
+
 #[test]
 fn disabled_configurations_open_no_sockets() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
