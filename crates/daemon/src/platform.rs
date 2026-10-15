@@ -133,8 +133,9 @@ pub trait Platform {
     fn release_window(&mut self, window: WindowId) {
         self.forget_window(window);
     }
-    /// A minimized window was restored (by anyone): positions requested while it was minimized
-    /// (which only the platform's show would apply otherwise) are applied now.
+    /// A minimized window was restored (by anyone): it is moved to the frame Tessera last asked
+    /// for (a position requested while it was minimized is only applied by a show otherwise, and
+    /// one that a minimize still queued at the time swallowed is lost).
     fn window_restored(&mut self, _window: WindowId) {}
     /// The user started or finished moving or resizing a window: positions Tessera requested
     /// earlier no longer say where it is (focus follows mouse aims at the window's real frame)

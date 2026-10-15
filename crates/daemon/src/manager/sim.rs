@@ -73,7 +73,10 @@
 //!    identical (the documented limitation of `HidingBehaviour::Minimize`). With hide-hiding, a
 //!    window the user minimized a moment before Tessera hid it is told apart, but becomes as
 //!    ambiguous when the hiding behaviour is switched to minimizing later. So is a window the user
-//!    minimized a moment before Tessera minimized it on request (`minimize`).
+//!    minimized a moment before Tessera minimized it on request (`minimize`), and, with
+//!    minimize-hiding, a window the user minimizes after Tessera skipped minimizing it (its
+//!    application had hidden it: minimizing would have shown it) and before Tessera showed it
+//!    again: the user's minimize looks like the late echo of Tessera's.
 //! 3. **Undone and redone.** Tessera hid a window; its application or the user showed (restored)
 //!    it and it is hidden (minimized) again before Tessera processed the first notification: the
 //!    second action looks like a late echo of Tessera's own hide.
@@ -316,7 +319,12 @@ struct OsWindow {
     /// the window wait). Requests posted to it are processed whenever the test lets them run,
     /// as for any application.
     hung: bool,
-    /// The user moved or resized the window since Tessera last asked for a position.
+    /// With minimize-hiding the executor skipped a hide of the window because its application
+    /// had hidden it: a minimize of the user looks like the echo of that hide until Tessera
+    /// shows the window again (accepted limitation 2).
+    minimize_skipped: bool,
+    /// The user or the application moved or resized the window (dragging, maximizing,
+    /// fullscreen) since Tessera last asked for a position.
     user_moved: bool,
     /// Tessera cannot attribute the notifications about the window (cleared once the window is
     /// visible and nothing about it is in flight): requests or notifications concerning it were
@@ -552,6 +560,7 @@ impl Sim {
             caption_removed: false,
             caption_waived: false,
             hung: false,
+            minimize_skipped: false,
             user_moved: false,
             unattributable: false,
             queue: VecDeque::new(),
@@ -1086,7 +1095,13 @@ impl Sim {
                         self.exec.unhiding.remove(&w);
                         self.post(w, Req::Hide, Why::Layout);
                     }
-                    HidingBehaviour::Minimize if !shown => {}
+                    HidingBehaviour::Minimize if !shown => {
+                        // Skipped (minimizing would show the window its application hid), but the
+                        // core takes a later minimize for the (late) echo of this one.
+                        if let Some(o) = self.windows.get_mut(&w) {
+                            o.minimize_skipped = true;
+                        }
+                    }
                     HidingBehaviour::Minimize => self.post(w, Req::ShowMinNoActive, Why::Layout),
                 }
                 if race && let Some(q) = self.windows.get_mut(&w).and_then(|o| o.queue.back_mut()) {
@@ -1150,6 +1165,9 @@ impl Sim {
     }
 
     fn exec_show(&mut self, w: WindowId) {
+        if let Some(o) = self.windows.get_mut(&w) {
+            o.minimize_skipped = false;
+        }
         let shown = self.exec_shown(w);
         let hidden_by = self.exec.hidden.remove(&w);
         let unmaximize = self.exec.deferred_unmaximize.remove(&w);
@@ -1163,7 +1181,6 @@ impl Sim {
             let req = match hidden_by {
                 Some(HidingBehaviour::Hide) => Some(Req::ShowNa),
                 Some(HidingBehaviour::Minimize) => shown.then_some(Req::ShowNoActivate),
-                None if f.visible && f.minimized => Some(Req::ShowNoActivate),
                 None => Some(Req::ShowNa),
             };
             if let Some(req) = req {
@@ -1173,7 +1190,11 @@ impl Sim {
                 }
             }
             if unmaximize {
-                self.exec_unmaximize(w);
+                if req.is_some() {
+                    self.exec_unmaximize_now(w);
+                } else {
+                    self.exec.deferred_unmaximize.insert(w);
+                }
             }
             req.is_some()
         };
@@ -1195,10 +1216,26 @@ impl Sim {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
         if self.exec.hidden.contains_key(&w) || !f.visible {
             self.exec.deferred_unmaximize.insert(w);
-        } else if f.minimized {
+        } else {
+            self.exec_unmaximize_now(w);
+        }
+    }
+
+    /// `WinPlatform::unmaximize_now`.
+    fn exec_unmaximize_now(&mut self, w: WindowId) {
+        let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
+        if f.minimized {
             self.post(w, Req::RestoreToNormal, Why::Layout);
         } else if f.maximized {
             self.post(w, Req::ShowNoActivate, Why::Layout);
+            if let Some(rect) = self.exec.targets.get(&w).copied() {
+                let known = self.exec.measured.contains(&w);
+                let plan = plan_position(w, rect, rect, known, false, None);
+                self.mover_cmd(plan.mover);
+                for _ in 0..plan.moves {
+                    self.post(w, Req::Move(rect), Why::Layout);
+                }
+            }
         }
     }
 
@@ -1441,11 +1478,13 @@ impl Platform for Sim {
 
     fn window_restored(&mut self, window: WindowId) {
         let Some(f) = self.windows.get(&window).map(|o| o.info.flags) else { return };
-        if f.minimized {
+        if f.minimized || f.maximized {
             return;
         }
         self.exec.restoring.remove(&window);
-        if let Some((rect, cross_monitor)) = self.exec.deferred.remove(&window) {
+        let wanted =
+            self.exec.deferred.remove(&window).or_else(|| self.exec.targets.get(&window).map(|r| (*r, false)));
+        if let Some((rect, cross_monitor)) = wanted {
             if f.visible && !f.maximized {
                 self.exec.measured.insert(window);
             }
@@ -1861,7 +1900,8 @@ impl World {
         for (w, o) in &m.platform.windows {
             let by_tessera = (o.hidden_by == Some(Cause::Tessera) && !o.hidden_ambiguous)
                 || (o.hidden_by.is_none() && o.minimized_by == Some(Cause::Tessera) && !o.minimized_ambiguous);
-            if !by_tessera || o.unattributable {
+            // A window on another virtual desktop is parked by the core and shown when it is back.
+            if !by_tessera || o.unattributable || o.info.flags.cloaked {
                 continue;
             }
             if !m.wm().is_managed(*w) {
@@ -1889,7 +1929,8 @@ impl World {
     /// does not learn about moves it did not ask for, so a window elsewhere overlaps its
     /// neighbours until the next rearrangement). Exempt are windows that are not on screen, that
     /// are maximized or fullscreen (not positioned by Tessera), that the user moved since, and
-    /// that the core does not arrange (it believes them minimized, or it is paused).
+    /// that the core does not arrange (it believes them minimized, it is paused, or tiling is off
+    /// on their workspace).
     fn check_geometry(&mut self, context: &str) {
         let m = self.m();
         if m.wm().is_paused() {
@@ -1899,7 +1940,14 @@ impl World {
         for (w, r) in &m.platform.requested {
             let Some(o) = m.platform.windows.get(w) else { continue };
             let f = o.info.flags;
-            if m.wm().locate(*w).is_none()
+            let arranged = match m.wm().locate(*w) {
+                Some(tessera_core::wm::Location::Tiled { monitor, workspace, .. }) => {
+                    m.wm().monitors().get(monitor).and_then(|mon| mon.workspaces.get(workspace)).is_some_and(|ws| ws.tiling)
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if !arranged
                 || !o.displayed()
                 || f.maximized
                 || f.fullscreen
@@ -2207,7 +2255,7 @@ impl World {
                         sim.minimize(w, Cause::User);
                         if let Some(o) = sim.windows.get_mut(&w) {
                             o.min_depends = depends;
-                            o.minimized_ambiguous = undid;
+                            o.minimized_ambiguous = undid || o.minimize_skipped;
                         }
                     }
                 }
@@ -2241,6 +2289,11 @@ impl World {
                     {
                         let on = !o.info.flags.maximized;
                         sim.set_maximized(w, on);
+                        // The window takes a frame of its own (Tessera tiles it again, but leaves
+                        // floating windows where the user puts them).
+                        if let Some(o) = sim.windows.get_mut(&w) {
+                            o.user_moved = true;
+                        }
                     }
                 }
             }
@@ -2480,6 +2533,8 @@ impl Sim {
             o.info.rect = o.normal;
         }
         o.info.flags.fullscreen = on;
+        // As for a maximize: a frame of the application's own.
+        o.user_moved = true;
         self.emit(RawKind::LocationChanged, w);
     }
 
@@ -3138,3 +3193,4 @@ fn regressions_minimize() {
         run_session(HidingBehaviour::Minimize, initial, steps);
     }
 }
+

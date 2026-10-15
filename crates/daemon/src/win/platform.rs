@@ -307,21 +307,21 @@ impl WinPlatform {
                     }
                     posted
                 }
-                // Hidden by a previous instance (crash recovery, restored session), maybe with
-                // another hiding behaviour: the window's state tells how. Tessera hides either
-                // with SW_HIDE (invisible) or by minimizing (visible and iconic).
-                None if is_visible(h) && is_iconic(h) => {
-                    show_async(h, SW_SHOWNOACTIVATE);
-                    self.restoring.insert(w);
-                    true
-                }
+                // Not hidden by Tessera (windows a previous instance hid are adopted with how they
+                // were hidden): shown without changing its minimized state, a window the user
+                // minimized stays minimized.
                 None => {
                     show_async(h, SW_SHOWNA);
                     true
                 }
             };
             if unmaximize {
-                self.unmaximize(w);
+                if posted {
+                    // Queued behind the show request: the window is visible when it runs.
+                    self.unmaximize_now(w, h);
+                } else {
+                    self.deferred_unmaximize.insert(w);
+                }
             }
             posted
         };
@@ -362,18 +362,34 @@ impl WinPlatform {
 
     fn unmaximize(&mut self, w: WindowId) {
         let h = hwnd(w);
-        // SAFETY: read-only state queries.
-        let (visible, iconic, zoomed) =
-            unsafe { (IsWindowVisible(h).as_bool(), IsIconic(h).as_bool(), IsZoomed(h).as_bool()) };
-        if self.hidden.contains_key(&w) || !visible {
+        if self.hidden.contains_key(&w) || !is_visible(h) {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_unmaximize.insert(w);
-        } else if iconic {
+        } else {
+            self.unmaximize_now(w, h);
+        }
+    }
+
+    fn unmaximize_now(&mut self, w: WindowId, h: HWND) {
+        // SAFETY: read-only state query.
+        if is_iconic(h) {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
             self.styled.insert(w);
             self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
-        } else if zoomed {
+        } else if unsafe { IsZoomed(h).as_bool() } {
             show_async(h, SW_SHOWNOACTIVATE);
+            // The window returns to the frame it had before it was maximized, not to the one
+            // Tessera asked for meanwhile (a move of a maximized window only changes the
+            // maximized frame): ask again, queued behind the restore.
+            if let Some(rect) = self.targets.get(&w).copied() {
+                let known = self.offsets.get(&w).copied();
+                let target = known.unwrap_or_default().expand(rect);
+                let plan = plan_position(h.0 as isize, rect, target, known.is_some(), false, None);
+                self.mover.send(plan.mover);
+                for _ in 0..plan.moves {
+                    set_window_pos(h, target);
+                }
+            }
         }
     }
 
@@ -738,12 +754,16 @@ impl Platform for WinPlatform {
 
     fn window_restored(&mut self, window: WindowId) {
         let h = hwnd(window);
-        if is_iconic(h) {
-            // Minimized again meanwhile.
+        // SAFETY: read-only state query.
+        if is_iconic(h) || unsafe { IsZoomed(h).as_bool() } {
+            // Minimized again meanwhile, or restored to the maximized state (not positioned).
             return;
         }
         self.restoring.remove(&window);
-        if let Some((rect, cross_monitor)) = self.deferred.remove(&window) {
+        // A position requested while it was minimized, or one that a minimize still queued
+        // when it was requested swallowed: the window returns to its own normal frame.
+        let wanted = self.deferred.remove(&window).or_else(|| self.targets.get(&window).map(|r| (*r, false)));
+        if let Some((rect, cross_monitor)) = wanted {
             let measured = self.measure_offsets(window, h);
             let target = measured.unwrap_or_default().expand(rect);
             let plan = plan_position(h.0 as isize, rect, target, measured.is_some(), cross_monitor, None);

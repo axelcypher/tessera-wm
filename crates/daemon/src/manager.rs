@@ -350,8 +350,16 @@ impl<P: Platform> Manager<P> {
                 // No recovery file (deleted, unreadable): windows the session hid count as
                 // hidden by Tessera if they are still the same windows.
                 for w in &session.hidden {
-                    if let Some(identity) = session.identity(*w) {
-                        self.tracked.hidden.entry(*w).or_insert_with(|| identity.clone());
+                    if let Some(identity) = session.identity(*w)
+                        && !self.tracked.hidden.contains_key(w)
+                    {
+                        // How: Tessera hides with `SW_HIDE` (invisible) or by minimizing (visible
+                        // and minimized).
+                        let minimized = self.platform.window_info(*w).is_some_and(|info| {
+                            identity.matches(&info) && info.flags.visible && info.flags.minimized
+                        });
+                        let how = if minimized { HidingBehaviour::Minimize } else { HidingBehaviour::Hide };
+                        self.tracked.hide(identity.clone(), how);
                     }
                 }
             }
@@ -418,7 +426,20 @@ impl<P: Platform> Manager<P> {
                         // nothing: the list also contains the windows this start just hid (rules,
                         // the session's inactive workspaces), whose hide requests have not been
                         // processed by their applications yet.
-                        kept_hidden.contains(&w)
+                        let keep = kept_hidden.contains(&w);
+                        if !keep
+                            && hidden
+                            && self.tracked.hidden.contains_key(&w)
+                            && !released_minimized(self.tracked.hiding(w), &info)
+                        {
+                            // Hidden by the previous instance, not by this one, and not shown by
+                            // it either (with minimize-hiding the core takes the window for one
+                            // the user minimized): shown the way it was hidden.
+                            self.show_tracked(w);
+                            shown = true;
+                            recovered += 1;
+                        }
+                        keep
                     } else if hidden && released_minimized(self.tracked.hiding(w), &info) {
                         // Its application hid it on top of Tessera's minimize: it stays hidden. It
                         // stays listed too, and is restored if its application shows it again.
@@ -730,19 +751,25 @@ impl<P: Platform> Manager<P> {
                     self.platform.apply(e);
                 }
                 Effect::Show(w) => {
-                    if self.tracked.hiding(*w) == HidingBehaviour::Minimize
-                        && let Some(identity) = self.tracked.hidden.get(w).cloned()
-                        && self
-                            .platform
-                            .window_info(*w)
-                            .is_some_and(|i| identity.matches(&i) && released_minimized(HidingBehaviour::Minimize, &i))
-                    {
-                        // Its application hid it on top of Tessera's minimize (the notification is
-                        // on its way): the show is skipped, the window stays minimized and listed,
-                        // and is restored when its application shows it again.
-                        self.wm.adopt_released_minimized(identity);
-                    } else {
-                        hidden_changed |= self.tracked.unhide(*w);
+                    if let Some(identity) = self.tracked.hidden.get(w).cloned() {
+                        let how = self.tracked.hiding(*w);
+                        // Shown the way it was hidden, also if a previous instance hid it (the
+                        // executor only knows what it hid itself).
+                        self.platform.adopt_hidden(*w, how);
+                        if how == HidingBehaviour::Minimize
+                            && self
+                                .platform
+                                .window_info(*w)
+                                .is_some_and(|i| identity.matches(&i) && released_minimized(how, &i))
+                        {
+                            // Its application hid it on top of Tessera's minimize (the
+                            // notification is on its way): the show is skipped, the window stays
+                            // minimized and listed, and is restored when its application shows it
+                            // again.
+                            self.wm.adopt_released_minimized(identity);
+                        } else {
+                            hidden_changed |= self.tracked.unhide(*w);
+                        }
                     }
                     self.platform.apply(e);
                 }
@@ -789,6 +816,12 @@ impl<P: Platform> Manager<P> {
             if !released.is_empty() {
                 let minimized: BTreeSet<WindowId> = self.wm.released_minimized().collect();
                 for w in released {
+                    if self.wm.is_managed(w) && self.platform.window_info(w).is_some_and(|i| i.flags.cloaked) {
+                        // Parked by the core: the shell moved it to another virtual desktop
+                        // while Tessera kept it hidden. It stays hidden by Tessera (and listed)
+                        // until it comes back, then the core shows it, or until Tessera stops.
+                        continue;
+                    }
                     // Not shown by Tessera: the executor must stop treating it as a window it hid
                     // (it would defer a restore until a show that never comes).
                     self.platform.release_window(w);
@@ -1341,8 +1374,14 @@ impl<P: Platform> Manager<P> {
     /// The platform gave a window its title bar back (or the window is gone).
     fn titlebar_confirmed(&mut self, w: WindowId) {
         // A later request may have removed the title bar again (`titlebar_restores` no longer
-        // lists the window then).
-        if self.titlebar_restores.remove(&w) && self.tracked.captionless.remove(&w).is_some() {
+        // lists the window then), and the confirmation may belong to an earlier restore while
+        // the latest one is still queued: only a window that has its title bar now (or is gone)
+        // leaves the list.
+        if !self.titlebar_restores.contains(&w) || self.platform.window_info(w).is_some_and(|i| !i.flags.caption) {
+            return;
+        }
+        self.titlebar_restores.remove(&w);
+        if self.tracked.captionless.remove(&w).is_some() {
             self.tracked_dirty = true;
         }
     }

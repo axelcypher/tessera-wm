@@ -52,8 +52,19 @@ comes back on its own when Explorer restarts.
 Tessera never sends messages to other applications' windows and waits for them. Moves and
 resizes are asynchronous (`SetWindowPos` with `SWP_ASYNCWINDOWPOS`), showing and hiding uses
 `ShowWindowAsync`, and the few calls that make Windows send messages to the target (changing
-the transparency style, restore placement) run on a separate worker thread. A hung application
-therefore cannot freeze window management; at worst its own transparency changes late.
+the transparency style, removing and restoring title bars, restore placement) run on a separate
+worker thread. Before such a change the worker checks that the window responds; the changes of
+a window that does not wait and are retried every second, the changes of other windows go
+ahead. A hung application therefore cannot freeze window management or delay other windows; at
+worst its own transparency or title bar changes late. When Tessera stops it waits up to two
+seconds for the worker; a window that still does not respond keeps its entry in the recovery
+list, and the next start of Tessera gives it back its title bar and opacity.
+
+**Moving windows.** After a move to another monitor Tessera checks the position again 150 ms
+later (the application resizes itself for the new DPI) and corrects it. Every later position
+request replaces that correction, so a window never jumps back to an earlier place, also while
+a `move` key is held across the monitor border. A position requested while a window is
+minimized is applied when it is shown or restored again.
 
 **Hiding windows of inactive workspaces** (`[general] window_hiding`):
 
@@ -65,7 +76,8 @@ therefore cannot freeze window management; at worst its own transparency changes
   Tessera's. An application that hides one of these minimized windows (closing to the tray,
   for example) keeps it hidden: Tessera stops managing the window when its workspace comes into
   view instead of showing it, and when the application shows it again Tessera restores it and
-  tiles it on the current workspace.
+  tiles it on the current workspace. That also holds after Tessera was stopped or restarted in
+  between: such a window stays in the recovery list until its application shows it.
 
 komorebi's default, "cloak", depends on undocumented shell COM interfaces whose identifiers and
 layouts change between Windows builds. Tessera only uses documented APIs.
@@ -78,7 +90,8 @@ minimized or still maximized and done again after it is shown.
 **Focus.** Windows only lets the foreground application change the foreground window. Tessera
 uses the documented input trick (a synthetic zero mouse move) so that focus commands and
 `focus-follows-mouse` work reliably. With `mouse_follows_focus` (default on) the cursor moves to
-where the focused window is going, even while it is still moving there.
+where the focused window is going, even while it is still moving there; once you move or resize
+a window yourself, the cursor goes to where you put it.
 
 **Maximized and fullscreen windows.** A window you maximize through its title bar stays
 maximized; Tessera tiles it again when you restore it. A window that covers its whole monitor
@@ -95,12 +108,17 @@ attributes. Windows that use layering themselves (colour keys, per-pixel alpha) 
 **Hotkeys** are registered with `RegisterHotKey`. Bindings whose commands are all incremental
 (focus, move, resize, cycling, padding) repeat while the keys are held; everything else fires
 once per press. A combination another program already holds is reported once (tray
-notification and log) and Tessera keeps running without it.
+notification and log) and Tessera keeps running without it. A combination passed to the
+focused application (`"pass"`) is typed again with its modifiers, also if you released them
+before Tessera got to it, and also in a oneshot mode that ends with the key. Application
+specific bindings that name the file description of a program (whkd's application names) read
+it from the program file in the background when the program's window gets the focus; a hotkey
+waits at most 100 ms for it.
 
 ## Crash recovery
 
-Tessera is built so that a window can never stay hidden or translucent because Tessera stopped
-unexpectedly:
+Tessera is built so that a window can never stay hidden, translucent or without its title bar
+because Tessera stopped unexpectedly:
 
 1. **Internal errors** inside the window manager are caught. Tessera undoes everything it did
    to windows (shows hidden windows, removes transparency, borders, stack bars and gives removed
@@ -109,10 +127,12 @@ unexpectedly:
    three internal errors within ten minutes it stops instead, again with all windows restored.
 2. **Process crashes** (killed from the Task Manager, power loss of the process, an error on the
    UI thread): Tessera keeps a recovery list (`%LOCALAPPDATA%\Tessera\recovery.json`) of the
-   windows it currently hides and the windows it made translucent, each with its *identity*
-   (window handle, executable, process id and process start time). It is updated immediately
-   whenever that set changes. The next start shows those windows again and resets their
-   transparency — but only if the identity still matches. Window handles are reused by
+   windows it currently hides, the windows it made translucent and the windows whose title bar
+   it removed (until the title bar is back), each with its *identity* (window handle,
+   executable, process id and process start time). It is updated immediately whenever that set
+   changes; a write that fails (a virus scanner holding the file, a full disk) is retried every
+   second. The next start shows those windows again, resets their transparency and gives back
+   their title bars — but only if the identity still matches. Window handles are reused by
    Windows; after a reboot or once an application restarted, a handle from the list can belong
    to an unrelated, intentionally hidden window, which is left alone.
 3. **The session** (`session.json`, the arrangement of windows on monitors and workspaces) is
@@ -183,7 +203,8 @@ locations in use and `tesserac log` shows the end of the newest log file. The lo
 `[daemon] log_level` (`error`, `warn`, `info`, `debug`, `trace`).
 
 State files are written atomically (a temporary file renamed over the old one) by a background
-thread, so a slow or busy disk never delays window management. The session file is flushed to
+thread, so a slow or busy disk never delays window management. A write that fails is retried
+every second until it succeeds (or a newer version replaces it). The session file is flushed to
 the disk; the recovery list only matters until the next reboot and is not.
 
 ## Resource use
@@ -191,9 +212,16 @@ the disk; the recovery list only matters until the next reboot and is not.
 Tessera does nothing while nothing happens on the desktop: it sleeps until a desktop
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
 windows that vanished without a notification. Location change notifications are only
-subscribed for processes that own managed windows. Handling an unrelated desktop notification
-costs well under a microsecond; a change of a managed window, including publishing the new
-state to the bar, roughly 20 µs.
+subscribed for processes that own managed windows. Hide, minimize and move notifications of
+windows Tessera does not manage (other than the foreground window) are dropped without asking
+Windows anything. A window that is shown, gets the focus or changes its title is examined,
+whether Tessera manages it or not (it may have to be managed now, a rule may match its title,
+the bar shows the focused window's title): that takes about fifteen calls into Windows to read
+the window's properties, and, at most every five seconds per process, a few more to read the
+process's executable, elevation and start time. The window manager's own work is well under a
+microsecond per notification, and roughly 25 µs for a change of a managed window including
+publishing the new state to the bar (measured without the calls into Windows,
+`review3_bench_event_load`).
 
 ## Troubleshooting
 

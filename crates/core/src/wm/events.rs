@@ -122,6 +122,13 @@ impl WindowManager {
                 }
                 self.changed("maximize");
             }
+            (false, false) if previous.flags.fullscreen || previous.flags.maximized => {
+                // Left fullscreen or the maximized state while it was tiled without the marker
+                // (another window of the workspace has it): the window returns to a frame of
+                // its own, not to its tile. Tile it again.
+                self.applied.remove(&w);
+                self.changed("maximize");
+            }
             _ => {}
         }
     }
