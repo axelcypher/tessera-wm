@@ -57,9 +57,11 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
 * **Sidebar**: the search box and the pages in four groups (Windows, Look, System, Whole file).
   A page with problems shows their number (⛔ errors, ⚠ warnings).
 * **Search** (Ctrl+F): type a few letters of a setting's label, its key in the file
-  (`resize_delta`, also `resize delta`) or a word of its description. The sidebar lists the
-  matching pages and settings with their page and key; click one (or press Enter for the first)
-  to open its page, scrolled to the setting and with the sections that contain it opened. A
+  (`resize_delta`, also `resize delta`) or a word of its description; plurals find the singular
+  too ("gaps" finds "Gap around each window"). The sidebar lists the matching pages and settings
+  with their page and key, global settings before settings of list elements, which say what they
+  belong to ("Workspace padding (per workspace)"). Click one (or press Enter for the first) to
+  open its page, scrolled to the setting and with the sections that contain it opened. A
   setting inside a list or a table of named entries (for example `rules[].exe` or
   `wallpaper.scenes.<name>.background`) opens the page at that list. Esc or ✖ clears the search
   and shows the pages again.
@@ -137,8 +139,11 @@ installed wallpaper package) and up to four images on top of it that move with t
 * **Background** and its parameters, **Parallax** (strength in percent of the screen size,
   smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
   opacity, size, position; reorder or remove a layer with its ⋯ menu).
-* **Images**: type a path (absolute, or relative to the folder of `tessera.toml`) or drop image
-  files onto the window: each dropped file becomes a new layer.
+* **Images**: type the path of a PNG or JPEG file (absolute, or relative to the folder of
+  `tessera.toml`) into the **New layer** row and press **Add layer** (or Enter), or drop image
+  files onto the window: each dropped file becomes a new layer. A layer is only added with an
+  existing image file; otherwise the row says why. The preview decodes the images in the
+  background (it shows "loading…" until then) and scales them down.
 
 Like every page, the editor changes the configuration in memory; **Save** writes it (comments
 kept) and the wallpaper service shows the result a moment later.
