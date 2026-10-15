@@ -1,6 +1,7 @@
 //! Turns an [`RgbConfig`] into worker plans: which connections are needed, which devices each
 //! one serves, and the status of devices that get no worker (disabled or misconfigured).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tessera_config::RgbConfig;
@@ -73,12 +74,80 @@ impl DeviceSpec {
 }
 
 /// Worker-wide settings that can change without reconnecting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// Upper bound of frames per second.
     pub fps: u32,
     /// OpenRGB: add unmatched controllers automatically.
     pub auto_add: bool,
+    /// OpenRGB on this PC: the configured devices that a native USB backend drives. OpenRGB
+    /// lists them too when its own detection for them is on; such controllers are not added
+    /// automatically and are reported (see [`crate::openrgb::derive`]).
+    pub native: Arc<[NativeDevice]>,
+}
+
+/// A configured device of a native USB backend (QMK, Roccat, Corsair, HyperX, Gigabyte Fusion 2),
+/// as an OpenRGB server on the same PC may list it as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NativeDevice {
+    /// The configured device's name.
+    pub name: String,
+    pub backend: RgbBackend,
+    /// Its `match` text (lower case), if any.
+    pub matcher: Option<String>,
+}
+
+impl NativeDevice {
+    /// Whether this device may be the USB device `vid:pid`: the ids of its `match`, or else any
+    /// device of the backend's models (a QMK keyboard is only known by the ids of its `match`).
+    pub(crate) fn has_ids(&self, vid: u16, pid: u16) -> bool {
+        if let Some(ids) = self.matcher.as_deref().and_then(parse_ids) {
+            return ids == (vid, pid);
+        }
+        match self.backend {
+            RgbBackend::HyperxMic => crate::hyperx::model(vid, pid).is_some(),
+            RgbBackend::GigabyteFusion2 => crate::fusion2::Chip::from_ids(vid, pid).is_some(),
+            RgbBackend::Roccat | RgbBackend::CorsairHydro => {
+                crate::hid::identify(vid, pid).is_some_and(|k| k.backend == Some(self.backend))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this device may be an OpenRGB controller called `name` (lower case) whose
+    /// location names no USB ids.
+    pub(crate) fn has_name(&self, name: &str) -> bool {
+        let words = || name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+        match self.backend {
+            RgbBackend::HyperxMic => name.contains("quadcast") || name.contains("duocast"),
+            RgbBackend::GigabyteFusion2 => name.contains("fusion"),
+            RgbBackend::Roccat => name.contains("kone aimo"),
+            // "Corsair Hydro …", "Corsair H115i Platinum"; not "Corsair K70 RGB Platinum".
+            RgbBackend::CorsairHydro => {
+                name.contains("corsair")
+                    && words().any(|w| {
+                        w == "hydro"
+                            || (w.len() > 2
+                                && w.starts_with('h')
+                                && w.ends_with('i')
+                                && w[1..w.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+                    })
+            }
+            RgbBackend::Qmk => self.matcher.as_deref().is_some_and(|m| parse_ids(m).is_none() && name.contains(m)),
+            _ => false,
+        }
+    }
+}
+
+/// `vid:pid` in hex.
+fn parse_ids(text: &str) -> Option<(u16, u16)> {
+    let (v, p) = text.trim().split_once(':')?;
+    Some((u16::from_str_radix(v.trim(), 16).ok()?, u16::from_str_radix(p.trim(), 16).ok()?))
+}
+
+/// Whether `host` (normalized) is this PC.
+fn is_local(host: &str) -> bool {
+    host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 impl Settings {
@@ -151,6 +220,29 @@ impl WorkerKey {
             }
             _ => self == other,
         }
+    }
+
+    /// Whether a new worker must wait until `other`, a stopping one, has exited before it
+    /// connects. A USB device can be driven by one worker at a time, and which device a USB
+    /// worker opens is only known once it looks (another `match` may still find the same one):
+    /// a new USB worker waits for every stopping worker of its backend.
+    pub(crate) fn waits_for(&self, other: &Self) -> bool {
+        if self.is_usb() && other.is_usb() {
+            return self.backend() == other.backend();
+        }
+        self.same_peer(other)
+    }
+
+    /// Whether the worker drives a USB device directly.
+    pub(crate) fn is_usb(&self) -> bool {
+        matches!(
+            self,
+            Self::Qmk { .. }
+                | Self::Roccat { .. }
+                | Self::CorsairHydro { .. }
+                | Self::HyperxMic { .. }
+                | Self::GigabyteFusion2 { .. }
+        )
     }
 
     /// Name of the worker thread.
@@ -240,6 +332,7 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         state,
         led_count: None,
         error,
+        controller: None,
     };
     if !config.enabled {
         plan.statuses =
@@ -247,13 +340,42 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         return plan;
     }
 
-    let settings = |auto_add: bool| Settings { fps: config.fps, auto_add };
+    // The devices native USB backends drive: an OpenRGB server on this PC may list them as well.
+    let native: Arc<[NativeDevice]> = config
+        .devices
+        .iter()
+        .filter(|d| {
+            d.enabled
+                && matches!(
+                    d.backend,
+                    RgbBackend::Qmk
+                        | RgbBackend::Roccat
+                        | RgbBackend::CorsairHydro
+                        | RgbBackend::HyperxMic
+                        | RgbBackend::GigabyteFusion2
+                )
+        })
+        .map(|d| NativeDevice {
+            name: d.name.clone(),
+            backend: d.backend,
+            matcher: d.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_lowercase),
+        })
+        .collect();
+    let settings = |auto_add: bool| Settings { fps: config.fps, auto_add, native: Arc::new([]) };
+    let openrgb_settings = |host: &str, auto_add: bool| Settings {
+        native: if is_local(host) { native.clone() } else { Arc::new([]) },
+        ..settings(auto_add)
+    };
     let server = &config.openrgb;
     let default_host = normalize_host(&server.host).unwrap_or_else(|| DEFAULT_OPENRGB_HOST.into());
     let default_key = WorkerKey::OpenRgb { host: default_host.clone(), port: server.port };
     let mut openrgb: Vec<WorkerPlan> = Vec::new();
     if server.enabled && server.auto_add {
-        openrgb.push(WorkerPlan { key: default_key.clone(), specs: Vec::new(), settings: settings(true) });
+        openrgb.push(WorkerPlan {
+            key: default_key.clone(),
+            specs: Vec::new(),
+            settings: openrgb_settings(&default_host, true),
+        });
     }
     let mut wled: Vec<WorkerPlan> = Vec::new();
     let mut razer: Vec<DeviceSpec> = Vec::new();
@@ -280,7 +402,11 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     Some(worker) => worker.specs.push(spec),
                     None => {
                         let auto_add = key == default_key && server.auto_add;
-                        openrgb.push(WorkerPlan { key, specs: vec![spec], settings: settings(auto_add) });
+                        let settings = match &key {
+                            WorkerKey::OpenRgb { host, .. } => openrgb_settings(host, auto_add),
+                            _ => settings(auto_add),
+                        };
+                        openrgb.push(WorkerPlan { key, specs: vec![spec], settings });
                     }
                 }
             }
@@ -496,7 +622,8 @@ mod tests {
                     backend: RgbBackend::Openrgb,
                     state: ConnectionState::Disabled,
                     led_count: None,
-                    error: None
+                    error: None,
+                    controller: None,
                 }
             )]
         );
@@ -655,9 +782,9 @@ mod tests {
         assert_eq!(normalize_host(" [::1] "), Some("::1".into()));
         assert_eq!(normalize_host("WLED.local"), Some("wled.local".into()));
         assert_eq!(normalize_host("  "), None);
-        let s = Settings { fps: 0, auto_add: false };
+        let s = Settings { fps: 0, ..Settings::default() };
         assert_eq!(s.frame_interval(), Duration::from_secs(1));
-        let s = Settings { fps: 50, auto_add: false };
+        let s = Settings { fps: 50, ..Settings::default() };
         assert_eq!(s.frame_interval(), Duration::from_millis(20));
     }
 }

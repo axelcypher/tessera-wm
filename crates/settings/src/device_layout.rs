@@ -127,6 +127,9 @@ pub struct LiveDevice {
     pub geometry: Option<AutoGeometry>,
     /// The last error.
     pub error: Option<String>,
+    /// An OpenRGB controller added automatically: the controller's name as OpenRGB reports it
+    /// (`name` adds ` #2`, ` #3` … for identical controllers). `None` for configured devices.
+    pub controller: Option<String>,
 }
 
 /// The canvas image of the FX service (8-bit RGB, row by row).
@@ -242,6 +245,7 @@ impl LiveData {
                             led_count: d["led_count"].as_u64().and_then(|n| usize::try_from(n).ok()),
                             geometry: serde_json::from_value(d["geometry"].clone()).ok(),
                             error: d["error"].as_str().map(str::to_owned),
+                            controller: d["controller"].as_str().map(str::to_owned),
                         })
                     })
                     .collect()
@@ -296,42 +300,46 @@ impl Fetched {
 /// The controllers the FX service found by itself (OpenRGB controllers added automatically)
 /// that no device of the file describes: they can be placed as new devices.
 ///
-/// The FX service lists the configured devices first (under their names) and the automatic
-/// ones after them (under the controller names); two identical RAM sticks have the same name.
-/// A device of the file takes a controller whose name contains its `match` (or its name), so
-/// of the entries with a controller's name, as many as there are devices taking such a
-/// controller are not offered. This holds before and after the FX service applied a newly
-/// placed device.
+/// Only entries the FX service reports as added automatically (with their `controller`) are
+/// offered: never a configured device (listed under its own name, whatever its `match`), nor a
+/// controller left out because a native backend drives the device. A device of the file the FX
+/// service has not applied yet (not listed under its name) will take the first free controller
+/// whose name contains its `match` (or its name): of the identical controllers, as many as there
+/// are such devices are not offered, the first ones first, as `tessera-rgb` binds them.
 #[must_use]
 pub fn found_controllers<'a>(live: &'a LiveData, items: &[Item]) -> Vec<&'a LiveDevice> {
-    let matchers: Vec<String> = items
+    let applied = |name: &str| {
+        live.devices.iter().any(|d| d.backend == RgbBackend::Openrgb && d.controller.is_none() && d.name == name)
+    };
+    let pending: Vec<String> = items
         .iter()
-        .filter(|i| i.device.backend == RgbBackend::Openrgb)
+        .filter(|i| i.device.backend == RgbBackend::Openrgb && i.device.enabled && !applied(&i.device.name))
         .map(|i| {
             let m = i.device.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty());
             m.unwrap_or(&i.device.name).trim().to_lowercase()
         })
+        .filter(|m| !m.is_empty())
         .collect();
-    let mut seen: Vec<(&str, usize)> = Vec::new();
+    let mut taken = vec![false; pending.len()];
     let mut out = Vec::new();
     for d in live.devices.iter().filter(|d| d.backend == RgbBackend::Openrgb) {
-        let n = match seen.iter_mut().find(|(name, _)| *name == d.name) {
-            Some((_, n)) => {
-                *n += 1;
-                *n
-            }
-            None => {
-                seen.push((&d.name, 1));
-                1
-            }
-        };
-        let lower = d.name.to_lowercase();
-        let taken = matchers.iter().filter(|m| !m.is_empty() && lower.contains(m.as_str())).count();
-        if n > taken {
-            out.push(d);
+        let Some(controller) = d.controller.as_deref() else { continue };
+        let lower = controller.to_lowercase();
+        match pending.iter().zip(&mut taken).find(|(m, t)| !**t && lower.contains(m.as_str())) {
+            Some((_, t)) => *t = true,
+            None => out.push(d),
         }
     }
     out
+}
+
+/// The controller name of an entry the FX service lists for identical controllers ("Name #2"
+/// is "Name").
+fn without_copy_number(name: &str) -> &str {
+    match name.rsplit_once(" #") {
+        Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => name,
+    }
 }
 
 /// `name`, or with a number appended if a device of `items` is already called that.
@@ -688,17 +696,20 @@ pub fn default_rect(
 }
 
 /// A new device for a controller the FX service found by itself (an OpenRGB controller that no
-/// device of the file uses), placed at `rect`. If a device already has its name (a second
-/// identical RAM stick), the new one gets a number and matches the controller by `match`.
+/// device of the file uses, listed as `name`), placed at `rect`. If a device already has its
+/// name (a second identical RAM stick), the new one gets a number; whenever the new name is not
+/// the controller's (also for "Name #2", how the FX service lists a second identical
+/// controller), it matches the controller by `match`.
 #[must_use]
 pub fn new_device(name: &str, backend: RgbBackend, rect: &DesktopRect, items: &[Item]) -> Table {
+    let controller = if backend == RgbBackend::Openrgb { without_copy_number(name) } else { name };
     let mut t = Table::new();
     let unique = unique_name(name, items);
     t.insert("name".into(), Value::String(unique.clone()));
     let backend = serde_json::to_value(backend).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     t.insert("backend".into(), Value::String(backend));
-    if unique != name {
-        t.insert("match".into(), Value::String(name.to_owned()));
+    if unique != controller {
+        t.insert("match".into(), Value::String(controller.to_owned()));
     }
     placed_table(&t, rect, 0.0)
 }
@@ -907,18 +918,23 @@ mod tests {
     /// zones: each becomes a device of its own that is placed on its own.
     #[test]
     fn openrgb_controllers_and_zones_are_placed_one_by_one() {
-        let device = |name: &str| LiveDevice {
+        // A configured device (`controller` = None) or one added automatically, as `tessera-rgb`
+        // lists them.
+        let device = |name: &str, controller: Option<&str>| LiveDevice {
             name: name.into(),
             backend: RgbBackend::Openrgb,
             state: "connected".into(),
             led_count: Some(10),
             geometry: None,
             error: None,
+            controller: controller.map(str::to_owned),
         };
-        // Two identical RAM sticks: one is configured, the second is still added automatically.
+        // Two identical RAM sticks: one is configured, the second is still added automatically
+        // (under the controller's name: the configured one is listed under its own).
         let ram = "G.Skill Trident Z Neo";
+        let gpu = "Gigabyte RTX 2070 SUPER";
         let live = LiveData {
-            devices: vec![device(ram), device("Gigabyte RTX 2070 SUPER"), device(ram)],
+            devices: vec![device(ram, None), device(gpu, Some(gpu)), device(ram, Some(ram))],
             ..LiveData::default()
         };
         let configured = items(&[Value::Table(table(&format!("name = \"{ram}\"\nbackend = \"openrgb\"\n")))]);
@@ -932,6 +948,14 @@ mod tests {
         all.push(Item::new(1, &Value::Table(second)).unwrap());
         assert!(found_controllers(&live, &all).iter().all(|d| d.name != ram), "both sticks are configured now");
         assert_eq!(unique_name(ram, &all), format!("{ram} 3"));
+        // P12-M1: two sticks no device uses yet are listed as "…" and "… #2"; the second one
+        // matches the controller.
+        let rect = DesktopRect::new(0.0, 0.0, 10.0, 10.0);
+        let second = new_device(&format!("{ram} #2"), RgbBackend::Openrgb, &rect, &[]);
+        assert_eq!(second["match"], Value::String(ram.into()));
+        assert_eq!(without_copy_number("Strip #12"), "Strip");
+        assert_eq!(without_copy_number("Strip #a"), "Strip #a");
+        assert_eq!(without_copy_number("#2"), "#2");
         // The graphics card split into two zones: a copy with another name and the same match.
         let gpu = Item::new(
             0,
@@ -989,6 +1013,7 @@ mod tests {
             led_count: Some(4),
             geometry: Some(AutoGeometry::grid(2, 2)),
             error: None,
+            controller: None,
         };
         let leds = led_points(&item, Some(&live), &legacy);
         assert_eq!(leds.len(), 4);
@@ -1049,19 +1074,22 @@ mod tests {
 
     #[test]
     fn found_controllers_and_monitor_readout() {
-        let device = |name: &str, backend| LiveDevice {
+        let device = |name: &str, backend, controller: Option<&str>| LiveDevice {
             name: name.into(),
             backend,
             state: "connected".into(),
             led_count: Some(3),
             geometry: None,
             error: None,
+            controller: controller.map(str::to_owned),
         };
         let live = LiveData {
             devices: vec![
-                device("Strip", RgbBackend::Wled),
-                device("Ram", RgbBackend::Openrgb),
-                device("Corsair H115i Platinum", RgbBackend::Openrgb),
+                device("Strip", RgbBackend::Wled, None),
+                device("Ram", RgbBackend::Openrgb, None),
+                device("Corsair H115i Platinum", RgbBackend::Openrgb, Some("Corsair H115i Platinum")),
+                // Left out because a native backend drives it: not added, not offered.
+                device("HyperX Quadcast S", RgbBackend::Openrgb, None),
             ],
             ..LiveData::default()
         };

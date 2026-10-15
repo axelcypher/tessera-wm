@@ -653,6 +653,7 @@ fn lists_status_and_devices() {
         state: tessera_rgb::ConnectionState::Connected,
         led_count: Some(2),
         error: None,
+        controller: None,
     };
     let info = RuntimeInfo {
         telemetry: Telemetry {

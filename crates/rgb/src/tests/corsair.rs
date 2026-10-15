@@ -36,6 +36,8 @@ struct Cooler {
     silent: bool,
     /// Answers with a damaged CRC.
     corrupt: bool,
+    /// The next this many colour commands are lost: no effect, no reply.
+    lose: usize,
 }
 
 impl Cooler {
@@ -67,6 +69,10 @@ impl SimDevice for Cooler {
             }
             1..=3 => self.setup[command - 1] = Some(r[2..63].to_vec()),
             4..=6 if self.setup.iter().any(Option::is_none) => self.early_colours += 1,
+            4..=6 if self.lose > 0 => {
+                self.lose -= 1;
+                return Ok(());
+            }
             4..=6 => {
                 let start = (command - 4) * 20;
                 for (i, c) in self.colors.iter_mut().enumerate().skip(start).take(20) {
@@ -290,4 +296,25 @@ fn older_coolers_are_recognised_but_not_driven() {
     let m = hid_manager(SimBus::default(), "corsair-hydro", json!({}));
     let error = wait_failure(&m, "Device");
     assert!(error.starts_with("no Corsair Hydro Platinum, Pro XT, Elite RGB or CoolIT-made cooler found"), "{error}");
+}
+
+/// P5v4-N1 (the owner's H115i Platinum): a colour request that got no reply (lost on the way)
+/// does not count as shown: it is sent again, also without another frame (a still picture, the
+/// LEDs off), and the cooler shows the new colour.
+#[test]
+fn a_colour_without_reply_is_sent_again() {
+    let cooler = Cooler::new(24);
+    let mut m = hid_manager(bus_with(0x0C17, &cooler), "corsair-hydro", json!({}));
+    let red = |_: f32, _: f32| [1.0, 0.0, 0.0];
+    wait_for("red", T, || {
+        m.render(&red, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+        cooler.lock().unwrap().colors.iter().all(|c| *c == [255, 0, 0]).then_some(())
+    });
+    cooler.lock().unwrap().lose = 1;
+    // One frame, then nothing.
+    m.render(&|_: f32, _: f32| [0.0, 0.0, 1.0], 1.0);
+    wait_for("blue", T, || cooler.lock().unwrap().colors.iter().all(|c| *c == [0, 0, 255]).then_some(()));
+    assert_eq!(status(&m, "Device").state, ConnectionState::Connected);
+    m.shutdown();
 }

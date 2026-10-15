@@ -1013,6 +1013,11 @@ impl Renderer {
             }
             RenderCommand::Resume => {
                 if let Some(rgb) = self.rgb.as_mut() {
+                    // Windows reports a resume twice (automatic, then by the user): the devices
+                    // are set up anew once.
+                    if rgb.suspended {
+                        rgb_ext::resumed(&rgb.manager);
+                    }
                     rgb.suspended = false;
                     rgb.pacer.reset();
                 }

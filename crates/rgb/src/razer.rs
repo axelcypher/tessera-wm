@@ -211,6 +211,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: u32::try_from(shape.leds()).ok(),
             error: link.error.clone(),
+            controller: None,
         };
         if link.state == ConnectionState::Connected
             && let Some((_, e)) = errors.iter().find(|(d, _)| *d == device)

@@ -2398,7 +2398,7 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
           "type": [
             "integer",
             "null"
@@ -2420,7 +2420,7 @@
           }
         },
         "match": {
-          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: text\nmatched against the device's manufacturer and product name, or `vid:pid` in hex (e.g.\n`\"feed:6060\"`); without it, the first suitable device is used.",
+          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX\nmicrophones, Gigabyte Fusion 2: text matched against the device's manufacturer and product\nname, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without it, the first suitable device is\nused.",
           "type": [
             "string",
             "null"

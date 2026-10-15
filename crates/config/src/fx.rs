@@ -828,9 +828,10 @@ pub struct RgbDevice {
     /// which does not report them (Tessera's module does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_file: Option<String>,
-    /// OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: text
-    /// matched against the device's manufacturer and product name, or `vid:pid` in hex (e.g.
-    /// `"feed:6060"`); without it, the first suitable device is used.
+    /// OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro, HyperX
+    /// microphones, Gigabyte Fusion 2: text matched against the device's manufacturer and product
+    /// name, or `vid:pid` in hex (e.g. `"feed:6060"`); without it, the first suitable device is
+    /// used.
     #[serde(default, rename = "match", skip_serializing_if = "Option::is_none")]
     pub matcher: Option<String>,
     /// OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device
@@ -840,7 +841,8 @@ pub struct RgbDevice {
     pub zone: Option<String>,
     /// WLED: number of LEDs (queried from the controller when omitted). Govee: number of
     /// points sampled and averaged into the light's single colour (default 1, the centre).
-    /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip.
+    /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE
+    /// 8297, 256 on the 5702, 5711 and 8950).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_count: Option<u32>,
     /// Razer: device category.
@@ -1010,7 +1012,8 @@ pub enum Fusion2Zone {
     Fixed(u8),
 }
 
-/// Largest LED count of a Fusion 2 D_LED header.
+/// Largest LED count of a Fusion 2 D_LED header (the ITE 8297; the 5702, 5711 and 8950 drive at
+/// most 256, checked when the controller is known).
 pub const FUSION2_MAX_LEDS: u32 = 1024;
 
 impl Fusion2Zone {

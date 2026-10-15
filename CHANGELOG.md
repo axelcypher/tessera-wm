@@ -178,6 +178,32 @@ such as `-rc.1`.
   monitor, the dot outside it) four or more beats a second could fill the line's point budget
   with the extra points at the corners of the pulses and cut the line off on the monitor. The
   corner points are now limited; the spikes keep their full height.
+* RGB with OpenRGB for some devices and native drivers for others (RAM and graphics card through
+  OpenRGB, microphone and mainboard natively): `auto_add` no longer adds OpenRGB's controller of
+  a device that a native backend (`qmk`, `roccat`, `corsair-hydro`, `hyperx-mic`,
+  `gigabyte-fusion2`) drives, recognised by the USB ids in the controller's location (OpenRGB on
+  the same PC only). Such a controller is listed as `disabled` with a warning, also in the log:
+  OpenRGB still talks to the device. docs/rgb.md explains how to turn off its detection in
+  OpenRGB, and that SignalRGB has to be closed or told to leave these devices alone.
+* RGB, waking from standby: the USB devices (QMK, Roccat, Corsair, HyperX, Gigabyte Fusion 2) are
+  opened and set up anew and get the last frame again, also with a still picture. A Gigabyte
+  Fusion 2 controller, which resets on wake (and when OpenRGB starts), showed its own effect on
+  the D_LED headers and, with a still picture, on the fixed zones until `tessera-fx` restarted;
+  it now also gets everything sent again every two seconds while frames come.
+* RGB, Gigabyte Fusion 2: before a suspend, "off" was confirmed up to 33 ms before the black was
+  sent. The 5702 controller takes at most 256 LEDs per D_LED header (was 1024), as OpenRGB
+  limits IT57xx chips.
+* RGB, Corsair coolers (Hydro Platinum and CoolIT): a colour whose request got no answer counted
+  as shown, so with a still picture the cooler kept the old colour. It is sent again now.
+* RGB, USB devices: two configured devices of the same name (or one whose `match` changed while
+  running) could drive one device at the same time. A USB device is now driven by one session at
+  a time, told apart by its device path; a replacement waits for its predecessor. The
+  configuration warns about RGB devices of the same name.
+* Device layout: the list "Found by OpenRGB" offered configured OpenRGB devices again when their
+  name did not contain their `match` (as in the examples of docs/rgb.md), and the second of two
+  identical controllers ("… #2") became a device without a controller. It now lists only the
+  controllers the FX service added automatically (`list-devices` and `rgb-preview` report their
+  `controller`), never natively driven ones, and "… #2" matches the controller.
 
 ## [0.1.0] — first release (not yet published)
 

@@ -146,7 +146,8 @@ impl DeviceManager {
     pub fn update_config(&mut self, config: &RgbConfig) {
         let plan = spec::plan(config);
         // Keep the workers whose connection is unchanged; retire the others first, so that a
-        // replacement talking to the same peer can wait for its predecessor to finish. A worker
+        // replacement talking to the same peer (for USB devices: any worker of the backend) can
+        // wait for its predecessors to finish. A worker
         // whose thread ended unexpectedly (it cannot, short of a bug) is replaced as well.
         let (kept, removed): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
             .into_iter()
@@ -169,9 +170,14 @@ impl DeviceManager {
                 self.workers.push(worker);
                 continue;
             }
-            let predecessor = self.retiring.iter().rev().find(|h| h.key().same_peer(&wp.key)).map(|h| h.shared.clone());
+            let predecessors: Vec<Arc<Shared>> = self
+                .retiring
+                .iter()
+                .filter(|h| !h.is_finished() && wp.key.waits_for(h.key()))
+                .map(|h| h.shared.clone())
+                .collect();
             let shared = Shared::new(wp.key.clone(), specs.clone(), wp.settings, self.off, self.counter.clone());
-            match Handle::spawn(shared, self.timing.clone(), predecessor) {
+            match Handle::spawn(shared, self.timing.clone(), predecessors) {
                 Ok(handle) => {
                     self.workers.push(Worker { handle, map: RenderMap::default(), frame: Frame::default() });
                 }
@@ -186,6 +192,7 @@ impl DeviceManager {
                                 state: ConnectionState::Failed,
                                 led_count: None,
                                 error: Some(format!("cannot start a worker thread: {e}")),
+                                controller: None,
                             },
                         )
                     }));
@@ -249,7 +256,8 @@ impl DeviceManager {
     }
 
     /// Current status of every device: the configured devices in configuration order, followed
-    /// by OpenRGB controllers that were added automatically.
+    /// by OpenRGB controllers that were added automatically and those left out because a native
+    /// backend drives the device (`disabled`, with a warning as the error).
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceStatus> {
         let mut configured = self.statuses.clone();
@@ -258,7 +266,7 @@ impl DeviceManager {
             for entry in worker.handle.shared.statuses() {
                 match entry.key {
                     StatusKey::Configured(index) => configured.push((index, entry.status)),
-                    StatusKey::Auto(_) => automatic.push(entry.status),
+                    StatusKey::Auto(_) | StatusKey::Native(_) => automatic.push(entry.status),
                 }
             }
         }
@@ -293,6 +301,19 @@ impl DeviceManager {
             all &= worker.handle.shared.wait_off_delivered(deadline);
         }
         all
+    }
+
+    /// Tells the devices that the PC woke up from standby. Controllers that may have been reset
+    /// meanwhile and then show their own lighting until they are set up again (USB devices:
+    /// QMK keyboards, Roccat mice, Corsair coolers, HyperX microphones, Gigabyte Fusion 2
+    /// controllers) are opened and set up anew, and get the last frame (or black, while the
+    /// LEDs are off) again. Network devices keep their connection. Never blocks.
+    pub fn resumed(&self) {
+        for worker in &self.workers {
+            if worker.handle.key().is_usb() {
+                worker.handle.shared.request_reopen();
+            }
+        }
     }
 
     /// Turns all LEDs off, closes every connection (WLED gets a final frame that hands the

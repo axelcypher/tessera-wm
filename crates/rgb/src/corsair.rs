@@ -64,6 +64,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(300);
 const ATTEMPTS: usize = 3;
 /// Replies that may be missing in a row before the connection counts as broken.
 const MAX_MISSED: u8 = 3;
+/// Colours whose request got no reply are sent again after this long.
+const RETRY: Duration = Duration::from_millis(50);
 
 const CMD_STATUS: u8 = 0;
 const SUB_STATUS: u8 = 0xFF;
@@ -320,8 +322,12 @@ pub(crate) struct Platinum {
     channel: Channel,
     label: String,
     led_count: usize,
-    /// Colours last sent (`None` until the first frame).
+    /// Colours last sent and answered (`None` until the first frame, or after a request got no
+    /// reply).
     sent: Option<Vec<Rgb>>,
+    /// Colours whose request got no reply, sent again after [`RETRY`].
+    retry: Option<Vec<Rgb>>,
+    last_write: Option<Instant>,
     /// Replies missing in a row.
     missed: u8,
 }
@@ -372,37 +378,64 @@ impl Session {
 }
 
 impl Platinum {
-    /// Sends one command; a missing reply is tolerated a few times in a row.
-    fn command(&mut self, command: u8, data: &[u8]) -> Result<(), String> {
+    /// Sends one command; `Ok(false)`: no reply came. A missing reply is tolerated a few times
+    /// in a row.
+    fn command(&mut self, command: u8, data: &[u8]) -> Result<bool, String> {
         match self.channel.exchange(command, None, data) {
             Ok(Some(reply)) => {
                 if !reply.crc_ok {
                     debug!("{}: a reply has a wrong checksum", self.label);
                 }
                 self.missed = 0;
-                Ok(())
+                Ok(true)
             }
             Ok(None) => {
                 self.missed += 1;
                 if self.missed >= MAX_MISSED {
                     return Err(format!("{} stopped replying", self.label));
                 }
-                Ok(())
+                Ok(false)
             }
             Err(e) => Err(format!("cannot send to {}: {e}", self.label)),
         }
     }
 
-    /// Sends `colors` (all LEDs) unless they were sent already.
+    /// Sends `colors` (all LEDs) unless they were sent already. Colours a request of which got
+    /// no reply do not count as shown (the request may have been lost): they are sent again
+    /// after [`RETRY`], or with the next frame.
     fn send_colors(&mut self, colors: &[Rgb]) -> Result<(), String> {
         if self.sent.as_deref() == Some(colors) {
+            self.retry = None;
             return Ok(());
         }
+        self.sent = None;
+        let mut answered = true;
         for (command, data) in color_packets(colors) {
-            self.command(command, &data)?;
+            answered &= self.command(command, &data)?;
         }
-        self.sent = Some(colors.to_vec());
+        self.last_write = Some(Instant::now());
+        if answered {
+            self.sent = Some(colors.to_vec());
+            self.retry = None;
+        } else {
+            debug!("{}: a colour request got no reply; sent again", self.label);
+            self.retry = Some(colors.to_vec());
+        }
         Ok(())
+    }
+
+    /// Sends colours again whose request got no reply.
+    fn tick(&mut self) -> Result<(), String> {
+        if self.next_tick().is_some_and(|at| Instant::now() >= at)
+            && let Some(colors) = self.retry.take()
+        {
+            self.send_colors(&colors)?;
+        }
+        Ok(())
+    }
+
+    fn next_tick(&self) -> Option<Instant> {
+        self.retry.as_ref().map(|_| self.last_write.map_or_else(Instant::now, |t| t + RETRY))
     }
 }
 
@@ -505,7 +538,8 @@ fn handshake(bus: &dyn HidBus, device: &HidDevice, model: &Model) -> Result<Plat
     let label = label(device, model);
     let (major, minor, patch) = status.firmware;
     debug!("{label}: firmware {major}.{minor}.{patch}, liquid {:.1} °C", status.liquid);
-    let mut session = Platinum { channel, label, led_count: model.led_count(), sent: None, missed: 0 };
+    let mut session =
+        Platinum { channel, label, led_count: model.led_count(), sent: None, retry: None, last_write: None, missed: 0 };
     for (command, table) in (CMD_LED_SETUP..).zip(led_setup()) {
         session.command(command, &table)?;
     }
@@ -538,14 +572,14 @@ impl Backend for CorsairHydro {
 
     fn tick(&mut self, session: &mut Session, _ctx: &mut Ctx, _specs_changed: bool) -> Result<(), WorkerError> {
         match &mut session.kind {
-            Kind::Platinum(_) => Ok(()),
+            Kind::Platinum(p) => p.tick().map_err(WorkerError::Failed),
             Kind::CoolIt(c) => c.tick().map_err(WorkerError::Failed),
         }
     }
 
     fn next_tick(&self, session: &Session) -> Option<Instant> {
         match &session.kind {
-            Kind::Platinum(_) => None,
+            Kind::Platinum(p) => p.next_tick(),
             Kind::CoolIt(c) => c.next_tick(),
         }
     }

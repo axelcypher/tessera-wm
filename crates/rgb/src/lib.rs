@@ -10,10 +10,9 @@
 //! versions 0–3), [WLED](https://kno.wled.ge) (realtime UDP: DRGB/DNRGB), the Razer Chroma
 //! SDK REST API, Nanoleaf and Govee, and USB HID devices on Windows (QMK keyboards, Roccat Kone
 //! Aimo mice, Corsair Hydro Platinum and CoolIT-made coolers, HyperX QuadCast S, DuoCast and
-//! QuadCast 2 S microphones, the RGB Fusion 2 controllers of Gigabyte mainboards; [`hid_devices`]
-//! and
-//! [`usb_devices`] list the devices for `tesserac fx usb-devices`). All networking is plain
-//! `std`; there is no async runtime.
+//! QuadCast 2 S microphones, the RGB Fusion 2 controllers of Gigabyte mainboards;
+//! [`hid_devices`] and [`usb_devices`] list the devices for `tesserac fx usb-devices`). All
+//! networking is plain `std`; there is no async runtime.
 //!
 //! ## Architecture
 //!
@@ -51,13 +50,16 @@
 //! * **Configuration changes.** [`DeviceManager::update_config`] keeps every worker whose
 //!   connection (backend and address; for Razer the announced device types) is unchanged and
 //!   hands it the new placement and calibration. Removed workers turn their LEDs off and exit
-//!   in the background; a replacement for the same peer waits for its predecessor first.
+//!   in the background; a replacement for the same peer (for a USB device: any stopping worker
+//!   of its backend) waits for its predecessors first. A USB device is driven by one session
+//!   at a time, told apart by its device path, whatever the configured devices are called.
 //! * **Off and shutdown.** [`DeviceManager::all_off`] (and `source = "off"`) shows black until
 //!   the next [`render`](DeviceManager::render). WLED gets black with the realtime timeout
 //!   255 ("stay in realtime mode"), so the strip stays dark without keepalives, also while the
 //!   PC sleeps; [`DeviceManager::wait_off`] waits (bounded) until every connected device was
 //!   sent its black. While off, workers sleep until the next frame; only the Razer session
-//!   keeps its heartbeat. Dropping the manager (or [`DeviceManager::shutdown`]) sets OpenRGB
+//!   keeps its heartbeat. [`DeviceManager::resumed`] (the PC woke up) opens the USB devices
+//!   anew, which may have been reset, and sends them the last frame again. Dropping the manager (or [`DeviceManager::shutdown`]) sets OpenRGB
 //!   devices to black, sends WLED a final black frame with a one second timeout and deletes the
 //!   Razer session (both hand the devices back to their own lighting); it waits at most about
 //!   three seconds for the workers.
@@ -162,4 +164,9 @@ pub struct DeviceStatus {
     pub led_count: Option<u32>,
     /// The last error, if any (human-readable).
     pub error: Option<String>,
+    /// OpenRGB controllers that were added automatically (`auto_add`): the controller's name as
+    /// OpenRGB reports it. `name` is that name too, with ` #2`, ` #3` … appended for identical
+    /// controllers. `None` for configured devices and everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
 }

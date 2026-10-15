@@ -145,6 +145,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: panels.and_then(|p| u32::try_from(p.len()).ok()),
             error: link.error.clone(),
+            controller: None,
         },
     });
     out
