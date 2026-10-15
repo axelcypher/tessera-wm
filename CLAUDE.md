@@ -48,8 +48,9 @@ brauchen keine Abnahme.
   (Entscheidung vom 15.10.2026). Dazu eine
   Canvas-Ansicht, in der die Geräte räumlich angeordnet werden, damit die Effekte zum Wallpaper
   passen. Nanoleaf, Govee und Razer sind irrelevant.
-- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10. Mit Kontingent
-  sparsam umgehen: keine optionale Politur ohne Auftrag.
+- **Agenten:** in der Regel höchstens 5 gleichzeitig, bei Bedarf bis zu 10, mit der
+  Reasoning-Stufe `high` (Entscheidung vom 15.10.2026). Mit Kontingent sparsam umgehen: keine
+  optionale Politur ohne Auftrag.
 - **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten. Ausgenommen ist die vorgeschriebene
   `Co-Authored-By`-Zeile am Ende der Commit-Nachrichten.
 
