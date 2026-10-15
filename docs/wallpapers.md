@@ -397,8 +397,18 @@ the GPU spent on other applications in between, so it is an upper bound), next t
 load of a wallpaper is about `gpu_ms × fps / 10` percent. The Windows Task Manager shows the
 same as the "GPU" column of `tessera-fx.exe`.
 
-The cost of the built-ins has not yet been measured on reference hardware; the following are
-estimates from the compiled shaders, not measurements. `aurora`, the default, compiles to about
+Measured offscreen on a desktop GPU (GeForce RTX 2070 SUPER, one 1920 × 1080 frame; `cargo test
+-p tessera-fx --release --lib bench_ -- --ignored --nocapture --test-threads 1` repeats this on
+any machine): `gradient` and `plasma` 0.05 ms, `spectrum` 0.07 ms, `waves` 0.16 ms, `starfield`
+0.18 ms, `aurora` 0.29 ms and `nebula` 0.40 ms, the same with the desktop canvas
+(`span = "desktop"`). An image background costs 0.02 ms per drawn frame (a 4K picture covering
+1080p) and nothing while it stands still. A 1080p H.264 video at 30 fps decoded on the GPU takes
+about 1.4 ms per frame on the render device (copying and drawing; decoding runs on the video
+engine) and 4–5 % of one CPU core; software decoding (no Direct3D video support) costs far more
+CPU, so prefer H.264 or a codec your GPU decodes.
+
+For other GPUs the following are estimates from the compiled shaders, not measurements.
+`aurora`, the default, compiles to about
 730 DXIL instructions per pixel (330 multiplications, 171 additions, 98 `frac`), roughly 600
 operations after fused multiply-adds. At 1080p and its 20 fps that is about 25·10⁹ operations
 per second: in the order of 10–15 % of an older integrated GPU (Intel UHD 620/630) and a few
