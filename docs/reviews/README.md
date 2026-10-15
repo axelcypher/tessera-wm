@@ -37,6 +37,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
+| 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 
@@ -129,16 +130,16 @@ abgelegt und begründet die vergebene Note.
     ersten Schicht auf dem Startpfad.
   - Zugegeben: WinHTTP nicht unter Windows ausgeführt, Simulation ohne Community-Schicht,
     Fenster, die eine neue Version nicht mehr schweben lässt, bleiben schwebend.
-- **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (Korrekturen
-  `a6930f7`) mit 9.0. P9-N1 und N3–N7 sind behoben, P9-N2 nur im Renderer. Offen sind die
-  niedrigen Befunde aus Versuch 2:
-  - P9v2-N1: Die Beat-Erkennung verliert Kicks unter einem gehaltenen Bass (41–69 %), rastet auf
-    Off-Beat-Bässe ein und ignoriert Claps ohne Bassanteil. Ein gemessener Vorschlag steht im
-    Bericht (Taktraster, Periode ab 0.27 s).
-  - P9v2-N2: Bei langsamen Linien werden die Zacken gekappt (bis auf 31 %).
-  - P9v2-N3: Die Vorschau ignoriert die Monitor-DPI.
-  - P9v2-N4: Doku-Kleinigkeiten.
-
+- **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (`a6930f7`)
+  mit 9.0, Versuch 3 (Korrekturen `bf53964`) mit 8.7. P9v2-N1 bis N4 sind behoben. Offen:
+  - P9v3-N1 (Mittel): Das Beat-Raster lässt Hi-Hats pulsen: bei 90–108 BPM (die Achtel gilt als
+    Periode), nach Tempowechseln und im Trap (mit Bursts). Etwa einmal pro Takt; Commit und Doku
+    sagen „0“. Gemessene Korrektur (a) im Bericht.
+  - P9v3-N2 (Niedrig): Ecken-Punkte lassen den Ring überlaufen, wenn sie häufiger sind als die
+    regulären (gedrehter 32:9-Monitor, `speed` 0.01, 4 Beats/s); die Doku nennt 40 statt 70 ms.
+  - P9v3-N3 (Niedrig): Die Doku-Zahlen zum gehaltenen Bass gelten nur mit Claps auf 2 und 4.
+  - Dokumentierte Grenzen (vertretbar): Trance mit Off-Beat-Bass pulst versetzt, Trap-Claps
+    pulsen nicht. Ein Band-Schalter hilft nicht (gemessen).
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
 - **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
