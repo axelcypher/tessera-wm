@@ -1763,11 +1763,18 @@ impl<P: Platform> Manager<P> {
     /// Before a desktop icons command or status: icons Tessera hid that are shown now were shown
     /// by the shell (the user switched Windows' own "Show desktop icons" on again). Tessera takes
     /// them as shown, so the status says so and a toggle hides them with one press.
+    ///
+    /// Not while the style worker has not looked at the view since Explorer restarted or the view
+    /// went missing (an attempt is due, or the view was not found): a view found now may be a new
+    /// one, which Explorer creates shown, whatever Tessera did to the old one. That says nothing
+    /// about the shell's setting; the attempt gives the new view the current look.
     fn observe_icons(&mut self) {
         let now = self.now();
         if !self.tracked.desktop_icons.hidden
             || self.icons.sent().visible
             || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS)
+            || self.icons.view_missing()
+            || self.timers.is_pending(&TimerKey::DesktopIconsRetry)
         {
             return;
         }
@@ -2027,5 +2034,7 @@ mod sim;
 mod tests;
 #[cfg(test)]
 mod tests_desktop_icons;
+#[cfg(test)]
+mod tests_p10a2;
 #[cfg(test)]
 mod tests_rv3_2;

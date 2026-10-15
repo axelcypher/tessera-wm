@@ -16,12 +16,15 @@
 //!   shell's own "Show desktop icons" setting is never changed.
 //! * **Auto-hide** fades the icons out after the delay without activity over the desktop. Activity
 //!   brings them back and starts the delay again; nothing holds them: mouse movement over the
-//!   visible desktop and keys typed while the desktop has the focus (reported by the platform, see
+//!   visible desktop and keys, clicks or the wheel while the desktop has the focus and the cursor
+//!   rests over it (found by the platform's looks, see [`activity`] and
 //!   [`DesktopIcons::wants_tracking`]), and the desktop getting the focus (a click on it, Win+D,
 //!   Tessera focusing it on an empty workspace).
 //! * **Pause**: while Tessera is paused the icons look as Windows draws them.
 //! * **Explorer restarts**: the look is applied again ([`DesktopIcons::resend`]); a new icon view
 //!   looks normal, and the platform says so ([`DesktopIcons::new_view`]).
+
+pub mod activity;
 
 use tessera_config::DesktopIconsConfig;
 use tessera_config::desktop_icons::DesktopIconsStatus;
@@ -128,6 +131,8 @@ pub struct DesktopIcons {
     idle_since: u64,
     /// The opacity can be changed (until the platform reports otherwise).
     opacity_ok: bool,
+    /// The platform did not find the icon view, and has not found one since.
+    view_missing: bool,
     problem: Option<String>,
     /// The look last handed out by [`Self::poll`].
     sent: Look,
@@ -149,6 +154,7 @@ impl DesktopIcons {
             auto_hidden: false,
             idle_since: now,
             opacity_ok: true,
+            view_missing: false,
             problem: None,
             sent: Look::NORMAL,
             fade: None,
@@ -256,6 +262,7 @@ impl DesktopIcons {
     /// The platform could not find the icon view, or found it again.
     pub fn found(&mut self, found: bool) {
         const NOT_FOUND: &str = "the desktop icon view was not found (is Explorer running?)";
+        self.view_missing = !found;
         if found {
             if self.problem.as_deref() == Some(NOT_FOUND) {
                 self.problem = None;
@@ -334,6 +341,13 @@ impl DesktopIcons {
     #[must_use]
     pub const fn sent(&self) -> Look {
         self.sent
+    }
+
+    /// The platform reported the icon view missing and has not found one since: a view that
+    /// exists now is one the platform has not looked at yet (Explorer is starting).
+    #[must_use]
+    pub const fn view_missing(&self) -> bool {
+        self.view_missing
     }
 
     /// The status for `tesserac desktop-icons`; `locked`: the policy locks the commands.
@@ -655,12 +669,20 @@ mod tests {
     #[test]
     fn not_found_is_reported_until_found() {
         let mut icons = DesktopIcons::new(&DesktopIconsConfig::default(), 0);
+        assert!(!icons.view_missing());
         icons.found(false);
         assert!(icons.status(false).problem.is_some());
+        assert!(icons.view_missing());
         icons.found(true);
         assert!(icons.status(false).problem.is_none());
+        assert!(!icons.view_missing());
         icons.resend();
         assert_eq!(icons.poll(5), Some(Look::NORMAL));
+        // Review P10v2-N1: known also when the problem shown is another one (the opacity).
+        icons.opacity_failed("refused".into(), 10);
+        icons.found(false);
+        assert!(icons.view_missing());
+        assert_eq!(icons.status(false).problem.as_deref(), Some("refused"));
     }
 
     struct Lcg(u64);

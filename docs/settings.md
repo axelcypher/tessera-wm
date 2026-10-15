@@ -184,8 +184,9 @@ switches to **hide the icons** while Tessera runs and for **auto-hide**, a slide
 `toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out (disabled
 while the machine policy locks the commands). A status line below them shows what the running
 Tessera does with the icons (shown, at which opacity, hidden, faded out by auto-hide, paused),
-whether the opacity is not available on the system and why. Windows' own *Show desktop icons*
-setting is not changed.
+whether the opacity is not available on the system and why. It is asked for again every two
+seconds while the tab is shown, and at once after saving or a button, so it follows auto-hide,
+hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed.
 
 ### Rules
 

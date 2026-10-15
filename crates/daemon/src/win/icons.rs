@@ -170,8 +170,8 @@ impl IconView {
         self.stale = false;
         self.layered = false;
         self.hidden = false;
-        // The restore may have posted a show.
-        self.show_posted = outcome == RestoreOutcome::Restored && changes.hidden;
+        // A show the restore posted may not have been handled yet.
+        self.show_posted = outcome == RestoreOutcome::Restored { shown: true };
         self.publish();
         true
     }
