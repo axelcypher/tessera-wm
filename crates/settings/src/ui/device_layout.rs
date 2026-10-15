@@ -3,10 +3,13 @@
 //! tables written to the file, the live data) is [`crate::device_layout`]; this module draws
 //! it and turns pointer input into its edits.
 //!
-//! Every drag is one undo step: while it lasts, the device's table in `rgb.devices` is replaced
-//! (consecutive edits of one value form one step) and the step ends when the button is released.
-//! The canvas draws only on input and, while the live colours are on and the window has the
-//! focus, once a second with the colours the FX service reports.
+//! Every drag is one undo step of its own ([`layout::DeviceEdit`]): the open step ends when it
+//! starts, while it lasts the device's table in `rgb.devices` is replaced (consecutive edits of
+//! one value form one step) and the step ends when the button is released. A drag never writes
+//! another device than the one it started on, also when the file is reloaded meanwhile.
+//! The canvas draws only on input and, while the window has the focus, when the FX service is
+//! asked again: once a second while the live colours are shown, otherwise every few seconds (the
+//! monitors are updated with every answer).
 
 use std::time::{Duration, Instant};
 
@@ -15,7 +18,9 @@ use tessera_config::desktop_space::DesktopRect;
 use tessera_config::fx::{LedLayout, RgbBackend};
 use toml::{Table, Value};
 
-use crate::device_layout::{self as layout, Fetched, Guide, Item, LiveData, LiveDevice, Monitor, SnapTargets, View};
+use crate::device_layout::{
+    self as layout, DeviceEdit, Fetched, Guide, Item, LiveData, LiveDevice, Monitor, SnapTargets, View,
+};
 use crate::keypath::KeyPath;
 use crate::worker::Job;
 
@@ -44,11 +49,11 @@ const GRIDS: [f32; 5] = [5.0, 10.0, 20.0, 50.0, 100.0];
 #[derive(Debug, Clone)]
 enum Drag {
     /// Moving a device; `grab` is where the pointer took it (desktop pixels).
-    Move { index: usize, start: DesktopRect, rotation: f32, grab: [f32; 2], table: Table },
+    Move { edit: DeviceEdit, start: DesktopRect, rotation: f32, grab: [f32; 2] },
     /// Resizing a device at one of its corners.
-    Resize { index: usize, corner: usize, start: DesktopRect, rotation: f32, table: Table },
+    Resize { edit: DeviceEdit, corner: usize, start: DesktopRect, rotation: f32 },
     /// Turning a device with its rotation handle.
-    Rotate { index: usize, start: DesktopRect, table: Table },
+    Rotate { edit: DeviceEdit, start: DesktopRect },
     /// Moving the picture.
     Pan,
 }
@@ -56,8 +61,9 @@ enum Drag {
 /// What is dragged from the device list onto the canvas.
 #[derive(Debug, Clone)]
 enum Payload {
-    /// A device of the file (index in `rgb.devices`).
-    Device(usize),
+    /// A device of the file: its index in `rgb.devices` and its table when the drag started (it
+    /// is only placed if it is still there, see [`DeviceEdit`]).
+    Device(usize, Table),
     /// A controller the FX service found by itself.
     Found { name: String, backend: RgbBackend },
 }
@@ -76,6 +82,13 @@ pub(crate) struct DeviceLayoutEditor {
     live_colors: bool,
     /// When the FX service was last asked.
     polled: Option<Instant>,
+    /// Ask the window manager for its monitors (names, order) on the next frame: the tab was
+    /// opened, Refresh was pressed or the arrangement changed.
+    refresh_monitors: bool,
+    /// The pass of the user interface the tab was last shown in (to notice that it is opened).
+    shown_pass: Option<u64>,
+    /// The monitors drawn last (to notice that the arrangement changed).
+    arrangement: Vec<Monitor>,
     /// The canvas image as a texture, and the answer it belongs to.
     texture: Option<(egui::TextureHandle, u64)>,
 }
@@ -93,8 +106,19 @@ impl Default for DeviceLayoutEditor {
             snap_edges: true,
             live_colors: true,
             polled: None,
+            refresh_monitors: false,
+            shown_pass: None,
+            arrangement: Vec::new(),
             texture: None,
         }
+    }
+}
+
+impl DeviceLayoutEditor {
+    /// Asks the FX service and the window manager again (the tab was opened, or Refresh).
+    fn refresh(&mut self) {
+        self.polled = None;
+        self.refresh_monitors = true;
     }
 }
 
@@ -139,47 +163,59 @@ impl Scene<'_> {
     }
 }
 
-/// The monitors: from the window manager (its order and names), else from the FX service, else
-/// as the settings app finds them.
+/// The monitors ([`layout::editor_monitors`]): those of the FX service's last answer, named by
+/// the window manager; without the FX service the window manager's, or those the settings app
+/// finds itself.
 fn monitors(ctx: &Ctx<'_>, fetched: Option<&Fetched>) -> Vec<Monitor> {
-    if let Some(snapshot) = ctx.live.snapshot.as_ref().filter(|s| !s.monitors.is_empty()) {
-        return snapshot
-            .monitors
-            .iter()
-            .map(|m| Monitor {
-                index: m.index,
-                name: m.alias.clone().unwrap_or_else(|| m.name.clone()),
-                rect: DesktopRect::from_rect(&m.rect),
-                primary: m.rect.x == 0 && m.rect.y == 0,
-            })
-            .collect();
-    }
-    match fetched {
-        Some(Fetched { live: Ok(live), .. }) if !live.monitors.is_empty() => live.monitors.clone(),
-        Some(f) => f.local_monitors.clone(),
-        None => Vec::new(),
-    }
+    let snapshot = ctx.live.snapshot.as_ref().map(|s| layout::snapshot_monitors(&s.monitors)).unwrap_or_default();
+    layout::editor_monitors(&snapshot, fetched)
 }
 
-/// Asks the FX service when the tab is shown, and for the live colours while the window has the
-/// focus: once a second while it shows colours, every few seconds while it does not run or has
-/// no colours to show (RGB off), so that the preview starts when it does.
+/// Asks the FX service when the tab is opened (or Refresh is pressed), and again while the
+/// window has the focus: once a second while it shows the live colours, every few seconds
+/// otherwise (it does not run, RGB is off, the live colours are unticked), so that the preview
+/// starts when it does and the monitors follow changes of the arrangement. Asks the window
+/// manager for its monitors when the tab is opened, on Refresh and when the arrangement changed.
 fn poll(ui: &Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
+    // Not shown in the previous pass: the tab (or the page) was opened again.
+    let pass = ui.ctx().cumulative_pass_nr();
+    if ed.shown_pass.is_none_or(|p| pass > p.saturating_add(1)) {
+        ed.refresh();
+    }
+    ed.shown_pass = Some(pass);
+    if std::mem::take(&mut ed.refresh_monitors) && ctx.live.running() {
+        ctx.act(Action::Job(Job::FetchState));
+    }
     let now = Instant::now();
-    let live = ed.live_colors && ui.input(|i| i.focused);
+    let focused = ui.input(|i| i.focused);
     let showing = matches!(&ctx.live.rgb, Some(Fetched { live: Ok(l), .. }) if l.image.is_some());
-    let interval = if showing { LIVE_POLL } else { IDLE_POLL };
+    let interval = if showing && ed.live_colors { LIVE_POLL } else { IDLE_POLL };
     let due = match ed.polled {
         None => true,
-        Some(at) => live && now >= at + interval,
+        Some(at) => focused && now >= at + interval,
     };
     if due && !ctx.live.rgb_pending {
         ed.polled = Some(now);
         ctx.act(Action::Job(Job::RgbPreview));
     }
-    if live {
+    if focused {
         let next = ed.polled.map_or(interval, |at| (at + interval).saturating_duration_since(now));
         ui.ctx().request_repaint_after(next.max(Duration::from_millis(100)));
+    }
+}
+
+/// Notices a new arrangement of the monitors (moved in Windows, another primary monitor, one
+/// plugged in or out): the view is fitted to it and the window manager is asked for its
+/// monitors (their names and order) again.
+fn follow_arrangement(ed: &mut DeviceLayoutEditor, monitors: &[Monitor]) {
+    if !ed.arrangement.is_empty() && !monitors.is_empty() && !layout::same_arrangement(&ed.arrangement, monitors) {
+        if ed.drag.is_none() {
+            ed.fit = true;
+        }
+        ed.refresh_monitors = true;
+    }
+    if !monitors.is_empty() {
+        ed.arrangement = monitors.to_vec();
     }
 }
 
@@ -196,6 +232,7 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     let list = KeyPath::parse("rgb.devices");
     let items = layout::items(&ctx.doc.own_items(&list));
     let monitors = monitors(ctx, fetched.as_ref());
+    follow_arrangement(ed, &monitors);
     let sample_monitor = ctx
         .value(&KeyPath::parse("rgb.sample_monitor"))
         .and_then(|v| v.as_integer())
@@ -273,9 +310,13 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             "Show each LED in the colour the running FX service gives it (asked for once a second while this \
              window has the focus).",
         );
-        if ui.small_button(crate::strings::REFRESH).on_hover_text("Ask the FX service again").clicked() {
+        if ui
+            .small_button(crate::strings::REFRESH)
+            .on_hover_text("Ask the FX service and the window manager again (colours, devices and monitors)")
+            .clicked()
+        {
             // Asked on the next frame.
-            ed.polled = None;
+            ed.refresh();
             ui.ctx().request_repaint();
         }
         let status = match fetched.map(|f| &f.live) {
@@ -362,7 +403,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
                     ui.selectable_label(selected, format!("⠿ {}", item.device.name))
                 };
                 let resp = if editable {
-                    ui.dnd_drag_source(id, Payload::Device(item.index), label).response
+                    ui.dnd_drag_source(id, Payload::Device(item.index, item.table.clone()), label).response
                 } else {
                     label(ui)
                 };
@@ -376,8 +417,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
                 {
                     let rect = item.rect(&scene.legacy);
                     let table = layout::placed_table(&item.table, &rect, item.rotation());
-                    ctx.set(&scene.list.index(item.index), Value::Table(table));
-                    ctx.doc.end_edit();
+                    replace_device(ctx, &scene.list.index(item.index), table);
                     ed.selected = Some(item.index);
                 }
             });
@@ -436,24 +476,28 @@ fn snapping(ed: &DeviceLayoutEditor, scene: &Scene<'_>, moving: usize, alt: bool
     (targets, ed.snap_grid.then_some(ed.grid))
 }
 
+/// Replaces the table of a device in one step of its own (Place, a menu entry): not joined to
+/// the arrow-key moves or values just before.
+fn replace_device(ctx: &mut Ctx<'_>, path: &KeyPath, table: Table) {
+    ctx.doc.end_edit();
+    ctx.set(path, Value::Table(table));
+    ctx.doc.end_edit();
+}
+
 /// Starts a drag at desktop point `p`: a handle of the selected device, a device, or the
-/// picture.
-fn start_drag(ctx: &Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, view: &View, p: [f32; 2]) -> Drag {
+/// picture. Dragging a device starts an undo step of its own ([`DeviceEdit::begin`]).
+fn start_drag(ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, view: &View, p: [f32; 2]) -> Drag {
     let tolerance = view.px(HANDLE + 2.0);
     if let Some(item) = ed.selected.and_then(|s| scene.item(s)).filter(|i| scene.editable(ctx, i.index)) {
         let rect = item.rect(&scene.legacy);
         let handle = layout::rotation_handle(&rect, item.rotation(), view.px(ROTATE_DISTANCE));
         if (handle[0] - p[0]).hypot(handle[1] - p[1]) <= tolerance {
-            return Drag::Rotate { index: item.index, start: rect, table: item.table.clone() };
+            let edit = DeviceEdit::begin(ctx.doc, item.index, item.table.clone());
+            return Drag::Rotate { edit, start: rect };
         }
         if let Some(corner) = layout::corner_at(&rect, item.rotation(), p, tolerance) {
-            return Drag::Resize {
-                index: item.index,
-                corner,
-                start: rect,
-                rotation: item.rotation(),
-                table: item.table.clone(),
-            };
+            let edit = DeviceEdit::begin(ctx.doc, item.index, item.table.clone());
+            return Drag::Resize { edit, corner, start: rect, rotation: item.rotation() };
         }
     }
     match device_at(scene, ed.selected, p, view.px(2.0)) {
@@ -461,11 +505,10 @@ fn start_drag(ctx: &Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, vie
             ed.selected = Some(index);
             match scene.item(index).filter(|_| scene.editable(ctx, index)) {
                 Some(item) => Drag::Move {
-                    index,
+                    edit: DeviceEdit::begin(ctx.doc, index, item.table.clone()),
                     start: item.rect(&scene.legacy),
                     rotation: item.rotation(),
                     grab: p,
-                    table: item.table.clone(),
                 },
                 None => Drag::Pan,
             }
@@ -474,7 +517,8 @@ fn start_drag(ctx: &Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, vie
     }
 }
 
-/// Applies a drag to desktop point `p`: the new table of the device.
+/// Applies a drag to desktop point `p`: the new table of the device. The drag ends when the
+/// device is no longer where it started (the file was reloaded meanwhile).
 fn drag_to(
     ctx: &mut Ctx<'_>,
     ed: &mut DeviceLayoutEditor,
@@ -484,43 +528,60 @@ fn drag_to(
     mods: egui::Modifiers,
 ) {
     let threshold = view.px(SNAP_POINTS);
-    let (index, table) = match ed.drag.clone() {
-        Some(Drag::Move { index, start, rotation, grab, table }) => {
-            let (targets, grid) = snapping(ed, scene, index, mods.alt);
+    let Some(mut drag) = ed.drag.take() else { return };
+    let (edit, table) = match &mut drag {
+        Drag::Move { edit, start, rotation, grab } => {
+            let (targets, grid) = snapping(ed, scene, edit.index, mods.alt);
             let (rect, guides) =
-                layout::moved(&start, rotation, [p[0] - grab[0], p[1] - grab[1]], &targets, threshold, grid);
+                layout::moved(start, *rotation, [p[0] - grab[0], p[1] - grab[1]], &targets, threshold, grid);
             ed.guides = guides;
-            (index, layout::placed_table(&table, &rect, rotation))
+            let table = layout::placed_table(&edit.start, &rect, *rotation);
+            (edit, table)
         }
-        Some(Drag::Resize { index, corner, start, rotation, table }) => {
-            let (targets, grid) = snapping(ed, scene, index, mods.alt);
+        Drag::Resize { edit, corner, start, rotation } => {
+            let (targets, grid) = snapping(ed, scene, edit.index, mods.alt);
             // The dragged corner snaps to edges while the device is not turned.
             let mut p = p;
             ed.guides.clear();
-            if rotation == 0.0 {
+            if *rotation == 0.0 {
                 let point = DesktopRect::new(p[0], p[1], 0.0, 0.0);
                 let ([dx, dy], guides) = layout::snap_move(&point, &targets, threshold, None);
                 p = [p[0] + dx, p[1] + dy];
                 ed.guides = guides;
             }
-            let rect = layout::resized(&start, rotation, corner, p, mods.shift, grid);
-            (index, layout::placed_table(&table, &rect, rotation))
+            let rect = layout::resized(start, *rotation, *corner, p, mods.shift, grid);
+            let table = layout::placed_table(&edit.start, &rect, *rotation);
+            (edit, table)
         }
-        Some(Drag::Rotate { index, start, table }) => {
+        Drag::Rotate { edit, start } => {
             let rotation = layout::rotation_towards(start.center(), p, !mods.alt);
             ed.guides.clear();
-            (index, layout::placed_table(&table, &start, rotation))
+            let table = layout::placed_table(&edit.start, start, rotation);
+            (edit, table)
         }
-        Some(Drag::Pan) | None => return,
+        Drag::Pan => {
+            ed.drag = Some(drag);
+            return;
+        }
     };
-    ctx.set(&scene.list.index(index), Value::Table(table));
+    match edit.write(ctx.doc, &scene.list, table) {
+        Ok(true) => ed.drag = Some(drag),
+        // Another device (or a changed one) is at its place now: the drag is over.
+        Ok(false) => ed.guides.clear(),
+        Err(e) => {
+            ctx.error(e.to_string());
+            ed.drag = Some(drag);
+        }
+    }
 }
 
 /// Places a device dropped from the list at desktop point `p`.
 fn drop_at(ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, payload: &Payload, p: [f32; 2]) {
+    ctx.doc.end_edit();
     match payload {
-        Payload::Device(index) => {
-            let Some(item) = scene.item(*index) else { return };
+        Payload::Device(index, table) => {
+            // Only if it is still the device that was taken (the file may have been reloaded).
+            let Some(item) = scene.item(*index).filter(|i| crate::value::same_table(&i.table, table)) else { return };
             let rect = layout::default_rect(item.device.backend, item.device.razer_device, p, &scene.monitors);
             ctx.set(&scene.list.index(*index), Value::Table(layout::placed_table(&item.table, &rect, item.rotation())));
             ed.selected = Some(*index);
@@ -678,7 +739,7 @@ fn canvas(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scene: &S
     if let (Some(payload), Some(p)) = (hover_payload, pointer) {
         let at = to_desktop(&view, p);
         let r = match &*payload {
-            Payload::Device(index) => scene
+            Payload::Device(index, _) => scene
                 .item(*index)
                 .map(|i| layout::default_rect(i.device.backend, i.device.razer_device, at, &scene.monitors)),
             Payload::Found { backend, .. } => Some(layout::default_rect(*backend, None, at, &scene.monitors)),
@@ -951,11 +1012,11 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
                 2 => {
                     let copy = layout::duplicate(item, &scene.items, &scene.legacy);
                     ctx.insert(&scene.list, item.index + 1, Value::Table(copy));
+                    ctx.doc.end_edit();
                 }
-                0 => ctx.set(&path, Value::Table(layout::unplaced_table(&item.table))),
-                _ => ctx.set(&path, Value::Table(layout::placed_table(&item.table, &item.rect(&scene.legacy), 0.0))),
+                0 => replace_device(ctx, &path, layout::unplaced_table(&item.table)),
+                _ => replace_device(ctx, &path, layout::placed_table(&item.table, &item.rect(&scene.legacy), 0.0)),
             }
-            ctx.doc.end_edit();
         }
     });
     if !item.on_desktop() {
@@ -969,8 +1030,7 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
             );
             if ui.add_enabled(editable, egui::Button::new("Place on the desktop")).clicked() {
                 let table = layout::placed_table(&item.table, &item.rect(&scene.legacy), item.rotation());
-                ctx.set(&path, Value::Table(table));
-                ctx.doc.end_edit();
+                replace_device(ctx, &path, table);
             }
         });
         return;
@@ -1000,6 +1060,10 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
                 let mut v = f64::from(item.rotation());
                 let resp =
                     ui.add(egui::DragValue::new(&mut v).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix(" °"));
+                // The rotation replaces the whole table, like the arrow keys: a step of its own.
+                if resp.drag_started() || resp.gained_focus() {
+                    ctx.doc.end_edit();
+                }
                 if resp.changed() {
                     let table = layout::placed_table(&item.table, &rect, v as f32);
                     ctx.set(&path, Value::Table(table));

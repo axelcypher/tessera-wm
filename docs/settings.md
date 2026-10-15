@@ -193,11 +193,13 @@ hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed
 
 The **Device layout** tab of the RGB page places the RGB devices where they are in front of you,
 so that the lighting continues the effect or the wallpaper beyond the screens
-([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor in its real
-size and place (as arranged in Windows: monitors left of or above the primary one, portrait
-monitors, any number of them) with its number and name, the primary and the sampled monitor
-marked, and the devices on and around them as shapes with their LEDs as dots; the first LED of a
-device is ringed, so its direction shows.
+([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor with its size
+in pixels and its place (as arranged in Windows: monitors left of or above the primary one,
+portrait monitors, any number of them; with mixed scaling a 4K monitor is drawn twice as large as
+a 1080p monitor of the same physical size, see
+[rgb.md](rgb.md#placing-devices-on-the-desktop)) with its number and name, the primary and the
+sampled monitor marked, and the devices on and around them as shapes with their LEDs as dots;
+the first LED of a device is ringed, so its direction shows.
 
 * **List** (left): the devices on the canvas, and below them the devices *not placed yet*: those
   with canvas coordinates (drawn dashed where they sample now, on the sampled monitor) and the
@@ -226,16 +228,26 @@ device is ringed, so its direction shows.
   colour of the current canvas at its new place (after saving, an effect's canvas also grows to
   cover devices beyond the monitors). The image is asked for once a second while the tab is shown
   and the window has the focus (the window then redraws once a second; every five seconds while
-  the service shows no colours); untick **Live colours** for a static preview. Without the
+  the service shows no colours or **Live colours** is unticked); untick **Live colours** for a
+  static preview. Without the
   service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
   LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
   come from the service.
 
 Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
-arrow-key moves is one step as well); **Save** writes
-`position`, `size`, `rotation` and the other keys of the device into `tessera.toml` and keeps the
-rest of the file as it is. The monitors come from the running window manager, else from the FX
-service, else from Windows directly.
+arrow-key moves is one step as well, and a drag right after them is a step of its own). If the
+file is reloaded during a drag (another program changed it while nothing was unsaved) and the
+dragged device is no longer where it was, the drag ends instead of changing another device.
+**Save** writes `position`, `size`, `rotation` and the other keys of the device into
+`tessera.toml` and keeps the rest of the file as it is.
+
+The monitors are those the FX service reports with every answer, named like in the window
+manager (with their aliases); the FX service follows every change of the arrangement, so the
+canvas does too: monitors moved in Windows, another primary monitor, a monitor plugged in or out
+(the view is fitted to the new arrangement). Without the FX service they come from the window
+manager, unless the monitors Windows reports show that its list is out of date, and else from
+Windows directly. The window manager is asked again when the tab is opened, on **Refresh** and
+when the arrangement changes.
 
 ### Rules
 

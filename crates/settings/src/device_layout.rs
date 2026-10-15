@@ -13,10 +13,15 @@
 //!
 //! LED positions come from the same code as in the FX service (`tessera_config::rgb_layout`).
 
+use std::cmp::Ordering;
+
 use tessera_config::desktop_space::{DesktopRect, rotate_point};
 use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
 use tessera_config::rgb_layout::{self, AutoGeometry, CanvasFrame, Placement};
 use toml::{Table, Value};
+
+use crate::document::{Document, EditError};
+use crate::keypath::KeyPath;
 
 /// Canvas coordinates refer to this rectangle when no monitor is known.
 const FALLBACK_MONITOR: DesktopRect = DesktopRect::new(0.0, 0.0, 1920.0, 1080.0);
@@ -60,6 +65,63 @@ pub fn legacy_rect(monitors: &[Monitor], sample_monitor: usize) -> DesktopRect {
         .find(|m| m.index == sample_monitor)
         .or_else(|| monitors.first())
         .map_or(FALLBACK_MONITOR, |m| m.rect)
+}
+
+/// The monitors of a state snapshot of the window manager, in its order, named by their alias
+/// (else their model name).
+#[must_use]
+pub fn snapshot_monitors(monitors: &[tessera_core::snapshot::MonitorSnapshot]) -> Vec<Monitor> {
+    monitors
+        .iter()
+        .map(|m| Monitor {
+            index: m.index,
+            name: m.alias.clone().unwrap_or_else(|| m.name.clone()),
+            rect: DesktopRect::from_rect(&m.rect),
+            primary: m.rect.x == 0 && m.rect.y == 0,
+        })
+        .collect()
+}
+
+/// Whether two lists of monitors cover the same rectangles (in any order).
+#[must_use]
+pub fn same_arrangement(a: &[Monitor], b: &[Monitor]) -> bool {
+    let sorted = |list: &[Monitor]| {
+        let mut r: Vec<[f32; 4]> = list.iter().map(|m| [m.rect.x, m.rect.y, m.rect.width, m.rect.height]).collect();
+        r.sort_by(|a, b| a.iter().zip(b).map(|(x, y)| x.total_cmp(y)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal));
+        r
+    };
+    sorted(a) == sorted(b)
+}
+
+/// The monitors the editor draws.
+///
+/// * The monitors of the FX service's last answer (`fetched`), when it reported some: its canvas
+///   frame is made of exactly these, and it follows every change of the arrangement in Windows
+///   (moved monitors, another primary one, a monitor plugged in or out), so they are as current
+///   as the last answer. They are named like in `snapshot` (the window manager's monitors, with
+///   their aliases) where a monitor there has the same number and rectangle.
+/// * Otherwise (the FX service does not run) the window manager's `snapshot`, in its order and
+///   with its names, unless the monitors the settings app found itself show that the snapshot is
+///   out of date (another arrangement): then those.
+/// * Otherwise the monitors the settings app found itself.
+#[must_use]
+pub fn editor_monitors(snapshot: &[Monitor], fetched: Option<&Fetched>) -> Vec<Monitor> {
+    if let Some(Fetched { live: Ok(live), .. }) = fetched
+        && !live.monitors.is_empty()
+    {
+        let mut list = live.monitors.clone();
+        for m in &mut list {
+            if let Some(s) = snapshot.iter().find(|s| s.index == m.index && s.rect == m.rect) {
+                m.name.clone_from(&s.name);
+            }
+        }
+        return list;
+    }
+    let local = fetched.map_or(&[][..], |f| &f.local_monitors[..]);
+    if !snapshot.is_empty() && (local.is_empty() || same_arrangement(snapshot, local)) {
+        return snapshot.to_vec();
+    }
+    local.to_vec()
 }
 
 /// A device of the user's `rgb.devices`.
@@ -627,6 +689,62 @@ pub fn moved(
     let shifted = DesktopRect::new(rect.x + delta[0], rect.y + delta[1], rect.width, rect.height);
     let ([sx, sy], guides) = snap_move(&shifted.rotated_bounds(rotation), targets, threshold, grid);
     (DesktopRect::new(shifted.x + sx, shifted.y + sy, shifted.width, shifted.height), guides)
+}
+
+/// One continuous edit of a device's table on the canvas (a drag: moving, resizing or turning
+/// it). Every move of the pointer replaces the whole table of the device, `rgb.devices[index]`.
+///
+/// * It is an undo step of its own: [`DeviceEdit::begin`] ends the step that is still open, so
+///   that arrow-key moves or a rotation typed in the inspector just before are not undone with
+///   it (consecutive edits of the same value form one step).
+/// * It only ever writes the device it started on: the settings app reloads the file by itself
+///   when another program changed it while nothing is unsaved, which can happen during a drag
+///   (the device back where it started). Then another device, or a changed one, may be at
+///   `index`; [`DeviceEdit::write`] writes nothing and the edit is over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceEdit {
+    /// Index of the device in the user's `rgb.devices`.
+    pub index: usize,
+    /// Its table when the edit started; every new table is made from it.
+    pub start: Table,
+    /// The table this edit wrote last.
+    written: Option<Table>,
+}
+
+impl DeviceEdit {
+    /// Starts editing device `index` of the user's list, whose table is `start`; ends the open
+    /// undo step of `doc`.
+    #[must_use]
+    pub fn begin(doc: &mut Document, index: usize, start: Table) -> Self {
+        doc.end_edit();
+        Self { index, start, written: None }
+    }
+
+    /// Whether device `index` of `list` in `doc` is still the device this edit started on: its
+    /// table is the one at the start or the one this edit wrote last.
+    #[must_use]
+    pub fn is_current(&self, doc: &Document, list: &KeyPath) -> bool {
+        let own = doc.own_items(list);
+        let Some(Value::Table(now)) = own.get(self.index) else { return false };
+        let same = |t: &Table| crate::value::same_table(t, now);
+        same(&self.start) || self.written.as_ref().is_some_and(same)
+    }
+
+    /// Writes `table` as the device's table. Returns `Ok(false)` and writes nothing when the
+    /// device at its index is no longer the one this edit started on (see
+    /// [`is_current`](Self::is_current)): the edit is over.
+    ///
+    /// # Errors
+    ///
+    /// If `doc` refuses the value (a locked key).
+    pub fn write(&mut self, doc: &mut Document, list: &KeyPath, table: Table) -> Result<bool, EditError> {
+        if !self.is_current(doc, list) {
+            return Ok(false);
+        }
+        doc.set(&list.index(self.index), Value::Table(table.clone()))?;
+        self.written = Some(table);
+        Ok(true)
+    }
 }
 
 /// A desktop coordinate or size as written to the file: whole pixels.

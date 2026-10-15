@@ -5,6 +5,8 @@
 //!
 //! * **Effect**: the bounding box of all monitors and devices. An effect is a picture of its
 //!   own, so it simply continues beyond the monitors and every device gets a real part of it.
+//!   The 128 × 64 pixels are stretched over that box, so the effect is drawn with its aspect
+//!   ratio ([`effect_aspect`]): a round shape stays round on the desktop.
 //! * **Wallpaper spanning all monitors**: the bounding box of the monitors (the area of the
 //!   spanned wallpaper). A device beside or below the monitors takes the colour of the nearest
 //!   point of the nearest monitor, like an ambient light, and not of a corner of the bounding
@@ -19,6 +21,8 @@
 use tessera_config::RgbConfig;
 use tessera_config::desktop_space::DesktopRect;
 use tessera_config::rgb_layout::{CanvasFrame, Placement};
+
+use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH};
 
 /// What the RGB canvas shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +76,17 @@ pub fn canvas_frame(
             Some(CanvasFrame { area: legacy, legacy, visible: vec![legacy] })
         }
     }
+}
+
+/// The aspect ratio (width / height) an effect is drawn with, its shader input `aspect`. The
+/// canvas image is stretched over the area of `frame` (the bounding box of the monitors and the
+/// devices), so an effect gets that area's aspect ratio and its shapes keep their proportions on
+/// the desktop (a circle is not drawn 1.8 times as wide over three monitors). Without a frame
+/// (every device uses canvas coordinates) it is the canvas' own 2:1, as it always was.
+#[must_use]
+pub fn effect_aspect(frame: Option<&CanvasFrame>) -> f32 {
+    let canvas = CANVAS_WIDTH as f32 / CANVAS_HEIGHT as f32;
+    frame.map(|f| f.area).filter(|a| !a.is_empty()).map_or(canvas, |a| a.aspect().clamp(0.1, 10.0))
 }
 
 /// The frame the device layout preview of the settings app samples the canvas image with: the
@@ -166,6 +181,34 @@ mod tests {
         // The microphone left of the left monitor samples the left edge of the sampled one.
         assert_eq!(frame.sample_point([-2300.0, 800.0]), [0.0, 800.0 / 1440.0]);
         assert_eq!(canvas_frame(&cfg, &monitors(), None, Shows::Monitor), None);
+    }
+
+    /// P12-N4: an effect is drawn with the aspect ratio of the desktop area it is stretched over;
+    /// without a frame (canvas coordinates alone) it keeps the 2:1 of the canvas.
+    #[test]
+    fn effects_are_drawn_with_the_aspect_ratio_of_their_area() {
+        assert_eq!(effect_aspect(None), 2.0, "configurations without desktop placement are unchanged");
+        let old = config(
+            serde_json::json!({ "enabled": true, "devices": [{ "name": "s", "backend": "wled", "host": "h" }] }),
+        );
+        let none = canvas_frame(&old, &monitors(), Some(monitors()[1]), Shows::Effect);
+        assert_eq!(effect_aspect(none.as_ref()), 2.0);
+        // Three 1920 px monitors side by side and a keyboard below them: about 3.6:1.
+        let three = [0.0, 1920.0, 3840.0].map(|x| DesktopRect::new(x, 0.0, 1920.0, 1080.0));
+        let keyboard = config(serde_json::json!({ "enabled": true, "devices": [
+            { "name": "Keyboard", "backend": "qmk", "position": [2000.0, 1200.0], "size": [1700.0, 400.0] }
+        ] }));
+        let frame = canvas_frame(&keyboard, &three, Some(three[1]), Shows::Effect).unwrap();
+        assert_eq!(frame.area, DesktopRect::new(0.0, 0.0, 5760.0, 1600.0));
+        assert_eq!(effect_aspect(Some(&frame)), 3.6);
+        // A circle of the shader (`uv.x * aspect`) is as wide as high on the desktop: a radius of
+        // 0.1 in units of the height covers 0.1 / aspect of the width, 160 px either way.
+        let aspect = effect_aspect(Some(&frame));
+        assert!((0.1 / aspect * frame.area.width - 0.1 * frame.area.height).abs() < 1e-3);
+        // Odd areas are kept within limits; an empty one counts as no frame.
+        let strip = CanvasFrame { area: DesktopRect::new(0.0, 0.0, 10_000.0, 10.0), ..CanvasFrame::default() };
+        assert_eq!(effect_aspect(Some(&strip)), 10.0);
+        assert_eq!(effect_aspect(Some(&CanvasFrame::default())), 2.0);
     }
 
     #[test]

@@ -19,6 +19,11 @@ on a monitor (see the end of this page).
   monitors and devices instead: `uv` `[0, 0]` is its top-left corner, so an effect continues
   from the monitors to the devices beside and below them.
 * `resolution` is `(128, 64)`, `aspect` is 2, `monitor_index` is 0 and `mouse` is always 0.
+  Once devices are placed on the desktop, the 128 × 64 pixels are stretched over the bounding
+  box of the monitors and devices, and `aspect` is the aspect ratio of that box (for example
+  3.6 for three 1920 × 1080 monitors side by side with a keyboard below them, between 0.1 and
+  10). Multiply `uv.x` by `aspect` (not by `resolution.x / resolution.y`) and round shapes stay
+  round on the desktop. Without desktop placement nothing changes.
   `workspace_index`, `workspace_count` and `workspace_changed` describe the focused monitor's
   workspace; `local_time` and `date` work like for wallpapers.
 * LEDs sample the canvas with bilinear filtering, so neighbouring LEDs blend smoothly; thin

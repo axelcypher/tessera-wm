@@ -108,7 +108,9 @@ As soon as one device has a `position`, devices with canvas coordinates (`x`, `y
 
 The device positions are not tied to a monitor: if you rearrange the monitors in Windows or make
 another monitor the primary one, the desktop coordinates of the monitors change, and the devices
-need to be moved too (the device layout shows where they are now).
+need to be moved too. The device layout of the settings app shows the monitors where they are
+now (it takes them from the running FX service, which follows every change, also while the
+settings are open), so the devices can be moved to them there.
 
 All LED positions are computed when the configuration, a device's LED count or the monitors
 change, never per frame.
