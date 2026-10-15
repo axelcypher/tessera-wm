@@ -83,7 +83,9 @@ then merged:
   workspaces in `[[monitors]]` of the lower layers that would override it (`layout` and
   `layout_rules`, `container_padding`, `workspace_padding`) are not used; while it locks
   `general.default_workspaces`, their workspace lists are not used. `tesserac check` reports each
-  of them. A policy that sets `[[monitors]]` itself decides the workspaces' values.
+  of them. A policy that sets `[[monitors]]` itself (without `append`) decides the workspaces'
+  values; with `append = ["monitors"]` the monitors of the lower layers stay, and their values
+  under a locked key are left out as described.
 * The merged result is validated once more. Any error makes the whole configuration invalid (the
   previous configuration stays active).
 
