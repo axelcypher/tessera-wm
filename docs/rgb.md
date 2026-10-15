@@ -447,6 +447,24 @@ ids, whose name fits) is not added by `auto_add`. It is listed in `tesserac fx d
 device; untick it as above. A configured `openrgb` device can still use such a controller on
 purpose.
 
+How a device is recognised:
+
+* **`match = "vid:pid"`**: exactly that USB device.
+* **No `match`**: any device of the backend's models (every HyperX microphone, every Fusion 2
+  controller, …); for `qmk` any keyboard with a QMK raw HID interface (usage page `ff60`), since
+  the backend takes the first one.
+* **A text `match`** (`"duocast"`, `"gmmk"`): Tessera lists the HID interfaces of the USB ids
+  OpenRGB names (on this PC, read-only: their manufacturer and product name) and leaves out only
+  the devices whose name contains the text, as the backend picks its device; for `qmk` it must
+  also have the raw HID interface. If they cannot be listed, a QMK keyboard counts when
+  OpenRGB's name for it contains the text, and for the other backends every device of their
+  models counts (the safe side). A `vid:pid` `match` is the most precise.
+
+"The same PC" means: `localhost`, a loopback address (`127.x.x.x`, `::1` in any form), this
+PC's name (also with a domain, `mypc.fritz.box`) or one of the addresses of its own network
+interfaces. Tessera asks Windows for these; it resolves no names and sends nothing. A server
+given by another name that only DNS knows counts as remote: then nothing is left out.
+
 **SignalRGB** drives the same devices itself (HyperX microphones, Gigabyte mainboards, Corsair
 coolers, Roccat mice, QMK keyboards with its firmware module). Quit it before Tessera drives
 them – also its icon in the notification area; it starts with Windows unless that is turned off

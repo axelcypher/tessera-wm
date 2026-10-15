@@ -231,6 +231,14 @@ such as `-rc.1`.
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.
   A change of the arrangement during a drag fits the view once the drag ends (it never did).
+* RGB, OpenRGB next to native drivers: a QMK keyboard configured without a `vid:pid` `match` is
+  recognised as well (by its QMK raw HID interface, or with a text `match` by its name), and a
+  text `match` such as `"duocast"` no longer leaves out every HyperX microphone (or every model
+  of the other backends) but only the devices whose manufacturer and product name contain it.
+  For this the OpenRGB worker lists the HID interfaces of the USB ids OpenRGB names (only for a
+  server on this PC with native devices configured; reading their names only). An OpenRGB server
+  given by this PC's name or one of its own addresses (also `0:0:0:0:0:0:0:1`) counts as the
+  same PC; nothing is resolved or sent for that. docs/rgb.md explains the rules.
 
 ## [0.1.0] — first release (not yet published)
 

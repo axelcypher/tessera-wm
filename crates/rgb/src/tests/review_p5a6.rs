@@ -126,28 +126,140 @@ fn ok_native_detection_location_formats() {
     );
 }
 
-/// Current limits of the recognition (discussed in the report, Niedrig):
-/// * a QMK keyboard configured with a text `match` (or none) is not recognised: OpenRGB's
-///   controller of it is still added;
-/// * a text `match` of a HyperX device leaves out every HyperX microphone OpenRGB lists, also one
-///   the native backend does not drive (a second microphone).
+/// A HID interface of `vid:pid` as this PC lists it.
+fn interface(vid: u16, pid: u16, manufacturer: &str, product: &str, usage: (u16, u16)) -> HidDevice {
+    HidDevice {
+        vid,
+        pid,
+        usage_page: usage.0,
+        usage: usage.1,
+        manufacturer: manufacturer.into(),
+        product: product.into(),
+        ..HidDevice::default()
+    }
+}
+
+/// `controller` with the HID interfaces of its ids listed (as the OpenRGB worker does for a
+/// server on this PC with natively driven devices).
+fn listed(mut c: crate::openrgb::Controller, interfaces: Vec<HidDevice>) -> crate::openrgb::Controller {
+    c.interfaces = Some(interfaces.into());
+    c
+}
+
+const RAW_HID: (u16, u16) = (crate::qmk::USAGE_PAGE, crate::qmk::USAGE);
+const KEYBOARD: (u16, u16) = (0x01, 0x06);
+
+/// P5v6-N2 (was `obs_native_detection_gaps`, which pinned the gaps): a QMK keyboard is recognised
+/// without a `vid:pid` `match` too, and a text `match` leaves out only the devices whose
+/// manufacturer and product name contain it, as the native backend picks its device.
+/// * QMK: by its raw HID interface (usage page `ff60`, usage `61`; without `match` any keyboard
+///   with one, the backend takes the first), a text `match` against its strings; without the
+///   listed interfaces by the controller's name.
+/// * HyperX `match = "duocast"`: only the DuoCast; without the listed interfaces every HyperX
+///   microphone (the safe side, as before).
 #[test]
-fn obs_native_detection_gaps() {
+fn p5v6_n2_native_detection_with_text_matches_and_qmk() {
     let guid = "{4d1e55b2-f16f-11cf-88cb-001111000030}";
     let keyboard =
         || controller("GMMK V2 96 ISO", &format!(r"HID: \\?\hid#vid_320f&pid_505a&mi_01#7&6f&0&0000#{guid}"));
-    let (added, left_out) = split(vec![keyboard()], vec![native("Keys", RgbBackend::Qmk, Some("gmmk"))]);
-    eprintln!("QMK with match = \"gmmk\": added {added:?}, left out {left_out:?}");
-    assert_eq!(added, ["GMMK V2 96 ISO"]);
-    let (_, left_out) = split(vec![keyboard()], vec![native("Keys", RgbBackend::Qmk, Some("320f:505a"))]);
-    assert_eq!(left_out, ["GMMK V2 96 ISO"]);
+    let gmmk = |usage| {
+        vec![
+            interface(0x320f, 0x505a, "Glorious", "GMMK V2 96 ISO", KEYBOARD),
+            interface(0x320f, 0x505a, "Glorious", "GMMK V2 96 ISO", usage),
+        ]
+    };
+    let qmk = |m: Option<&str>| vec![native("Keys", RgbBackend::Qmk, m)];
+    // Without the listed interfaces: by the controller's name.
+    let (added, left_out) = split(vec![keyboard()], qmk(Some("gmmk")));
+    assert_eq!((added, left_out), (Vec::<String>::new(), vec!["GMMK V2 96 ISO".to_owned()]));
+    assert_eq!(split(vec![keyboard()], qmk(Some("keychron"))).0, ["GMMK V2 96 ISO"]);
+    assert_eq!(split(vec![keyboard()], qmk(None)).0, ["GMMK V2 96 ISO"], "nothing to tell it is QMK");
+    // With them: a raw HID interface whose strings contain the text, or any one without `match`.
+    assert_eq!(split(vec![listed(keyboard(), gmmk(RAW_HID))], qmk(Some("gmmk"))).1, ["GMMK V2 96 ISO"]);
+    assert_eq!(split(vec![listed(keyboard(), gmmk(RAW_HID))], qmk(Some("glorious gmmk"))).1, ["GMMK V2 96 ISO"]);
+    assert_eq!(split(vec![listed(keyboard(), gmmk(RAW_HID))], qmk(None)).1, ["GMMK V2 96 ISO"]);
+    assert_eq!(split(vec![listed(keyboard(), gmmk(RAW_HID))], qmk(Some("keychron"))).0, ["GMMK V2 96 ISO"]);
+    assert_eq!(split(vec![listed(keyboard(), gmmk((0xff1c, 0x92)))], qmk(None)).0, ["GMMK V2 96 ISO"], "no QMK");
+    assert_eq!(split(vec![listed(keyboard(), gmmk((0xff1c, 0x92)))], qmk(Some("gmmk"))).0, ["GMMK V2 96 ISO"]);
+    // `vid:pid` as before.
+    assert_eq!(split(vec![keyboard()], qmk(Some("320f:505a"))).1, ["GMMK V2 96 ISO"]);
 
-    let mics = vec![
-        controller("HyperX Quadcast S", &format!(r"HID: \\?\hid#vid_03f0&pid_028c&mi_00#7&1&0&0000#{guid}")),
-        controller("HyperX DuoCast", &format!(r"HID: \\?\hid#vid_03f0&pid_098c&mi_00#7&2&0&0000#{guid}")),
-    ];
-    let (added, left_out) = split(mics, vec![native("Mic", RgbBackend::HyperxMic, Some("duocast"))]);
-    eprintln!("hyperx-mic with match = \"duocast\": added {added:?}, left out {left_out:?}");
+    let quadcast =
+        || controller("HyperX Quadcast S", &format!(r"HID: \\?\hid#vid_03f0&pid_028c&mi_00#7&1&0&0000#{guid}"));
+    let duocast = || controller("HyperX DuoCast", &format!(r"HID: \\?\hid#vid_03f0&pid_098c&mi_00#7&2&0&0000#{guid}"));
+    let mic = |m: &str| vec![native("Mic", RgbBackend::HyperxMic, Some(m))];
+    let mics = || {
+        vec![
+            listed(quadcast(), vec![interface(0x03f0, 0x028c, "HP, Inc", "HyperX QuadCast S", (0xff90, 0xff00))]),
+            listed(duocast(), vec![interface(0x03f0, 0x098c, "HP, Inc", "HyperX DuoCast", (0xff90, 0xff00))]),
+        ]
+    };
+    assert_eq!(
+        split(mics(), mic("duocast")),
+        (vec!["HyperX Quadcast S".to_owned()], vec!["HyperX DuoCast".to_owned()])
+    );
+    assert_eq!(split(mics(), mic("hyperx")).1, ["HyperX Quadcast S", "HyperX DuoCast"], "both fit the text");
+    assert_eq!(split(mics(), mic("hp, inc hyperx quadcast")).1, ["HyperX Quadcast S"]);
+    // Without the listed interfaces: every HyperX microphone, as before.
+    assert_eq!(split(vec![quadcast(), duocast()], mic("duocast")).1, ["HyperX Quadcast S", "HyperX DuoCast"]);
+    // A listed device without interfaces (gone since OpenRGB found it) is not driven natively.
+    assert_eq!(split(vec![listed(quadcast(), Vec::new())], mic("quadcast")).0, ["HyperX Quadcast S"]);
+}
+
+/// A simulated device that answers nothing.
+struct Silent;
+
+impl SimDevice for Silent {}
+
+/// P5v6-N2 end to end: the OpenRGB worker of a server on this PC lists the HID interfaces of the
+/// controllers' USB ids (on the simulated bus) and leaves out only the microphone the native
+/// backend's text `match` selects; the other one is added automatically. Nothing touches a real
+/// device: the HID bus is simulated, the OpenRGB server is the mock on 127.0.0.1.
+#[test]
+fn p5v6_n2_the_openrgb_worker_lists_the_interfaces_of_native_devices() {
+    let guid = "{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    let at = |name: &str, location: String| TestController { location, ..TestController::new(name, &[("Z", 2)]) };
+    let server = MockOpenRgb::start(
+        vec![
+            at("HyperX Quadcast S", format!(r"HID: \\?\hid#vid_03f0&pid_028c&mi_00#7&1&0&0000#{guid}")),
+            at("HyperX DuoCast", format!(r"HID: \\?\hid#vid_03f0&pid_098c&mi_00#7&2&0&0000#{guid}")),
+            at("G.Skill Trident Z Neo", "I2C: PIIX4 SMBus at 0x0B00, address 0x08".into()),
+        ],
+        Some(4),
+    );
+    let silent: SimHandle = Arc::new(Mutex::new(Silent));
+    let bus = SimBus {
+        hid: vec![
+            (interface(0x03f0, 0x028c, "HP, Inc", "HyperX QuadCast S", (0xff90, 0xff00)), silent.clone()),
+            (interface(0x03f0, 0x098c, "HP, Inc", "HyperX DuoCast", (0xff90, 0xff00)), silent),
+        ],
+        usb: Vec::new(),
+    };
+    let cfg = config(json!({
+        "enabled": true,
+        "fps": 60,
+        "openrgb": { "host": "127.0.0.1", "port": server.port(), "auto_add": true },
+        "devices": [{ "name": "Mic", "backend": "hyperx-mic", "match": "DuoCast" }]
+    }));
+    let mut timing = fast_timing();
+    timing.hid_bus = BusHandle(Arc::new(bus));
+    let mut m = DeviceManager::with_timing(&cfg, timing);
+    let seen = wait_for("the OpenRGB entries", T, || {
+        m.render(&gradient, 1.0);
+        let list = m.devices();
+        let openrgb: Vec<(String, ConnectionState)> =
+            list.iter().filter(|d| d.backend == RgbBackend::Openrgb).map(|d| (d.name.clone(), d.state)).collect();
+        let settled = openrgb.iter().all(|(_, s)| matches!(s, ConnectionState::Connected | ConnectionState::Disabled));
+        (openrgb.len() == 3 && settled).then_some(openrgb)
+    });
+    assert_eq!(
+        seen,
+        [
+            ("HyperX Quadcast S".to_owned(), ConnectionState::Connected),
+            ("G.Skill Trident Z Neo".to_owned(), ConnectionState::Connected),
+            ("HyperX DuoCast".to_owned(), ConnectionState::Disabled),
+        ]
+    );
 }
 
 /// The list of native devices only goes to OpenRGB workers of a server on this PC.
@@ -163,14 +275,16 @@ fn ok_native_list_only_for_local_servers() {
         let w = plan.workers.iter().find(|w| matches!(w.key, WorkerKey::OpenRgb { .. })).unwrap();
         w.settings.native.len()
     };
-    for host in ["127.0.0.1", "localhost", " LocalHost ", "127.0.0.2", "::1", "[::1]"] {
+    // P5v6-N2: also the long form of ::1 (and this PC's own addresses and name, see
+    // `this_pc.rs`).
+    for host in ["127.0.0.1", "localhost", " LocalHost ", "127.0.0.2", "::1", "[::1]", "0:0:0:0:0:0:0:1"] {
         assert_eq!(natives_for(host), 1, "{host}");
     }
-    for host in ["192.168.1.10", "nas.local"] {
+    // Changed against the original: "192.168.1.10" may be this PC's own address now; an address
+    // of the documentation range (TEST-NET-1) never is.
+    for host in ["192.0.2.10", "nas.local"] {
         assert_eq!(natives_for(host), 0, "{host}");
     }
-    // Not recognised as this PC (the report mentions it): the long form of ::1, this PC's own name.
-    eprintln!("0:0:0:0:0:0:0:1 -> {} native devices", natives_for("0:0:0:0:0:0:0:1"));
 }
 
 /// Waiting for stopping workers: USB workers wait for every stopping worker of their own

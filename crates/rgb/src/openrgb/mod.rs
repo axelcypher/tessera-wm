@@ -31,6 +31,7 @@ use tracing::{debug, trace, warn};
 
 use self::protocol::{ControllerData, HEADER_LEN, Header, ProtocolError, packet};
 use crate::color::{BLACK, Calibration, Rgb};
+use crate::hid::{HidDevice, HidFilter};
 use crate::mapping::{AutoGeometry, Matrix, Placement, Rect, ZoneGeometry};
 use crate::net::{self, Service};
 use crate::spec::{DeviceSpec, NativeDevice, Settings};
@@ -58,6 +59,10 @@ pub(crate) struct Controller {
     pub geometry: Arc<AutoGeometry>,
     /// Whether the controller offers a "Direct" mode (per-LED colours).
     pub direct: bool,
+    /// The HID interfaces of the USB device its location names, with their strings, as listed on
+    /// this PC (`None`: not listed; only done for a server on this PC with natively driven
+    /// devices, see [`Session::look_up_interfaces`]).
+    pub interfaces: Option<Arc<[HidDevice]>>,
 }
 
 /// A zone of a [`Controller`].
@@ -99,17 +104,26 @@ impl Controller {
             zones,
             geometry: Arc::new(geometry),
             direct: data.modes.iter().any(|m| m.eq_ignore_ascii_case("direct")),
+            interfaces: None,
         }
     }
 
+    /// The USB ids its location names (`HID: \\?\hid#vid_03f0&pid_028c…`).
+    fn usb_ids(&self) -> Option<(u16, u16)> {
+        crate::hid::ids_from_path(self.location.trim())
+    }
+
     /// The configured device of a native USB backend that drives the device this controller
-    /// stands for: by the USB ids in its location (`HID: \\?\hid#vid_03f0&pid_028c…`) or, for a
-    /// HID device whose location names none, by its name.
+    /// stands for: by the USB ids in its location and, for a device configured with a text
+    /// `match` (or a QMK keyboard), the HID interfaces of those ids ([`NativeDevice::drives`]);
+    /// for a HID device whose location names no ids, by its name.
     fn native<'a>(&self, native: &'a [NativeDevice]) -> Option<&'a NativeDevice> {
         let location = self.location.trim();
         let hid = location.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("hid:"));
-        match crate::hid::ids_from_path(location) {
-            Some((vid, pid)) => native.iter().find(|n| n.has_ids(vid, pid)),
+        match self.usb_ids() {
+            Some((vid, pid)) => {
+                native.iter().find(|n| n.drives(vid, pid, &self.name_lower, self.interfaces.as_deref()))
+            }
             None if hid => native.iter().find(|n| n.has_name(&self.name_lower)),
             None => None,
         }
@@ -691,8 +705,51 @@ impl Session {
         );
         self.controllers = controllers.into();
         self.slots = self.controllers.iter().map(|_| Slot::default()).collect();
+        self.look_up_interfaces(ctx);
         ctx.set_discovered(Discovered::OpenRgb(self.controllers.clone()));
         self.sync_ownership(ctx)
+    }
+
+    /// Lists the HID interfaces (with their manufacturer and product strings) of the USB devices
+    /// the controllers' locations name, for telling which controllers stand for natively driven
+    /// devices ([`Controller::native`]). Only while the server is on this PC and native devices
+    /// are configured (`Settings.native`), once per enumeration; reading the strings is a request
+    /// to the device, so only the interfaces of those ids are read, and nothing is opened for
+    /// writing. Returns whether anything was added.
+    fn look_up_interfaces(&mut self, ctx: &Ctx) -> bool {
+        if ctx.native().is_empty() || self.controllers.iter().all(|c| c.usb_ids().is_none() || c.interfaces.is_some()) {
+            return false;
+        }
+        let mut ids: Vec<(u16, u16)> = self.controllers.iter().filter_map(Controller::usb_ids).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut vids: Vec<u16> = ids.iter().map(|&(v, _)| v).collect();
+        vids.dedup();
+        let mut found: Vec<HidDevice> = Vec::new();
+        for vid in vids {
+            let pids = ids.iter().filter(|&&(v, _)| v == vid).map(|&(_, p)| p).collect();
+            match ctx.timing.hid_bus.0.devices(&HidFilter { vid: Some(vid), pids, ..HidFilter::default() }) {
+                Ok(list) => found.extend(list),
+                Err(e) => {
+                    debug!("OpenRGB server {}: cannot list the HID devices {vid:04x}: {e}", self.conn.peer);
+                    return false;
+                }
+            }
+        }
+        let controllers: Vec<Controller> = self
+            .controllers
+            .iter()
+            .map(|c| {
+                let mut c = c.clone();
+                if let Some((vid, pid)) = c.usb_ids() {
+                    let own: Vec<HidDevice> = found.iter().filter(|d| (d.vid, d.pid) == (vid, pid)).cloned().collect();
+                    c.interfaces = Some(own.into());
+                }
+                c
+            })
+            .collect();
+        self.controllers = controllers.into();
+        true
     }
 
     /// Switches newly driven controllers to direct mode (`SETCUSTOMMODE`, once per enumeration)
@@ -867,6 +924,10 @@ impl Backend for OpenRgb {
             debug!("OpenRGB server {}: device list changed, enumerating again", self.peer);
             session.enumerate(ctx)?;
         } else if specs_changed {
+            // Native devices configured since the enumeration: look their interfaces up now.
+            if session.look_up_interfaces(ctx) {
+                ctx.set_discovered(Discovered::OpenRgb(session.controllers.clone()));
+            }
             session.sync_ownership(ctx)?;
         }
         Ok(())

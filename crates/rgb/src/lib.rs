@@ -123,6 +123,7 @@ mod qmk;
 mod razer;
 mod roccat;
 mod spec;
+mod this_pc;
 mod wled;
 mod worker;
 
