@@ -234,6 +234,7 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         WorkerKey::Qmk { .. } => crate::qmk::derive(specs, link, discovered),
         WorkerKey::Roccat { .. } => crate::hid::derive(RgbBackend::Roccat, specs, link, discovered),
         WorkerKey::CorsairHydro { .. } => crate::hid::derive(RgbBackend::CorsairHydro, specs, link, discovered),
+        WorkerKey::HyperxMic { .. } => crate::hid::derive(RgbBackend::HyperxMic, specs, link, discovered),
     }
 }
 
@@ -962,6 +963,7 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Qmk { select, .. } => run(crate::qmk::Qmk::new(select), ctx),
         WorkerKey::Roccat { select } => run(crate::roccat::Roccat::new(select), ctx),
         WorkerKey::CorsairHydro { select } => run(crate::corsair::CorsairHydro::new(select), ctx),
+        WorkerKey::HyperxMic { select } => run(crate::hyperx::HyperxMic::new(select), ctx),
     }
 }
 
