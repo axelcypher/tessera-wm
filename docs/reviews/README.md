@@ -34,6 +34,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
+| 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
@@ -110,14 +111,21 @@ abgelegt und begründet die vergebene Note.
   (V2-M2; heutige Zertifikate brauchen einen Signaturdienst, Build-Provenance fehlt), V2-N3
   (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
   (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
-- **Phase 8:** Versuch 2 mit 8.6 bestanden (P8-H1, P8-M1 und P8-N2 bis N4 behoben, N1 und N5
-  weitgehend). Offen:
-  - P8v2-M1 (Mittel): Eine Platzierungsregel nach `exe` hebt auch schmale Community-`ignore`s
-    der Anwendung auf (Dialoge, Popups, Plug-in-Fenster; 69 Regeln der echten Datei, 37 davon
-    nicht in `overridden`). Vor dem Release beheben, da die Funktion standardmäßig an ist.
-  - P8v2-N1: `overridden` ist unvollständig (Beispiel-Fenster).
-  - P8v2-N2: `enabled = false` bietet zuvor ignorierte Fenster nicht erneut an.
-  - P8v2-N3: Eine beim Abschalten schon unterwegs befindliche Schicht wird angewendet.
+- **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
+  P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Offen sind nur niedrige
+  Befunde aus Versuch 3:
+  - P8v3-N1: Nicht aufgehobene schmale Community-`ignore`s sind unsichtbar. Das betrifft auch
+    `action = "tile"` nach `exe`, z. B. Unitys `UnityWndClass`. Weder `overridden` noch der
+    Regeltester oder das Log zeigen es.
+  - P8v3-N2: Der Doku-Ausweg „add the entry to `exclude`“ hilft bei geteilten Klassen-Regeln
+    nicht (`SunAwtDialog` in neun JetBrains-Einträgen).
+  - P8v3-N3: Negiertes oder alles treffendes `exe`/`path` zählt als Abdeckung. Eine breite
+    Stilregel hebt alle 63 Ganz-Anwendungs-`ignore`s auf.
+  - P8v3-N4: Die Reihenfolge eigener Regeln entscheidet, ob eine nicht abdeckende Aktion gilt.
+  - P8v3-N5: Restfehler in `overridden`: falscher Treffer bei mehreren passenden `ignore`s,
+    Benutzer-Regex nicht erkannt, Laufzeitregeln fehlen.
+  - P8v3-N6: `overridden_by` wächst quadratisch (368 Regeln: 248 ms Release) und liegt vor der
+    ersten Schicht auf dem Startpfad.
   - Zugegeben: WinHTTP nicht unter Windows ausgeführt, Simulation ohne Community-Schicht,
     Fenster, die eine neue Version nicht mehr schweben lässt, bleiben schwebend.
 - **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (Korrekturen
