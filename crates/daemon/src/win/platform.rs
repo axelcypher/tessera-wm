@@ -303,6 +303,10 @@ impl WinPlatform {
         let posted = if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
             self.restoring.insert(w);
+            if unmaximize {
+                // Queued behind the restore, which may return the window to the maximized state.
+                self.unmaximize_now(w, h, true);
+            }
             true
         } else {
             let posted = match hidden_by {
@@ -323,8 +327,10 @@ impl WinPlatform {
             };
             if unmaximize {
                 if posted {
-                    // Queued behind the show request: the window is visible when it runs.
-                    self.unmaximize_now(w, h);
+                    // Queued behind the show request: the window is visible when it runs. A
+                    // window Tessera minimized is restored by that request, maybe to the
+                    // maximized state.
+                    self.unmaximize_now(w, h, hidden_by == Some(HidingBehaviour::Minimize));
                 } else {
                     self.deferred_unmaximize.insert(w);
                 }
@@ -372,16 +378,24 @@ impl WinPlatform {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_unmaximize.insert(w);
         } else {
-            self.unmaximize_now(w, h);
+            self.unmaximize_now(w, h, false);
         }
     }
 
-    fn unmaximize_now(&mut self, w: WindowId, h: HWND) {
-        if is_iconic(h) {
+    /// Ends the maximization of a visible window. `restoring`: a request that restores the
+    /// window from the minimized state was posted just before (it has not run yet, so the window
+    /// still looks minimized, and it may return the window to the maximized state).
+    fn unmaximize_now(&mut self, w: WindowId, h: HWND, restoring: bool) {
+        let iconic = is_iconic(h);
+        if iconic && !restoring {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
             self.styled.insert(w);
             self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
-        } else if is_zoomed(h) {
+        } else if iconic || is_zoomed(h) {
+            // Maximized, or being restored (maybe to the maximized state; a change of its
+            // placement on the style worker could come after that restore and leave the window
+            // maximized): this request, queued behind the restore, ends the maximization. A
+            // window restored to its normal state stays as it is.
             show_async(h, SW_SHOWNOACTIVATE);
             // The window returns to the frame it had before it was maximized, not to the one
             // Tessera asked for meanwhile (a move of a maximized window only changes the
@@ -407,6 +421,10 @@ impl WinPlatform {
         } else {
             show_async(h, SW_SHOWNOACTIVATE);
             self.restoring.insert(w);
+            if self.deferred_unmaximize.remove(&w) {
+                // Deferred while the window was invisible; it is shown now.
+                self.unmaximize_now(w, h, true);
+            }
         }
     }
 
@@ -775,6 +793,16 @@ impl Platform for WinPlatform {
         if self.targets.remove(&window).is_some() {
             self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
         }
+    }
+
+    fn release_hidden(&mut self, window: WindowId) {
+        let h = hwnd(window);
+        if self.deferred_unmaximize.remove(&window) && is_visible(h) {
+            // Shown without a show of Tessera's (the user restored it, its application showed
+            // it): the maximization the core asked to end while it was hidden ends now.
+            self.unmaximize_now(window, h, false);
+        }
+        self.release_window(window);
     }
 
     fn window_restored(&mut self, window: WindowId) {

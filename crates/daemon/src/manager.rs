@@ -959,8 +959,9 @@ impl<P: Platform> Manager<P> {
                         continue;
                     }
                     // Not shown by Tessera: the executor must stop treating it as a window it hid
-                    // (it would defer a restore until a show that never comes).
-                    self.platform.release_window(w);
+                    // (it would defer a restore until a show that never comes), and an unmaximize
+                    // it deferred until that show is carried out now.
+                    self.platform.release_hidden(w);
                     if minimized.contains(&w) && self.tracked.hiding(w) == HidingBehaviour::Minimize {
                         // Still minimized by Tessera, hidden by its application on top: listed
                         // until the application shows it again (then it is restored), so that a
@@ -1008,6 +1009,18 @@ impl<P: Platform> Manager<P> {
     // ----------------------------------------------------------------------------------------
     // Message handlers
     // ----------------------------------------------------------------------------------------
+
+    /// Whether the core keeps a window at a frame: tiled on a workspace with tiling. Windows of
+    /// a workspace without tiling live in containers too, but keep their place like floating
+    /// windows.
+    fn kept_at_a_frame(&self, w: WindowId) -> bool {
+        match self.wm.locate(w) {
+            Some(tessera_core::wm::Location::Tiled { monitor, workspace, .. }) => {
+                self.wm.monitors().get(monitor).and_then(|m| m.workspaces.get(workspace)).is_some_and(|ws| ws.tiling)
+            }
+            _ => false,
+        }
+    }
 
     fn on_raw(&mut self, raw: RawEvent) {
         let w = raw.window;
@@ -1094,7 +1107,7 @@ impl<P: Platform> Manager<P> {
             }
             RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
             RawKind::LocationChanged if managed && self.moving != Some(w) => {
-                if !matches!(self.wm.locate(w), Some(tessera_core::wm::Location::Tiled { .. })) {
+                if !self.kept_at_a_frame(w) {
                     // Tessera does not keep such a window at a frame (a tiled one returns to its
                     // tile anyway).
                     self.platform.moved_elsewhere(w);
@@ -1812,8 +1825,10 @@ impl<P: Platform> Manager<P> {
     /// shell's setting, and neither does a new view, which Explorer creates shown whatever
     /// Tessera did to the old one: the platform reads only the view the style worker knows, and
     /// nothing is read while the worker has not looked at the view since Explorer restarted or
-    /// the view went missing (an attempt is due, or the view was not found). The attempt gives a
-    /// new view the current look.
+    /// the view went missing (an attempt is due, or the view was not found), nor before the
+    /// worker gave a new view a look (it reports `Found` and publishes the view only with the
+    /// next look, normally the one sent after `Found`, which resets `icons_hide_seen`). The
+    /// attempt gives a new view the current look.
     fn observe_icons(&mut self) {
         let now = self.now();
         if !self.icons_hidden_in_place() || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS) {

@@ -362,14 +362,19 @@ impl Rule {
     ///   `ends_with = ".exe"`, `path contains "\"`) does not. Whether every program satisfies it
     ///   is tried with two made-up programs, each installed in every usual place (`Program
     ///   Files`, `Program Files (x86)`, `WindowsApps`, `AppData\Local`, `AppData\Local\Programs`,
-    ///   `AppData\Roaming`, `C:\Windows`, `System32`, the root of every drive, a network share):
-    ///   a condition both of them satisfy in one place names the place, not an application
-    ///   (`path starts_with "D:\"`).
+    ///   `AppData\Roaming`, `C:\Windows`, `System32`, the root of every drive, a network share;
+    ///   the per-user places in a public profile, in the profile of the user Tessera runs for
+    ///   and in every profile a path condition names, `C:\Users\<name>\…`): a condition both of
+    ///   them satisfy in one place names the place, not an application (`path starts_with "D:\"`,
+    ///   `path starts_with "C:\Users\me\AppData\Roaming\"`).
     /// * `class` and `title`: a condition that narrows them down counts, but not one that every
     ///   window satisfies (`regex = ".*"`, tried the same way). A negated condition
-    ///   (`class != "SunAwtFrame"`) counts only in a rule that also names the application by its
-    ///   `exe` or `path` (every window of the application except its main window); without one
-    ///   it holds for almost every window (`class != "Shell_TrayWnd"`, `title != ""`).
+    ///   (`class != "SunAwtFrame"`) counts only in a rule that also narrows another property
+    ///   down: one that names the application by its `exe` or `path` (every window of the
+    ///   application except its main window), or one on the class or title (`class = "X"` with
+    ///   `title` not containing "Y": the dialogs of an application whose windows share a class);
+    ///   without one it holds for almost every window (`class != "Shell_TrayWnd"`,
+    ///   `title != ""`).
     ///
     /// A configured rule overrides an `ignore` of the base layer (the community rules) only if
     /// it covers that rule. An `ignore` of a whole application (`exe = "Zoom.exe"`) gives way to
@@ -556,6 +561,65 @@ struct Probes {
 /// Built once, on first use.
 static PROBES: std::sync::OnceLock<Probes> = std::sync::OnceLock::new();
 
+/// The places of per-user programs below a user profile folder (`<name>`: the program's folder,
+/// `<exe>`: its executable).
+const PROFILE_PLACES: [&str; 3] =
+    [r"\AppData\Local\<name>\<exe>", r"\AppData\Roaming\<name>\<exe>", r"\AppData\Local\Programs\<name>\<exe>"];
+
+/// The two made-up programs in each of `places` (see [`Probes::new`]), one place after the
+/// other.
+fn place_probes(places: &[String]) -> Vec<Probe> {
+    const PROGRAMS: [(&str, &str); 2] = [("Probe", "probe.exe"), ("ZZ9", "zz9.exe")];
+    places
+        .iter()
+        .flat_map(|place| {
+            PROGRAMS
+                .iter()
+                .enumerate()
+                .map(move |(i, (name, exe))| Probe::new(i, place.replace("<name>", name).replace("<exe>", exe)))
+        })
+        .collect()
+}
+
+/// The profile folder that the text of a path condition names (`C:\Users\<name>`, whatever the
+/// user name, as written; `C:` is added if the text starts at `\Users\` or `Users\`), if any.
+fn profile_root(text: &str) -> Option<String> {
+    const USERS: &str = r"\users\";
+    if text.get(..USERS.len() - 1).is_some_and(|s| s.eq_ignore_ascii_case(&USERS[1..])) {
+        return profile_root(&format!(r"\{text}"));
+    }
+    let at = text.to_ascii_lowercase().find(USERS)?;
+    let name = at + USERS.len();
+    let end = text.get(name..)?.find('\\').map_or(text.len(), |i| name + i);
+    if end == name {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let drive = at >= 2 && bytes[at - 1] == b':' && bytes[at - 2].is_ascii_alphabetic();
+    let root = text.get(if drive { at - 2 } else { at }..end)?;
+    Some(if drive { root.to_owned() } else { format!("C:{root}") })
+}
+
+/// The made-up programs in the per-user places of the profiles that the path conditions
+/// `patterns` name (see [`profile_root`]): a condition that both satisfy there names the profile
+/// or a place in it (`C:\Users\me\AppData\Roaming\`), not an application.
+fn profile_probes(patterns: &[CompiledPattern]) -> Vec<Probe> {
+    let mut places: Vec<String> = Vec::new();
+    for p in patterns {
+        let (Op::Equals(text) | Op::Contains(text) | Op::StartsWith(text) | Op::EndsWith(text)) = &p.op else {
+            continue;
+        };
+        let Some(root) = profile_root(text) else { continue };
+        for place in PROFILE_PLACES {
+            let place = format!("{root}{place}");
+            if !places.iter().any(|p| p.eq_ignore_ascii_case(&place)) {
+                places.push(place);
+            }
+        }
+    }
+    place_probes(&places)
+}
+
 impl Probes {
     fn new() -> Self {
         let both = |a: &str, b: &str| vec![Probe::new(0, a.to_owned()), Probe::new(1, b.to_owned())];
@@ -577,19 +641,31 @@ impl Probes {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        // The per-user places in the profile of the user Tessera runs for, as Windows names them
+        // (also when they were moved elsewhere). The profiles a path condition names are tried
+        // with that condition (`profile_probes`).
+        let var = |name: &str| {
+            std::env::var(name).ok().map(|v| v.trim_end_matches('\\').to_owned()).filter(|v| !v.is_empty())
+        };
+        let mut own: Vec<String> = Vec::new();
+        if let Some(profile) = var("USERPROFILE") {
+            own.extend(PROFILE_PLACES.iter().map(|place| format!("{profile}{place}")));
+        }
+        if let Some(roaming) = var("APPDATA") {
+            own.push(format!(r"{roaming}\<name>\<exe>"));
+        }
+        if let Some(local) = var("LOCALAPPDATA") {
+            own.push(format!(r"{local}\<name>\<exe>"));
+            own.push(format!(r"{local}\Programs\<name>\<exe>"));
+        }
+        for place in own {
+            if !places.iter().any(|p| p.eq_ignore_ascii_case(&place)) {
+                places.push(place);
+            }
+        }
         // The root of every drive.
         places.extend((b'C'..=b'Z').map(|d| format!(r"{}:\<name>\<exe>", char::from(d))));
-        let programs = [("Probe", "probe.exe"), ("ZZ9", "zz9.exe")];
-        // Both programs in one place after the other.
-        let path = places
-            .iter()
-            .flat_map(|place| {
-                programs
-                    .iter()
-                    .enumerate()
-                    .map(move |(i, (name, exe))| Probe::new(i, place.replace("<name>", name).replace("<exe>", exe)))
-            })
-            .collect();
+        let path = place_probes(&places);
         Self {
             exe: both("probe.exe", "zz9.exe"),
             class: both("ProbeWindowClass", "ZZ9"),
@@ -690,9 +766,9 @@ enum Narrowing {
     Yes,
     No,
     /// A negated condition on the class or title that every made-up program satisfies
-    /// (`class != "SunAwtFrame"`): it narrows the property down only in a rule that names the
-    /// application (every window of it but one kind); on its own it holds for almost every
-    /// window (`class != "Shell_TrayWnd"`).
+    /// (`class != "SunAwtFrame"`): it narrows the property down only in a rule that narrows
+    /// another property down, mostly one that names the application (every window of it but
+    /// one kind); on its own it holds for almost every window (`class != "Shell_TrayWnd"`).
     IfNamed,
 }
 
@@ -705,7 +781,8 @@ fn narrows(field: Field, patterns: &[CompiledPattern]) -> Narrowing {
     // per condition for all the values tried.
     let mut caches: Vec<Option<regex_automata::meta::Cache>> = patterns.iter().map(|_| None).collect();
     let mut accepted = [false; 2];
-    for probe in field.probes() {
+    let profiles = if field == Field::Path { profile_probes(patterns) } else { Vec::new() };
+    for probe in field.probes().iter().chain(&profiles) {
         if accepted[probe.program] {
             continue;
         }
@@ -877,7 +954,11 @@ fn compile_rule(rule: &Rule, index: usize, budget: Option<&Budget>) -> Result<(C
     if conditions.is_empty() {
         return Err(RuleError::NoCondition { index, name });
     }
-    if narrowed & (Field::Exe.bit() | Field::Path.bit()) != 0 {
+    // A negated condition on the class or title counts next to one that narrows another
+    // property down: one that names the application (`exe`, `path`), or one on the class or
+    // title (an exact copy of an `ignore` such as `class = "Ableton Live Window Class"` with the
+    // title not containing "Ableton"). Next to negated or catch-all conditions only it does not.
+    if narrowed != 0 {
         narrowed |= if_named;
     }
     let patterns = conditions.iter().flat_map(|(_, p)| p);
@@ -2005,6 +2086,89 @@ mod tests {
         }
     }
 
+    /// P8v5-N2: a condition on a folder of a user profile names the profile, not an
+    /// application, whatever the user name (programs installed per user live there); a folder of
+    /// an application in a profile names it.
+    #[test]
+    fn a_folder_of_a_user_profile_does_not_name_an_application() {
+        let app = Rule { exe: equals("Zoom.exe"), ..Rule::default() };
+        let path = |p: Pattern| Rule { path: Some(Matcher::Pattern(p)), border: Some(false), ..Rule::default() };
+        let starts = |v: &str| path(Pattern { starts_with: Some(v.into()), ..Pattern::default() });
+        let contains = |v: &str| path(Pattern { contains: Some(v.into()), ..Pattern::default() });
+        let places = [
+            starts(r"C:\Users\me\"),
+            starts(r"C:\Users\me"),
+            starts(r"C:\Users\me\AppData\"),
+            starts(r"C:\Users\me\AppData\Roaming\"),
+            starts(r"c:\users\Some One\appdata\local\programs"),
+            starts(r"D:\Users\me\AppData\Local\"),
+            contains(r"\Users\me\AppData\"),
+            contains(r"Users\me\AppData\Roaming\"),
+            path(Pattern {
+                starts_with: Some(r"C:\Users\Me\AppData\".into()),
+                case_sensitive: true,
+                ..Pattern::default()
+            }),
+        ];
+        for r in &places {
+            assert!(!r.covers(&app), "{r:?}");
+        }
+        let naming = [
+            starts(r"C:\Users\me\AppData\Roaming\Zoom\"),
+            contains(r"\Users\me\AppData\Local\Zoom\"),
+            path(Pattern {
+                equals: Some(r"C:\Users\me\AppData\Roaming\Zoom\bin\Zoom.exe".into()),
+                ..Pattern::default()
+            }),
+            // A folder of your own in a profile holds programs you put there yourself.
+            starts(r"C:\Users\me\Apps\"),
+        ];
+        for r in &naming {
+            assert!(r.covers(&app), "{r:?}");
+        }
+        assert_eq!(profile_root(r"C:\Users\me\AppData\").as_deref(), Some(r"C:\Users\me"));
+        assert_eq!(profile_root(r"\users\Some One").as_deref(), Some(r"C:\users\Some One"));
+        assert_eq!(profile_root(r"e:\Users\x\y").as_deref(), Some(r"e:\Users\x"));
+        assert_eq!(profile_root(r"Users\me\x").as_deref(), Some(r"C:\Users\me"));
+        assert_eq!(profile_root(r"C:\Users\"), None);
+        assert_eq!(profile_root(r"C:\Program Files\"), None);
+    }
+
+    /// P8v5-N1: a rule with exactly the conditions of an `ignore` that combines a class with a
+    /// negated title (Ableton Live: the dialogs of the application) covers it; the negated title
+    /// counts next to the narrowed class. Negated or catch-all conditions alone still do not.
+    #[test]
+    fn a_negated_condition_counts_next_to_a_narrowed_class_or_title() {
+        let not = |v: &str| pattern(|p| (p.contains, p.negate) = (Some(v.into()), true));
+        let ableton = Rule { class: equals("Ableton Live Window Class"), title: not("Ableton"), ..Rule::default() };
+        let copy = Rule { action: Some(RuleAction::Float), ..ableton.clone() };
+        assert!(copy.covers(&ableton));
+        // The same with the roles swapped: a narrowed title and a negated class.
+        let swapped = Rule { title: equals("Preferences"), class: not("Shell_"), ..Rule::default() };
+        assert!(swapped.covers(&swapped));
+        // Still broad: negations and catch-alls only.
+        let differs = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
+        let broad = [
+            Rule { class: differs(""), title: not("Ableton"), ..Rule::default() },
+            Rule { class: differs("Shell_TrayWnd"), title: differs(""), ..Rule::default() },
+            Rule { class: pattern(|p| p.regex = Some(".*".into())), title: not("Ableton"), ..Rule::default() },
+            Rule { exe: not("x.exe"), title: not("Ableton"), ..Rule::default() },
+            Rule { title: not("Ableton"), ..Rule::default() },
+        ];
+        for r in &broad {
+            assert!(!r.covers(&ableton), "{r:?}");
+        }
+        let base = [Rule { action: Some(RuleAction::Ignore), ..ableton }];
+        let dialog = win("Ableton Live 12 Suite.exe", "Ableton Live Window Class", "Preferences");
+        let rs = RuleSet::compile_layered(&base, std::slice::from_ref(&copy)).unwrap();
+        assert_eq!(rs.evaluate(&dialog).action, Some(RuleAction::Float));
+        for r in &broad {
+            let r = Rule { action: Some(RuleAction::Float), ..r.clone() };
+            let rs = RuleSet::compile_layered(&base, std::slice::from_ref(&r)).unwrap();
+            assert_eq!(rs.evaluate(&dialog).action, Some(RuleAction::Ignore), "{r:?}");
+        }
+    }
+
     /// P8v3-N3: a condition on the executable or the path counts only if it names the
     /// application: not a negated one, and not one that every program satisfies.
     #[test]
@@ -2277,8 +2441,8 @@ mod tests {
     /// 2: title, 3: path), all of which the test window has. Those of `broad` it looks at with a
     /// condition that does not narrow them down (a negated executable, a catch-all regular
     /// expression for the class or title, any path with a backslash); `negated`: the class
-    /// condition is negated (it narrows the class down only in a rule that names the application
-    /// by a narrow exe or path).
+    /// condition is negated (it narrows the class down only in a rule that narrows another
+    /// property down: a narrow exe, title or path).
     fn masked_rule(mask: u8, broad: u8, negated: bool, action: Option<RuleAction>, places: bool) -> Rule {
         let not = |v: &str| pattern(|p| (p.equals, p.negate) = (Some(v.into()), true));
         let any = || pattern(|p| p.regex = Some(".*".into()));
@@ -2313,11 +2477,11 @@ mod tests {
             return upper.iter().rev().find_map(|u| u.3).or_else(|| base.iter().rev().find_map(|b| b.1));
         }
         // What a rule narrows down: the properties it looks at, without the broad ones; a
-        // negated class only with the application named (a narrow exe or path); a path that
-        // names the application also names its executable.
+        // negated class only next to another property narrowed down (a narrow exe, title or
+        // path); a path that names the application also names its executable.
         let covers = |u: &UpperCase, b: u8| {
             let mut narrow = u.0 & !u.1;
-            if u.2 && narrow & 9 == 0 {
+            if u.2 && narrow & 0b1101 == 0 {
                 narrow &= !2;
             }
             b & !(narrow | ((narrow >> 3) & 1)) == 0

@@ -736,6 +736,7 @@ fn rv4_spawn_batched(h: &mut Harness, n: u8) {
     h.deliver_pending_for(id);
     h.app_hidden.remove(&id);
     h.user_minimized.remove(&id);
+    h.forget_executor_state(id);
     let exe = format!("app{n}.exe");
     let info = WindowInfo {
         id,

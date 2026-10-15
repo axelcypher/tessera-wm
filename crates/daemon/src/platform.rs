@@ -137,6 +137,15 @@ pub trait Platform {
     fn release_window(&mut self, window: WindowId) {
         self.forget_window(window);
     }
+    /// The window manager no longer keeps a window hidden that Tessera hid, and Tessera did not
+    /// show it: the user restored it, its application showed it (or hid it, closed to the
+    /// tray). Like [`Self::release_window`], except that an [`Effect::Unmaximize`] deferred
+    /// until the window is shown is carried out now if the window is visible: the core asked for
+    /// it and takes the window's reports of the maximized state for stale until it is done. The
+    /// default only releases the window.
+    fn release_hidden(&mut self, window: WindowId) {
+        self.release_window(window);
+    }
     /// A minimized window that Tessera manages was restored (by anyone): it is moved to the frame
     /// Tessera last asked for (a position requested while it was minimized is only applied by a
     /// show otherwise, and one that a minimize still queued at the time swallowed is lost),
@@ -148,11 +157,11 @@ pub trait Platform {
     /// window's real frame, a restore leaves it there) and pending corrections of them must not
     /// move it.
     fn moved_by_user(&mut self, _window: WindowId) {}
-    /// A managed window outside the tiling layout (floating, sticky, in the scratchpad) changed
-    /// its location without a move of the user's (`Win+Arrow`, the application itself): if it
-    /// is no longer at the frame Tessera last asked for, that frame no longer says where it
-    /// belongs, and a restore leaves it where it is. Pending corrections of a move of Tessera's
-    /// still run.
+    /// A managed window outside the tiling layout (floating, sticky, in the scratchpad, on a
+    /// workspace without tiling) changed its location without a move of the user's
+    /// (`Win+Arrow`, the application itself): if it is no longer at the frame Tessera last asked
+    /// for, that frame no longer says where it belongs, and a restore leaves it where it is.
+    /// Pending corrections of a move of Tessera's still run.
     fn moved_elsewhere(&mut self, _window: WindowId) {}
     /// Waits at most `timeout` until the style changes requested so far (transparency, title
     /// bars) have been carried out; they may run asynchronously. Returns the windows whose

@@ -128,7 +128,7 @@ fn shown_with_size(h: HWND) -> bool {
 
 /// What the icon view looks like now: only the view the worker knows (`published`), the one
 /// whose state it holds; `None` for another view (a new one Explorer created, which the worker
-/// has not seen yet) or none. Only reads the window, so it may run on any thread.
+/// has not seen or not given a look yet) or none. Only reads the window, so it may run on any thread.
 pub(super) fn current_look(published: &Published) -> Option<Look> {
     let h = desktop::find_icon_view()?;
     let known = published.view.load(Ordering::SeqCst);
@@ -158,7 +158,11 @@ impl IconView {
         let h = match self.window(tx) {
             Lookup::Known(h) => h,
             Lookup::New | Lookup::Missing => {
-                self.publish();
+                // A new view is not published before it was given a look (the next one, sent
+                // after the manager handled `Found`): until then a status reads nothing, so the
+                // manager cannot take a view that Explorer created shown for one that the shell
+                // showed after Tessera hid it.
+                self.publish_view(false);
                 return true;
             }
         };
@@ -206,9 +210,15 @@ impl IconView {
     }
 
     fn publish(&self) {
+        self.publish_view(true);
+    }
+
+    /// Publishes Tessera's changes and, with `view`, the view the state belongs to (otherwise
+    /// none).
+    fn publish_view(&self, view: bool) {
         let bits = if self.layered { CHANGED_LAYERED } else { 0 } | if self.hidden { CHANGED_HIDDEN } else { 0 };
         self.published.changed.store(bits, Ordering::SeqCst);
-        let (view, pid) = self.view.unwrap_or((0, 0));
+        let (view, pid) = if view { self.view.unwrap_or((0, 0)) } else { (0, 0) };
         self.published.pid.store(pid, Ordering::SeqCst);
         self.published.view.store(view, Ordering::SeqCst);
     }

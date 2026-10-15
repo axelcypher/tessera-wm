@@ -834,9 +834,11 @@ impl WindowManager {
     fn expire_pending(&mut self) {
         let now = self.now_ms;
         self.pending.retain(|_, p| p.expires_ms >= now);
-        // The platform ends the maximization of a hidden window only when it shows it again (a
-        // restore would show it): until then, and for a moment after the show, its reports
-        // still say "maximized" and are stale.
+        // The platform ends the maximization of a hidden window only when it becomes visible (a
+        // restore would show it): when Tessera shows it, or when the window manager no longer
+        // keeps it hidden because the user or its application brought it back (see
+        // `Effect::Unmaximize`). Until then, and for a moment after, its reports still say
+        // "maximized" and are stale.
         let known_visible = &self.known_visible;
         self.unmaximizing.retain(|w, expires| {
             if known_visible.get(w) == Some(&false) {
@@ -922,9 +924,10 @@ impl WindowManager {
     ///   back from another virtual desktop, adopted after a restart), also while it is hidden;
     /// * a natively maximized window that cannot get the marker (another window has it, or it is
     ///   on another monitor) is asked to leave the maximized state, after which it is tiled. That
-    ///   includes hidden windows (the platform ends the maximization when it shows them; until
-    ///   then their reports count as stale, see `expire_pending`). A fullscreen window cannot be
-    ///   asked; it is tiled.
+    ///   includes hidden windows (the platform ends the maximization when they become visible,
+    ///   shown by Tessera or brought back by the user or their application; until then their
+    ///   reports count as stale, see `expire_pending`). A fullscreen window cannot be asked; it
+    ///   is tiled.
     ///
     /// Windows outside the tiling layout leave the maximized state before Tessera moves them
     /// (`unmaximize_before_move`).
