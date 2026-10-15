@@ -226,12 +226,6 @@ impl SharedClock {
     pub const fn seconds(&self) -> f64 {
         self.seconds
     }
-
-    /// Continues from a consumer's clock (the RGB canvas that rendered the program alone).
-    pub fn continue_from(&mut self, clock: &ShaderClock) {
-        self.seconds = clock.seconds;
-        self.last = None;
-    }
 }
 
 /// What a consumer currently shows.
@@ -354,8 +348,8 @@ pub struct Wakeups {
     /// Programs on probation and suspects on trial (see [`crate::gpu_guard`]): when a test
     /// frame is checked next or a trial ends.
     pub probes: Option<Instant>,
-    /// Objects of the render device that could not be created (the RGB canvas target): when
-    /// they are tried again (see [`Retry`]).
+    /// Objects of the render device that could not be created (the RGB canvas target) and
+    /// videos that cannot be played: when they are tried again (see [`Retry`]).
     pub retry: Option<Instant>,
     /// GPU work stopped or on the software rasterizer (independent of the device): when the
     /// lockout ends or the next look for a hardware GPU is due.

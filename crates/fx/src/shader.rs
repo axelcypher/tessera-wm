@@ -32,7 +32,7 @@ pub const PIXEL_TARGET: &str = "ps_5_0";
 pub const ENTRY_POINT: &str = "main";
 
 /// Bumped whenever the preamble or the cache format changes, invalidating cached bytecode.
-pub const CACHE_FORMAT_VERSION: u32 = 3;
+pub const CACHE_FORMAT_VERSION: u32 = 4;
 
 /// `workspace_changed` before the first observed workspace switch (and its upper bound): one
 /// day, i.e. "long ago" for any transition an author would animate.
@@ -265,14 +265,14 @@ const FIELDS: &[Field] = &[
     },
     Field {
         ty: "float4",
-        name: "canvas_rect",
+        name: "tessera_canvas_rect",
         array: 0,
         offset: std::mem::offset_of!(FrameConstants, canvas_rect),
         doc: "this surface in the canvas: offset xy, size zw",
     },
     Field {
         ty: "float2",
-        name: "canvas_size",
+        name: "tessera_canvas_size",
         array: 0,
         offset: std::mem::offset_of!(FrameConstants, canvas_size),
         doc: "canvas size in pixels (span = \"desktop\": all monitors)",
@@ -283,11 +283,25 @@ const FIELDS: &[Field] = &[
 /// constant buffer members.
 const HELPERS: &[(&str, &str)] = &[
     ("audio_band", "float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }"),
-    ("canvas_pos", "float2 canvas_pos(float2 uv) { return canvas_rect.xy + uv * canvas_rect.zw; }  // canvas pixels"),
     (
-        "canvas_uv",
-        "float2 canvas_uv(float2 uv) { return canvas_pos(uv) / max(canvas_size, 1.0); }  // 0..1 over the canvas",
+        "tessera_canvas_pos",
+        "float2 tessera_canvas_pos(float2 uv) { return tessera_canvas_rect.xy + uv * tessera_canvas_rect.zw; }",
     ),
+    (
+        "tessera_canvas_uv",
+        "float2 tessera_canvas_uv(float2 uv) { return tessera_canvas_pos(uv) / max(tessera_canvas_size, 1.0); }",
+    ),
+];
+
+/// Short names of the canvas inputs (`#define`s after the helpers). The canvas inputs are newer
+/// than the rest of the preamble, so a shader written before them may use these names for its
+/// own helpers or globals: the preamble leaves out the short name a shader (or a parameter)
+/// declares itself, and the long name always works.
+const SHORT_NAMES: &[(&str, &str, &str)] = &[
+    ("canvas_rect", "tessera_canvas_rect", ""),
+    ("canvas_size", "tessera_canvas_size", ""),
+    ("canvas_pos", "tessera_canvas_pos", "canvas pixels of uv"),
+    ("canvas_uv", "tessera_canvas_uv", "0..1 over the canvas"),
 ];
 
 /// Compile time check that the declaration order of [`FIELDS`] matches the Rust layout.
@@ -324,8 +338,24 @@ fn write_static_preamble(out: &mut String) {
 /// directive that maps the following line to line 1 of `entry`.
 #[must_use]
 pub fn preamble(params: &[ParamSpec], entry: &str) -> String {
+    preamble_for(params, entry, "")
+}
+
+/// The preamble in front of `user_source`: without the short canvas names that the shader or a
+/// parameter declares itself.
+fn preamble_for(params: &[ParamSpec], entry: &str, user_source: &str) -> String {
     let mut out = String::with_capacity(2048);
     write_static_preamble(&mut out);
+    for (short, long, doc) in SHORT_NAMES {
+        if params.iter().any(|p| p.id == *short) || declares(user_source, short) {
+            continue;
+        }
+        if doc.is_empty() {
+            let _ = writeln!(out, "#define {short} {long}");
+        } else {
+            let _ = writeln!(out, "#define {short} {long}  // {doc}");
+        }
+    }
     for (index, p) in params.iter().enumerate() {
         let _ = writeln!(out, "#define {} {}  // {}", p.id, p.ty.hlsl_expr(index), p.ty.hlsl_type());
     }
@@ -348,7 +378,7 @@ pub struct AssembledSource {
 /// Prepends the preamble to the author's shader.
 #[must_use]
 pub fn assemble(params: &[ParamSpec], entry: &str, user_source: &str) -> AssembledSource {
-    let pre = preamble(params, entry);
+    let pre = preamble_for(params, entry, user_source);
     let preamble_lines = pre.lines().count();
     let mut text = pre;
     text.push_str(user_source);
@@ -357,6 +387,61 @@ pub fn assemble(params: &[ParamSpec], entry: &str, user_source: &str) -> Assembl
     }
     let file_name = entry.rsplit('/').next().unwrap_or(entry).replace(['"', '\\'], "_");
     AssembledSource { text, preamble_lines, file_name }
+}
+
+/// Whether HLSL `source` declares `name` itself (a function, global, parameter, local, member or
+/// macro of that name) instead of only using it: `name` follows another identifier (a type, or
+/// `define`), as in `float2 canvas_uv(` or `#define canvas_size`. Comments and strings are
+/// skipped. Declarations in a list after a comma (`float2 a, canvas_size;`) are not recognised.
+fn declares(source: &str, name: &str) -> bool {
+    /// Identifiers that come before a name without declaring it.
+    const USES: &[&str] = &["return", "else", "case", "do", "ifdef", "ifndef", "defined", "undef", "elif", "if"];
+    let is_identifier = |t: &str| t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let mut previous: Option<&str> = None;
+    for token in hlsl_tokens(source) {
+        if token == name && previous.is_some_and(|p| is_identifier(p) && !USES.contains(&p)) {
+            return true;
+        }
+        previous = Some(token);
+    }
+    false
+}
+
+/// The tokens of HLSL source, roughly: identifiers, numbers and single punctuation characters,
+/// without comments, strings and white space.
+fn hlsl_tokens(source: &str) -> impl Iterator<Item = &str> {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let rest = bytes.get(i..)?;
+            let first = *rest.first()?;
+            let len = if first.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            } else if rest.starts_with(b"//") {
+                i += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                continue;
+            } else if rest.starts_with(b"/*") {
+                i += rest.windows(2).skip(2).position(|w| w == b"*/").map_or(rest.len(), |p| p + 4);
+                continue;
+            } else if first == b'"' {
+                i += rest.iter().skip(1).position(|b| *b == b'"').map_or(rest.len(), |p| p + 2);
+                continue;
+            } else if first.is_ascii_alphanumeric() || first == b'_' {
+                // Identifiers, and numbers such as `1.5e3f` (one token is enough for them).
+                let number = first.is_ascii_digit();
+                let part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || (number && *b == b'.');
+                rest.iter().position(|b| !part(b)).unwrap_or(rest.len())
+            } else {
+                // One character (a multi-byte character as a whole, keeping slices on boundaries).
+                source.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8)
+            };
+            let token = source.get(i..i + len)?;
+            i += len;
+            return Some(token);
+        }
+    })
 }
 
 /// Maximum number of lines kept from a compiler message.
@@ -947,6 +1032,49 @@ mod tests {
             docs.contains(&format!("```hlsl\n{generated}```")),
             "update the preamble in docs/wallpapers.md to:\n{generated}"
         );
+    }
+
+    /// The short canvas names are left out where a shader written before them declares the same
+    /// name (it would no longer compile: X3003); shaders that only use them get them.
+    #[test]
+    fn short_canvas_names_yield_to_own_declarations() {
+        let declared = [
+            "float2 canvas_uv(float2 uv) { return uv; }",
+            "static const float2 canvas_size = float2(4, 3);",
+            "float4 main() : SV_Target { float4 canvas_rect = 1; return canvas_rect; }",
+            "#define canvas_pos(p) (p)",
+            "struct S { float2 canvas_size; };",
+            "float f(in float2 canvas_uv) { return canvas_uv.x; }",
+        ];
+        for (source, name) in
+            declared.iter().zip(["canvas_uv", "canvas_size", "canvas_rect", "canvas_pos", "canvas_size", "canvas_uv"])
+        {
+            assert!(declares(source, name), "{source}");
+            assert!(!assemble(&[], "shader.hlsl", source).text.contains(&format!("#define {name} ")), "{source}");
+        }
+        let used = [
+            "float2 c = canvas_uv(uv);",
+            "return canvas_size.x / canvas_size.y;",
+            "if (canvas_rect.x > 0) return 1; else return canvas_rect.y;",
+            "float2 p = (canvas_pos(uv) - 0.5) * canvas_size;",
+            "#ifdef canvas_uv\n#endif",
+            "// float2 canvas_uv(float2 uv) in a comment\n/* float2 canvas_uv( */ \"float2 canvas_uv\"",
+            "float2 my_canvas_uv(float2 uv) { return canvas_uv(uv); }",
+            "float é canvas_uv",
+        ];
+        for source in used {
+            assert!(!declares(source, "canvas_uv") && !declares(source, "canvas_size"), "{source}");
+            assert!(!declares(source, "canvas_rect") && !declares(source, "canvas_pos"), "{source}");
+        }
+        let all = assemble(&[], "shader.hlsl", used[0]).text;
+        for (short, long, _) in SHORT_NAMES {
+            assert!(all.contains(&format!("#define {short} {long}")), "{short}");
+        }
+        // A parameter of that name (allowed again) takes the place of the short name.
+        let m = parse_manifest("[params.canvas_size]\ntype = \"float\"\ndefault = 1", "demo").unwrap();
+        let text = assemble(&m.params, "shader.hlsl", "").text;
+        assert!(text.contains("#define canvas_size params[0].x") && !text.contains("#define canvas_size tessera"));
+        assert!(crate::package::manifest::validate_param_id("tessera_glow").is_err(), "reserved prefix");
     }
 
     #[test]

@@ -274,6 +274,14 @@ one per line, until either side closes it:
 | `state` | The window manager state after the change (`null` for FX notifications). |
 | `data` | Service specific payload; the field is left out when there is none. |
 
+The FX service sends `wallpaper-changed`, `effect-changed`, `paused`, `shader-error`,
+`media-error`, `gpu-disabled` and `gpu-enabled` (`state` is `null`, the payload is in `data`).
+`wallpaper-changed` carries `{"span": …, "monitors": [{"monitor": 0, "name": "aurora"}, …]}`,
+where `span` is written like `[wallpaper] span` in the file: `false`, `true` or, since the
+desktop canvas, the string `"desktop"`. A subscriber that expects a boolean must accept the
+string as well. `media-error` carries `{"path": …, "message": …}` for an image or video
+background that cannot be shown (once per file version, again after a video that played breaks).
+
 Each notification is serialized once and sent to every subscriber. A subscriber that reads too
 slowly misses notifications; it then receives
 

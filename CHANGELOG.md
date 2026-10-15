@@ -27,6 +27,9 @@ such as `-rc.1`.
   have a new `span` (`"desktop"` or `"monitor"`) and no longer need `wallpaper`.
 * `[wallpaper.scenes.<name>] background` also takes a table: `{ image = "…" }` or
   `{ video = "…" }` with `fit`, `color` and `fallback`. A string stays a wallpaper package.
+* Wallpaper and effect packages: parameter ids must not start with `tessera_` (the prefix of the
+  new shader inputs `tessera_canvas_rect`, `tessera_canvas_size`, `tessera_canvas_pos`,
+  `tessera_canvas_uv`). Ids such as `canvas_size` stay allowed.
 * New RGB backend `backend = "hyperx-mic"` for `[[rgb.devices]]`.
 * New keys of `[[rgb.devices]]`: `position` and `size` (the device in desktop pixels instead of
   canvas coordinates), `flip_x`, `flip_y`, `columns`, and the layouts `matrix` and `point`.
@@ -39,20 +42,27 @@ such as `-rc.1`.
 * Wallpapers: **image and video backgrounds** for scenes. Images (PNG, JPEG, BMP, GIF, TIFF, ICO;
   WebP, HEIF, AVIF with their codecs) are decoded once with WIC and cost nothing while they stand
   still; videos (everything Media Foundation plays) loop without sound, decoded once per file for
-  every monitor that shows them, on the GPU where possible (frames stay on the GPU), at most at
-  their own frame rate, and pause with the wallpaper. Fill modes cover/fill, contain/fit,
-  stretch, center and tile, per monitor or across the desktop canvas; layers, parallax and
-  widgets work over them. A missing file, codec or a damaged file shows a fallback package (or
-  a colour) and is reported in the status, the configuration check and a `media-error`
-  notification. The scene editor chooses the file (with a file dialog), the fit, the colour and
-  the fallback and previews images.
+  every monitor that shows them, on the GPU where possible (frames stay on the GPU; a frame the
+  decoder delivers in system memory is uploaded instead), at most at their own frame rate, and
+  pause with the wallpaper. Fill modes cover/fill, contain/fit, stretch, center and tile, per
+  monitor or across the desktop canvas; layers, parallax and widgets work over them. A missing
+  file, codec or a damaged file shows a fallback package (or a colour) and is reported in the
+  status, the configuration check and a `media-error` notification; while a picture loads the
+  monitor keeps what it shows (no fallback flashes up). A video that breaks while it plays holds
+  its last frame without costing anything, is reported, and is opened again after 2 s, then at
+  growing intervals up to 5 minutes. Opening and closing videos never stalls the other
+  monitors. The scene editor chooses the file (with a file dialog), the fit, the colour and the
+  fallback and previews images in the size of the area they fill (the desktop canvas as the
+  renderer builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only
   its own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in
   the canvas (`canvas_rect`, `canvas_size`, `canvas_pos(uv)`, `canvas_uv(uv)` in the shader
   preamble), so wallpapers, scene layers and parallax continue across the edges; monitors that
   show the same wallpaper share its time and render on a common frame grid. All built-in
-  wallpapers use it; without `"desktop"` they look as before. The canvas uses virtual desktop
+  wallpapers use it; without `"desktop"` they look as before. The stars of `aurora` and
+  `nebula` lie on a grid of desktop pixels, so they also continue between monitors with
+  different internal resolutions (`max_render_height`). The canvas uses virtual desktop
   coordinates in physical pixels, the desktop pixels of the RGB device layout (negative left of
   and above the primary monitor; see docs/wallpapers.md, "The desktop canvas", and
   `tessera_config::desktop_space`) and follows hot-plug and arrangement changes. The settings application has a selector on the Wallpaper tab and per
@@ -126,6 +136,16 @@ such as `-rc.1`.
 
 ### Changed
 
+* **IPC, for scripts:** the `wallpaper-changed` notification of the FX service writes `span` like
+  the file: `false`, `true`, or now the string `"desktop"`. A subscriber that expects a boolean
+  must accept the string (docs/ipc.md).
+* **Own shader packages:** the new canvas inputs are declared with the prefix `tessera_`
+  (`tessera_canvas_rect`, `tessera_canvas_size`, `tessera_canvas_pos`, `tessera_canvas_uv`);
+  `canvas_rect`, `canvas_size`, `canvas_pos` and `canvas_uv` are `#define`s for them. A shader
+  that declares one of the short names itself (a helper `float2 canvas_uv(float2)`, a global
+  `canvas_size`, a parameter id) does not get that `#define` and compiles as before; only a
+  declaration in a list after a comma (`float2 a, canvas_size;`) is not recognised. Compiled
+  shaders are cached anew once.
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now

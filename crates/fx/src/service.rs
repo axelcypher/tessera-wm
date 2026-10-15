@@ -800,12 +800,7 @@ impl Service {
     /// (`span = "desktop"`, or their `[[wallpaper.monitors]]` entry says so). It follows the
     /// monitors: hot-plug, resolution and arrangement changes arrive as [`Input::Monitors`].
     fn desktop_canvas(&self) -> DesktopCanvas {
-        DesktopCanvas::bounding(
-            self.monitors
-                .iter()
-                .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
-                .map(|m| m.info.rect),
-        )
+        self.wallpaper.desktop_canvas(self.monitors.iter().map(|m| (m.index, m.info.rect)))
     }
 
     /// The widgets of a surface: those of `monitor`, or of every monitor in its area of the

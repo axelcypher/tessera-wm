@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
-use tessera_config::fx::{MAX_SCENE_LAYERS, MediaFit, MediaKind, Parallax, WallpaperLayer};
+use tessera_config::fx::{MAX_SCENE_LAYERS, MediaFit, MediaKind, Parallax, WallpaperConfig, WallpaperLayer};
 use tessera_config::parallax::{self, Smoothed};
 use toml::{Table, Value};
 
@@ -781,21 +781,32 @@ fn take_picked_file(ui: &Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor) {
     }
 }
 
-/// The area a background fills in screen pixels, for the preview: the desktop canvas when
-/// `[wallpaper] span = "desktop"`, otherwise the first monitor (1920 × 1080 without Tessera).
+/// The area a background fills in screen pixels, for the preview (see [`preview_area_of`]).
 fn preview_area(ctx: &Ctx<'_>) -> [f64; 2] {
-    let monitors: Vec<tessera_core::Rect> = ctx
+    let monitors: Vec<(usize, tessera_core::Rect)> = ctx
         .live
         .snapshot
         .as_ref()
-        .map(|s| s.monitors.iter().map(|m| m.rect).filter(|r| r.width > 0 && r.height > 0).collect())
+        .map(|s| s.monitors.iter().map(|m| (m.index, m.rect)).filter(|(_, r)| r.width > 0 && r.height > 0).collect())
         .unwrap_or_default();
-    let desktop = ctx.value(&KeyPath::parse("wallpaper.span")).is_some_and(|v| v.as_str() == Some("desktop"));
-    let rect = if desktop {
-        tessera_config::desktop_space::DesktopCanvas::bounding(monitors.iter().copied()).rect
-    } else {
-        monitors.first().copied().unwrap_or_default()
+    let mut wallpaper = WallpaperConfig::default();
+    if let Some(span) = ctx.value(&KeyPath::parse("wallpaper.span")).and_then(|v| v.try_into().ok()) {
+        wallpaper.span = span;
+    }
+    // Only the entries that can be read; the others are reported by the configuration check.
+    wallpaper.monitors = match ctx.value(&KeyPath::parse("wallpaper.monitors")) {
+        Some(Value::Array(entries)) => entries.into_iter().filter_map(|e| e.try_into().ok()).collect(),
+        _ => Vec::new(),
     };
+    preview_area_of(&wallpaper, &monitors)
+}
+
+/// The area a background fills, for the preview: the desktop canvas, like the renderer builds
+/// it from `[wallpaper] span` and the `span` of the `[[wallpaper.monitors]]` entries, when any
+/// monitor takes part in it; otherwise the first monitor (1920 × 1080 without Tessera).
+fn preview_area_of(wallpaper: &WallpaperConfig, monitors: &[(usize, tessera_core::Rect)]) -> [f64; 2] {
+    let canvas = wallpaper.desktop_canvas(monitors.iter().copied()).rect;
+    let rect = if canvas.is_empty() { monitors.first().map(|(_, r)| *r).unwrap_or_default() } else { canvas };
     if rect.width > 0 && rect.height > 0 { [f64::from(rect.width), f64::from(rect.height)] } else { [1920.0, 1080.0] }
 }
 
@@ -1215,5 +1226,23 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The preview shows the area the renderer fills: the canvas of the monitors that take part
+    /// in it, also when only `[[wallpaper.monitors]]` entries build it or one keeps its own.
+    #[test]
+    fn preview_area_follows_the_canvas_of_the_renderer() {
+        use tessera_core::Rect as R;
+        let monitors =
+            [(0, R::new(0, 0, 1920, 1080)), (1, R::new(1920, 0, 2560, 1440)), (2, R::new(-1080, 0, 1080, 1920))];
+        let wallpaper = |text: &str| toml::from_str::<WallpaperConfig>(text).unwrap();
+        assert_eq!(preview_area_of(&wallpaper(""), &monitors), [1920.0, 1080.0], "first monitor");
+        assert_eq!(preview_area_of(&wallpaper("span = true"), &monitors), [1920.0, 1080.0], "not the canvas");
+        assert_eq!(preview_area_of(&wallpaper("span = \"desktop\""), &monitors), [5560.0, 1920.0]);
+        let own = "span = \"desktop\"\n[[monitors]]\nmonitor = 2\nspan = \"monitor\"\n";
+        assert_eq!(preview_area_of(&wallpaper(own), &monitors), [4480.0, 1440.0], "monitor 2 keeps its own");
+        let entries = "[[monitors]]\nmonitor = 0\nspan = \"desktop\"\n[[monitors]]\nmonitor = 2\nspan = \"desktop\"\n";
+        assert_eq!(preview_area_of(&wallpaper(entries), &monitors), [3000.0, 1920.0], "only per monitor entries");
+        assert_eq!(preview_area_of(&wallpaper("span = \"desktop\""), &[]), [1920.0, 1080.0], "without Tessera");
     }
 }

@@ -64,8 +64,9 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     col = lerp(col, color_b.rgb, saturate(pow(max(f, 0.0), 3.0) * 2.2));
     col *= 0.25 + 1.1 * f * f;
 
-    // Stars in cells of 3 render pixels.
-    float2 cell = floor(canvas_pos(uv) / (3.0 * canvas_rect.w / max(resolution.y, 1.0)));
+    // Stars in cells of 3 canvas pixels: one grid for every monitor of the desktop canvas,
+    // whatever its internal resolution (without the canvas, 3 render pixels).
+    float2 cell = floor(canvas_pos(uv) / 3.0);
     float star = step(0.997, hash12(cell)) * (0.5 + 0.5 * hash12(cell + 5.0));
     col += star * (1.0 - saturate(f * 1.5));
 

@@ -15,6 +15,10 @@
 //! read). Decoding runs ahead by at most [`QUEUE`] frames: while no monitor shows the video
 //! (all of them paused) nobody takes frames, the queue stays full and the decoder thread sleeps,
 //! so a paused video costs nothing. Frames are shown at the video's own rate, never faster.
+//!
+//! Dropping a player never waits for its decoder thread on the render thread: a thread that is
+//! still opening the file (negotiating the hardware decoder, reading from a slow network drive)
+//! stops on its own once that returns, and a short-lived helper thread collects it.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -48,7 +52,7 @@ use super::util::{ComGuard, Event};
 
 /// Frames decoded ahead of the one shown.
 pub(crate) const QUEUE: usize = 3;
-/// How long dropping a player waits for its decoder thread.
+/// How long the helper thread of a dropped player waits for its decoder thread.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// The longest step of the playback clock (a stalled render thread does not skip ahead).
 const MAX_STEP: Duration = Duration::from_millis(250);
@@ -137,7 +141,9 @@ pub(crate) enum VideoStatus {
     /// Opening the file or decoding the first frame.
     Loading,
     /// A frame is shown: the texture, its size and a counter that changes with every frame.
-    Ready { srv: ID3D11ShaderResourceView, size: [u32; 2], serial: u64 },
+    /// `live` is false once the video broke after this frame: it is held, and no new frames
+    /// come ([`VideoPlayer::error`] says why).
+    Ready { srv: ID3D11ShaderResourceView, size: [u32; 2], serial: u64, live: bool },
     /// The video cannot be shown ([`VideoPlayer::error`] says why).
     Failed,
 }
@@ -173,10 +179,25 @@ impl VideoPlayer {
     /// Starts decoding `path` with the render device of `gpu` (hardware decoding unless the
     /// device is WARP). `wake` is signalled when the first frame or an error arrives.
     pub(crate) fn open(gpu: &Gpu, path: &Path, wake: Arc<Event>) -> Self {
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), room: Condvar::new() });
-        let mut player = Self {
+        if !path.is_file() {
+            let player = Self::new(path);
+            player.shared.lock().error = Some(format!("{} does not exist", path.display()));
+            return player;
+        }
+        let device = (!gpu.software).then(|| gpu.device.clone()).filter(|_| gpu.protect_for_video());
+        let thread_path = path.to_path_buf();
+        let device = DeviceHandle(device);
+        Self::spawn(path, move |shared| {
+            let device = device;
+            decoder(&thread_path, device.0.as_ref(), shared, &wake);
+        })
+    }
+
+    /// A player without a decoder thread.
+    fn new(path: &Path) -> Self {
+        Self {
             path: path.to_path_buf(),
-            shared: Arc::clone(&shared),
+            shared: Arc::new(Shared { state: Mutex::new(State::default()), room: Condvar::new() }),
             thread: None,
             target: None,
             serial: 0,
@@ -184,19 +205,14 @@ impl VideoPlayer {
             clock: None,
             last: None,
             error: None,
-        };
-        if !path.is_file() {
-            shared.lock().error = Some(format!("{} does not exist", path.display()));
-            return player;
         }
-        let device = (!gpu.software).then(|| gpu.device.clone()).filter(|_| gpu.protect_for_video());
-        let thread_path = path.to_path_buf();
-        let device = DeviceHandle(device);
-        let spawned = std::thread::Builder::new().name("fx-video".into()).spawn(move || {
-            let device = device;
-            decoder(&thread_path, device.0.as_ref(), &shared, &wake);
-        });
-        match spawned {
+    }
+
+    /// A player whose decoder thread runs `decode` (the tests give it a stand-in).
+    fn spawn(path: &Path, decode: impl FnOnce(&Shared) + Send + 'static) -> Self {
+        let mut player = Self::new(path);
+        let shared = Arc::clone(&player.shared);
+        match std::thread::Builder::new().name("fx-video".into()).spawn(move || decode(&shared)) {
             Ok(handle) => player.thread = Some(handle),
             Err(e) => player.shared.lock().error = Some(format!("cannot start the video decoder: {e}")),
         }
@@ -208,17 +224,29 @@ impl VideoPlayer {
         self.shared.lock().info
     }
 
-    /// What the surfaces can show. A video that played and then broke keeps its last frame.
+    /// What the surfaces can show. A video that played and then broke keeps its last frame (no
+    /// longer `live`).
     pub(crate) fn status(&self) -> VideoStatus {
+        let failed = self.failed();
         match &self.target {
             Some(t) if self.serial > 0 => {
                 // The shown size corrects non-square pixels.
                 let size = self.info().map_or([t.width, t.height], |i| i.display);
-                VideoStatus::Ready { srv: t.srv.clone(), size, serial: self.serial }
+                VideoStatus::Ready { srv: t.srv.clone(), size, serial: self.serial, live: !failed }
             }
-            _ if self.error().is_some() => VideoStatus::Failed,
+            _ if failed => VideoStatus::Failed,
             _ => VideoStatus::Loading,
         }
+    }
+
+    /// Whether the video cannot be shown or stopped playing (no more frames come).
+    pub(crate) fn failed(&self) -> bool {
+        self.error.is_some() || self.shared.lock().error.is_some()
+    }
+
+    /// Whether the video plays: it showed a frame and more come.
+    pub(crate) fn is_live(&self) -> bool {
+        self.serial > 0 && !self.failed()
     }
 
     /// The presentation time of the shown frame (tests).
@@ -242,6 +270,10 @@ impl VideoPlayer {
     /// the frame that is due into the texture. Only the loss of the device is an error; a frame
     /// that cannot be copied marks the video as failed.
     pub(crate) fn advance(&mut self, gpu: &Gpu, now: Instant, playing: bool) -> Result<(), GpuError> {
+        // A broken video holds its last frame (frames still queued are left alone).
+        if self.failed() {
+            return Ok(());
+        }
         if playing {
             if let (Some(clock), Some(last)) = (self.clock.as_mut(), self.last) {
                 *clock += now.saturating_duration_since(last).min(MAX_STEP).as_secs_f64();
@@ -346,6 +378,8 @@ impl VideoPlayer {
 }
 
 impl Drop for VideoPlayer {
+    /// Stops the decoder without waiting for it: the render thread must not stall while a
+    /// decoder finishes opening a file (hundreds of milliseconds, more on a slow drive).
     fn drop(&mut self) {
         {
             let mut state = self.shared.lock();
@@ -355,19 +389,35 @@ impl Drop for VideoPlayer {
         }
         self.shared.room.notify_all();
         let Some(handle) = self.thread.take() else { return };
-        // A read in progress ends within a frame; a network file that hangs is left behind
-        // (the thread exits on its own once the read returns).
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        while !handle.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         if handle.is_finished() {
-            if handle.join().is_err() {
-                tracing::error!(path = %self.path.display(), "the video decoder panicked");
-            }
-        } else {
-            tracing::warn!(path = %self.path.display(), "the video decoder did not stop in time");
+            collect(handle, &self.path);
+            return;
         }
+        // The decoder stops on its own (it looks at `stop` before every frame, also right after
+        // opening the file); a helper thread collects it. Without a helper it exits alone.
+        let path = self.path.clone();
+        let helper = std::thread::Builder::new().name("fx-video-stop".into()).spawn(move || {
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                collect(handle, &path);
+            } else {
+                // A read that hangs (a network file): the thread exits once the read returns.
+                tracing::warn!(path = %path.display(), "the video decoder did not stop in time");
+            }
+        });
+        if let Err(e) = helper {
+            tracing::debug!(path = %self.path.display(), "the video decoder stops on its own ({e})");
+        }
+    }
+}
+
+/// Joins a decoder thread that has finished.
+fn collect(handle: JoinHandle<()>, path: &Path) {
+    if handle.join().is_err() {
+        tracing::error!(path = %path.display(), "the video decoder panicked");
     }
 }
 
@@ -565,16 +615,20 @@ fn rewind(reader: &IMFSourceReader) -> windows::core::Result<()> {
 /// The pixels or texture of a decoded sample.
 fn frame_data(sample: IMFSample, info: &VideoInfo, stride: i32) -> windows::core::Result<FrameData> {
     if info.hardware {
-        // SAFETY: the sample's first buffer; on the GPU path it is a DXGI buffer.
+        // SAFETY: the sample's first buffer; on the GPU path it is normally a DXGI buffer.
         let buffer = unsafe { sample.GetBufferByIndex(0) }?;
-        let dxgi: IMFDXGIBuffer = buffer.cast()?;
-        let mut texture: Option<ID3D11Texture2D> = None;
-        // SAFETY: asks the buffer for its texture interface; `texture` receives an owned one.
-        unsafe { dxgi.GetResource(&ID3D11Texture2D::IID, (&raw mut texture).cast()) }?;
-        // SAFETY: plain getter.
-        let subresource = unsafe { dxgi.GetSubresourceIndex() }?;
-        let texture = texture.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
-        return Ok(FrameData::Gpu { texture, subresource, _sample: sample });
+        // A decoder without Direct3D support can deliver frames in system memory even with the
+        // device manager: such a frame is copied like a software frame (below).
+        if let Ok(dxgi) = buffer.cast::<IMFDXGIBuffer>() {
+            let mut texture: Option<ID3D11Texture2D> = None;
+            // SAFETY: asks the buffer for its texture interface; `texture` receives an owned one.
+            unsafe { dxgi.GetResource(&ID3D11Texture2D::IID, (&raw mut texture).cast()) }?;
+            // SAFETY: plain getter.
+            let subresource = unsafe { dxgi.GetSubresourceIndex() }?;
+            let texture =
+                texture.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+            return Ok(FrameData::Gpu { texture, subresource, _sample: sample });
+        }
     }
     // SAFETY: a contiguous copy of the sample's buffers.
     let buffer = unsafe { sample.ConvertToContiguousBuffer() }?;
@@ -637,6 +691,10 @@ fn decoder(path: &Path, device: Option<&ID3D11Device>, shared: &Shared, wake: &E
         Ok(mf) => mf,
         Err(e) => return fail(e),
     };
+    // Dropped already: opening (seconds on a slow drive) would be for nothing.
+    if shared.lock().stop {
+        return;
+    }
     let mut reader = match open(path, device) {
         Ok(reader) => reader,
         Err(e) => return fail(e),
@@ -723,6 +781,126 @@ fn decoder(path: &Path, device: Option<&ID3D11Device>, shared: &Shared, wake: &E
             if let Err(e) = rewind(&reader.reader) {
                 return fail(format!("cannot restart the video: {e}"));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::mpsc;
+
+    use windows::Win32::Media::MediaFoundation::{MFCreateMemoryBuffer, MFCreateSample};
+
+    use super::*;
+    use crate::win::bench::temp_cache;
+
+    fn info(width: u32, height: u32, hardware: bool) -> VideoInfo {
+        VideoInfo {
+            width,
+            height,
+            offset: [0, 0],
+            coded: [width, height],
+            display: [width, height],
+            fps: 30.0,
+            hardware,
+        }
+    }
+
+    /// Dropping a player whose decoder is busy (still opening a file on a slow drive, which it
+    /// does without looking at `stop`) returns at once instead of waiting for the decoder.
+    #[test]
+    fn dropping_a_player_does_not_wait_for_its_decoder() {
+        let (started, wait) = mpsc::channel();
+        let player = VideoPlayer::spawn(Path::new("slow.mp4"), move |_| {
+            let _ = started.send(());
+            std::thread::sleep(Duration::from_millis(1500));
+        });
+        wait.recv().unwrap();
+        let t = Instant::now();
+        drop(player);
+        assert!(t.elapsed() < Duration::from_millis(100), "the drop blocked for {:?}", t.elapsed());
+        // A decoder that has finished is collected at once.
+        let player = VideoPlayer::spawn(Path::new("done.mp4"), |_| {});
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while player.thread.as_ref().is_some_and(|h| !h.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(player);
+    }
+
+    /// A video that breaks while it plays holds its last frame, no longer `live`, and shows no
+    /// further frames; it counts as failed (so it is opened again later).
+    #[test]
+    fn a_video_that_breaks_holds_its_last_frame() {
+        let (cache, dir) = temp_cache("video-break");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let (breaks, wait) = mpsc::channel::<()>();
+        let mut player = VideoPlayer::spawn(Path::new("breaks.mp4"), move |shared| {
+            {
+                let mut state = shared.lock();
+                state.info = Some(info(2, 2, false));
+                for (i, pts) in [0.0, 1.0].into_iter().enumerate() {
+                    let pixels = vec![u8::try_from(i * 100).unwrap_or(0); 16];
+                    state.frames.push_back(Frame { pts, data: FrameData::Cpu { pixels, pitch: 8 } });
+                }
+            }
+            let _ = wait.recv();
+            shared.lock().error = Some("the stream broke".into());
+        });
+        let start = Instant::now();
+        while !player.is_live() && start.elapsed() < Duration::from_secs(10) {
+            player.advance(&gpu, Instant::now(), true).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(player.status(), VideoStatus::Ready { serial: 1, live: true, .. }), "{:?}", player.status());
+        breaks.send(()).unwrap();
+        while !player.failed() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(player.failed() && !player.is_live());
+        // The second frame is due a second later, but a broken video stands still.
+        player.advance(&gpu, start + Duration::from_secs(2), true).unwrap();
+        player.advance(&gpu, start + Duration::from_secs(3), true).unwrap();
+        assert!(
+            matches!(player.status(), VideoStatus::Ready { serial: 1, live: false, .. }),
+            "the last frame is held: {:?}",
+            player.status()
+        );
+        assert_eq!(player.error().as_deref(), Some("the stream broke"));
+        drop(player);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On the GPU path a decoder may still hand out a frame in system memory: it is copied like a
+    /// software frame instead of failing the video.
+    #[test]
+    fn frames_in_system_memory_on_the_gpu_path_are_copied() {
+        let _com = ComGuard::mta().unwrap();
+        let _mf = MediaFoundation::start().unwrap();
+        let (width, height) = (4u32, 2u32);
+        let bytes: Vec<u8> = (0..width * height * 4).map(|i| u8::try_from(i).unwrap_or(0)).collect();
+        let length = u32::try_from(bytes.len()).unwrap();
+        // SAFETY: a new memory buffer of `length` bytes, written while it is locked; the sample
+        // takes a reference to it.
+        let sample = unsafe {
+            let buffer = MFCreateMemoryBuffer(length).unwrap();
+            let mut data = std::ptr::null_mut();
+            buffer.Lock(&raw mut data, None, None).unwrap();
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+            buffer.Unlock().unwrap();
+            buffer.SetCurrentLength(length).unwrap();
+            let sample = MFCreateSample().unwrap();
+            sample.AddBuffer(&buffer).unwrap();
+            sample
+        };
+        let stride = i32::try_from(width * 4).unwrap();
+        match frame_data(sample, &info(width, height, true), stride).unwrap() {
+            FrameData::Cpu { pixels, pitch } => {
+                assert_eq!(pitch, 16);
+                assert_eq!(pixels, bytes, "the rows of the frame, top to bottom");
+            }
+            FrameData::Gpu { .. } => panic!("a frame in system memory has no texture"),
         }
     }
 }

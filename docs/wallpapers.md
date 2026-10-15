@@ -215,8 +215,8 @@ cbuffer Frame : register(b0)
     float local_time;           // seconds since local midnight
     uint4 date;                 // year, month, day, weekday (0 = Monday)
     float4 params[16];          // package parameters (use the #defines below)
-    float4 canvas_rect;         // this surface in the canvas: offset xy, size zw
-    float2 canvas_size;         // canvas size in pixels (span = "desktop": all monitors)
+    float4 tessera_canvas_rect; // this surface in the canvas: offset xy, size zw
+    float2 tessera_canvas_size; // canvas size in pixels (span = "desktop": all monitors)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -224,13 +224,20 @@ Texture2D t2 : register(t2);
 Texture2D t3 : register(t3);
 SamplerState samp : register(s0);  // linear filtering, wrap addressing
 float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }
-float2 canvas_pos(float2 uv) { return canvas_rect.xy + uv * canvas_rect.zw; }  // canvas pixels
-float2 canvas_uv(float2 uv) { return canvas_pos(uv) / max(canvas_size, 1.0); }  // 0..1 over the canvas
+float2 tessera_canvas_pos(float2 uv) { return tessera_canvas_rect.xy + uv * tessera_canvas_rect.zw; }
+float2 tessera_canvas_uv(float2 uv) { return tessera_canvas_pos(uv) / max(tessera_canvas_size, 1.0); }
+#define canvas_rect tessera_canvas_rect
+#define canvas_size tessera_canvas_size
+#define canvas_pos tessera_canvas_pos  // canvas pixels of uv
+#define canvas_uv tessera_canvas_uv  // 0..1 over the canvas
 #define color params[0]  // float4
 #line 1 "shader.hlsl"
 ```
 
-The `#line` directive makes compiler messages refer to lines of *your* file.
+The `#line` directive makes compiler messages refer to lines of *your* file. The four
+`#define`s of the canvas names are short names for the `tessera_` names (see
+[Canvas coordinates](#canvas-coordinates-seamless-across-monitors)); a short name your shader
+declares itself is left out.
 
 ### Uniform reference
 
@@ -252,12 +259,12 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 | `local_time` | `float` | 132 | Seconds since local midnight (0–86399.999; follows daylight saving changes). `local_time / 3600` is the hour of the day. |
 | `date` | `uint4` | 144 | The local date: `.x` year, `.y` month (1–12), `.z` day (1–31), `.w` weekday (0 = Monday … 6 = Sunday). |
 | `params[16]` | `float4[16]` | 160 | Parameters in declaration order; use the generated `#define`s. |
-| `canvas_rect` | `float4` | 416 | This surface in the canvas, in canvas pixels: offset (`.xy`) and size (`.zw`). See [Canvas coordinates](#canvas-coordinates-seamless-across-monitors). |
-| `canvas_size` | `float2` | 432 | The size of the canvas in canvas pixels. |
+| `canvas_rect` (`tessera_canvas_rect`) | `float4` | 416 | This surface in the canvas, in canvas pixels: offset (`.xy`) and size (`.zw`). See [Canvas coordinates](#canvas-coordinates-seamless-across-monitors). |
+| `canvas_size` (`tessera_canvas_size`) | `float2` | 432 | The size of the canvas in canvas pixels. |
 
 The constant buffer is 448 bytes; the offsets follow the HLSL packing rules and are verified by
-the test suite (and were checked against the DXC reflection output). `canvas_rect` and
-`canvas_size` were added after `params`, so the offsets of the older members did not change.
+the test suite (and were checked against the DXC reflection output). The canvas inputs were
+added after `params`, so the offsets of the older members did not change.
 
 ### Canvas coordinates (seamless across monitors)
 
@@ -296,8 +303,17 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
   `canvas_rect.xy + mouse * canvas_rect.zw`.
 * Keep per-pixel noise such as dithering on `pos.xy`: it needs no continuity, and the pixel grid
   is the render target's.
-* The names `canvas_rect`, `canvas_size`, `canvas_pos` and `canvas_uv` are reserved like the
-  other preamble names: they cannot be parameter ids.
+* Place patterns that should continue, such as stars in cells, on a grid of canvas pixels
+  (`floor(canvas_pos(uv) / 3.0)`), not of render pixels: neighbouring monitors may render at
+  different internal resolutions, and grids of render pixels would not line up at the edge.
+* The canvas inputs and helpers are declared as `tessera_canvas_rect`, `tessera_canvas_size`,
+  `tessera_canvas_pos` and `tessera_canvas_uv`; `canvas_rect`, `canvas_size`, `canvas_pos` and
+  `canvas_uv` are `#define`s for them. Shaders written before these inputs existed may declare
+  the short names themselves (a helper `float2 canvas_uv(float2)`, a global `canvas_size`, a
+  parameter id): Tessera then leaves out that short name, so they compile as before, and the
+  long name still reaches the input. A declaration in a list after a comma
+  (`float2 a, canvas_size;`) is not recognised; write it on its own line. Parameter ids must not
+  start with `tessera_`.
 
 A wallpaper that reacts to workspace switches, for example a short brightening sweep:
 
@@ -403,9 +419,11 @@ any machine): `gradient` and `plasma` 0.05 ms, `spectrum` 0.07 ms, `waves` 0.16 
 0.18 ms, `aurora` 0.29 ms and `nebula` 0.40 ms, the same with the desktop canvas
 (`span = "desktop"`). An image background costs 0.02 ms per drawn frame (a 4K picture covering
 1080p) and nothing while it stands still. A 1080p H.264 video at 30 fps decoded on the GPU takes
-about 1.4 ms per frame on the render device (copying and drawing; decoding runs on the video
-engine) and 4–5 % of one CPU core; software decoding (no Direct3D video support) costs far more
-CPU, so prefer H.264 or a codec your GPU decodes.
+0.1–1.4 ms of the render device's time per frame (it varies between runs) and 1–6 % of one CPU
+core. Copying the frame and drawing it are 0.1–0.3 ms of that; the rest is work Media
+Foundation does on the same device, most likely converting the decoded frames to RGB (the
+decoding itself runs on the GPU's video engine). Software decoding (no Direct3D video support) costs far more CPU, so
+prefer H.264 or a codec your GPU decodes.
 
 For other GPUs the following are estimates from the compiled shaders, not measurements.
 `aurora`, the default, compiles to about
@@ -644,8 +662,14 @@ correction there (in scaled pixels, monitors with different scaling can overlap 
 that do not exist on the desk). A pixel of the canvas is also a pixel of the screen, so images
 shown at their size stay sharp. The cost: on a monitor with a higher pixel density a pattern of a
 fixed size in canvas pixels looks physically smaller than on its neighbour. The built-in
-wallpapers size their stars and edges in render pixels (`canvas_rect.w / resolution.y` canvas
-pixels each), so they look the same on every monitor.
+wallpapers place their stars on one grid of canvas pixels (`aurora` and `nebula`: cells of 3
+canvas pixels; `starfield`: cells in fractions of the canvas height), so the stars continue
+across an edge also when the neighbours render at different internal resolutions (a 1440p, 4K
+or portrait monitor limited by `max_render_height` next to a 1080p one): the density stays the
+same, and a star that falls on a render pixel larger than a canvas pixel is drawn that large.
+Smoothed edges (the mountain ridge, wave and bar outlines) are sized in render pixels
+(`canvas_rect.w / resolution.y` canvas pixels each), so they are equally sharp on every
+monitor.
 
 `tesserac fx status` shows the canvas of every monitor (`canvas.rect`: the canvas in virtual
 desktop coordinates; `canvas.view`: the monitor's part in canvas pixels). These are the same
@@ -823,7 +847,7 @@ depth = 1.2
 | `video` | | A video file Windows can play: MP4 with H.264 everywhere; HEVC, VP9 or AV1 with their codec extensions from the Microsoft Store. |
 | `fit` | `"cover"` | `"cover"` (alias `"fill"`): fills the area, keeping the aspect ratio, cut off where it does not fit. `"contain"` (alias `"fit"`): the whole picture, `color` around it. `"stretch"`: fills the area exactly; the aspect ratio is not kept. `"center"`: at its own size (one picture pixel on one screen pixel), centred, `color` around it. `"tile"`: repeated at its own size from the top-left corner. |
 | `color` | `"#000000"` | Around the picture (`contain`, `center`), behind transparent images, and while the picture cannot be shown and there is no `fallback`. |
-| `fallback` | none | A wallpaper package shown while the picture cannot be shown. The scene's `params` are its parameters. |
+| `fallback` | none | A wallpaper package shown while the picture cannot be shown (not while it loads). The scene's `params` are its parameters. |
 
 Set exactly one of `image` and `video`. Paths are absolute or relative to the folder of
 `tessera.toml`.
@@ -854,12 +878,19 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
     sleeps with three frames ready) and continues where it stopped.
   * Non-square pixels (anamorphic videos) and the padding decoders add (1080 rows decoded as
     1088) are corrected.
+* **Loading.** While a picture is decoded or a video opened for the first time, the monitor keeps
+  what it shows (the previous wallpaper), or shows `color` when it shows nothing yet; the
+  `fallback` package is not shown meanwhile.
 * **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
   `color`) is shown instead. The configuration check warns about missing files and unknown file
   types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,
   `fit`, `state` = `loading`, `shown`, `playing`, `paused` or `failed`, `size`, `fps`, `decoder`,
   `error`) and the reason under `error`; a `media-error` notification names the file
-  (`tesserac subscribe --fx`). A video that breaks while it plays keeps its last frame.
+  (`tesserac subscribe --fx`). A video that breaks while it plays (a damaged part of the file, a
+  decoder reset, a network drive that went away) keeps its last frame and stands still (it costs
+  nothing meanwhile), is reported the same way, and is opened again after 2 seconds, then after
+  growing intervals up to 5 minutes; a video that cannot be opened is retried the same way. Once
+  it plays again, a later break is reported again.
 * `[rgb] source = "wallpaper"` samples the picture. While the monitor is paused the LEDs keep its
   last frame (a paused shader package is rendered for the LEDs instead; a picture is not).
 
