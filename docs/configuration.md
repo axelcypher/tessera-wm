@@ -362,8 +362,11 @@ Focus, hiding and placement behaviour.
 | `window_hiding` | `"hide"` \| `"minimize"` | `"hide"` | How windows on inactive workspaces are hidden (default `hide`). |
 | `workspace_back_and_forth` | bool | `false` | Focusing the already focused workspace switches to the previous one. |
 
-`global_work_area_offset` (and the per-monitor `work_area_offset`) are plain insets in logical
-pixels: `{ top = 40 }` keeps 40 pixels free at the top of every monitor (e.g. for another bar).
+`global_work_area_offset` (and the per-monitor `work_area_offset`) are plain insets: `{ top = 40 }`
+keeps 40 pixels free at the top of every monitor (e.g. for another bar). They are logical pixels
+with `layout.scale_with_dpi = true` (the default) and physical pixels with `false` (as written by
+the komorebi migration): then a monitor scaled to 150 % needs 1.5 times the offset to keep a
+40 px bar free.
 
 ## [layout]
 
@@ -954,7 +957,7 @@ Lengths (`height`, `margin`, paddings, radii, widths, spacing) and font sizes ar
 | `overrides` | list of tables | `[]` | Settings for some monitors, see [`[[bar.overrides]]`](#baroverrides). |
 | `padding` | number | `8.0` | Space between the bar's edges and the first and last widget (0–200). |
 | `position` | `"top"` \| `"bottom"` | `"top"` | Monitor edge the bar is attached to. |
-| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom`, or the bar covers the edge of tiled windows (`tesserac check` warns). |
+| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom` (times the monitor's scaling with `layout.scale_with_dpi = false`; also for `[[bar.overrides]]` that move or enlarge the bar), or the bar covers the edge of tiled windows (`tesserac check` warns). |
 | `right` | list of widget names | `["media", "cpu", "memory", "network", "volume", "battery", "power"]` | Widgets on the right side. |
 | `warning_color` | colour | `"#f9e2af"` | Text of widgets at or above their `warning` threshold. |
 | `widget_background` | colour |  | Background "pill" behind every widget (none = transparent). |

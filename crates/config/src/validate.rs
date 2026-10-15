@@ -476,14 +476,34 @@ fn bar(c: &mut Checker, cfg: &Config) {
 
 /// A bar with `reserve_space = false` floats above the windows: Windows does not shrink the work
 /// area for it, so only a work area offset keeps tiled windows clear of it. Warns when no monitor
-/// has an offset at the bar's edge that is at least as large as the bar.
+/// has an offset at the bar's edge that is at least as large as the bar, for `[bar]` and for
+/// every `[[bar.overrides]]` entry (applied to `[bar]`) that moves the bar or makes it larger.
+/// With `layout.scale_with_dpi = false` the offsets are physical pixels while the bar's height is
+/// logical, so the offset must cover the bar on scaled monitors, too.
 fn floating_bar(c: &mut Checker, cfg: &Config) {
     let b = &cfg.bar;
     if !b.enabled || b.reserve_space {
         return;
     }
-    let band = i64::from(b.height) + i64::from(b.margin.top.max(0)) + i64::from(b.margin.bottom.max(0));
-    let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match b.position {
+    let base = floating_bar_gap(cfg, b);
+    if let Some(message) = &base {
+        c.warn("bar.reserve_space", message.clone());
+    }
+    for (i, o) in b.overrides.iter().enumerate() {
+        let mut bar = b.clone();
+        o.apply(&mut bar);
+        if let Some(message) = floating_bar_gap(cfg, &bar)
+            && base.as_ref() != Some(&message)
+        {
+            c.warn(format!("bar.overrides[{i}]"), format!("on the monitors of this entry: {message}"));
+        }
+    }
+}
+
+/// What is wrong with the work area offsets for a floating bar with the options of `bar`.
+fn floating_bar_gap(cfg: &Config, bar: &crate::bar::BarConfig) -> Option<String> {
+    let band = i64::from(bar.height) + i64::from(bar.margin.top.max(0)) + i64::from(bar.margin.bottom.max(0));
+    let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match bar.position {
         crate::bar::BarPosition::Top => ("top", cfg.general.global_work_area_offset.top, |s| s.top),
         crate::bar::BarPosition::Bottom => ("bottom", cfg.general.global_work_area_offset.bottom, |s| s.bottom),
     };
@@ -493,16 +513,24 @@ fn floating_bar(c: &mut Checker, cfg: &Config) {
         .map(|m| i64::from(global) + i64::from(of(&m.work_area_offset)))
         .fold(i64::from(global), i64::max);
     if largest < band {
-        c.warn(
-            "bar.reserve_space",
-            format!(
-                "the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
-                 work area offset is {largest} px: tiled windows reach under the bar. Set \
-                 general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset), or \
-                 reserve_space = true"
-            ),
-        );
+        return Some(format!(
+            "the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
+             work area offset is {largest} px: tiled windows reach under the bar. Set \
+             general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset), or \
+             reserve_space = true"
+        ));
     }
+    if !cfg.layout.scale_with_dpi && largest < band * 2 {
+        return Some(format!(
+            "the bar does not reserve space and floats above the {edge} {band} logical px of the windows, but with \
+             layout.scale_with_dpi = false the {edge} work area offset of {largest} px is in physical pixels: on a \
+             monitor scaled to 150 % the bar covers {} px, at 200 % {} px, and tiled windows reach under it. Set \
+             layout.scale_with_dpi = true, a larger {edge} offset, or reserve_space = true",
+            (band * 3 + 1) / 2,
+            band * 2
+        ));
+    }
+    None
 }
 
 fn community_rules(c: &mut Checker, cfg: &Config) {
@@ -1233,6 +1261,36 @@ mod tests {
         );
         assert!(w[0].contains("global_work_area_offset.bottom = 32"), "{w:?}");
         assert!(warnings("[bar]\nreserve_space = false\nenabled = false").is_empty());
+    }
+
+    /// V3-N3: the check looks at the overrides of the bar (an override that moves the bar to
+    /// the other edge, makes it taller or gives it a margin) ...
+    #[test]
+    fn floating_bar_overrides_are_checked() {
+        let base = "[general]\nglobal_work_area_offset = { top = 40 }\n[bar]\nreserve_space = false\nheight = 32\n";
+        assert!(warnings(base).is_empty(), "the base case is fine");
+        for (case, extra) in [
+            ("bottom", "[[bar.overrides]]\nmonitors = [1]\nposition = \"bottom\"\n"),
+            ("taller", "[[bar.overrides]]\nmonitors = [2]\nheight = 60\n"),
+            ("margin", "[[bar.overrides]]\nmonitors = \"primary\"\nmargin = { top = 20 }\n"),
+        ] {
+            let w = warnings(&format!("{base}{extra}"));
+            assert_eq!(w.len(), 1, "{case}: {w:?}");
+            assert!(w[0].contains("bar.overrides[0]"), "{case}: {w:?}");
+        }
+        // An override that changes only the widgets adds nothing.
+        assert!(warnings(&format!("{base}[[bar.overrides]]\nmonitors = [1]\nleft = []\n")).is_empty());
+    }
+
+    /// ... and the units: with `layout.scale_with_dpi = false` the work area offsets are physical
+    /// pixels, the bar's height logical ones.
+    #[test]
+    fn floating_bar_with_unscaled_offsets() {
+        let unscaled = "[layout]\nscale_with_dpi = false\n[bar]\nreserve_space = false\nheight = 32\n";
+        let w = warnings(&format!("[general]\nglobal_work_area_offset = {{ top = 32 }}\n{unscaled}"));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("physical pixels") && w[0].contains("150 % the bar covers 48 px"), "{w:?}");
+        assert!(warnings(&format!("[general]\nglobal_work_area_offset = {{ top = 64 }}\n{unscaled}")).is_empty());
     }
 
     #[test]

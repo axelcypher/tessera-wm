@@ -258,6 +258,26 @@ such as `-rc.1`.
 * Documentation: the README no longer says that a policy users may not read always fails
   closed; docs/configuration.md explains that restricting the machine folder (instead of the
   file) makes Tessera ignore it.
+* Window manager: a floating window that was moved with `Win+Arrow` or by its application jumped
+  back to the place Tessera had last put it when it was restored from the taskbar.
+* Window manager: a window Tessera had hidden with `SW_HIDE` and that the user minimized (after
+  its application showed it) was taken for one Tessera minimized once `window_hiding` was
+  switched to `"minimize"` at runtime, and stayed on its workspace.
+* Hotkeys: when a one-shot mode ended with a key that is passed through to the application, a
+  binding of the same combination in the normal bindings was registered again at once and could
+  catch the passed key itself; it is now registered when the pass-through ends.
+* Status bar, brightness: after quick wheel steps or slider moves the widget and the slider no
+  longer jump back to an older level (the level set first was read back before the newer ones
+  were set).
+* Status bar, weather: a refresh shortly after a forecast (unlocking, waking the display, the
+  `refresh` action) no longer causes an extra request five minutes later.
+* `tesserac check`: the check of a bar that does not reserve space also looks at
+  `[[bar.overrides]]` (an override that moves the bar to the other edge, makes it taller or gives
+  it a margin), and warns when `layout.scale_with_dpi = false` makes the work area offsets
+  physical pixels that do not cover the bar on scaled monitors. docs/configuration.md gives the
+  units of the offsets; docs/bar.md no longer says that the bar runs elevated with the daemon.
+* Migration from komorebi-bar: a floating bar a few pixels above the bottom edge of a 1080p or
+  1440p monitor became a top bar.
 
 ## [0.1.0] — first release (not yet published)
 
