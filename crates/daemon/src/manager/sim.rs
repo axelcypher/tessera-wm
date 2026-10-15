@@ -3389,6 +3389,22 @@ fn regressions_minimize() {
                 Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
             ],
         ),
+        // A window the user restored from Tessera's minimize and that the shell cloaked was
+        // kept as hidden by Tessera; the user's minimize was undone at the stop.
+        (
+            &[(4, Follow), (1, App)],
+            &[
+                Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 },
+                Run(0),
+                Run(0),
+                Restore(1),
+                Hotkey(4),
+                Cloak(1),
+                Deliver(2),
+                Deliver(1),
+                Run(0),
+            ],
+        ),
         // An internal error while stopping: transparency was not given back.
         (
             &[],

@@ -817,7 +817,16 @@ impl<P: Platform> Manager<P> {
             if !released.is_empty() {
                 let minimized: BTreeSet<WindowId> = self.wm.released_minimized().collect();
                 for w in released {
-                    if self.wm.is_managed(w) && self.platform.window_info(w).is_some_and(|i| i.flags.cloaked) {
+                    let how = self.tracked.hiding(w);
+                    let parked_hidden = self.wm.is_managed(w)
+                        && self.platform.window_info(w).is_some_and(|i| {
+                            i.flags.cloaked
+                                && match how {
+                                    HidingBehaviour::Hide => !i.flags.visible,
+                                    HidingBehaviour::Minimize => i.flags.minimized,
+                                }
+                        });
+                    if parked_hidden {
                         // Parked by the core: the shell moved it to another virtual desktop
                         // while Tessera kept it hidden. It stays hidden by Tessera (and listed)
                         // until it comes back, then the core shows it, or until Tessera stops.
