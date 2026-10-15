@@ -1,12 +1,13 @@
 //! # tessera-common
 //!
 //! Process level helpers shared by all Tessera binaries: logging to rotating files, the
-//! single-instance guard, launching programs and companions, autostart registration and the
-//! version string.
+//! single-instance guard, launching programs and companions, autostart registration, the
+//! desktop icon view and the version string.
 
 #![warn(missing_docs)]
 
 pub mod autostart;
+pub mod desktop;
 pub mod display;
 pub mod instance;
 pub mod logging;

@@ -165,3 +165,11 @@ counted from 0. Arguments with spaces are quoted (`exec "C:\Program Files\app.ex
 |---|---|---|
 | `send-to-scratchpad` |  | Hide the focused window in the scratchpad. |
 | `toggle-scratchpad` |  | Show/hide the scratchpad window (cycles through multiple). |
+
+## Desktop
+
+| Command | Arguments | Description |
+|---|---|---|
+| `toggle-desktop-icons` |  | Hide the desktop icons, or show them again (the shell's own setting stays as it is). |
+| `show-desktop-icons` |  | Show the desktop icons hidden by Tessera. |
+| `hide-desktop-icons` |  | Hide the desktop icons until they are shown again. |

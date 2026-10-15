@@ -2,6 +2,7 @@
 
 mod border;
 pub mod http;
+mod icons;
 pub mod info;
 mod mover;
 pub mod platform;

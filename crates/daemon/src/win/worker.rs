@@ -11,6 +11,8 @@
 //! everything queued has run and reports the windows that still wait.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -24,6 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
 
+use super::icons::{ICONS_KEY, IconView};
+use crate::desktop_icons::Look;
 use crate::msg::Msg;
 use crate::style_queue::StyleQueue;
 
@@ -67,6 +71,15 @@ pub enum StyleCmd {
     },
     /// The window was destroyed: forget it.
     Forget(isize),
+    /// Give the desktop icon view a look (see [`crate::desktop_icons`]).
+    DesktopIcons {
+        /// The view is shown.
+        visible: bool,
+        /// Its opacity.
+        alpha: u8,
+    },
+    /// Give the desktop icon view its normal look back after a previous instance changed it.
+    ResetDesktopIcons,
 }
 
 impl StyleCmd {
@@ -78,6 +91,8 @@ impl StyleCmd {
             | Self::RestoreTitlebar { hwnd }
             | Self::RestoreToNormal { hwnd }
             | Self::Forget(hwnd) => hwnd,
+            // One key for the icon view, whatever its handle is now (Explorer restarts).
+            Self::DesktopIcons { .. } | Self::ResetDesktopIcons => ICONS_KEY,
         }
     }
 }
@@ -96,6 +111,8 @@ enum Job {
 #[derive(Debug, Clone)]
 pub struct StyleWorker {
     tx: Sender<Job>,
+    /// The desktop icons differ from their normal look because of Tessera.
+    icons_changed: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Job {
@@ -112,8 +129,17 @@ impl StyleWorker {
     /// [`Msg::TitlebarRestored`].
     pub fn spawn(msg_tx: Sender<Msg>) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx))?;
-        Ok(Self { tx })
+        let icons_changed = Arc::new(AtomicBool::new(false));
+        let changed = Arc::clone(&icons_changed);
+        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx, changed))?;
+        Ok(Self { tx, icons_changed })
+    }
+
+    /// Whether the desktop icons differ from their normal look because of Tessera (after
+    /// [`Self::flush`]: Explorer did not respond).
+    #[must_use]
+    pub fn icons_changed(&self) -> bool {
+        self.icons_changed.load(Ordering::SeqCst)
     }
 
     /// Queues a request (ignored if the thread is gone).
@@ -164,6 +190,8 @@ struct Worker<'a> {
     layered: HashSet<isize>,
     /// Windows whose title bar Tessera removed (only those get it back).
     captionless: HashSet<isize>,
+    /// The desktop icon view.
+    icons: IconView,
     msg_tx: &'a Sender<Msg>,
 }
 
@@ -203,6 +231,10 @@ impl Worker<'_> {
                 true
             }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
+            StyleCmd::DesktopIcons { visible, alpha } => {
+                self.icons.apply(Look { visible, alpha }, PING_TIMEOUT_MS, self.msg_tx)
+            }
+            StyleCmd::ResetDesktopIcons => self.icons.reset(PING_TIMEOUT_MS),
             StyleCmd::Forget(raw) => {
                 self.layered.remove(&raw);
                 self.captionless.remove(&raw);
@@ -216,8 +248,9 @@ impl Worker<'_> {
     }
 }
 
-fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>) {
-    let mut worker = Worker { layered: HashSet::new(), captionless: HashSet::new(), msg_tx };
+fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<AtomicBool>) {
+    let mut worker =
+        Worker { layered: HashSet::new(), captionless: HashSet::new(), icons: IconView::new(icons_changed), msg_tx };
     let mut queue: StyleQueue<isize, StyleCmd> = StyleQueue::default();
     loop {
         let job = if queue.is_empty() {
@@ -233,7 +266,8 @@ fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>) {
             Ok(Job::Cmd(cmd)) => queue.submit(cmd.hwnd(), cmd, |c| worker.execute(*c)),
             Ok(Job::Flush { deadline, done }) => {
                 queue.retry(|_, c| worker.execute(*c), || Instant::now() < deadline);
-                let _ = done.send(queue.waiting().collect());
+                // The icon view is not a window of the answer (see `StyleWorker::icons_changed`).
+                let _ = done.send(queue.waiting().filter(|k| *k != ICONS_KEY).collect());
             }
             Err(RecvTimeoutError::Timeout) => queue.retry(|_, c| worker.execute(*c), || true),
             Err(RecvTimeoutError::Disconnected) => return,

@@ -327,6 +327,13 @@ pub enum Command {
     Save(String),
     /// Load the layout state from a file (daemon command).
     Load(String),
+    /// Show the desktop icons hidden with [`Command::HideDesktopIcons`] (daemon command).
+    ShowDesktopIcons,
+    /// Hide the desktop icons without changing the shell's "Show desktop icons" setting (daemon
+    /// command).
+    HideDesktopIcons,
+    /// Hide the desktop icons, or show them again (daemon command).
+    ToggleDesktopIcons,
 }
 
 /// Help metadata for a command.
@@ -583,6 +590,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("quick-load", "", "Global", "Restore the layout state saved by quick-save"),
     spec("save", "<path>", "Global", "Save the layout state to a file"),
     spec("load", "<path>", "Global", "Load the layout state from a file"),
+    spec(
+        "toggle-desktop-icons",
+        "",
+        "Desktop",
+        "Hide the desktop icons, or show them again (the shell's own setting stays as it is)",
+    ),
+    spec("show-desktop-icons", "", "Desktop", "Show the desktop icons hidden by Tessera"),
+    spec("hide-desktop-icons", "", "Desktop", "Hide the desktop icons until they are shown again"),
 ];
 
 const fn spec(
@@ -1180,6 +1195,9 @@ impl Command {
                     "toggle-float-override" => C::ToggleFloatOverride,
                     "toggle-title-bars" => C::ToggleTitleBars,
                     "clear-all-workspace-rules" => C::ClearAllWorkspaceRules,
+                    "show-desktop-icons" => C::ShowDesktopIcons,
+                    "hide-desktop-icons" => C::HideDesktopIcons,
+                    "toggle-desktop-icons" => C::ToggleDesktopIcons,
                     other => return Err(unknown(other)),
                 }
             }
@@ -1298,6 +1316,9 @@ impl Command {
             C::QuickLoad => "quick-load",
             C::Save(_) => "save",
             C::Load(_) => "load",
+            C::ShowDesktopIcons => "show-desktop-icons",
+            C::HideDesktopIcons => "hide-desktop-icons",
+            C::ToggleDesktopIcons => "toggle-desktop-icons",
         }
     }
 
@@ -1354,6 +1375,9 @@ impl Command {
                 | Self::Save(_)
                 | Self::Load(_)
                 | Self::FocusMonitorAtCursor
+                | Self::ShowDesktopIcons
+                | Self::HideDesktopIcons
+                | Self::ToggleDesktopIcons
         )
     }
 }
@@ -1573,6 +1597,9 @@ mod tests {
             C::ToggleLock,
             C::TogglePause,
             C::Stop,
+            C::ToggleDesktopIcons,
+            C::ShowDesktopIcons,
+            C::HideDesktopIcons,
             C::ToggleFloatOverride,
             C::ToggleTitleBars,
             C::PromoteWindow(Direction::Right),

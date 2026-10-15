@@ -109,6 +109,17 @@
         "watch_config": true
       }
     },
+    "desktop_icons": {
+      "description": "`[desktop_icons]`: opacity, hiding and auto-hiding of the desktop icons.",
+      "$ref": "#/$defs/DesktopIconsConfig",
+      "default": {
+        "auto_hide": false,
+        "auto_hide_delay": 5.0,
+        "fade": 0.2,
+        "hidden": false,
+        "opacity": 100
+      }
+    },
     "general": {
       "description": "`[general]`: focus, hiding and window placement behaviour.",
       "$ref": "#/$defs/GeneralSettings",
@@ -953,7 +964,7 @@
     "Command": {
       "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
       "type": "string",
-      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load)(\\s.*)?$"
+      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load|toggle-desktop-icons|show-desktop-icons|hide-desktop-icons)(\\s.*)?$"
     },
     "CommunityRulesConfig": {
       "description": "The `[community_rules]` section.",
@@ -1105,6 +1116,47 @@
           "description": "Reload the configuration automatically when the file changes.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesktopIconsConfig": {
+      "description": "The `[desktop_icons]` section.",
+      "type": "object",
+      "properties": {
+        "auto_hide": {
+          "description": "Fade the icons out after `auto_hide_delay` seconds without mouse activity over the\ndesktop; they fade in again when the mouse moves onto the desktop, the desktop is clicked\nor shown (Win+D), or has the keyboard focus.",
+          "type": "boolean",
+          "default": false
+        },
+        "auto_hide_delay": {
+          "description": "Seconds without activity over the desktop before the icons fade out (1–3600).",
+          "type": "number",
+          "format": "double",
+          "default": 5.0,
+          "maximum": 3600,
+          "minimum": 1
+        },
+        "fade": {
+          "description": "Duration of the fades in seconds (0–2; 0 switches at once).",
+          "type": "number",
+          "format": "double",
+          "default": 0.2,
+          "maximum": 2,
+          "minimum": 0
+        },
+        "hidden": {
+          "description": "Hide the desktop icons while Tessera runs (`toggle-desktop-icons` shows them again).\nThe shell's \"Show desktop icons\" setting stays as it is.",
+          "type": "boolean",
+          "default": false
+        },
+        "opacity": {
+          "description": "Opacity of the desktop icons in percent (10–100; 100 leaves them as Windows draws them).\nTo make them invisible, hide them (`hidden`, `hide-desktop-icons`).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 100,
+          "maximum": 100,
+          "minimum": 10
         }
       },
       "additionalProperties": false

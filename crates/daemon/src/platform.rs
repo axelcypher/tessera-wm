@@ -13,6 +13,7 @@ use tessera_config::Hotkey;
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
 
+use crate::desktop_icons::Look;
 use crate::hotkeys::KeyBinding;
 
 /// A companion process (bar, FX service) started by the daemon.
@@ -173,4 +174,22 @@ pub trait Platform {
     fn restore_titlebar(&mut self, window: WindowId) {
         self.apply(&Effect::SetTitlebar { window, visible: true });
     }
+    /// Gives the desktop icon view a look (shown or hidden, opacity). Carried out off the manager
+    /// thread (Explorer may not respond); problems are reported with
+    /// [`crate::msg::Msg::DesktopIcons`]. [`Look::NORMAL`] undoes everything Tessera changed.
+    fn set_desktop_icons(&mut self, _look: Look) {}
+    /// A previous instance of Tessera changed the desktop icons and did not undo it (it crashed
+    /// or was killed): makes them opaque and visible again (unless the shell's own setting hides
+    /// them).
+    fn reset_desktop_icons(&mut self) {
+        self.set_desktop_icons(Look::NORMAL);
+    }
+    /// Whether the desktop icons still differ from their normal look because of Tessera (Explorer
+    /// did not respond). Asked after [`Self::flush_styles`] when Tessera stops.
+    fn desktop_icons_changed(&self) -> bool {
+        false
+    }
+    /// Enables or disables the reports of mouse movement over the visible desktop
+    /// ([`crate::msg::Msg::DesktopPointer`], for auto-hiding the desktop icons).
+    fn set_desktop_tracking(&mut self, _enabled: bool) {}
 }

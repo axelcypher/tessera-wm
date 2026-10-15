@@ -7,6 +7,11 @@
 //! window if its identity still matches: after a reboot or once the application restarted, the
 //! entry is ignored and a foreign window that happens to get the same handle is left alone.
 //!
+//! The file also records whether Tessera changed the desktop icons (made them translucent or hid
+//! them): the next start (or `tesserac stop` while Tessera does not run) gives them their normal
+//! look back. That needs no identity: it only makes the icon view opaque and visible, which is
+//! how Explorer creates it, and leaves it hidden if the shell's own setting hides the icons.
+//!
 //! Each hidden window also records how it was hidden (`SW_HIDE` or minimizing): the next
 //! instance may use another hiding behaviour, and a window hidden by minimizing that is invisible
 //! by now was hidden by its application since, which must stay so.
@@ -37,6 +42,10 @@ pub struct RecoveryState {
     /// Windows whose title bar Tessera removed (until giving it back is confirmed).
     #[serde(default)]
     pub captionless: Vec<SessionWindow>,
+    /// Tessera changed the desktop icons (opacity, hidden); listed until a stop gave them their
+    /// normal look back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_icons: bool,
 }
 
 impl RecoveryState {
@@ -55,6 +64,8 @@ pub struct Tracked {
     pub transparent: BTreeMap<WindowId, SessionWindow>,
     /// Windows whose title bar Tessera removed.
     pub captionless: BTreeMap<WindowId, SessionWindow>,
+    /// Tessera changed the desktop icons.
+    pub desktop_icons: bool,
 }
 
 impl Tracked {
@@ -67,6 +78,7 @@ impl Tracked {
             minimized: self.minimized.iter().copied().filter(|w| self.hidden.contains_key(w)).collect(),
             transparent: self.transparent.values().cloned().collect(),
             captionless: self.captionless.values().cloned().collect(),
+            desktop_icons: self.desktop_icons,
         }
     }
 
@@ -109,6 +121,7 @@ impl Tracked {
         for w in state.captionless {
             self.captionless.entry(w.id).or_insert(w);
         }
+        self.desktop_icons |= state.desktop_icons;
     }
 
     /// Drops everything recorded about a window.
@@ -145,6 +158,23 @@ mod tests {
         assert!(fresh.transparent.contains_key(&WindowId(2)));
         assert!(fresh.forget(WindowId(2)));
         assert!(!fresh.forget(WindowId(2)));
+    }
+
+    #[test]
+    fn the_desktop_icons_survive_the_roundtrip() {
+        let mut t = Tracked::default();
+        let json = serde_json::to_string(&t.to_state()).unwrap();
+        assert!(!json.contains("desktop_icons"), "not written while unchanged: {json}");
+        t.desktop_icons = true;
+        let json = serde_json::to_string(&t.to_state()).unwrap();
+        let back: RecoveryState = serde_json::from_str(&json).unwrap();
+        assert!(back.desktop_icons);
+        let mut fresh = Tracked::default();
+        fresh.merge(back);
+        assert!(fresh.desktop_icons);
+        // A file written before the field existed still reads.
+        let old: RecoveryState = serde_json::from_str(r#"{"version":1,"hidden":[],"transparent":[]}"#).unwrap();
+        assert!(!old.desktop_icons);
     }
 
     #[test]

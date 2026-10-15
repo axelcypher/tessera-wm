@@ -15,6 +15,7 @@
 
 pub mod bar;
 pub mod community;
+pub mod desktop_icons;
 pub mod fx;
 pub mod hotkey;
 mod load;
@@ -42,6 +43,7 @@ use tessera_core::settings::{
 
 pub use bar::BarConfig;
 pub use community::CommunityRulesConfig;
+pub use desktop_icons::DesktopIconsConfig;
 pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
 pub use load::{
@@ -158,6 +160,8 @@ pub struct Config {
     pub bar: BarConfig,
     /// `[wallpaper]`: animated wallpapers.
     pub wallpaper: WallpaperConfig,
+    /// `[desktop_icons]`: opacity, hiding and auto-hiding of the desktop icons.
+    pub desktop_icons: DesktopIconsConfig,
     /// `[rgb]`: RGB device control.
     pub rgb: RgbConfig,
 }

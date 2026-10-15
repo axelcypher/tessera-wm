@@ -101,6 +101,7 @@ pub fn validate(cfg: &Config) -> Vec<Diagnostic> {
     hotkeys(&mut c, cfg);
     bar(&mut c, cfg);
     fx(&mut c, cfg);
+    desktop_icons(&mut c, cfg);
     c.out
 }
 
@@ -523,6 +524,26 @@ fn community_rules(c: &mut Checker, cfg: &Config) {
     }
 }
 
+fn desktop_icons(c: &mut Checker, cfg: &Config) {
+    use crate::desktop_icons::{AUTO_HIDE_DELAY_RANGE, FADE_RANGE, MIN_OPACITY};
+    let d = &cfg.desktop_icons;
+    if d.opacity < MIN_OPACITY || d.opacity > 100 {
+        c.error(
+            "desktop_icons.opacity",
+            format!(
+                "must be between {MIN_OPACITY} and 100 percent (is {}); to make the icons invisible, hide them \
+                 (hidden = true)",
+                d.opacity
+            ),
+        );
+    }
+    c.range_f("desktop_icons.auto_hide_delay", d.auto_hide_delay, AUTO_HIDE_DELAY_RANGE.0, AUTO_HIDE_DELAY_RANGE.1);
+    c.range_f("desktop_icons.fade", d.fade, FADE_RANGE.0, FADE_RANGE.1);
+    if d.hidden && d.auto_hide {
+        c.warn("desktop_icons.auto_hide", "has no effect while the icons are hidden (hidden = true)");
+    }
+}
+
 fn fx(c: &mut Checker, cfg: &Config) {
     let w = &cfg.wallpaper;
     c.range_i("wallpaper.fps", i64::from(w.fps), 1, 240);
@@ -820,6 +841,22 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         assert!(validate(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn desktop_icons_are_checked() {
+        assert!(
+            errors("[desktop_icons]\nopacity = 40\nauto_hide = true\nauto_hide_delay = 2.5\nfade = 0\n").is_empty()
+        );
+        let e = errors("[desktop_icons]\nopacity = 0\nauto_hide_delay = 0.5\nfade = 3\n");
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(e[0].contains("desktop_icons.opacity") && e[0].contains("hidden = true"), "{e:?}");
+        assert!(e[1].contains("desktop_icons.auto_hide_delay") && e[1].contains("between 1 and 3600"), "{e:?}");
+        assert!(e[2].contains("desktop_icons.fade") && e[2].contains("between 0 and 2"), "{e:?}");
+        assert!(errors("[desktop_icons]\nopacity = 101\n")[0].contains("between 10 and 100"));
+        assert!(parse_str("[desktop_icons]\nopacity = 300\n", "test").is_err(), "not a percentage at all");
+        let w = warnings("[desktop_icons]\nhidden = true\nauto_hide = true\n");
+        assert!(w[0].contains("desktop_icons.auto_hide"), "{w:?}");
     }
 
     #[test]

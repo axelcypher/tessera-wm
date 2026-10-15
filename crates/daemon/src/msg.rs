@@ -111,6 +111,13 @@ pub enum Msg {
     TitlebarRestored(WindowId),
     /// A new version of the community rules was downloaded (and cached).
     CommunityRules(Box<tessera_config::community::Cache>),
+    /// The mouse moved over the visible desktop (reported at most a few times per second, and
+    /// only while [`crate::platform::Platform::set_desktop_tracking`] asks for it).
+    DesktopPointer,
+    /// Explorer (the shell) started again (`TaskbarCreated`): its new windows look normal.
+    ShellRestarted,
+    /// What the platform found out about the desktop icon view.
+    DesktopIcons(crate::desktop_icons::IconsReport),
     /// Stop the daemon (logoff, shutdown, console close).
     Shutdown(&'static str),
 }

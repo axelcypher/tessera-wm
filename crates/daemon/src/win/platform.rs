@@ -728,6 +728,22 @@ impl Platform for WinPlatform {
         true
     }
 
+    fn set_desktop_icons(&mut self, look: crate::desktop_icons::Look) {
+        self.style.send(StyleCmd::DesktopIcons { visible: look.visible, alpha: look.alpha });
+    }
+
+    fn reset_desktop_icons(&mut self) {
+        self.style.send(StyleCmd::ResetDesktopIcons);
+    }
+
+    fn desktop_icons_changed(&self) -> bool {
+        self.style.icons_changed()
+    }
+
+    fn set_desktop_tracking(&mut self, enabled: bool) {
+        self.ui.send(UiCmd::DesktopTracking(enabled));
+    }
+
     fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
         self.hidden.insert(window, how);
     }

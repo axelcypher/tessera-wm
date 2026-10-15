@@ -204,6 +204,14 @@ enum Sub {
         #[command(subcommand)]
         action: RulesAction,
     },
+    /// Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the
+    /// opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and
+    /// `hide-desktop-icons` change it.
+    DesktopIcons {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print configuration and data paths.
     Paths,
     #[command(external_subcommand)]
@@ -386,6 +394,47 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
         outln!("{}", serde_json::to_string_pretty(&value)?);
     }
     Ok(())
+}
+
+/// `tesserac desktop-icons`.
+fn cmd_desktop_icons(json: bool) -> Result<()> {
+    let value = match send(&Request::DesktopIcons)? {
+        Response::Json { value } => value,
+        other => {
+            expect_ok(other)?;
+            bail!("unexpected answer from Tessera")
+        }
+    };
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        out!("{}", format::desktop_icons_status(&serde_json::from_value(value)?));
+    }
+    Ok(())
+}
+
+/// `tesserac stop` while Tessera does not run: gives back the desktop icons that an instance
+/// which crashed (or was killed) left translucent or hidden, as its recovery list says. Its
+/// windows are restored by the next start.
+fn restore_left_desktop_icons() {
+    let Ok(text) = std::fs::read_to_string(paths::recovery_file()) else { return };
+    let listed = serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|v| v.get("desktop_icons") == Some(&serde_json::Value::Bool(true)));
+    #[cfg(not(windows))]
+    let _ = listed;
+    #[cfg(windows)]
+    if listed {
+        use tessera_common::desktop::{RestoreOutcome, restore_icon_view};
+        match restore_icon_view(1000) {
+            RestoreOutcome::Restored => {
+                errln!("note: gave the desktop icons back their normal look (Tessera had stopped without doing so)")
+            }
+            RestoreOutcome::NotResponding => {
+                errln!("note: Explorer does not respond; the desktop icons are restored when Tessera starts")
+            }
+            RestoreOutcome::Unchanged | RestoreOutcome::NotFound => {}
+        }
+    }
 }
 
 /// The daemon's status of the community rules.
@@ -961,10 +1010,15 @@ fn run(cli: Cli) -> Result<()> {
             }
             cmd_start(config, ffm, clean_state, &compat)
         }
-        Sub::Stop { compat: _ } => {
-            print_opt(expect_ok(send(&Request::Command { command: "stop".into() })?)?)?;
-            Ok(())
-        }
+        Sub::Stop { compat: _ } => match send(&Request::Command { command: "stop".into() }) {
+            Ok(response) => print_opt(expect_ok(response)?),
+            Err(e) => {
+                if e.downcast_ref::<NotRunning>().is_some() {
+                    restore_left_desktop_icons();
+                }
+                Err(e)
+            }
+        },
         Sub::Ping => {
             print_opt(expect_ok(send(&Request::Ping)?)?)?;
             Ok(())
@@ -1065,6 +1119,7 @@ fn run(cli: Cli) -> Result<()> {
             RulesAction::Community { json } => cmd_rules_community(json),
             RulesAction::Update => cmd_rules_update(),
         },
+        Sub::DesktopIcons { json } => cmd_desktop_icons(json),
         Sub::Paths => {
             outln!("config:   {}", paths::config_file().display());
             outln!("data:     {}", paths::data_dir().display());

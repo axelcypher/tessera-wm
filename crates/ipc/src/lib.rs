@@ -73,6 +73,8 @@ pub enum Request {
     /// Check for a new version of the community rules now (answered at once; the check runs in
     /// the background).
     UpdateCommunityRules,
+    /// What Tessera does with the desktop icons (answered with `json`, see `docs/ipc.md`).
+    DesktopIcons,
 }
 
 /// Requests understood by the FX service (wallpapers and RGB).

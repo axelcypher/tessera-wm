@@ -550,7 +550,10 @@ impl WindowManager {
             | C::QuickSave
             | C::QuickLoad
             | C::Save(_)
-            | C::Load(_) => Ok(()),
+            | C::Load(_)
+            | C::ShowDesktopIcons
+            | C::HideDesktopIcons
+            | C::ToggleDesktopIcons => Ok(()),
         }
     }
 

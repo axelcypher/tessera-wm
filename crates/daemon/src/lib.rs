@@ -18,8 +18,8 @@
 //! * **Mover thread** (Windows only): window animations and delayed position fix-ups after moves
 //!   between monitors with different DPI ([`motion`]).
 //! * **Style worker** (Windows only): changes that make Windows send messages to other
-//!   applications' windows (transparency, title bars, placement); a window whose application
-//!   does not respond only holds up its own changes ([`style_queue`]).
+//!   applications' windows (transparency, title bars, placement, the desktop icons); a window
+//!   whose application does not respond only holds up its own changes ([`style_queue`]).
 //! * **Writer thread** ([`store::Writer`]): writes the state files.
 //! * **Community rules thread** ([`community`]): downloads komorebi's community application
 //!   rules periodically (HTTPS) and hands new versions to the manager.
@@ -31,6 +31,7 @@
 
 pub mod community;
 pub mod descriptions;
+pub mod desktop_icons;
 pub mod hotkeys;
 pub mod icon;
 pub mod ipc;

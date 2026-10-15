@@ -51,6 +51,7 @@
 | [`visible-windows`](#tesserac-visible-windows) | Print the windows on the visible workspaces of every monitor as JSON. |
 | [`fx`](#tesserac-fx) | Control animated wallpapers and RGB devices. |
 | [`rules`](#tesserac-rules) | Window rules: the status and update of komorebi's community application rules. |
+| [`desktop-icons`](#tesserac-desktop-icons) | Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change it. |
 | [`paths`](#tesserac-paths) | Print configuration and data paths. |
 
 ## `tesserac start`
@@ -355,6 +356,16 @@ Usage: `tesserac rules community [OPTIONS]`
 Check for a new version of the community application rules now and wait for the result.
 
 Usage: `tesserac rules update`
+
+## `tesserac desktop-icons`
+
+Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change it.
+
+Usage: `tesserac desktop-icons [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON. |
 
 ## `tesserac paths`
 

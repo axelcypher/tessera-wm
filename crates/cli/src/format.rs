@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
+use tessera_config::desktop_icons::DesktopIconsStatus;
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -94,6 +95,45 @@ pub fn time(t: u64, now: u64) -> String {
     format!("{} ({})", format_time(t), relative_time(t, now))
 }
 
+/// `tesserac desktop-icons`.
+#[must_use]
+pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
+    let mut out = String::new();
+    let state = if s.paused {
+        "as Windows draws them (Tessera is paused)".to_owned()
+    } else if s.hidden {
+        "hidden (show-desktop-icons shows them)".to_owned()
+    } else if s.auto_hidden {
+        "faded out by auto-hide (move the mouse onto the desktop)".to_owned()
+    } else if s.opacity < 100 && s.opacity_supported {
+        format!("shown at {} %", s.opacity)
+    } else {
+        "shown".to_owned()
+    };
+    let _ = writeln!(out, "desktop icons: {state}");
+    let opacity = if s.opacity_supported {
+        format!("{} %", s.opacity)
+    } else {
+        format!("{} % configured, not available on this system (only shown and hidden)", s.opacity)
+    };
+    let _ = writeln!(out, "opacity:       {opacity}");
+    let auto = if s.auto_hide {
+        format!("after {} s without activity over the desktop", s.auto_hide_delay_ms as f64 / 1000.0)
+    } else {
+        "off".to_owned()
+    };
+    let _ = writeln!(out, "auto-hide:     {auto}");
+    let now = if s.visible { format!("shown, alpha {}", s.alpha) } else { "hidden".to_owned() };
+    let _ = writeln!(out, "applied:       {now}");
+    if let Some(p) = &s.problem {
+        let _ = writeln!(out, "problem:       {p}");
+    }
+    if s.locked {
+        let _ = writeln!(out, "policy:        desktop_icons.hidden is locked (the commands are refused)");
+    }
+    out
+}
+
 /// `tesserac rules community`.
 #[must_use]
 pub fn community_status(s: &CommunityStatus, now: u64) -> String {
@@ -142,6 +182,30 @@ mod tests {
         let table = command_table(tessera_core::command::COMMANDS);
         assert!(table.contains("focus <left|right|up|down>"));
         assert!(table.contains("Workspace:"));
+    }
+
+    #[test]
+    fn renders_the_desktop_icons_status() {
+        let mut s = DesktopIconsStatus {
+            opacity: 40,
+            auto_hide: true,
+            auto_hide_delay_ms: 5000,
+            visible: true,
+            alpha: 102,
+            opacity_supported: true,
+            ..DesktopIconsStatus::default()
+        };
+        let text = desktop_icons_status(&s);
+        assert!(text.starts_with("desktop icons: shown at 40 %\n"), "{text}");
+        assert!(text.contains("after 5 s without activity"), "{text}");
+        s.opacity_supported = false;
+        s.problem = Some("refused".into());
+        s.auto_hidden = true;
+        s.locked = true;
+        let text = desktop_icons_status(&s);
+        assert!(text.contains("faded out by auto-hide"), "{text}");
+        assert!(text.contains("not available on this system") && text.contains("problem:       refused"), "{text}");
+        assert!(text.contains("locked"), "{text}");
     }
 
     #[test]
