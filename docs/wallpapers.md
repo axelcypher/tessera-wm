@@ -668,7 +668,8 @@ across an edge also when the neighbours render at different internal resolutions
 or portrait monitor limited by `max_render_height` next to a 1080p one): the density stays the
 same, and a star that falls on a render pixel larger than a canvas pixel is drawn that large. A
 render pixel larger than a cell (more than 3 canvas pixels: a 4K monitor in software rendering,
-a very low `render_scale`) shows the stars of all cells in it, so none is left out.
+a very low `render_scale`) shows a star when one of the cells starting in it has one, so none is
+left out (it looks at up to 4 × 4 cells, enough up to 12 canvas pixels per render pixel).
 Smoothed edges (the mountain ridge, wave and bar outlines) are sized in render pixels
 (`canvas_rect.w / resolution.y` canvas pixels each), so they are equally sharp on every
 monitor.
@@ -887,8 +888,11 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   on helper threads, never by the renderer or by the thread that decides what is shown, so a
   slow or unreachable network drive never stalls the other monitors, the widgets, the LEDs, the
   pausing or `tesserac fx` (only the cache of the built-in shaders under `%LOCALAPPDATA%` is
-  read by the renderer, when it creates its GPU device). A replaced file is noticed by a helper
-  thread the next time the plan is decided (a workspace switch, a pause) and then loaded again.
+  read by the renderer, when it creates its GPU device). This includes the start: only the
+  configuration file itself is read before the service runs (the configuration check of the
+  start does not look for image and video files), and the wallpapers appear once the package
+  directories are scanned. A replaced file is noticed by a helper thread the next time the plan
+  is decided (a workspace switch, a pause) and then loaded again.
 * **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
   `color`) is shown instead. The configuration check warns about missing files and unknown file
   types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,

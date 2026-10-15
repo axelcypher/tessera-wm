@@ -38,7 +38,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::hotkey::Hotkey;
 use crate::policy::ALL_SETTINGS;
-use crate::validate::{Diagnostic, Severity, validate};
+use crate::validate::{Diagnostic, Severity, validate_with};
 use crate::{Config, paths, trust};
 
 /// Maximum accepted configuration file size (protects against accidental huge files).
@@ -128,11 +128,15 @@ pub struct LoadOptions {
     /// Only apply machine files that are owned by and writable only by administrators (see
     /// [`crate::trust`]). Disable this for tests and tools that read explicitly given files.
     pub verify_machine_files: bool,
+    /// Warn about image and video files the configuration names that do not exist (see
+    /// [`crate::validate::validate_with`]). Off where a file on a network drive that is away must
+    /// not hold up the caller (the start of the FX service).
+    pub check_files: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        Self { verify_machine_files: true }
+        Self { verify_machine_files: true, check_files: true }
     }
 }
 
@@ -141,13 +145,19 @@ impl LoadOptions {
     /// builds whose machine directory was relocated with `TESSERA_MACHINE_HOME`.
     #[must_use]
     pub fn standard() -> Self {
-        Self { verify_machine_files: paths::machine_home_override().is_none() }
+        Self { verify_machine_files: paths::machine_home_override().is_none(), check_files: true }
     }
 
     /// Options that apply machine files without verifying their permissions.
     #[must_use]
     pub const fn unverified() -> Self {
-        Self { verify_machine_files: false }
+        Self { verify_machine_files: false, check_files: true }
+    }
+
+    /// These options without looking for the image and video files the configuration names.
+    #[must_use]
+    pub const fn without_file_checks(self) -> Self {
+        Self { check_files: false, ..self }
     }
 }
 
@@ -845,7 +855,12 @@ fn load_layers(
     let inputs = Inputs {
         defaults: defaults.as_ref(),
         user: user.as_ref(),
-        ..Inputs::new(sources, user_file_exists, policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply))
+        ..Inputs::new(
+            sources,
+            user_file_exists,
+            policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply),
+            options.check_files,
+        )
     };
     assemble(&inputs, warnings)
 }
@@ -875,11 +890,13 @@ struct Inputs<'a> {
     /// Entries of the user file that are left out because they conflict with the machine files
     /// (only for the message of [`load_from_with_fallback`]).
     conflicts: &'a [String],
+    /// See [`LoadOptions::check_files`].
+    check_files: bool,
 }
 
 impl<'a> Inputs<'a> {
-    const fn new(sources: &'a Sources, user_file_exists: bool, policy: PolicyUse<'a>) -> Self {
-        Self { sources, defaults: None, user: None, user_file_exists, policy, conflicts: &[] }
+    const fn new(sources: &'a Sources, user_file_exists: bool, policy: PolicyUse<'a>, check_files: bool) -> Self {
+        Self { sources, defaults: None, user: None, user_file_exists, policy, conflicts: &[], check_files }
     }
 }
 
@@ -1061,7 +1078,7 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
         origin: "merged configuration".into(),
         message: e.to_string(),
     })?;
-    let diagnostics = validate(&config);
+    let diagnostics = validate_with(&config, inputs.check_files);
     let (errors, mut warnings): (Vec<Diagnostic>, Vec<Diagnostic>) =
         diagnostics.into_iter().partition(|d| d.severity == Severity::Error);
     if !errors.is_empty() {
@@ -1159,7 +1176,11 @@ fn without_conflicts(
 ) -> Option<(Parsed, Vec<String>, Vec<Diagnostic>)> {
     let attempt = |user: &Parsed, policy: PolicyUse<'_>| {
         assemble(
-            &Inputs { defaults, user: Some(user), ..Inputs::new(base.sources, base.user_file_exists, policy) },
+            &Inputs {
+                defaults,
+                user: Some(user),
+                ..Inputs::new(base.sources, base.user_file_exists, policy, base.check_files)
+            },
             Vec::new(),
         )
     };
@@ -1276,7 +1297,7 @@ pub fn load_from_with_fallback(sources: &Sources, options: &LoadOptions) -> (Loa
         (loaded, Some(message))
     };
     for mode in modes {
-        let base = Inputs::new(sources, user_file_exists, mode);
+        let base = Inputs::new(sources, user_file_exists, mode, options.check_files);
         // The user file is left out when every setting is locked.
         if let (Some(user), false) = (&user, matches!(mode, PolicyUse::LockAll)) {
             for &chosen_defaults in &defaults_choices {

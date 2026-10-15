@@ -33,6 +33,9 @@ use crate::watch::PackageWatcher;
 
 /// How long an IPC request may wait for the controller.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a request that names or lists packages waits for the package scan it started (a
+/// package directory on a network drive that is away); then it is answered from the last scan.
+const SCAN_WAIT: Duration = Duration::from_secs(2);
 /// First reconnect delay of the daemon subscription.
 const DAEMON_BACKOFF_MIN: Duration = Duration::from_millis(500);
 /// Longest reconnect delay of the daemon subscription.
@@ -81,6 +84,14 @@ pub fn standard_loader(user: Option<PathBuf>) -> ConfigLoader {
     })
 }
 
+/// A request waiting for the package scan it started (see [`Service::scan_for`]).
+struct Parked {
+    request: FxRequest,
+    reply: oneshot::Sender<Response>,
+    generation: u64,
+    until: Instant,
+}
+
 /// The controller thread's state.
 pub struct Controller<P: Platform> {
     service: Service,
@@ -97,6 +108,8 @@ pub struct Controller<P: Platform> {
     watched_dirs: Vec<PathBuf>,
     /// When the wallpaper schedule changes next ([`Input::Tick`] is handled then).
     deadline: Option<Instant>,
+    /// Requests waiting for a package scan (answered in order).
+    parked: Vec<Parked>,
 }
 
 impl<P: Platform> std::fmt::Debug for Controller<P> {
@@ -132,11 +145,13 @@ impl<P: Platform> Controller<P> {
             package_watcher: None,
             watched_dirs: Vec::new(),
             deadline: None,
+            parked: Vec::new(),
         }
     }
 
     /// Runs until [`ControlEvent::Shutdown`] or until every sender is gone. Between events
-    /// the thread sleeps; it only wakes up by itself when the wallpaper schedule changes.
+    /// the thread sleeps; it only wakes up by itself when the wallpaper schedule changes or a
+    /// request stops waiting for a package scan.
     pub fn run(mut self) {
         let sender = self.sender.clone();
         self.service.work_in_background(move |input| {
@@ -146,10 +161,16 @@ impl<P: Platform> Controller<P> {
         let outputs = self.service.start();
         self.apply(outputs);
         loop {
-            let event = match self.deadline {
+            let wake = self.parked.iter().map(|p| p.until).chain(self.deadline).min();
+            let event = match wake {
                 Some(at) => match self.events.recv_deadline(at) {
                     Ok(event) => event,
                     Err(RecvTimeoutError::Timeout) => {
+                        let now = Instant::now();
+                        self.answer_parked(now);
+                        if self.deadline.is_none_or(|d| d > now) {
+                            continue;
+                        }
                         tracing::debug!("wallpaper schedule changes");
                         ControlEvent::Input(Input::Tick)
                     }
@@ -170,13 +191,16 @@ impl<P: Platform> Controller<P> {
     /// Handles one event; returns `false` to stop.
     pub fn step(&mut self, event: ControlEvent) -> bool {
         let outputs = match event {
-            ControlEvent::Request(request, reply) => {
-                let info = RuntimeInfo { telemetry: self.telemetry.get(), audio: self.audio.get() };
-                let (response, outputs) = self.service.request(request, &info);
-                // The client may have given up (timeout); that is not an error here.
-                let _ = reply.send(response);
-                outputs
-            }
+            ControlEvent::Request(request, reply) => match self.service.scan_for(&request) {
+                // A request that names or lists packages waits for the scan it started (a
+                // package installed just before is found), without blocking the controller.
+                Some(generation) => {
+                    let until = Instant::now() + SCAN_WAIT;
+                    self.parked.push(Parked { request, reply, generation, until });
+                    return true;
+                }
+                None => self.answer(request, reply),
+            },
             ControlEvent::Input(Input::PackagesChanged) => {
                 tracing::debug!("package files changed; rescanning");
                 // A search directory that appeared (or vanished) needs a different watch.
@@ -215,7 +239,29 @@ impl<P: Platform> Controller<P> {
             ControlEvent::Shutdown => return false,
         };
         self.apply(outputs);
+        self.answer_parked(Instant::now());
         true
+    }
+
+    /// Answers a request.
+    fn answer(&mut self, request: FxRequest, reply: oneshot::Sender<Response>) -> Outputs {
+        let info = RuntimeInfo { telemetry: self.telemetry.get(), audio: self.audio.get() };
+        let (response, outputs) = self.service.request(request, &info);
+        // The client may have given up (timeout); that is not an error here.
+        let _ = reply.send(response);
+        outputs
+    }
+
+    /// Answers the parked requests whose scan arrived or that waited long enough.
+    fn answer_parked(&mut self, now: Instant) {
+        while let Some(i) = self.parked.iter().position(|p| self.service.has_scan(p.generation) || p.until <= now) {
+            let p = self.parked.remove(i);
+            if !self.service.has_scan(p.generation) {
+                tracing::debug!("the package scan takes long; answering from the last one");
+            }
+            let outputs = self.answer(p.request, p.reply);
+            self.apply(outputs);
+        }
     }
 
     fn apply(&mut self, outputs: Outputs) {
@@ -511,7 +557,13 @@ mod tests {
         tx.send(ControlEvent::Shutdown).unwrap();
         handle.join().unwrap();
         let log = recorder.0.lock().unwrap().clone();
-        assert_eq!(log, ["windows true", "plan ", "audio false", "plan aurora", "plan plasma"], "{log:?}");
+        // Nothing is emitted before the first package scan (on the scanner thread); whether the
+        // monitors arrive before it decides whether an empty plan comes first.
+        let plans: Vec<&str> =
+            log.iter().map(String::as_str).filter(|e| e.starts_with("plan") && *e != "plan ").collect();
+        assert_eq!(log.first().map(String::as_str), Some("windows true"), "{log:?}");
+        assert!(log.iter().any(|e| e == "audio false"), "{log:?}");
+        assert_eq!(plans, ["plan aurora", "plan plasma"], "{log:?}");
         assert_eq!(notifications.try_recv().unwrap().event, "wallpaper-changed");
 
         // After shutdown, requests fail cleanly instead of hanging.

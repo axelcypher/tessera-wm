@@ -30,6 +30,8 @@ mod render;
 mod review_p11;
 #[cfg(test)]
 mod review_p11a2;
+#[cfg(test)]
+mod review_p11a3;
 mod ui;
 mod util;
 mod video;
@@ -150,9 +152,13 @@ fn join_with_timeout(name: &str, handle: std::thread::JoinHandle<()>) {
 
 /// Loads the configuration like the daemon: what cannot be applied is left out and the machine
 /// policy stays enforceable (fail closed). Returns the configuration, the keys the policy locks at
-/// runtime and the error, if not everything could be applied.
+/// runtime and the error, if not everything could be applied. The image and video files it names
+/// are not looked at here (one on a network drive that is away would hold up the start for about
+/// 20 seconds); the renderer reports missing ones.
 fn load_config(args: &Args) -> (Config, Vec<String>, Option<String>) {
-    let (loaded, error) = tessera_config::load_with_fallback(args.config.as_deref());
+    let sources = tessera_config::Sources::standard(args.config.as_deref());
+    let options = tessera_config::LoadOptions::standard().without_file_checks();
+    let (loaded, error) = tessera_config::load_from_with_fallback(&sources, &options);
     for w in &loaded.warnings {
         tracing::warn!("configuration: {w}");
     }
