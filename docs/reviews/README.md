@@ -25,6 +25,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
+| 5 – Animierte Wallpaper und RGB (Nachtrag: Korrekturen, CoolIT-Kühler) | 4 | 8.7 | **bestanden** | [phase-5-attempt-4.md](phase-5-attempt-4.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -86,9 +87,18 @@ abgelegt und begründet die vergebene Note.
   automatisches Neuladen, N2/N3 Suche, N4 „Ebene hinzufügen“, N5 Bilddekodierung im UI-Thread)
   und die kleinen Bedienungsreste sind in `2b5f5dd`, `494311a`, `de93c58` und `6b3c3c4` behoben.
 - **Nach-Review Phase 5:** Der Nachtrag (Versuch 3: QMK, Roccat, Corsair Hydro, HID-Schicht,
-  Szenen mit Parallax) ist mit 8.2 nicht bestanden. Die Korrekturen laufen: M1 (QMK-Keepalive
-  bei stehendem Bild), M2 (CoolIT-Kühler `1b1c:0c04`, vermutlich die H110i des Auftraggebers,
-  bekommen einen eigenen Treiber), N1–N7.
+  Szenen mit Parallax) war mit 8.2 nicht bestanden. Versuch 4 ist mit 8.7 bestanden: M1, M2 und
+  N1–N7 sind behoben. Für M2 gibt es einen CoolIT-Treiber für `1b1c:0c04`, vermutlich die H110i
+  des Auftraggebers; er schreibt nur LED-Register und ist gegen OpenCorsairLink, liquidctl und
+  CorsairLinkPlusPlus geprüft. Offen sind drei niedrige Befunde:
+  - P5v4-N1: Eine Farbe ohne Antwort des Kühlers gilt als gezeigt; bei stehendem Bild bleibt die
+    Pumpe auf der alten Farbe.
+  - P5v4-N2: Das Geräte-Register erkennt Besitzer am Namen; doppelte Namen und ein geändertes
+    `match` umgehen es.
+  - P5v4-N3: Unbekannte Geräte-IDs an `0c04` werden ohne Hinweis in der Doku angesteuert.
+
+  Offen ist außerdem die Prüfung am CoolIT-Kühler: Geräte-ID, Echo der Antworten, Zurücklesen
+  der Farben und die verträgliche Rate.
 - **Phase 7:** Versuch 2 mit 8.7 bestanden. Offen: das Upgrade mit laufendem Tessera ist unter
   Windows nicht erprobt (V2-M1; die Doku sagt das jetzt, die Einstellungsanwendung reagiert
   noch nicht auf `WM_ENDSESSION`), Signatur nur mit exportierbarem Zertifikat vorbereitet
