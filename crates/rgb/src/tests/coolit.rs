@@ -18,7 +18,7 @@ use crate::coolit::{
 };
 use crate::hid::HidDevice;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// One LED of a simulated cooler.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

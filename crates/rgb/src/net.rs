@@ -98,10 +98,36 @@ pub(crate) fn is_timeout(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
+/// A port of 127.0.0.1 that refuses connections for as long as this value lives (tests).
+///
+/// It is the local end of a connection: no listener can take the port meanwhile. A port that a
+/// listener used and closed again (bound and dropped) is free for the next listener of any test
+/// running in parallel, and on a loaded machine one did get it: the test that expected a refusal
+/// then reached the server of another test, and that server got foreign requests.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct ClosedPort {
+    port: u16,
+    _ends: (std::net::TcpStream, std::net::TcpStream),
+}
+
+#[cfg(test)]
+impl ClosedPort {
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn new() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        Self { port: client.local_addr().unwrap().port(), _ends: (client, server) }
+    }
+
+    pub(crate) const fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
-
     use super::*;
 
     #[test]
@@ -112,8 +138,8 @@ mod tests {
 
     #[test]
     fn refused_connection_has_a_helpful_message() {
-        // Bind and drop a listener to get a port that is very likely closed.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let closed = ClosedPort::new();
+        let port = closed.port();
         let stop = AtomicBool::new(false);
         let err = connect("127.0.0.1", port, Duration::from_secs(1), Service::OpenRgb, &stop).unwrap_err();
         assert_eq!(

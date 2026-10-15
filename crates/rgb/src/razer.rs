@@ -57,7 +57,7 @@ pub(crate) const DEFAULT_SDK: &str = "http://localhost:54235";
 pub(crate) const SESSION_PATHS: [&str; 2] = ["/razer/chromasdk", "/razer/chromasdkapp"];
 /// Unchanged colours are re-sent this many times after a session starts.
 const WARMUP_REFRESHES: u32 = 3;
-const WARMUP_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const WARMUP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The LED arrangement of a device category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

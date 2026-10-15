@@ -650,11 +650,15 @@ mod tests {
         (port, connections, requests)
     }
 
+    /// Generous timeouts for a server that does answer: on a loaded machine the test server may
+    /// take a second to accept or answer, and a timeout would fail the request.
+    const PATIENT: Duration = Duration::from_secs(10);
+
     #[test]
     fn client_reuses_connections_and_retries_stale_ones() {
         let stop = AtomicBool::new(false);
         let (port, connections, requests) = serve(usize::MAX);
-        let mut client = HttpClient::new(Duration::from_secs(1), Duration::from_secs(1), Service::Razer);
+        let mut client = HttpClient::new(PATIENT, PATIENT, Service::Razer);
         let url = Url::new("127.0.0.1", port, "/a");
         for _ in 0..3 {
             let r = client.request(Method::Put, &url, Some(b"{}"), &stop).unwrap();
@@ -678,14 +682,26 @@ mod tests {
     #[test]
     fn client_errors() {
         let stop = AtomicBool::new(false);
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut client = HttpClient::new(Duration::from_secs(1), Duration::from_millis(200), Service::Wled);
+        let closed = crate::net::ClosedPort::new();
+        let port = closed.port();
+        // The connection to the silent server below must not time out: only its answer may.
+        let mut client = HttpClient::new(PATIENT, Duration::from_millis(200), Service::Wled);
         let e = client.request(Method::Get, &Url::new("127.0.0.1", port, "/"), None, &stop).unwrap_err();
         assert!(e.to_string().starts_with("connection refused by 127.0.0.1:"), "{e}");
-        // A server that accepts but never answers.
+        // A server that accepts but never answers (the system accepts for it).
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::new("127.0.0.1", silent.local_addr().unwrap().port(), "/json/info");
-        let e = client.request(Method::Get, &url, None, &stop).unwrap_err();
+        // On a loaded Windows machine a connection to a listening socket of this machine failed
+        // now and then (with many test threads connecting at once); that is not what is tested
+        // here, so it is tried again.
+        let mut attempts = 0;
+        let e = loop {
+            attempts += 1;
+            match client.request(Method::Get, &url, None, &stop).unwrap_err() {
+                HttpError::Connect(_) if attempts < 5 => continue,
+                e => break e,
+            }
+        };
         assert!(matches!(e, HttpError::Timeout { .. }), "{e}");
         assert_eq!(WorkerError::from(e), WorkerError::Failed(format!("no answer from {url} within 200 ms")));
         assert_eq!(WorkerError::from(HttpError::Stopped), WorkerError::Stopped);

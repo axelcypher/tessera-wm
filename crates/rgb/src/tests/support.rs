@@ -16,13 +16,24 @@ use crate::openrgb::protocol::{HEADER_LEN, Header, packet as id};
 use crate::worker::Timing;
 use crate::{ConnectionState, DeviceManager, DeviceStatus};
 
-/// Short timeouts so reconnects and keepalives happen within milliseconds.
+/// How long a test waits for something that should happen (polled, so only a failing test waits
+/// that long). Generous, so that a loaded machine (a build next to the tests, many test threads)
+/// does not fail them.
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
+
+/// Short delays so reconnects and keepalives happen within milliseconds.
+///
+/// The timeouts for answers that the mock servers do give are generous instead: on a loaded
+/// machine a mock may take a second to accept or answer, and a timeout then fails the connection
+/// with an error the test does not expect (a "refused" connection, a missing answer, a second
+/// session). Tests of a server that never answers set a short timeout themselves.
 pub(crate) fn fast_timing() -> Timing {
     Timing {
-        connect: Duration::from_millis(500),
-        io: Duration::from_millis(500),
-        reply: Duration::from_secs(1),
-        version_reply: Duration::from_millis(150),
+        connect: Duration::from_secs(5),
+        io: Duration::from_secs(5),
+        reply: Duration::from_secs(5),
+        // Waited for in full by servers of protocol 0, which never answer the version request.
+        version_reply: Duration::from_secs(1),
         backoff_min: Duration::from_millis(20),
         backoff_max: Duration::from_millis(200),
         stable_after: Duration::from_secs(10),
@@ -46,6 +57,14 @@ pub(crate) fn manager(config: &RgbConfig) -> DeviceManager {
 
 pub(crate) fn config(json: serde_json::Value) -> RgbConfig {
     serde_json::from_value(json).unwrap()
+}
+
+/// Joins the thread of a mock server. Its panic fails the test, but not while the test fails
+/// already: a second panic would abort the test binary and hide every result.
+fn join(thread: JoinHandle<()>) {
+    if thread.join().is_err() && !std::thread::panicking() {
+        panic!("a thread of a mock server panicked");
+    }
 }
 
 /// Polls `f` every few milliseconds until it returns `Some` or `timeout` passes.
@@ -76,7 +95,7 @@ pub(crate) fn status(manager: &DeviceManager, name: &str) -> DeviceStatus {
 }
 
 pub(crate) fn wait_state(manager: &DeviceManager, name: &str, state: ConnectionState) -> DeviceStatus {
-    wait_for(&format!("{name} to be {state:?}"), Duration::from_secs(5), || {
+    wait_for(&format!("{name} to be {state:?}"), WAIT, || {
         manager.devices().into_iter().find(|d| d.name == name && d.state == state)
     })
 }
@@ -206,7 +225,7 @@ impl MockOpenRgb {
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
-            t.join().unwrap();
+            join(t);
         }
     }
 }
@@ -217,8 +236,27 @@ impl Drop for MockOpenRgb {
     }
 }
 
+/// Reads of the mocks' connections never block: on Windows a socket accepted from a non-blocking
+/// listener is non-blocking too (on Unix it is made so here). A read without data returns at once
+/// and the mock pauses briefly ([`idle`]); without the pause the connection threads spun and, on
+/// a loaded machine, starved the threads under test until answers came too late (the flaky
+/// network tests). Read timeouts are not used: after a timed-out read Windows leaves the
+/// connection in an undefined state.
+fn nonblocking(stream: &TcpStream) {
+    stream.set_nonblocking(true).unwrap();
+}
+
+/// After a read found no data: a short pause instead of spinning.
+fn idle(e: &io::Error) -> bool {
+    let waiting = crate::net::is_timeout(e);
+    if waiting {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    waiting
+}
+
 fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicBool) {
-    stream.set_read_timeout(Some(Duration::from_millis(3))).unwrap();
+    nonblocking(&stream);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 65536];
     loop {
@@ -236,7 +274,7 @@ fn serve_openrgb(mut stream: TcpStream, state: &Mutex<MockState>, stop: &AtomicB
                 return;
             }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(e) if idle(&e) => {}
             Err(_) => {
                 state.lock().unwrap().events.push(Event::Disconnected);
                 return;
@@ -400,7 +438,7 @@ impl Drop for HttpMock {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
-            t.join().unwrap();
+            join(t);
         }
     }
 }
@@ -416,14 +454,14 @@ fn read_line(reader: &mut BufReader<TcpStream>, line: &mut String, stop: &Atomic
             Ok(0) => return false,
             Ok(_) if line.ends_with('\n') => return true,
             Ok(_) => {}
-            Err(e) if crate::net::is_timeout(&e) => {}
+            Err(e) if idle(&e) => {}
             Err(_) => return false,
         }
     }
 }
 
 fn serve_http(stream: TcpStream, requests: &Mutex<Vec<Request>>, stop: &AtomicBool, handler: &Handler) {
-    stream.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    nonblocking(&stream);
     let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -451,7 +489,7 @@ fn serve_http(stream: TcpStream, requests: &Mutex<Vec<Request>>, stop: &AtomicBo
             match reader.read(&mut body[read..]) {
                 Ok(0) => return,
                 Ok(n) => read += n,
-                Err(e) if crate::net::is_timeout(&e) => {}
+                Err(e) if idle(&e) => {}
                 Err(_) => return,
             }
         }
@@ -512,7 +550,7 @@ impl Drop for RawServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
-            t.join().unwrap();
+            join(t);
         }
     }
 }
@@ -630,7 +668,7 @@ pub(crate) fn hid_manager(bus: SimBus, backend: &str, extra: serde_json::Value) 
 
 /// Waits until the device `name` failed and returns its error.
 pub(crate) fn wait_failure(manager: &DeviceManager, name: &str) -> String {
-    let error = wait_for("the failure", Duration::from_secs(5), || {
+    let error = wait_for("the failure", WAIT, || {
         let s = status(manager, name);
         (s.state == ConnectionState::Failed).then_some(s.error)
     });

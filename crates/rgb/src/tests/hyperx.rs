@@ -18,7 +18,7 @@ use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink};
 use crate::hyperx::{MATRIX_KEEPALIVE, MATRIX_LEDS, MIN_INTERVAL, ZONES_KEEPALIVE, matrix_cell};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 /// How long the simulated QuadCast S keeps the host's colours without a frame (the real one: not
 /// known; the sources repeat the frame every 50–55 ms). Generous, so that a busy test machine
 /// does not fail the keepalive test.

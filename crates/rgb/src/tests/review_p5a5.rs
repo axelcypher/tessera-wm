@@ -40,7 +40,7 @@ use crate::openrgb::protocol::testing::TestController;
 use crate::spec::DeviceSpec;
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// A small deterministic random generator (xorshift64).
 struct Rng(u64);
@@ -428,22 +428,32 @@ fn ok_fusion2_sends_only_lighting_commands_in_random_sessions() {
         let description =
             format!("scenario {scenario}: {pid:04x} #{device_num} on {board:?}, counts {initial:02x?}, {devices:?}");
         let (mut m, other) = ite_manager(&c, board, json!(devices), 120, None);
+        // The actions get their own generator: how many fit into the 400 ms depends on the
+        // machine, and the scenarios that follow must not (they did, so that on a loaded machine
+        // no scenario raised a count class now and then).
+        let mut actions = Rng(0x0A11_CE5E_ED00_0000 | scenario);
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(400) {
-            match rng.below(16) {
+            match actions.below(16) {
                 0 => m.all_off(),
-                1 => c.lock().unwrap().fail = 1 + rng.below(3),
+                1 => c.lock().unwrap().fail = 1 + actions.below(3),
                 _ => {
-                    let k = rng.next();
+                    let k = actions.next();
                     let (a, b) = (f32::from((k & 0xFF) as u8) / 255.0, f32::from(((k >> 8) & 0xFF) as u8) / 255.0);
                     m.render(&move |x: f32, y: f32| [(a + x) % 1.0, y, b], 1.0);
                 }
             }
-            std::thread::sleep(Duration::from_millis(3 + rng.below(10) as u64));
+            std::thread::sleep(Duration::from_millis(3 + actions.below(10) as u64));
         }
         c.lock().unwrap().fail = 0;
-        // Time for a reconnect (backoff at most 0.2 s here), then the hand-back.
+        // Time for a reconnect (backoff at most 0.2 s here), then the hand-back. On a loaded
+        // machine connecting may take longer: wait until no device is still connecting.
         render_for(&mut m, Duration::from_millis(600), Duration::from_millis(5), &|x, y, _| [x, y, 0.4]);
+        wait_for("the devices to connect", T, || {
+            m.render(&|x, y| [x, y, 0.4], 1.0);
+            std::thread::sleep(Duration::from_millis(5));
+            m.devices().iter().all(|d| d.state != ConnectionState::Connecting).then_some(())
+        });
         m.shutdown();
 
         let s = c.lock().unwrap();

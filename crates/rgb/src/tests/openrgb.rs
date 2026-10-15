@@ -1,7 +1,6 @@
 //! The OpenRGB client against a mock SDK server.
 
 use std::io::Write;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use serde_json::json;
@@ -11,7 +10,7 @@ use crate::ConnectionState;
 use crate::color::Rgb;
 use crate::openrgb::protocol::testing::{TestController, packet};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 fn auto_config(port: u16) -> tessera_config::RgbConfig {
     config(json!({ "enabled": true, "fps": 120, "openrgb": { "host": "127.0.0.1", "port": port } }))
@@ -247,7 +246,8 @@ fn garbage_from_the_server_fails_the_connection_without_panicking() {
 
 #[test]
 fn refused_connections_explain_what_to_check() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let closed = crate::net::ClosedPort::new();
+    let port = closed.port();
     let cfg = config(json!({
         "enabled": true,
         "openrgb": { "host": "127.0.0.1", "port": port, "auto_add": false },
