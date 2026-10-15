@@ -830,7 +830,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let (config, report) = migrate(&input);
     let body = config.to_minimal_toml().context("cannot serialize the migrated configuration")?;
     let text = format!(
-        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
+        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json\n\
          # Migrated from {origin} by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );

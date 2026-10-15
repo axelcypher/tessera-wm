@@ -622,7 +622,7 @@ pub fn migrate_komorebi(files: &KomorebiFiles, target: &Path) -> Result<Migratio
     let (config, report) = cfg::migrate::migrate(&input);
     let body = config.to_minimal_toml().map_err(|e| format!("cannot serialize the result: {e}"))?;
     let toml = format!(
-        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
+        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json\n\
          # Migrated from {origin} by the Tessera settings. Values not listed here use Tessera's defaults.\n\n{body}"
     );
     if let Some(e) = text_error(&toml, "migrated configuration") {
