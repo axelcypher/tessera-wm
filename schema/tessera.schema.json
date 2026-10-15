@@ -1125,7 +1125,7 @@
       "type": "object",
       "properties": {
         "auto_hide": {
-          "description": "Fade the icons out after `auto_hide_delay` seconds without mouse activity over the\ndesktop; they fade in again when the mouse moves onto the desktop, the desktop is clicked\nor shown (Win+D), or has the keyboard focus.",
+          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key is typed while it has the focus.",
           "type": "boolean",
           "default": false
         },

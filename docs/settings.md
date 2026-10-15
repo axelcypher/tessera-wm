@@ -181,9 +181,11 @@ The **Desktop icons** tab of the Wallpaper page edits `[desktop_icons]`
 switches to **hide the icons** while Tessera runs and for **auto-hide**, a slider for the
 **auto-hide delay** (1 second to an hour, only while auto-hide is on) and one for the **fade**
 (0–2 seconds), each with a short help line. **Hide / show now** and **Show now** run
-`toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out. Windows' own
-*Show desktop icons* setting is not changed; `tesserac desktop-icons` tells whether the opacity
-is available on the system.
+`toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out (disabled
+while the machine policy locks the commands). A status line below them shows what the running
+Tessera does with the icons (shown, at which opacity, hidden, faded out by auto-hide, paused),
+whether the opacity is not available on the system and why. Windows' own *Show desktop icons*
+setting is not changed.
 
 ### Rules
 

@@ -27,9 +27,9 @@ pub struct DesktopIconsConfig {
     /// Hide the desktop icons while Tessera runs (`toggle-desktop-icons` shows them again).
     /// The shell's "Show desktop icons" setting stays as it is.
     pub hidden: bool,
-    /// Fade the icons out after `auto_hide_delay` seconds without mouse activity over the
-    /// desktop; they fade in again when the mouse moves onto the desktop, the desktop is clicked
-    /// or shown (Win+D), or has the keyboard focus.
+    /// Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they
+    /// fade in again when the mouse moves onto the visible desktop, the desktop gets the focus
+    /// (a click, Win+D, an empty workspace), or a key is typed while it has the focus.
     pub auto_hide: bool,
     /// Seconds without activity over the desktop before the icons fade out (1–3600).
     #[schemars(range(min = 1, max = 3600))]
@@ -64,13 +64,6 @@ impl DesktopIconsConfig {
     pub fn fade_ms(&self) -> u64 {
         seconds_to_ms(self.fade, FADE_RANGE)
     }
-
-    /// Whether Tessera changes the icons at all with these settings (otherwise it leaves them
-    /// alone until a command hides them).
-    #[must_use]
-    pub fn changes_icons(&self) -> bool {
-        self.opacity < 100 || self.hidden || self.auto_hide
-    }
 }
 
 fn seconds_to_ms(seconds: f64, (min, max): (f64, f64)) -> u64 {
@@ -98,9 +91,9 @@ pub struct DesktopIconsStatus {
     pub auto_hidden: bool,
     /// Window management is paused (the icons are shown as Windows draws them).
     pub paused: bool,
-    /// What Tessera asks for now: the icons are shown.
+    /// The look Tessera asked for last (not read back from the window): the icons are shown.
     pub visible: bool,
-    /// What Tessera asks for now: the opacity as an alpha value (0–255).
+    /// The look Tessera asked for last: the opacity as an alpha value (0–255).
     pub alpha: u8,
     /// The opacity of the icons can be changed on this system. `false` after a failure: the
     /// icons are only shown and hidden then, without fades.
@@ -120,10 +113,8 @@ mod tests {
     fn values_are_converted_and_clamped() {
         let mut c = DesktopIconsConfig::default();
         assert_eq!(c.alpha(), 255);
-        assert!(!c.changes_icons());
         c.opacity = 40;
         assert_eq!(c.alpha(), 102);
-        assert!(c.changes_icons());
         c.opacity = 0;
         assert_eq!(c.alpha(), 26, "never below 10 %");
         c.opacity = 200;

@@ -271,6 +271,9 @@ impl App {
                     if became_running && self.page == Page::Rules {
                         self.worker.send(Job::CommunityStatus);
                     }
+                    if became_running && self.page == Page::Wallpaper {
+                        self.worker.send(Job::DesktopIconsStatus);
+                    }
                 }
                 Event::State(result) => {
                     self.live.snapshot_pending = false;
@@ -300,6 +303,9 @@ impl App {
                     }
                     (CommandReason::User, Ok(msg)) => {
                         self.notice(NoticeKind::Success, msg.unwrap_or_else(|| format!("{command}: done")));
+                        if command.ends_with("desktop-icons") {
+                            self.worker.send(Job::DesktopIconsStatus);
+                        }
                     }
                     (CommandReason::User, Err(e)) => self.notice(NoticeKind::Error, format!("{command}: {e}")),
                 },
@@ -334,6 +340,16 @@ impl App {
                     }
                 }
                 Event::CommunityStatus(result) => self.community_status(result),
+                Event::DesktopIcons(result) => match result {
+                    Ok(status) => {
+                        self.live.desktop_icons = Some(status);
+                        self.live.desktop_icons_error = None;
+                    }
+                    Err(e) => {
+                        self.live.desktop_icons = None;
+                        self.live.desktop_icons_error = Some(e);
+                    }
+                },
                 Event::CommunityUpdate(result) => match result {
                     Ok(_) => self.community_poll = Some(Instant::now() + COMMUNITY_POLL / 2),
                     Err(e) => {
@@ -911,6 +927,9 @@ impl App {
                 self.fetch_state();
             }
             _ => {}
+        }
+        if self.page == Page::Wallpaper && self.live.running() {
+            self.worker.send(Job::DesktopIconsStatus);
         }
         if self.page == Page::Rules {
             if self.live.running() {

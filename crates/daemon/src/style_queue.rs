@@ -35,6 +35,20 @@ impl<K: Copy + Ord, C> StyleQueue<K, C> {
         }
     }
 
+    /// Like [`Self::submit`], but if commands for `window` wait and the last of them `replaces`
+    /// matches, `cmd` takes its place instead of queueing behind it: of a series of commands that
+    /// supersede each other (the looks of the desktop icons during a fade) only the latest waits.
+    pub fn submit_latest(&mut self, window: K, cmd: C, replaces: impl Fn(&C) -> bool, exec: impl FnOnce(&C) -> bool) {
+        if let Some(queue) = self.waiting.get_mut(&window) {
+            match queue.back_mut() {
+                Some(last) if replaces(last) => *last = cmd,
+                _ => queue.push_back(cmd),
+            }
+        } else if !exec(&cmd) {
+            self.waiting.entry(window).or_default().push_back(cmd);
+        }
+    }
+
     /// Retries the waiting commands, in order per window, as long as `more` allows. A window
     /// that still does not respond is tried once per call.
     pub fn retry(&mut self, mut exec: impl FnMut(K, &C) -> bool, mut more: impl FnMut() -> bool) {
@@ -106,5 +120,27 @@ mod tests {
         q.submit(3, "x", |_| false);
         q.forget(3);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_of_superseding_commands_waits() {
+        let mut q: StyleQueue<u8, (char, u8)> = StyleQueue::default();
+        let look = |c: &(char, u8)| c.0 == 'l';
+        q.submit_latest(1, ('r', 0), look, |_| false);
+        for alpha in 1..=10 {
+            q.submit_latest(1, ('l', alpha), look, |_| panic!("waits behind the reset"));
+        }
+        let mut done = Vec::new();
+        q.retry(
+            |_, c| {
+                done.push(*c);
+                true
+            },
+            || true,
+        );
+        assert_eq!(done, [('r', 0), ('l', 10)], "the reset, then only the last look");
+        q.submit_latest(2, ('l', 1), look, |_| false);
+        q.submit_latest(2, ('l', 2), look, |_| unreachable!());
+        assert_eq!(q.waiting.get(&2).map(VecDeque::len), Some(1), "a waiting look is replaced too");
     }
 }

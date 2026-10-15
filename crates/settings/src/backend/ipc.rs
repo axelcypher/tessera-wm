@@ -115,6 +115,15 @@ pub fn community_status() -> Result<tessera_config::community::CommunityStatus, 
     }
 }
 
+/// What the daemon does with the desktop icons.
+pub fn desktop_icons_status() -> Result<tessera_config::desktop_icons::DesktopIconsStatus, IpcError> {
+    match request(SERVICE_DAEMON, &Request::DesktopIcons, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => serde_json::from_value(value).map_err(|e| IpcError::Other(e.to_string())),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
 /// Asks the daemon to check for a new version of the community rules (it answers at once).
 pub fn update_community_rules() -> Result<Option<String>, IpcError> {
     into_text(request(SERVICE_DAEMON, &Request::UpdateCommunityRules, DEFAULT_IO_TIMEOUT)?)

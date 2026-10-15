@@ -732,12 +732,16 @@ impl Platform for WinPlatform {
         self.style.send(StyleCmd::DesktopIcons { visible: look.visible, alpha: look.alpha });
     }
 
-    fn reset_desktop_icons(&mut self) {
-        self.style.send(StyleCmd::ResetDesktopIcons);
+    fn reset_desktop_icons(&mut self, changes: tessera_common::desktop::IconChanges) {
+        self.style.send(StyleCmd::ResetDesktopIcons { layered: changes.layered, hidden: changes.hidden });
     }
 
-    fn desktop_icons_changed(&self) -> bool {
+    fn desktop_icons_changed(&self) -> tessera_common::desktop::IconChanges {
         self.style.icons_changed()
+    }
+
+    fn desktop_icons_look(&mut self) -> Option<crate::desktop_icons::Look> {
+        super::icons::current_look()
     }
 
     fn set_desktop_tracking(&mut self, enabled: bool) {

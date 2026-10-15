@@ -8,7 +8,8 @@
 //! (after the split on older builds). The daemon makes the icon view translucent or hides it
 //! from its own process (`tessera` changes only that window, nothing inside Explorer); this
 //! module finds it and gives it back its normal look after a crash (used by the next start and
-//! by `tesserac stop`).
+//! by `tesserac stop`), undoing only what the recovery list says Tessera changed
+//! ([`IconChanges`]).
 
 /// Window classes of the desktop window itself (the window that has the focus when the desktop
 /// was clicked or shown with Win+D).
@@ -20,23 +21,52 @@ pub fn is_desktop_class(class: &str) -> bool {
     DESKTOP_CLASSES.contains(&class)
 }
 
+/// What Tessera changed on the desktop icon view (recorded for crash recovery before the change).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IconChanges {
+    /// Tessera made the view a layered window (translucent).
+    pub layered: bool,
+    /// Tessera hid the view.
+    pub hidden: bool,
+}
+
+impl IconChanges {
+    /// Both changes (what a recovery file of the first format, `"desktop_icons": true`, means).
+    pub const ALL: Self = Self { layered: true, hidden: true };
+
+    /// Whether anything was changed.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.layered || self.hidden
+    }
+
+    /// Both sets of changes.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self { layered: self.layered || other.layered, hidden: self.hidden || other.hidden }
+    }
+}
+
 #[cfg(windows)]
 pub use imp::{
-    RestoreOutcome, find_icon_view, is_desktop_window, is_icon_view, responds, restore_icon_view, shell_hides_icons,
+    RestoreOutcome, find_icon_view, is_desktop_window, is_icon_view, remove_layering, responds, restore_icon_view,
+    shell_hides_icons,
 };
 
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Foundation::{COLORREF, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
     use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetLayeredWindowAttributes, GetParent,
         GetWindowLongPtrW, IsWindow, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG,
         SMTO_ERRORONEXIT, SW_SHOWNA, SendMessageTimeoutW, SetLayeredWindowAttributes, SetWindowLongPtrW,
         ShowWindowAsync, WM_NULL, WS_EX_LAYERED, WS_VISIBLE,
     };
-    use windows::core::w;
+    use windows::core::{PCWSTR, w};
 
     /// Upper bound of top level `WorkerW` windows looked at (there are a handful).
     const MAX_WORKERS: usize = 64;
@@ -99,25 +129,47 @@ mod imp {
         unsafe { GetParent(h) }.is_ok_and(|p| class_name(p) == "SHELLDLL_DefView")
     }
 
-    /// Whether the shell's own "Show desktop icons" setting is off (the shell hides the icon view
-    /// then, and it must stay hidden).
-    #[must_use]
-    pub fn shell_hides_icons() -> bool {
+    /// A DWORD value from the registry, if it exists.
+    fn registry_dword(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<u32> {
         let mut value = 0u32;
         let mut len = u32::try_from(size_of::<u32>()).unwrap_or(4);
         // SAFETY: the output buffer and its size in bytes are valid for the call.
         let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"),
-                w!("HideIcons"),
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&raw mut value).cast()),
-                Some(&raw mut len),
-            )
+            RegGetValueW(root, key, name, RRF_RT_REG_DWORD, None, Some((&raw mut value).cast()), Some(&raw mut len))
         };
-        status == ERROR_SUCCESS && value != 0
+        (status == ERROR_SUCCESS).then_some(value)
+    }
+
+    /// Whether the shell hides the desktop icons on its own: Windows' own "Show desktop icons"
+    /// setting is off (`HideIcons`), or the policy "Hide and disable all items on the desktop"
+    /// (`NoDesktop`) applies. The icon view must stay hidden then.
+    #[must_use]
+    pub fn shell_hides_icons() -> bool {
+        let advanced = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+        let policy = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer");
+        registry_dword(HKEY_CURRENT_USER, advanced, w!("HideIcons")).is_some_and(|v| v != 0)
+            || [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+                .into_iter()
+                .any(|root| registry_dword(root, policy, w!("NoDesktop")).is_some_and(|v| v != 0))
+    }
+
+    /// Removes the layering of the icon view (alpha 255 first, then the style). Returns `false` if
+    /// Explorer does not respond: the view is opaque then, but still layered.
+    #[must_use]
+    pub fn remove_layering(h: HWND, timeout_ms: u32) -> bool {
+        // SAFETY: the attribute change sends no message to Explorer; the style change (which sends
+        // WM_STYLECHANGING) is only made after Explorer answered.
+        unsafe {
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            if !responds(h, timeout_ms) {
+                return false;
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            // Without the layering the view paints itself again.
+            let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+        true
     }
 
     /// Whether the thread of `h` answers a message within `timeout_ms` (Windows that Windows
@@ -148,37 +200,39 @@ mod imp {
     }
 
     /// Gives the desktop icons their normal look back after Tessera stopped without doing so (a
-    /// crash): opaque, without the layering Tessera added, and visible unless the shell's own
-    /// setting hides them. A view layered with a colour key or per-pixel alpha is not Tessera's
-    /// doing and is left alone.
+    /// crash), undoing only what Tessera changed (`changes`, from the recovery list): the
+    /// layering it added (a view layered with a colour key or per-pixel alpha is not Tessera's
+    /// doing and is left alone), and the hiding unless the shell hides the icons on its own by
+    /// now (see [`shell_hides_icons`]).
     #[must_use]
-    pub fn restore_icon_view(timeout_ms: u32) -> RestoreOutcome {
+    pub fn restore_icon_view(timeout_ms: u32, changes: super::IconChanges) -> RestoreOutcome {
         let Some(h) = find_icon_view() else { return RestoreOutcome::NotFound };
         let mut changed = false;
-        // SAFETY: style and attribute queries with valid out pointers on a window that may be
-        // stale (the calls then fail harmlessly). The style change sends WM_STYLECHANGING to
-        // Explorer: it is only made after Explorer answered.
-        unsafe {
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            if ex as u32 & WS_EX_LAYERED.0 != 0 {
+        if changes.layered {
+            // SAFETY: style and attribute queries with valid out pointers on a window that may be
+            // stale (the calls then fail harmlessly).
+            let alpha_layered = unsafe {
                 let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-                if GetLayeredWindowAttributes(h, None, None, Some(&raw mut flags)).is_ok()
+                GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 != 0
+                    && GetLayeredWindowAttributes(h, None, None, Some(&raw mut flags)).is_ok()
                     && flags.contains(LWA_ALPHA)
                     && !flags.contains(LWA_COLORKEY)
-                {
-                    if !responds(h, timeout_ms) {
-                        return RestoreOutcome::NotResponding;
-                    }
-                    let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
-                    SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
-                    let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
-                    changed = true;
+            };
+            if alpha_layered {
+                if !remove_layering(h, timeout_ms) {
+                    return RestoreOutcome::NotResponding;
                 }
+                changed = true;
             }
-            let shown = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+        }
+        if changes.hidden {
+            // SAFETY: plain style query.
+            let shown = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0;
             if !shown && !shell_hides_icons() {
-                // Posted: a busy Explorer cannot block the caller.
-                let _ = ShowWindowAsync(h, SW_SHOWNA);
+                // SAFETY: posted: a busy Explorer cannot block the caller.
+                unsafe {
+                    let _ = ShowWindowAsync(h, SW_SHOWNA);
+                }
                 changed = true;
             }
         }

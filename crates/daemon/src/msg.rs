@@ -112,10 +112,12 @@ pub enum Msg {
     /// The community rules compiled for the configuration, a new version of them, or what the
     /// configured rules override changed (from the updater thread).
     CommunityRules(std::sync::Arc<crate::community::Prepared>),
-    /// The mouse moved over the visible desktop (reported at most a few times per second, and
-    /// only while [`crate::platform::Platform::set_desktop_tracking`] asks for it).
-    DesktopPointer,
-    /// Explorer (the shell) started again (`TaskbarCreated`): its new windows look normal.
+    /// Activity over the desktop: the mouse moved over the visible desktop, or a key was typed
+    /// while the desktop has the focus (reported at most once per second, and only while
+    /// [`crate::platform::Platform::set_desktop_tracking`] asks for it).
+    DesktopActivity,
+    /// The taskbar was created (`TaskbarCreated`): Explorer started again, or rebuilt its taskbar
+    /// (after a DPI change, for example).
     ShellRestarted,
     /// What the platform found out about the desktop icon view.
     DesktopIcons(crate::desktop_icons::IconsReport),
