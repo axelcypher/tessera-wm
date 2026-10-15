@@ -41,6 +41,7 @@
 
 pub mod backend;
 pub mod cli;
+pub mod community;
 pub mod document;
 pub mod hotkeys;
 pub mod icon;

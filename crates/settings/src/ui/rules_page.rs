@@ -1,9 +1,11 @@
 //! App rules: create rules from the windows that are open right now, edit, reorder
-//! and test them against the open windows.
+//! and test them against the open windows; the community rules below them.
 
 use eframe::egui::{self, RichText, Ui};
+use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use toml::{Table, Value};
 
+use crate::community::{Exclusion, exclude_positions};
 use crate::keypath::KeyPath;
 use crate::rules::{self, MatchBy, MatchOp, RuleDraft, SimpleMatcher};
 use crate::strings as s;
@@ -29,6 +31,205 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     builder(ui, ctx);
     ui.separator();
     list(ui, ctx);
+    ui.separator();
+    community(ui, ctx);
+}
+
+fn community_path() -> KeyPath {
+    KeyPath::parse("community_rules")
+}
+
+/// The community rules: switch, status with "Update now", download settings and the searchable,
+/// read-only list whose entries can be excluded.
+fn community(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let path = community_path();
+    widgets::section_title_at(
+        ui,
+        Some((ctx, &path)),
+        "Community rules",
+        Some(
+            "komorebi's community-maintained rules for applications with unusual windows. Tessera downloads them \
+             regularly and applies them below your rules: your rules always win.",
+        ),
+    );
+    generic::fields(ui, ctx, &path, &["enabled"]);
+    community_status(ui, ctx);
+    egui::CollapsingHeader::new("Download settings and exclusions").id_salt("community-settings").show(ui, |ui| {
+        generic::fields(ui, ctx, &path, &["interval_hours", "url", "exclude"]);
+    });
+    community_list(ui, ctx);
+}
+
+fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let now = unix_now();
+    let status = ctx.live.community.clone();
+    let checking = ctx.live.community_updating || status.as_ref().is_some_and(|s| s.checking);
+    ui.horizontal(|ui| {
+        let reason = if !ctx.live.running() {
+            Some(s::NEEDS_DAEMON)
+        } else if status.as_ref().is_some_and(|s| !s.enabled) {
+            Some("The community rules are switched off (save the switch first).")
+        } else if checking {
+            Some("A check is running.")
+        } else {
+            None
+        };
+        let button = ui
+            .add_enabled(reason.is_none(), egui::Button::new("Update now"))
+            .on_hover_text("Check for a new version of the community rules now")
+            .on_disabled_hover_text(reason.unwrap_or_default());
+        if button.clicked() {
+            ctx.act(Action::Job(Job::UpdateCommunityRules));
+        }
+        if checking {
+            ui.spinner();
+        }
+        let text = match (&status, &ctx.live.community_error) {
+            _ if !ctx.live.running() => "Tessera is not running; the list shows the last download.".to_owned(),
+            (Some(s), _) => status_text(s, now),
+            (None, Some(e)) => format!("Status unknown: {e}"),
+            (None, None) => "Asking Tessera…".to_owned(),
+        };
+        ui.label(text);
+    });
+    let Some(s) = status.filter(|_| ctx.live.running()) else { return };
+    if let Some(e) = &s.last_error {
+        let when = s.last_error_at.map(|t| format!(" ({})", relative_time(t, now))).unwrap_or_default();
+        ui.label(
+            RichText::new(format!("The last check failed{when}: {e}. The last good version stays in use."))
+                .color(widgets::ERROR),
+        );
+    }
+    if !s.skipped.is_empty() {
+        let n = s.skipped.len();
+        ui.label(RichText::new(format!("{n} community rule(s) could not be converted (hover for details).")).weak())
+            .on_hover_text(s.skipped.join("\n"));
+    }
+}
+
+/// One line about the community rules in use.
+fn status_text(s: &CommunityStatus, now: u64) -> String {
+    if !s.enabled {
+        return if s.locked { "Switched off by the machine policy." } else { "Switched off." }.to_owned();
+    }
+    let mut parts = vec![format!("{} rules from {} applications in use", s.rules, s.entries)];
+    if s.excluded > 0 {
+        parts.push(format!("{} excluded", s.excluded));
+    }
+    parts.push(match s.downloaded_at {
+        Some(t) => format!("downloaded {} ({})", format_time(t), relative_time(t, now)),
+        None => "not downloaded yet".to_owned(),
+    });
+    if let Some(t) = s.last_check {
+        parts.push(format!("last check {}", relative_time(t, now)));
+    }
+    if let Some(t) = s.next_check.filter(|_| !s.checking) {
+        parts.push(format!("next check {}", relative_time(t.max(now), now)));
+    }
+    parts.join(" · ")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// An action of the "⋯" menu of a community entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExcludeOp {
+    Exclude,
+    Include,
+}
+
+fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let Some(list) = &ctx.live.community_list else {
+        let text =
+            ctx.live.community_list_error.as_deref().unwrap_or(
+                "No community rules have been downloaded yet. Tessera downloads them shortly after it starts.",
+            );
+        widgets::hint(ui, text);
+        return;
+    };
+    let exclude_path = community_path().key("exclude");
+    let strings = |v: Vec<Value>| -> Vec<String> { v.iter().filter_map(Value::as_str).map(str::to_owned).collect() };
+    let effective = ctx.doc.effective_value(&exclude_path).and_then(Value::as_array).cloned().unwrap_or_default();
+    let exclude = strings(effective);
+    let own = strings(ctx.doc.own_items(&exclude_path));
+    let locked = ctx.locked(&exclude_path);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let title = format!("Community entries ({} applications, {} rules)", list.entries.len(), list.rule_count());
+        ui.label(RichText::new(title).strong());
+        ui.add(egui::TextEdit::singleline(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
+    });
+    widgets::hint(
+        ui,
+        "Read-only. An entry's menu button excludes it (community_rules.exclude) or includes it again; save to apply.",
+    );
+    let filter = ctx.state.community_filter.clone();
+    let mut chosen: Option<(String, ExcludeOp)> = None;
+    egui::ScrollArea::vertical().id_salt("community-list").max_height(320.0).show(ui, |ui| {
+        egui::Grid::new("community-grid").striped(true).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+            for entry in list.entries.iter().filter(|e| e.matches(&filter)) {
+                let exclusion = entry.exclusion(&exclude);
+                let mut name = RichText::new(&entry.name);
+                if exclusion == Exclusion::Entry {
+                    name = name.strikethrough().weak();
+                }
+                ui.vertical(|ui| {
+                    ui.label(name);
+                    match exclusion {
+                        Exclusion::Entry => ui.label(RichText::new("excluded").small().weak()),
+                        Exclusion::Partly(n) => ui.label(RichText::new(format!("{n} rule(s) excluded")).small().weak()),
+                        Exclusion::None => ui.label(""),
+                    };
+                });
+                ui.vertical(|ui| {
+                    for rule in &entry.rules {
+                        let mut text =
+                            RichText::new(format!("{} → {}", rule.conditions, rule.effect)).monospace().small();
+                        if entry.rule_excluded(rule, &exclude) {
+                            text = text.strikethrough().weak();
+                        }
+                        ui.label(text);
+                    }
+                });
+                let by_name = exclude_positions(&own, &entry.name);
+                let lock = locked.then_some("The machine policy sets community_rules.exclude.");
+                let inherited = (!exclude_positions(&exclude, &entry.name).is_empty() && by_name.is_empty())
+                    .then_some("Excluded by the machine defaults or policy.");
+                let items = if by_name.is_empty() {
+                    vec![
+                        MenuItem::new(ExcludeOp::Exclude, "Exclude")
+                            .disabled_if(lock.or(inherited))
+                            .hint(format!("Add \"{}\" to community_rules.exclude", entry.name)),
+                    ]
+                } else {
+                    vec![
+                        MenuItem::new(ExcludeOp::Include, "Include again")
+                            .disabled_if(lock)
+                            .hint(format!("Remove \"{}\" from community_rules.exclude", entry.name)),
+                    ]
+                };
+                if let Some(op) = widgets::menu(ui, &items) {
+                    chosen = Some((entry.name.clone(), op));
+                }
+                ui.end_row();
+            }
+        });
+    });
+    match chosen {
+        Some((name, ExcludeOp::Exclude)) => {
+            ctx.insert(&exclude_path, own.len(), Value::String(name.clone()));
+            ctx.act(Action::Notice(NoticeKind::Info, format!("\"{name}\" will be excluded once you save.")));
+        }
+        Some((name, ExcludeOp::Include)) => {
+            // Remove from the end so that the positions stay valid.
+            for i in exclude_positions(&own, &name).into_iter().rev() {
+                ctx.remove(&exclude_path, i);
+            }
+        }
+        None => {}
+    }
 }
 
 fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -328,5 +529,113 @@ pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, cur
     }
     if resp.lost_focus() {
         ctx.doc.end_edit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use tessera_config::community::{CACHE_VERSION, Cache, DEFAULT_URL};
+
+    use super::*;
+    use crate::backend::config::{Layers, schema_json};
+    use crate::backend::ipc::DaemonStatus;
+    use crate::community::CommunityList;
+    use crate::document::Document;
+    use crate::schema::Schema;
+    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::widgets::{Live, UiState};
+
+    fn doc(text: &str) -> Document {
+        let disk = DiskState {
+            path: "tessera.toml".into(),
+            text: text.to_owned(),
+            bom: false,
+            fingerprint: Fingerprint::of(text.as_bytes()),
+        };
+        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
+    }
+
+    fn list() -> CommunityList {
+        let text = r#"{"Steam": {"ignore": [{"kind": "Exe", "id": "steam.exe", "matching_strategy": "Equals"}]},
+            "Zoom": {"floating": [{"kind": "Exe", "id": "Zoom.exe", "matching_strategy": "Equals"}]}}"#;
+        let cache = Cache {
+            version: CACHE_VERSION,
+            source: DEFAULT_URL.into(),
+            fetched_at: 1_700_000_000,
+            checked_at: 1_700_000_000,
+            etag: None,
+            last_modified: None,
+            entries: 2,
+            text: text.into(),
+        };
+        CommunityList::from_cache(&cache).unwrap()
+    }
+
+    /// The page with the community section renders in every state (running or not, with and
+    /// without a list, a failed check, a policy lock).
+    #[test]
+    fn the_community_section_renders() {
+        let status = CommunityStatus {
+            enabled: true,
+            rules: 1,
+            entries: 2,
+            excluded: 1,
+            downloaded_at: Some(1_700_000_000),
+            last_check: Some(1_700_000_000),
+            next_check: Some(1_700_086_400),
+            last_error: Some("timed out".into()),
+            last_error_at: Some(1_700_000_100),
+            skipped: vec!["Odd.weird: unknown category".into()],
+            ..CommunityStatus::default()
+        };
+        let states = [
+            (Some(DaemonStatus::Running { version: "1".into() }), Some(status.clone()), Some(list())),
+            (Some(DaemonStatus::NotRunning), None, Some(list())),
+            (None, None, None),
+            (
+                Some(DaemonStatus::Running { version: "1".into() }),
+                Some(CommunityStatus { enabled: false, locked: true, ..status }),
+                None,
+            ),
+        ];
+        for (daemon, community, list) in states {
+            let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n");
+            let mut state = UiState { community_filter: "s".into(), ..UiState::default() };
+            let live = Live { status: daemon, community, community_list: list, ..Live::default() };
+            let egui_ctx = egui::Context::default();
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    page(ui, &mut ctx);
+                });
+            });
+            assert!(!d.is_dirty(), "rendering changes nothing");
+        }
+    }
+
+    #[test]
+    fn status_line() {
+        let now = 1_700_000_000;
+        let s = CommunityStatus {
+            enabled: true,
+            rules: 366,
+            entries: 226,
+            excluded: 2,
+            downloaded_at: Some(now - 7200),
+            last_check: Some(now - 60),
+            next_check: Some(now + 86_000),
+            ..CommunityStatus::default()
+        };
+        let text = status_text(&s, now);
+        assert!(text.starts_with("366 rules from 226 applications in use · 2 excluded · downloaded "), "{text}");
+        assert!(text.ends_with("(2 h ago) · last check 1 min ago · next check in 23 h"), "{text}");
+        let off = CommunityStatus { enabled: false, locked: true, ..CommunityStatus::default() };
+        assert_eq!(status_text(&off, now), "Switched off by the machine policy.");
+        let never = CommunityStatus { enabled: true, ..CommunityStatus::default() };
+        assert!(status_text(&never, now).contains("not downloaded yet"));
     }
 }

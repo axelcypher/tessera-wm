@@ -12,7 +12,9 @@ commands, and able to migrate a komorebi setup in one step.
 * **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
 * **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,
   regex): ignore, float or tile windows and give applications a fixed workspace, monitor,
-  position or size.
+  position or size. komorebi's **community application rules** are downloaded and kept up to
+  date automatically (once a day, below your own rules; can be switched off or locked by
+  policy).
 * **Multi-monitor:** monitors are identified by serial number, device id or name; hot-plugging
   restores the windows of a monitor that comes back.
 * **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always

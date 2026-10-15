@@ -137,7 +137,16 @@ struct App {
     entered: Option<Page>,
     /// What the search box finds.
     search_index: Vec<search::Entry>,
+    /// When to ask the daemon for the community rules status again (while a check runs).
+    community_poll: Option<Instant>,
+    /// "Update now": the number of finished checks before it, and when to stop waiting.
+    community_wait: Option<(u64, Instant)>,
 }
+
+/// How often the status of the community rules is asked for while a check runs.
+const COMMUNITY_POLL: Duration = Duration::from_secs(1);
+/// How long "Update now" waits for the result (WinHTTP's timeouts are 30 s per step).
+const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 
 /// Status of the daemon as a coloured label.
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
@@ -188,6 +197,8 @@ impl App {
             import: None,
             entered: None,
             search_index: Vec::new(),
+            community_poll: None,
+            community_wait: None,
         };
         app.search_index = search::index(app.doc.schema());
         if let Some(e) = app.load_error.clone() {
@@ -248,6 +259,9 @@ impl App {
                     self.live.status = Some(status);
                     if became_running && matches!(self.page, Page::Rules | Page::Monitors) {
                         self.fetch_state();
+                    }
+                    if became_running && self.page == Page::Rules {
+                        self.worker.send(Job::CommunityStatus);
                     }
                 }
                 Event::State(result) => {
@@ -310,7 +324,84 @@ impl App {
                         dialog.result = Some(result.map(|b| *b));
                     }
                 }
+                Event::CommunityStatus(result) => self.community_status(result),
+                Event::CommunityUpdate(result) => match result {
+                    Ok(_) => self.community_poll = Some(Instant::now() + COMMUNITY_POLL / 2),
+                    Err(e) => {
+                        self.live.community_updating = false;
+                        self.community_wait = None;
+                        self.notice(NoticeKind::Error, format!("Update of the community rules: {e}"));
+                    }
+                },
+                Event::CommunityList(result) => match result {
+                    Ok(list) => {
+                        self.live.community_list = list.map(|l| *l);
+                        self.live.community_list_error = None;
+                    }
+                    Err(e) => {
+                        self.live.community_list = None;
+                        self.live.community_list_error =
+                            Some(format!("The cached community rules cannot be read: {e}"));
+                    }
+                },
             }
+        }
+    }
+
+    /// A new status of the community rules: keeps asking while a check runs, reports the end of
+    /// "Update now" and reads the list again after a new download.
+    fn community_status(&mut self, result: Result<Box<tessera_config::community::CommunityStatus>, String>) {
+        let status = match result {
+            Ok(s) => *s,
+            Err(e) => {
+                self.live.community = None;
+                self.live.community_error = Some(e);
+                self.live.community_updating = false;
+                self.community_wait = None;
+                return;
+            }
+        };
+        let now = Instant::now();
+        if let Some((before, deadline)) = self.community_wait {
+            if status.checks > before && !status.checking {
+                self.community_wait = None;
+                self.live.community_updating = false;
+                match &status.last_error {
+                    Some(e) => self.notice(NoticeKind::Error, format!("The check failed: {e}")),
+                    None => self.notice(
+                        NoticeKind::Success,
+                        format!(
+                            "Community rules are up to date: {} rules from {} applications.",
+                            status.rules, status.entries
+                        ),
+                    ),
+                }
+            } else if now >= deadline {
+                self.community_wait = None;
+                self.live.community_updating = false;
+                self.notice(NoticeKind::Info, "The check is still running; the page shows its result later.");
+            }
+        }
+        if (status.checking || self.community_wait.is_some()) && self.page == Page::Rules {
+            self.community_poll = Some(now + COMMUNITY_POLL);
+        }
+        let list_time = self.live.community_list.as_ref().map(|l| l.fetched_at);
+        if status.downloaded_at.is_some() && status.downloaded_at != list_time {
+            self.worker.send(Job::CommunityList { cache: tessera_config::paths::community_rules_cache() });
+        }
+        self.live.community = Some(status);
+        self.live.community_error = None;
+    }
+
+    /// Asks for the community rules status when it is due (see [`Self::community_status`]).
+    fn community_tick(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.community_poll else { return };
+        let now = Instant::now();
+        if now >= at {
+            self.community_poll = None;
+            self.worker.send(Job::CommunityStatus);
+        } else {
+            ctx.request_repaint_after(at - now);
         }
     }
 
@@ -799,6 +890,14 @@ impl App {
             }
             _ => {}
         }
+        if self.page == Page::Rules {
+            if self.live.running() {
+                self.worker.send(Job::CommunityStatus);
+            }
+            if self.live.community_list.is_none() {
+                self.worker.send(Job::CommunityList { cache: tessera_config::paths::community_rules_cache() });
+            }
+        }
         if matches!(self.page, Page::Wallpaper | Page::Rgb) && !self.live.packages_pending && !self.live.packages_loaded
         {
             self.live.packages_pending = true;
@@ -973,6 +1072,11 @@ impl App {
                     if matches!(job, Job::FetchState) {
                         self.fetch_state();
                     } else {
+                        if matches!(job, Job::UpdateCommunityRules) {
+                            self.live.community_updating = true;
+                            let before = self.live.community.as_ref().map_or(0, |s| s.checks);
+                            self.community_wait = Some((before, Instant::now() + COMMUNITY_WAIT));
+                        }
                         if matches!(job, Job::Packages { .. }) {
                             self.live.packages_pending = true;
                         }
@@ -1032,6 +1136,7 @@ impl eframe::App for App {
         self.shortcuts(ctx);
         self.close_requests(ctx);
         self.page_entered();
+        self.community_tick(ctx);
         let has_other = {
             let c = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
             !pages::uncovered_sections(&c).is_empty()

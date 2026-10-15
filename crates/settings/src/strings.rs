@@ -288,6 +288,23 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "Layouts to cycle through",
         "The layouts the cycle-layout command switches between, in this order.",
     ),
+    // App rules.
+    (
+        "community_rules.enabled",
+        "Use the community rules",
+        "Download komorebi's community application rules regularly and apply them below your own rules.",
+    ),
+    (
+        "community_rules.interval_hours",
+        "Check for a new version every (hours)",
+        "Each check is one HTTPS request; an unchanged file is not downloaded again.",
+    ),
+    ("community_rules.url", "Download address", "The HTTPS address of the community applications.json."),
+    (
+        "community_rules.exclude",
+        "Excluded community entries",
+        "Application names (as in the list below) or executables whose community rules are not applied.",
+    ),
 ];
 
 /// The label and the help line of a setting from [`SETTINGS`] (`key` as in the file, e.g.

@@ -50,6 +50,7 @@
 | [`monitor-information`](#tesserac-monitor-information) | Print the connected monitors with the identifiers used by `[monitors.match]`. Works without a running Tessera. |
 | [`visible-windows`](#tesserac-visible-windows) | Print the windows on the visible workspaces of every monitor as JSON. |
 | [`fx`](#tesserac-fx) | Control animated wallpapers and RGB devices. |
+| [`rules`](#tesserac-rules) | Window rules: the status and update of komorebi's community application rules. |
 | [`paths`](#tesserac-paths) | Print configuration and data paths. |
 
 ## `tesserac start`
@@ -332,6 +333,28 @@ Usage: `tesserac fx pause`
 Resume rendering.
 
 Usage: `tesserac fx resume`
+
+## `tesserac rules`
+
+Window rules: the status and update of komorebi's community application rules.
+
+Usage: `tesserac rules <COMMAND>`
+
+### `tesserac rules community`
+
+Show the status of the community application rules: whether they are enabled, the last and the next check, the number of applications and rules, entries that could not be converted and the last error.
+
+Usage: `tesserac rules community [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON. |
+
+### `tesserac rules update`
+
+Check for a new version of the community application rules now and wait for the result.
+
+Usage: `tesserac rules update`
 
 ## `tesserac paths`
 

@@ -102,6 +102,15 @@ pub enum Job {
     },
     /// Stop the daemon.
     StopDaemon,
+    /// Ask the daemon for the status of the community rules.
+    CommunityStatus,
+    /// Ask the daemon to check for a new version of the community rules now.
+    UpdateCommunityRules,
+    /// Read the cached community rules (the list on the rules page).
+    CommunityList {
+        /// The cache file.
+        cache: PathBuf,
+    },
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -154,6 +163,12 @@ pub enum Event {
     StartStop(Result<String, String>),
     /// Result of [`Job::Migrate`].
     Migration(Result<Box<MigrationPreview>, String>),
+    /// Result of [`Job::CommunityStatus`].
+    CommunityStatus(Result<Box<tessera_config::community::CommunityStatus>, String>),
+    /// Result of [`Job::UpdateCommunityRules`].
+    CommunityUpdate(Result<Option<String>, String>),
+    /// Result of [`Job::CommunityList`] (`None`: there is no cache yet).
+    CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
 }
 
 /// Wakes the user interface.
@@ -312,6 +327,15 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
             vec![Event::Status(status.clone())]
         }
         Job::FetchState => vec![Event::State(ipc::state().map(Box::new).map_err(|e| e.to_string()))],
+        Job::CommunityStatus => {
+            vec![Event::CommunityStatus(ipc::community_status().map(Box::new).map_err(|e| e.to_string()))]
+        }
+        Job::UpdateCommunityRules => {
+            vec![Event::CommunityUpdate(ipc::update_community_rules().map_err(|e| e.to_string()))]
+        }
+        Job::CommunityList { cache } => {
+            vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
+        }
         Job::Command { command, reason } => {
             let result = ipc::command(&command).map_err(|e| e.to_string());
             vec![Event::Command { command, reason, result }]

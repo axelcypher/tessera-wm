@@ -60,6 +60,14 @@ pub(crate) struct Live {
     pub packages: Packages,
     pub packages_pending: bool,
     pub packages_loaded: bool,
+    /// The daemon's status of the community rules.
+    pub community: Option<tessera_config::community::CommunityStatus>,
+    pub community_error: Option<String>,
+    /// The cached community rules (`None` until read or when there is no cache yet).
+    pub community_list: Option<crate::community::CommunityList>,
+    pub community_list_error: Option<String>,
+    /// An "Update now" is running.
+    pub community_updating: bool,
 }
 
 impl Live {
@@ -137,6 +145,8 @@ pub(crate) struct UiState {
     pub rule_window: Option<u64>,
     pub rule_draft: Option<crate::rules::RuleDraft>,
     pub rule_filter: String,
+    /// The search text of the community rules list.
+    pub community_filter: String,
     /// Selected bar widget.
     pub bar_widget: Option<String>,
     /// The tab of the wallpaper page.

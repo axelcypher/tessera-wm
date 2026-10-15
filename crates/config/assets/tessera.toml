@@ -124,6 +124,14 @@ height = "60%"
 # class = "TaskManagerWindow"
 # action = "float"
 
+# komorebi's community application rules (applications.json) are downloaded once a day
+# (an HTTPS request to GitHub) and applied below your own [[rules]], which always win.
+#
+# [community_rules]
+# enabled = true              # false: no download, no community rules
+# interval_hours = 24
+# exclude = ["Steam", "firefox.exe"]   # application names from the file, or executables
+
 [hotkeys]
 enabled = true
 

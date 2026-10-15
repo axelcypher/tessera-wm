@@ -96,6 +96,7 @@ pub fn validate(cfg: &Config) -> Vec<Diagnostic> {
     layouts(&mut c, cfg);
     monitors(&mut c, cfg);
     rules(&mut c, cfg);
+    community_rules(&mut c, cfg);
     decorations(&mut c, cfg);
     hotkeys(&mut c, cfg);
     bar(&mut c, cfg);
@@ -503,6 +504,25 @@ fn floating_bar(c: &mut Checker, cfg: &Config) {
     }
 }
 
+fn community_rules(c: &mut Checker, cfg: &Config) {
+    use crate::community::{MAX_INTERVAL_HOURS, MIN_INTERVAL_HOURS, parse_https_url};
+    let r = &cfg.community_rules;
+    if let Err(e) = parse_https_url(&r.url) {
+        c.error("community_rules.url", e);
+    }
+    c.range_i(
+        "community_rules.interval_hours",
+        i64::from(r.interval_hours),
+        i64::from(MIN_INTERVAL_HOURS),
+        i64::from(MAX_INTERVAL_HOURS),
+    );
+    for (i, e) in r.exclude.iter().enumerate() {
+        if e.trim().is_empty() {
+            c.warn(format!("community_rules.exclude[{i}]"), "an empty entry excludes nothing");
+        }
+    }
+}
+
 fn fx(c: &mut Checker, cfg: &Config) {
     let w = &cfg.wallpaper;
     c.range_i("wallpaper.fps", i64::from(w.fps), 1, 240);
@@ -751,6 +771,19 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         assert!(validate(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn community_rules_are_checked() {
+        let e = errors("[community_rules]\nurl = \"http://example.com/a.json\"\ninterval_hours = 0\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("community_rules.url") && e[0].contains("https://"), "{e:?}");
+        assert!(e[1].contains("community_rules.interval_hours"), "{e:?}");
+        assert!(errors("[community_rules]\ninterval_hours = 721\n")[0].contains("between 1 and 720"));
+        let w = warnings("[community_rules]\nexclude = [\"Steam\", \" \"]\n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("community_rules.exclude[1]"), "{w:?}");
+        assert!(errors("[community_rules]\nenabled = false\nurl = \"https://mirror.example/apps.json\"\n").is_empty());
     }
 
     /// Every `[wallpaper]` / `[rgb]` configuration example in the wallpaper, effect and RGB

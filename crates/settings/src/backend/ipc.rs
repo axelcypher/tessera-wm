@@ -106,6 +106,20 @@ pub fn command(command: &str) -> Result<Option<String>, IpcError> {
     into_text(request(SERVICE_DAEMON, &Request::Command { command: command.to_owned() }, DEFAULT_IO_TIMEOUT)?)
 }
 
+/// The status of the community rules.
+pub fn community_status() -> Result<tessera_config::community::CommunityStatus, IpcError> {
+    match request(SERVICE_DAEMON, &Request::CommunityRules, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => serde_json::from_value(value).map_err(|e| IpcError::Other(e.to_string())),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
+/// Asks the daemon to check for a new version of the community rules (it answers at once).
+pub fn update_community_rules() -> Result<Option<String>, IpcError> {
+    into_text(request(SERVICE_DAEMON, &Request::UpdateCommunityRules, DEFAULT_IO_TIMEOUT)?)
+}
+
 /// Which package list to ask the FX service for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageKind {

@@ -164,6 +164,11 @@ Each application entry becomes one rule per identifier, named after the applicat
 
 Only the JSON format is supported (convert `applications.yaml` with komorebic first).
 
+You do not need to migrate komorebi's community file itself: Tessera downloads it and keeps it
+up to date on its own, below your rules (`[community_rules]`, see
+[configuration.md](configuration.md#community_rules)). Migrate your own `applications.json` (or
+the entries you changed) only.
+
 ## whkdrc
 
 | whkd | Tessera | Notes |

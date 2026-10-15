@@ -46,7 +46,7 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
 - [`[daemon]`](#daemon) · [`[general]`](#general) · [`[layout]`](#layout) · [`[layouts.<name>]`](#layouts) ·
   [`[border]`](#border) · [`[transparency]`](#transparency) · [`[animation]`](#animation) ·
   [`[stackbar]`](#stackbar) · [`[scratchpad]`](#scratchpad) · [`[[monitors]]`](#monitors) ·
-  [`[[rules]]`](#rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
+  [`[[rules]]`](#rules) · [`[community_rules]`](#community_rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
   [`[rgb]`](#rgb)
 - [Value types](#value-types)
 - [Examples](#examples)
@@ -271,6 +271,27 @@ set, and an `ignore` action always wins. Appended arrays are not locked (users k
 own entries in the file), but runtime rule commands (`float-rule`, ...) are refused while the
 policy appends to `rules`. An entry in `append` that the policy does not set, or that is not an
 array, is reported as a warning.
+
+### Community rules: outbound HTTPS
+
+With the default `[community_rules] enabled = true`, Tessera makes one outbound HTTPS request
+(GET) to `raw.githubusercontent.com` every `interval_hours` (default once a day) to download
+komorebi's community application rules, using the system's proxy settings (WinHTTP: the
+configured proxy, WPAD and PAC scripts) and the Windows certificate store. No data about the
+machine or the user is sent apart from what every HTTPS request carries (the address, a
+`tessera/<version>` user agent and the conditional request header). To switch it off for all
+users, set it in the policy:
+
+```toml
+# C:\ProgramData\Tessera\policy.toml
+[community_rules]
+enabled = false
+```
+
+As a machine default (`defaults.toml`) the same setting is a default users can change. A policy
+can also lock `url` to an internal copy of the file (`url = "https://intranet.example/tessera/applications.json"`)
+or `interval_hours`. While `enabled` is locked to `false`, `tesserac rules update` is refused
+and the settings application shows the switch as locked.
 
 ### Running elevated
 
@@ -518,6 +539,11 @@ rule must match. Rules are evaluated in order; for every attribute the **last** 
 sets it wins, except that `action = "ignore"` always wins. Options of all matching rules are
 combined.
 
+Below these rules Tessera applies komorebi's community application rules (see
+[`[community_rules]`](#community_rules)); your rules — including those of the machine defaults
+and the policy — always win over them. Below both are the built-in heuristics (dialogs float,
+tool windows and popups are ignored, see [Actions](#actions)).
+
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |
@@ -599,6 +625,63 @@ target workspace when the window opens there.
 | `"layered"` | Manage the window although it has the `WS_EX_LAYERED` style (e.g. Steam). The other heuristics stay active. |
 | `"slow-start"` | Wait `general.slow_start_delay_ms` before managing the application's windows. |
 | `"tray-and-multi-window"`, `"object-name-change"`, `"border-overflow"` | Accepted for komorebi compatibility; Tessera handles these cases for every application. |
+
+## [community_rules]
+
+komorebi's users maintain rules for applications with unusual windows (ghost windows, splash
+screens, applications that must float) in a shared file: `applications.json` in the repository
+[LGUG2Z/komorebi-application-specific-configuration](https://github.com/LGUG2Z/komorebi-application-specific-configuration)
+(branch `master`, MIT licence). Tessera downloads this file regularly and applies its rules
+automatically, so applications work well without rules of your own.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `true` | Download the community rules regularly and apply them. `false`: no download and no community rules. |
+| `exclude` | list of strings | `[]` | Entries that are not applied: application names as listed in the file (`"Steam"`) or executables (`"steam.exe"`, which leaves out the rules for that executable). Case-insensitive. |
+| `interval_hours` | integer | `24` | Hours between checks for a new version (1 to 720). |
+| `url` | string | the community file | HTTPS address of the file (`https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json`); point it at a copy on an internal server if you like. Only `https://` addresses are accepted. |
+
+```toml
+[community_rules]
+enabled = true
+interval_hours = 24
+exclude = ["Steam", "firefox.exe"]
+```
+
+**Precedence.** The community rules form their own layer: **below** the rules of your file, the
+machine defaults and the policy, and **above** the built-in heuristics. Within the community
+layer komorebi's semantics apply (`ignore` wins). Your rules win over it for every attribute they
+set — also the action: a rule of yours with `action = "manage"` (or `"float"`, `"tile"`, or a
+`geometry`) manages a window that the community file ignores. Options (`layered`, `slow-start`,
+...) and `transparency = false` of matching community rules still apply unless your rule sets
+them otherwise; to drop a community entry completely, add it to `exclude`. Each entry becomes one
+rule per identifier, converted like `tesserac migrate` converts `applications.json` (see
+[migration.md](migration.md#applicationsjson)); identifiers that cannot be converted are skipped
+and listed by `tesserac rules community`.
+
+**Updates.** Tessera checks for a new version shortly after it starts when the cached version is
+older than `interval_hours`, and then every `interval_hours`. It sends a conditional request
+(`If-None-Match`), so an unchanged file costs a short "not modified" answer. A new version
+replaces the rules at once; windows that are already open are evaluated again, as after a change
+of `[[rules]]`, and the log notes how many rules were added and removed. A download that fails,
+is larger than 4 MiB or is not a valid rule file is discarded: the last good version stays in use
+and the check is retried after 2 minutes, then after twice as long each time (at most 6 hours).
+Without network access the cached version is used; on the very first start Tessera runs without
+community rules until the first download succeeds.
+
+**What the file can do.** The community file is trusted the way komorebi trusts it, but it can
+only contain window rules: they decide whether and how windows are managed and never start
+programs or change other settings. Rules with invalid patterns are skipped, a file with more
+than 10 000 rules is rejected, and `exclude`, your own rules or `enabled = false` override it.
+
+**Status and manual update.** `tesserac rules community` shows whether the rules are enabled,
+when they were downloaded and checked, when the next check is due, how many applications and
+rules are in use, excluded or skipped, and the last error. `tesserac rules update` checks now.
+The settings application shows the same on its *App rules* page, with a searchable list of the
+community rules where entries can be excluded.
+
+The cache is `%LOCALAPPDATA%\Tessera\community-rules.json` (see [daemon.md](daemon.md#files)).
+The download happens in the background and never delays window management.
 
 ## [hotkeys]
 

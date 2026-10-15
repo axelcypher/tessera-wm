@@ -14,6 +14,20 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* New section `[community_rules]` (`enabled`, `url`, `interval_hours`, `exclude`). It is
+  **enabled by default**: Tessera makes an HTTPS request to GitHub once a day. Set
+  `enabled = false` (also in `policy.toml`) to switch it off.
+
+### Added
+
+* komorebi's community application rules (`applications.json` of
+  LGUG2Z/komorebi-application-specific-configuration) are downloaded regularly in the
+  background and applied below the configured rules, which always win. Conditional requests,
+  a cache of the last good version, `exclude`, `tesserac rules community` / `tesserac rules
+  update`, and a section on the settings application's *App rules* page.
+
 ## [0.1.0] — first release (not yet published)
 
 ### Configuration

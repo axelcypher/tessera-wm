@@ -1781,6 +1781,8 @@ impl World {
             companions: false,
             hidden_mirror: Arc::default(),
             stop: StopSignal::default(),
+            community_cache: self.dir.join("community-rules.json"),
+            community_updates: false,
         }
     }
 

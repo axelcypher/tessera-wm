@@ -68,6 +68,11 @@ pub enum Request {
     Subscribe,
     /// Health check.
     Ping,
+    /// The status of the community rules (answered with `json`, see `docs/ipc.md`).
+    CommunityRules,
+    /// Check for a new version of the community rules now (answered at once; the check runs in
+    /// the background).
+    UpdateCommunityRules,
 }
 
 /// Requests understood by the FX service (wallpapers and RGB).
