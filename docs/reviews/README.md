@@ -37,6 +37,7 @@ abgelegt und begründet die vergebene Note.
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
+| 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -132,10 +133,19 @@ abgelegt und begründet die vergebene Note.
 
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
-- **Phase 10:** Versuch 1 (Desktop-Icons) mit 8.0 nicht bestanden. Offen: P10-H1 (Auto-Hide ist
-  ausgesetzt, solange der Desktop den Fokus hat; leere Arbeitsbereiche fokussieren ihn, dort blenden
-  die Icons nie aus), P10-M1 (sichtbare Wirkung der Deckkraft unter Windows unbelegt, Doku verspricht
-  zu viel) und die niedrigen Befunde P10-N1 bis N7.
+- **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
+  P10-M1 und P10-N1 bis N7 aus Versuch 1 sind behoben. Offen sind vier niedrige Befunde:
+  - P10v2-N1: Eine Statusabfrage kurz nach einem Explorer-Neustart hält die neue Ansicht für „von
+    der Shell gezeigt“ und verwirft das Verstecken.
+  - P10v2-N2: Bei fokussiertem Desktop zählt jede Eingabe ohne Mausbewegung als Aktivität (Mausrad
+    über Fenstern anderer Monitore, Hotkeys, Keep-Awake).
+  - P10v2-N3: Bei 1 s Verzögerung flackern die Icons, während die Maus über den Desktop fährt
+    (Meldeintervall 1–1.25 s).
+  - P10v2-N4: Kleinigkeiten (README-Satz, Statuszeile des Tabs ist eine Momentaufnahme,
+    CHANGELOG-Zeile, drei Darstellungen von `IconChanges`).
+
+  Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
+  11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
