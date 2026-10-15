@@ -107,6 +107,8 @@ pub enum Msg {
     StackbarClicked(WindowId),
     /// A companion process (bar, FX service) exited.
     CompanionExited,
+    /// The title bar of a window was given back (see [`crate::platform::Platform::confirms_titlebars`]).
+    TitlebarRestored(WindowId),
     /// Stop the daemon (logoff, shutdown, console close).
     Shutdown(&'static str),
 }

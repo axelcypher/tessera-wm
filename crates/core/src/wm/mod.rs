@@ -443,6 +443,13 @@ impl WindowManager {
         self.windows.get(&w).map(|m| &m.info)
     }
 
+    /// The foreground window as the window manager knows it, managed or not (the window
+    /// `manage` acts on).
+    #[must_use]
+    pub fn foreground_window(&self) -> Option<WindowId> {
+        self.foreground.as_ref().map(|f| f.id)
+    }
+
     /// The managed window that currently has focus according to the window manager.
     #[must_use]
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -907,6 +914,22 @@ impl WindowManager {
                 self.changed("window-unmanaged");
             }
         }
+    }
+
+    /// Windows that minimize-hiding kept minimized, that were released because their application
+    /// hid them meanwhile, and that are restored (and managed again) if their application shows
+    /// them again (see `release_app_hidden`).
+    pub fn released_minimized(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.released_minimized.keys().copied()
+    }
+
+    /// A window that Tessera hid by minimizing, and that its application hid on top (it is
+    /// invisible and minimized; a previous instance hid it, or the platform skipped a show of it
+    /// because it is invisible): if its application shows it again, it is restored and managed,
+    /// like a window this instance released for the same reason (see `release_app_hidden`): the
+    /// minimize was Tessera's.
+    pub fn adopt_released_minimized(&mut self, identity: crate::snapshot::SessionWindow) {
+        self.released_minimized.insert(identity.id, identity);
     }
 
     /// Drops the park snapshots no parked window refers to any more.

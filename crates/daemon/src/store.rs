@@ -6,20 +6,26 @@
 //! disk before the rename ([`Durability::Durable`]).
 //!
 //! The manager thread never waits for the disk: state files are written by a [`Writer`] thread
-//! (only explicit user requests such as `quick-save` write synchronously, to report errors).
+//! (only explicit user requests such as `quick-save` write synchronously, to report errors). A
+//! write that fails (on Windows e.g. a sharing violation while a virus scanner or the indexer has
+//! the file open, a full disk) is retried until it succeeds or a newer version replaces it: the
+//! manager only writes a file when its contents change, so a lost write would never be
+//! repeated.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Upper bound for files read back (a corrupted or foreign file must not exhaust memory).
 const MAX_FILE_SIZE: u64 = 32 * 1024 * 1024;
+/// Interval in which failed writes are retried (a flush retries them at once).
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Whether a file is flushed to the disk before it replaces the previous version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +125,8 @@ impl Writer {
         }
     }
 
-    /// Waits until everything queued so far is written (or `timeout` passed). Returns `false` on
-    /// timeout.
+    /// Waits until everything queued so far is written, or failed again after a retry (or
+    /// `timeout` passed). Returns `false` on timeout.
     pub fn flush(&self, timeout: Duration) -> bool {
         let Some(tx) = &self.tx else { return true };
         let (done_tx, done_rx) = crossbeam_channel::bounded(1);
@@ -137,27 +143,72 @@ fn write_logged(path: &Path, data: &[u8], durability: Durability) {
     }
 }
 
+/// A write that failed: the data, its durability and when it was tried last.
+type Failed = (Vec<u8>, Durability, Instant);
+
 fn run(rx: &Receiver<Job>) {
-    while let Ok(first) = rx.recv() {
+    // The latest version of each file whose write failed, retried until it succeeds or a newer
+    // version replaces it.
+    let mut failed: BTreeMap<PathBuf, Failed> = BTreeMap::new();
+    loop {
+        let first = if failed.is_empty() {
+            match rx.recv() {
+                Ok(job) => Some(job),
+                Err(_) => return,
+            }
+        } else {
+            match rx.recv_timeout(RETRY_INTERVAL) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        };
         // Coalesce: only the latest version of each file is written.
         let mut pending: BTreeMap<PathBuf, (Vec<u8>, Durability)> = BTreeMap::new();
         let mut waiters = Vec::new();
-        let mut next = Some(first);
+        let mut next = first;
         while let Some(job) = next {
             match job {
                 Job::Write { path, data, durability } => {
-                    let durability = match pending.get(&path) {
-                        Some((_, Durability::Durable)) => Durability::Durable,
-                        _ => durability,
-                    };
+                    let earlier = pending.get(&path).map(|(_, d)| *d).or_else(|| failed.get(&path).map(|(_, d, _)| *d));
+                    let durability =
+                        if earlier == Some(Durability::Durable) { Durability::Durable } else { durability };
                     pending.insert(path, (data, durability));
                 }
                 Job::Flush(done) => waiters.push(done),
             }
             next = rx.try_recv().ok();
         }
+        let now = Instant::now();
+        let retry_all = !waiters.is_empty();
+        let due: Vec<PathBuf> = failed
+            .iter()
+            .filter(|(path, (_, _, at))| {
+                !pending.contains_key(*path) && (retry_all || now.duration_since(*at) >= RETRY_INTERVAL)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in due {
+            if let Some((data, durability, _)) = failed.remove(&path) {
+                pending.insert(path, (data, durability));
+            }
+        }
         for (path, (data, durability)) in pending {
-            write_logged(&path, &data, durability);
+            let retried = failed.remove(&path).is_some();
+            match write_atomic(&path, &data, durability) {
+                Ok(()) if retried => {
+                    tracing::info!(path = %path.display(), "state file written after an earlier failure")
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    if retried {
+                        tracing::debug!(path = %path.display(), error = %e, "state file still cannot be written");
+                    } else {
+                        tracing::warn!(path = %path.display(), error = %e, "cannot write state file; retrying");
+                    }
+                    failed.insert(path, (data, durability, now));
+                }
+            }
         }
         for w in waiters {
             let _ = w.send(());
@@ -222,6 +273,16 @@ mod tests {
         assert!(w.flush(Duration::from_secs(10)));
         assert_eq!(load_json::<u32>(&path).unwrap(), Some(99));
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "no temporary files are left");
+
+        // A write that fails is retried (here by the flush) once the obstacle is gone.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir_all(path.join("blocker")).unwrap();
+        w.save(&path, &100u32, Durability::Process);
+        assert!(w.flush(Duration::from_secs(10)), "a failed write does not block a flush");
+        assert!(path.is_dir());
+        fs::remove_dir_all(&path).unwrap();
+        assert!(w.flush(Duration::from_secs(10)));
+        assert_eq!(load_json::<u32>(&path).unwrap(), Some(100));
 
         let inline = Writer { tx: None };
         inline.save(&path, &7u32, Durability::Durable);

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use tessera_config::Hotkey;
+use tessera_config::hotkey::Modifiers;
 use tessera_core::Color;
 use tessera_core::Stackbar;
 use tessera_core::settings::{BorderSettings, StackbarSettings};
@@ -25,7 +26,7 @@ use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW, RegisterHotKey, SendInput,
-    UnregisterHotKey, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -450,8 +451,49 @@ fn is_extended(vk: u16) -> bool {
     matches!(vk, 0x21..=0x28 | 0x2D | 0x2E | 0x5B..=0x5D | 0x6F | 0x90 | 0xA3 | 0xA5)
 }
 
+/// A keyboard input event for `vk` (`up`: release).
+fn key_input(vk: u16, up: bool) -> INPUT {
+    // SAFETY: MapVirtualKeyW has no preconditions.
+    let scan = u16::try_from(unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) }).unwrap_or(0);
+    let mut flags = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    }
+}
+
+/// The input events that type `key` now: the key, wrapped in presses and releases of the
+/// modifiers of the combination that the user no longer holds (the hotkey travelled through two
+/// threads before it is passed on; the application must get Ctrl+W, not W).
+fn pass_through_inputs(key: Hotkey) -> Vec<INPUT> {
+    let held = |vk: VIRTUAL_KEY| {
+        // SAFETY: GetAsyncKeyState accepts any virtual key code.
+        unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+    };
+    let missing: Vec<u16> = [
+        (Modifiers::CTRL, VK_CONTROL),
+        (Modifiers::ALT, VK_MENU),
+        (Modifiers::SHIFT, VK_SHIFT),
+        (Modifiers::WIN, VK_LWIN),
+    ]
+    .into_iter()
+    .filter(|(m, vk)| key.modifiers.contains(*m) && !held(*vk))
+    .map(|(_, vk)| vk.0)
+    .collect();
+    let mut inputs: Vec<INPUT> = missing.iter().map(|vk| key_input(*vk, false)).collect();
+    inputs.push(key_input(key.key.vk, false));
+    inputs.push(key_input(key.key.vk, true));
+    inputs.extend(missing.iter().rev().map(|vk| key_input(*vk, true)));
+    inputs
+}
+
 /// Passes a registered key combination to the focused application: the hotkey is unregistered,
-/// the key is injected (the modifiers are still held by the user) and the hotkey is registered
+/// the key is injected (with the modifiers the user no longer holds) and the hotkey is registered
 /// again shortly after.
 fn pass_through(window: HWND, key: Hotkey) {
     let index = HOTKEYS.with(|cell| cell.try_borrow().ok().and_then(|k| k.iter().position(|b| b.key == key)));
@@ -461,17 +503,7 @@ fn pass_through(window: HWND, key: Hotkey) {
     unsafe {
         let _ = UnregisterHotKey(Some(window), id);
     }
-    let vk = key.key.vk;
-    // SAFETY: MapVirtualKeyW has no preconditions.
-    let scan = u16::try_from(unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) }).unwrap_or(0);
-    let base = if is_extended(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
-    let input = |flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: base | flags, time: 0, dwExtraInfo: 0 },
-        },
-    };
-    let inputs = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
+    let inputs = pass_through_inputs(key);
     // SAFETY: the array of initialised INPUT structures and its element size are passed.
     let sent = unsafe { SendInput(&inputs, i32::try_from(size_of::<INPUT>()).unwrap_or(0)) };
     if sent as usize != inputs.len() {

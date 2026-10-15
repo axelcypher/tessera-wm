@@ -70,7 +70,10 @@
 //!    notification is taken for the echo of
 //!    Tessera's own request. With minimize-hiding the same holds for a window the user minimized
 //!    a moment before, whether Tessera hides or shows it: Tessera's minimize and the user's look
-//!    identical (the documented limitation of `HidingBehaviour::Minimize`).
+//!    identical (the documented limitation of `HidingBehaviour::Minimize`). With hide-hiding, a
+//!    window the user minimized a moment before Tessera hid it is told apart, but becomes as
+//!    ambiguous when the hiding behaviour is switched to minimizing later. So is a window the user
+//!    minimized a moment before Tessera minimized it on request (`minimize`).
 //! 3. **Undone and redone.** Tessera hid a window; its application or the user showed (restored)
 //!    it and it is hidden (minimized) again before Tessera processed the first notification: the
 //!    second action looks like a late echo of Tessera's own hide.
@@ -113,8 +116,13 @@ use tessera_ipc::{Peer, Request};
 
 use super::{Exit, Manager, Options, load_config};
 use crate::hotkeys::KeyBinding;
+use crate::motion::{MoveAction, MoverState, plan_position};
+
+type MoveCmd = crate::motion::MoveCmd<WindowId>;
 use crate::msg::{IpcCall, Msg, RawEvent, RawKind, StopSignal};
 use crate::platform::{Companion, Platform, TrayStatus};
+use crate::recovery::RecoveryState;
+use crate::style_queue::StyleQueue;
 
 // ------------------------------------------------------------------------------------------------
 // The simulated desktop
@@ -300,6 +308,16 @@ struct OsWindow {
     alpha: u8,
     /// Transparency left by Tessera cannot be attributed (lost state file writes).
     alpha_waived: bool,
+    /// Tessera removed the title bar (`info.flags.caption` is false while it is removed).
+    caption_removed: bool,
+    /// A title bar removed by Tessera cannot be attributed (lost state file writes).
+    caption_waived: bool,
+    /// The application does not respond to messages sent to it (the style worker's changes of
+    /// the window wait). Requests posted to it are processed whenever the test lets them run,
+    /// as for any application.
+    hung: bool,
+    /// The user moved or resized the window since Tessera last asked for a position.
+    user_moved: bool,
     /// Tessera cannot attribute the notifications about the window (cleared once the window is
     /// visible and nothing about it is in flight): requests or notifications concerning it were
     /// in flight when Tessera recovered from an internal error (the restarted state machine
@@ -317,7 +335,7 @@ impl OsWindow {
     fn describe(&self) -> String {
         let f = self.info.flags;
         format!(
-            "{} {:?} pid {}/{} visible={} minimized={} maximized={} fullscreen={} cloaked={} hidden_by={:?}{} minimized_by={:?}{} alpha={}",
+            "{} {:?} pid {}/{} visible={} minimized={} maximized={} fullscreen={} cloaked={} hidden_by={:?}{} minimized_by={:?}{} alpha={} caption={} hung={} rect={:?}",
             self.info.exe,
             self.kind,
             self.info.pid,
@@ -332,6 +350,9 @@ impl OsWindow {
             self.minimized_by,
             if self.minimized_ambiguous { " (ambiguous)" } else { "" },
             self.alpha,
+            f.caption,
+            self.hung,
+            self.info.rect,
         )
     }
 
@@ -347,18 +368,47 @@ struct Note {
     seq: u64,
     window: Option<WindowId>,
     msg: Msg,
-    /// When it was raised.
-    raised_at: u64,
+    /// When the core started expecting it: a notification caused by a request of Tessera is
+    /// expected since the request was posted (the core's expectations expire after
+    /// [`CORE_TTL_MS`] from then).
+    expected_since: u64,
 }
 
-/// Mirror of the daemon's effect executor (`win::platform::WinPlatform`, `win::worker`).
+/// A request for the style worker (`win::worker::StyleCmd`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleOp {
+    Alpha(Option<u8>),
+    ResetAlpha,
+    Titlebar(bool),
+    RestoreTitlebar,
+    Forget,
+}
+
+/// Mirror of the daemon's effect executor (`win::platform::WinPlatform`), its mover thread
+/// (`win::mover`, running [`MoverState`]) and its style worker (`win::worker`, running
+/// [`StyleQueue`]).
 #[derive(Debug, Default)]
 struct Executor {
     hiding: HidingBehaviour,
     /// Windows the executor hid, with the hiding behaviour used.
     hidden: BTreeMap<WindowId, HidingBehaviour>,
-    /// Positions of minimized windows, applied when they are shown.
-    deferred: BTreeMap<WindowId, Rect>,
+    /// Positions of minimized windows, applied when they are shown (frame, moved to another
+    /// monitor).
+    deferred: BTreeMap<WindowId, (Rect, bool)>,
+    /// The frame each window was last asked to take (`WinPlatform::targets`: focus follows
+    /// mouse aims there).
+    targets: BTreeMap<WindowId, Rect>,
+    /// Windows whose invisible borders the executor measured (`WinPlatform::offsets`); a window
+    /// moved before that gets a fix-up.
+    measured: BTreeSet<WindowId>,
+    /// The mover thread's animations and fix-ups (times in simulated milliseconds).
+    mover: MoverState<WindowId>,
+    /// Requests sent to the style worker and not yet taken by it.
+    style_inbox: VecDeque<(WindowId, StyleOp)>,
+    /// The style worker's commands that wait for windows that do not respond.
+    style: StyleQueue<WindowId, StyleOp>,
+    /// Windows whose title bar the style worker removed.
+    captionless: BTreeSet<WindowId>,
     /// Hidden windows that must be restored when shown.
     deferred_restore: BTreeSet<WindowId>,
     /// Hidden windows whose maximization must end when shown.
@@ -367,11 +417,16 @@ struct Executor {
     layered: BTreeSet<WindowId>,
     /// Windows hidden with `SW_HIDE` the executor asked to show again.
     unhiding: BTreeSet<WindowId>,
+    /// Minimized windows the executor asked to restore.
+    restoring: BTreeSet<WindowId>,
 }
 
 /// The simulated operating system plus the daemon's effect executor.
 #[derive(Debug)]
 struct Sim {
+    /// The core's latest position request of each window (`Effect::Position`; the geometry
+    /// oracle checks that settled windows are there).
+    requested: BTreeMap<WindowId, Rect>,
     now: u64,
     /// Current step of the property test (for `OsWindow::touched`).
     step: usize,
@@ -383,6 +438,8 @@ struct Sim {
     cursor: Point,
     /// The manager's message channel.
     inbox: VecDeque<Note>,
+    /// When the request that is running now was posted (see `Note::expected_since`).
+    running: Option<u64>,
     /// The message the manager is handling and its window (it is not known to the manager until
     /// the handling completed: an internal error loses it).
     handling: Option<(u64, Option<WindowId>)>,
@@ -427,6 +484,7 @@ fn monitor_set(variant: u8) -> Vec<MonitorInfo> {
 impl Sim {
     fn new() -> Self {
         let mut sim = Self {
+            requested: BTreeMap::new(),
             now: 1_000,
             step: 0,
             windows: BTreeMap::new(),
@@ -435,6 +493,7 @@ impl Sim {
             monitors: monitor_set(0),
             cursor: Point::new(500, 500),
             inbox: VecDeque::new(),
+            running: None,
             handling: None,
             next_seq: 0,
             exec: Executor::default(),
@@ -490,6 +549,10 @@ impl Sim {
             layered: false,
             alpha: 255,
             alpha_waived: false,
+            caption_removed: false,
+            caption_waived: false,
+            hung: false,
+            user_moved: false,
             unattributable: false,
             queue: VecDeque::new(),
             touched: self.step,
@@ -533,7 +596,8 @@ impl Sim {
     fn push(&mut self, window: Option<WindowId>, msg: Msg) -> u64 {
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.inbox.push_back(Note { seq, window, msg, raised_at: self.now });
+        let expected_since = self.running.unwrap_or(self.now);
+        self.inbox.push_back(Note { seq, window, msg, expected_since });
         seq
     }
 
@@ -798,7 +862,9 @@ impl Sim {
         self.log(format!("  run {:?} {w} ({:?})", q.req, q.why));
         self.touch(w);
         let first = self.next_seq;
+        self.running = Some(q.posted_at);
         self.run(w, q);
+        self.running = None;
         let note = self.latest_note(w).filter(|n| *n >= first);
         if q.tainted
             && let Some(o) = self.windows.get_mut(&w)
@@ -814,7 +880,7 @@ impl Sim {
 
     /// Runs every queued request. Returns whether any ran.
     fn run_all(&mut self) -> bool {
-        let mut any = false;
+        let mut any = self.run_styles();
         loop {
             let busy: Vec<WindowId> =
                 self.windows.iter().filter(|(_, o)| !o.queue.is_empty()).map(|(w, _)| *w).collect();
@@ -952,8 +1018,11 @@ impl Sim {
         let (hide_note, min_note, undid) = (o.hide_note, o.min_note, o.undid_tessera);
         let app_hid =
             hide && mode == HidingBehaviour::Hide && o.hidden_by == Some(Cause::App) && self.pending(hide_note);
-        let user_min =
-            mode == HidingBehaviour::Minimize && o.minimized_by == Some(Cause::User) && self.pending(min_note);
+        // With hide-hiding the core tells the user's minimize from Tessera's hide, but the window's
+        // state is ambiguous once minimize-hiding is switched on later.
+        let user_min = (mode == HidingBehaviour::Minimize || hide)
+            && o.minimized_by == Some(Cause::User)
+            && self.pending(min_note);
         let o = self.windows.get_mut(&w).expect("exists");
         if app_hid {
             o.hidden_ambiguous = true;
@@ -969,14 +1038,38 @@ impl Sim {
     fn exec_apply(&mut self, effect: &Effect) {
         self.log(format!("  effect {effect:?}"));
         match *effect {
-            Effect::Position { window, rect, .. } => {
-                let Some(o) = self.windows.get(&window) else { return };
-                if o.info.flags.minimized {
-                    self.exec.deferred.insert(window, rect);
+            Effect::Position { window, rect, cross_monitor, .. } => {
+                let Some(o) = self.windows.get_mut(&window) else { return };
+                o.user_moved = false;
+                let f = o.info.flags;
+                self.requested.insert(window, rect);
+                self.exec.targets.insert(window, rect);
+                // Minimized, or being minimized by the executor, and not being restored by it.
+                let minimized = if self.exec.hidden.get(&window) == Some(&HidingBehaviour::Minimize) {
+                    true
+                } else if f.minimized {
+                    !self.exec.restoring.contains(&window)
+                } else {
+                    self.exec.restoring.remove(&window);
+                    false
+                };
+                if minimized {
+                    let cross = cross_monitor || self.exec.deferred.get(&window).is_some_and(|(_, c)| *c);
+                    self.exec.deferred.insert(window, (rect, cross));
                     return;
                 }
                 self.exec.deferred.remove(&window);
-                self.post(window, Req::Move(rect), Why::Layout);
+                // `WinPlatform::measure_offsets`: hidden and maximized windows cannot be measured.
+                if f.visible && !f.maximized {
+                    self.exec.measured.insert(window);
+                }
+                let known = self.exec.measured.contains(&window);
+                // Animations are off in the simulated configuration (the default).
+                let plan = plan_position(window, rect, rect, known, cross_monitor, None);
+                self.mover_cmd(plan.mover);
+                for _ in 0..plan.moves {
+                    self.post(window, Req::Move(rect), Why::Layout);
+                }
             }
             Effect::Show(w) => {
                 let _ = self.stale_decision(w, false);
@@ -985,7 +1078,9 @@ impl Sim {
             Effect::Hide(w) => {
                 let race = self.stale_decision(w, true);
                 self.exec.hidden.insert(w, self.exec.hiding);
+                self.exec.restoring.remove(&w);
                 let shown = self.exec_shown(w);
+                self.mover_cmd(MoveCmd::Cancel(w));
                 match self.exec.hiding {
                     HidingBehaviour::Hide => {
                         self.exec.unhiding.remove(&w);
@@ -1000,8 +1095,10 @@ impl Sim {
             }
             Effect::Focus { window, move_cursor } => {
                 let Some(o) = self.windows.get(&window) else { return };
-                if move_cursor {
-                    self.cursor = o.info.rect.center();
+                // The frame the window was last asked to take, else where it is.
+                let target = self.exec.targets.get(&window).copied().unwrap_or(o.info.rect);
+                if move_cursor && !target.contains(self.cursor) {
+                    self.cursor = target.center();
                 }
                 self.post(window, Req::Activate, Why::Layout);
             }
@@ -1013,9 +1110,16 @@ impl Sim {
             }
             Effect::Minimize(w) | Effect::Maximize(w) => {
                 let _ = self.stale_decision(w, false);
+                // The user minimized the window a moment ago (the notification is on its way): it
+                // is taken for the echo of this minimize (accepted limitation 2).
+                let race = matches!(effect, Effect::Minimize(_))
+                    && self.windows.get(&w).is_some_and(|o| self.pending(o.min_note));
                 if self.windows.get(&w).is_some_and(|o| o.info.flags.visible) {
                     let req = if matches!(effect, Effect::Minimize(_)) { Req::Minimize } else { Req::Maximize };
                     self.post(w, req, Why::User);
+                    if race && let Some(q) = self.windows.get_mut(&w).and_then(|o| o.queue.back_mut()) {
+                        q.tainted = true;
+                    }
                 }
             }
             Effect::Restore(w) => {
@@ -1025,13 +1129,14 @@ impl Sim {
                     self.exec.deferred_restore.insert(w);
                 } else {
                     self.post(w, Req::ShowNoActivate, Why::User);
+                    self.exec.restoring.insert(w);
                 }
             }
             Effect::Unmaximize(w) => self.exec_unmaximize(w),
             Effect::Close(w) => self.post(w, Req::Close, Why::User),
-            Effect::SetAlpha { window, alpha } => self.exec_alpha(window, alpha),
-            // No title bar rules in the simulated configuration.
-            Effect::SetBorder { .. } | Effect::SetTitlebar { .. } | Effect::Stackbars(_) => {}
+            Effect::SetAlpha { window, alpha } => self.submit_style(window, StyleOp::Alpha(alpha)),
+            Effect::SetTitlebar { window, visible } => self.submit_style(window, StyleOp::Titlebar(visible)),
+            Effect::SetBorder { .. } | Effect::Stackbars(_) => {}
             Effect::Recheck { .. } | Effect::Exec(_) | Effect::StateChanged(_) => {
                 self.violation(format!("{effect:?} was passed to the platform"));
             }
@@ -1052,6 +1157,7 @@ impl Sim {
         let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !f.visible);
         let posted = if self.exec.deferred_restore.remove(&w) {
             self.post(w, Req::ShowNoActivate, Why::User);
+            self.exec.restoring.insert(w);
             true
         } else {
             let req = match hidden_by {
@@ -1062,6 +1168,9 @@ impl Sim {
             };
             if let Some(req) = req {
                 self.post(w, req, Why::Layout);
+                if req == Req::ShowNoActivate {
+                    self.exec.restoring.insert(w);
+                }
             }
             if unmaximize {
                 self.exec_unmaximize(w);
@@ -1071,8 +1180,14 @@ impl Sim {
         if posted && unhide {
             self.exec.unhiding.insert(w);
         }
-        if let Some(rect) = self.exec.deferred.remove(&w) {
-            self.post(w, Req::Move(rect), Why::Layout);
+        if let Some((rect, cross_monitor)) = self.exec.deferred.remove(&w) {
+            // Queued behind the show request.
+            let known = self.exec.measured.contains(&w);
+            let plan = plan_position(w, rect, rect, known, cross_monitor, None);
+            self.mover_cmd(plan.mover);
+            for _ in 0..plan.moves {
+                self.post(w, Req::Move(rect), Why::Layout);
+            }
         }
     }
 
@@ -1087,32 +1202,145 @@ impl Sim {
         }
     }
 
-    /// The style worker (`win::worker::set_alpha`).
-    fn exec_alpha(&mut self, w: WindowId, alpha: Option<u8>) {
+    fn mover_cmd(&mut self, cmd: MoveCmd) {
+        self.exec.mover.handle(cmd, Duration::from_millis(self.now));
+    }
+
+    /// The mover thread does what is due (`win::mover::run`).
+    fn poll_mover(&mut self) {
+        for action in self.exec.mover.due(Duration::from_millis(self.now)) {
+            match action {
+                MoveAction::SetPos(w, r) => self.post(w, Req::Move(r), Why::Layout),
+                MoveAction::Fixup(w, frame) => {
+                    // `win::mover::fixup`: measured now, corrected only if the window shows
+                    // another frame (minimized windows are left alone).
+                    if self.windows.get(&w).is_some_and(|o| !o.info.flags.minimized && o.info.rect != frame) {
+                        self.log(format!("  fix-up {w} to {frame:?}"));
+                        self.post(w, Req::Move(frame), Why::Layout);
+                    }
+                }
+            }
+        }
+    }
+
+    /// When the mover has something to do next (simulated milliseconds).
+    fn mover_due(&self) -> Option<u64> {
+        let wait = self.exec.mover.next_wakeup(Duration::from_millis(self.now))?;
+        Some(self.now + u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn submit_style(&mut self, w: WindowId, op: StyleOp) {
         self.touch(w);
-        let Some(o) = self.windows.get_mut(&w) else {
-            self.exec.layered.remove(&w);
-            return;
-        };
-        match alpha {
-            Some(a) => {
-                if !self.exec.layered.contains(&w) {
+        self.exec.style_inbox.push_back((w, op));
+    }
+
+    /// The style worker takes its requests and retries the ones that wait (`win::worker::run`).
+    /// Returns whether anything was carried out.
+    fn run_styles(&mut self) -> bool {
+        let mut queue = std::mem::take(&mut self.exec.style);
+        let mut any = false;
+        while let Some((w, op)) = self.exec.style_inbox.pop_front() {
+            any = true;
+            if op == StyleOp::Forget {
+                queue.forget(w);
+                self.style_execute(w, op);
+            } else {
+                queue.submit(w, op, |op| self.style_execute(w, *op));
+            }
+        }
+        queue.retry(
+            |w, op| {
+                let done = self.style_execute(w, *op);
+                any |= done;
+                done
+            },
+            || true,
+        );
+        self.exec.style = queue;
+        any
+    }
+
+    /// One command of the style worker. Returns `false` if the window would have to be changed
+    /// but does not respond (`win::worker`: `set_alpha`, `reset_alpha`, `set_caption`).
+    fn style_execute(&mut self, w: WindowId, op: StyleOp) -> bool {
+        self.touch(w);
+        let exec = &mut self.exec;
+        let mut confirm = false;
+        match (self.windows.get_mut(&w), op) {
+            (_, StyleOp::Forget) => {
+                exec.layered.remove(&w);
+                exec.captionless.remove(&w);
+            }
+            (None, StyleOp::Alpha(_)) => {
+                exec.layered.remove(&w);
+            }
+            (None, StyleOp::Titlebar(true) | StyleOp::RestoreTitlebar) => confirm = true,
+            (None, _) => {}
+            (Some(o), StyleOp::Alpha(Some(a))) => {
+                if !exec.layered.contains(&w) {
                     if o.layered {
                         // The application uses layering itself (as far as the worker knows).
-                        return;
+                        return true;
+                    }
+                    if o.hung {
+                        return false;
                     }
                     o.layered = true;
-                    self.exec.layered.insert(w);
+                    exec.layered.insert(w);
                 }
                 o.alpha = a;
             }
-            None => {
-                if self.exec.layered.contains(&w) {
+            (Some(o), StyleOp::Alpha(None)) => {
+                if exec.layered.contains(&w) {
                     o.alpha = 255;
                     o.alpha_waived = false;
                 }
             }
+            (Some(o), StyleOp::ResetAlpha) => {
+                // Opaque again and adopted by the worker.
+                if o.layered {
+                    o.alpha = 255;
+                    o.alpha_waived = false;
+                    exec.layered.insert(w);
+                }
+            }
+            (Some(o), StyleOp::Titlebar(false)) => {
+                if o.info.flags.caption {
+                    if o.hung {
+                        return false;
+                    }
+                    o.info.flags.caption = false;
+                    o.caption_removed = true;
+                    exec.captionless.insert(w);
+                }
+            }
+            (Some(o), StyleOp::Titlebar(true) | StyleOp::RestoreTitlebar) => {
+                let ours = op == StyleOp::RestoreTitlebar || exec.captionless.contains(&w);
+                if ours && !o.info.flags.caption {
+                    if o.hung {
+                        return false;
+                    }
+                    o.info.flags.caption = true;
+                    o.caption_removed = false;
+                    o.caption_waived = false;
+                }
+                exec.captionless.remove(&w);
+                confirm = true;
+            }
         }
+        if confirm {
+            self.log(format!("  title bar of {w} restored"));
+            self.push(None, Msg::TitlebarRestored(w));
+        }
+        true
+    }
+
+    /// The daemon process ended: its threads (mover, style worker) are gone with what they had
+    /// not done yet.
+    fn process_ended(&mut self) {
+        self.exec.mover = MoverState::default();
+        self.exec.style_inbox.clear();
+        self.exec.style = StyleQueue::default();
     }
 }
 
@@ -1194,12 +1422,54 @@ impl Platform for Sim {
     fn quit(&mut self) {}
 
     fn forget_window(&mut self, window: WindowId) {
+        self.release_window(window);
+        self.exec.measured.remove(&window);
+        self.submit_style(window, StyleOp::Forget);
+    }
+
+    fn release_window(&mut self, window: WindowId) {
+        self.requested.remove(&window);
         self.exec.hidden.remove(&window);
         self.exec.deferred.remove(&window);
         self.exec.deferred_restore.remove(&window);
         self.exec.deferred_unmaximize.remove(&window);
-        self.exec.layered.remove(&window);
         self.exec.unhiding.remove(&window);
+        self.exec.restoring.remove(&window);
+        self.exec.targets.remove(&window);
+        self.mover_cmd(MoveCmd::Cancel(window));
+    }
+
+    fn window_restored(&mut self, window: WindowId) {
+        let Some(f) = self.windows.get(&window).map(|o| o.info.flags) else { return };
+        if f.minimized {
+            return;
+        }
+        self.exec.restoring.remove(&window);
+        if let Some((rect, cross_monitor)) = self.exec.deferred.remove(&window) {
+            if f.visible && !f.maximized {
+                self.exec.measured.insert(window);
+            }
+            let known = self.exec.measured.contains(&window);
+            let plan = plan_position(window, rect, rect, known, cross_monitor, None);
+            self.mover_cmd(plan.mover);
+            for _ in 0..plan.moves {
+                self.post(window, Req::Move(rect), Why::Layout);
+            }
+        }
+    }
+
+    fn moved_by_user(&mut self, window: WindowId) {
+        self.exec.targets.remove(&window);
+        self.mover_cmd(MoveCmd::Cancel(window));
+    }
+
+    fn flush_styles(&mut self, _timeout: Duration) -> Option<Vec<WindowId>> {
+        self.run_styles();
+        Some(self.exec.style.waiting().collect())
+    }
+
+    fn confirms_titlebars(&self) -> bool {
+        true
     }
 
     fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
@@ -1207,15 +1477,11 @@ impl Platform for Sim {
     }
 
     fn reset_alpha(&mut self, window: WindowId) {
-        // `win::worker::reset_alpha`: opaque again and adopted by the worker.
-        self.touch(window);
-        if let Some(o) = self.windows.get_mut(&window)
-            && o.layered
-        {
-            o.alpha = 255;
-            o.alpha_waived = false;
-            self.exec.layered.insert(window);
-        }
+        self.submit_style(window, StyleOp::ResetAlpha);
+    }
+
+    fn restore_titlebar(&mut self, window: WindowId) {
+        self.submit_style(window, StyleOp::RestoreTitlebar);
     }
 }
 
@@ -1244,7 +1510,8 @@ fn config_text(hiding: HidingBehaviour, variant: u8) -> String {
          [[rules]]\nexe = \"follow.exe\"\nworkspace = \"3\"\nfollow = true\n\
          [[rules]]\nexe = \"slow.exe\"\noptions = [\"slow-start\"]\n\
          [[rules]]\nexe = \"float.exe\"\naction = \"float\"\n\
-         [[rules]]\nexe = \"player.exe\"\naction = \"manage\"\n"
+         [[rules]]\nexe = \"player.exe\"\naction = \"manage\"\n\
+         [[rules]]\nexe = \"app2.exe\"\ntitlebar = false\n"
     );
     if variant == 2 {
         text.push_str("[[rules]]\nexe = \"app1.exe\"\naction = \"ignore\"\n");
@@ -1314,6 +1581,13 @@ enum Step {
     AppHide(u8),
     /// The application shows (and restores and activates) its window again.
     AppShow(u8),
+    /// The application shows its window again with `ShowWindow(SW_SHOW)`: a minimized window
+    /// stays minimized (a taskbar button).
+    AppReveal(u8),
+    /// The application stops or starts responding to messages sent to it.
+    Hang(u8),
+    /// The style worker takes its requests (and retries the waiting ones).
+    Styles,
     /// The application enters or leaves borderless fullscreen.
     Fullscreen(u8),
     /// The application changes its title.
@@ -1457,6 +1731,7 @@ impl World {
     /// Starts a daemon instance on the desktop.
     fn launch(&mut self, mut sim: Sim) {
         sim.exec = Executor::default();
+        sim.requested.clear();
         sim.explode = false;
         sim.log("  -- daemon starts".into());
         let (loaded, error) = self.load_config();
@@ -1530,7 +1805,7 @@ impl World {
                 && let Some(o) = self.sim().windows.get_mut(&w)
             {
                 o.touched = step;
-                if visibility && now.saturating_sub(note.raised_at) > CORE_TTL_MS {
+                if visibility && now.saturating_sub(note.expected_since) > CORE_TTL_MS {
                     // Processed too late (see `OsWindow::unattributable`).
                     o.unattributable = true;
                 }
@@ -1556,13 +1831,18 @@ impl World {
             let ran = self.sim().run_all();
             let queued = !self.sim().inbox.is_empty();
             self.deliver(usize::MAX);
-            if ran || queued {
+            // Timers fired by `deliver` may have posted requests.
+            let sim = self.sim();
+            let posted = !sim.exec.style_inbox.is_empty() || sim.windows.values().any(|o| !o.queue.is_empty());
+            if ran || queued || posted {
                 continue;
             }
             let now = self.sim().now;
-            match self.m().timers.next_deadline() {
+            let next = [self.m().timers.next_deadline(), self.sim().mover_due()].into_iter().flatten().min();
+            match next {
                 Some(deadline) if deadline <= now + 1_000 => {
                     self.sim().now = deadline.max(now);
+                    self.sim().poll_mover();
                     self.guarded(Manager::fire_timers);
                 }
                 _ => return,
@@ -1605,6 +1885,38 @@ impl World {
         }
     }
 
+    /// Every settled window that Tessera arranges is where Tessera last asked it to be (the core
+    /// does not learn about moves it did not ask for, so a window elsewhere overlaps its
+    /// neighbours until the next rearrangement). Exempt are windows that are not on screen, that
+    /// are maximized or fullscreen (not positioned by Tessera), that the user moved since, and
+    /// that the core does not arrange (it believes them minimized, or it is paused).
+    fn check_geometry(&mut self, context: &str) {
+        let m = self.m();
+        if m.wm().is_paused() {
+            return;
+        }
+        let mut problems = Vec::new();
+        for (w, r) in &m.platform.requested {
+            let Some(o) = m.platform.windows.get(w) else { continue };
+            let f = o.info.flags;
+            if m.wm().locate(*w).is_none()
+                || !o.displayed()
+                || f.maximized
+                || f.fullscreen
+                || o.user_moved
+                || o.unattributable
+            {
+                continue;
+            }
+            if o.info.rect != *r {
+                problems.push(format!("{w} is at {:?}, Tessera last asked for {r:?}: {}", o.info.rect, o.describe()));
+            }
+        }
+        if !problems.is_empty() {
+            self.fail(&format!("{context}: misplaced windows:\n{}", problems.join("\n")));
+        }
+    }
+
     fn check_violations(&mut self) {
         if !self.sim().violations.is_empty() {
             let v = self.sim().violations.join("\n");
@@ -1613,11 +1925,26 @@ impl World {
     }
 }
 
-/// After a stop: nothing is hidden, minimized or transparent because of Tessera.
-fn check_restored(sim: &Sim, context: &str) {
+/// After a stop: nothing is hidden, minimized, transparent or without its title bar because of
+/// Tessera. The style changes of a window that does not respond wait; the process ends without
+/// them, so the window must be in the recovery list (the next start makes the changes).
+fn check_restored(sim: &Sim, recovery: Option<&RecoveryState>, context: &str) {
+    let listed = |entries: Option<&Vec<tessera_core::snapshot::SessionWindow>>, o: &OsWindow| {
+        o.hung && entries.is_some_and(|e| e.iter().any(|i| i.matches(&o.info)))
+    };
     let mut problems = Vec::new();
     for (w, o) in &sim.windows {
         if o.unattributable {
+            continue;
+        }
+        if o.caption_removed
+            && !o.info.flags.caption
+            && !o.caption_waived
+            && !listed(recovery.map(|r| &r.captionless), o)
+        {
+            problems.push(format!("{w} is still without its title bar: {}", o.describe()));
+        }
+        if o.alpha < 255 && !o.alpha_waived && listed(recovery.map(|r| &r.transparent), o) {
             continue;
         }
         if o.hidden_by == Some(Cause::Tessera) && !o.hidden_ambiguous {
@@ -1644,14 +1971,14 @@ impl World {
         m.platform.log("  -- daemon stops".into());
         m.platform.recovering = true;
         if catch_unwind(AssertUnwindSafe(|| m.shutdown())).is_err() {
-            for w in std::mem::take(&mut m.tracked.hidden).into_keys() {
-                m.platform.apply(&Effect::Show(w));
-            }
+            m.emergency_restore();
         }
         assert!(m.writer.flush(Duration::from_secs(10)));
         let Manager { platform: mut sim, .. } = m;
-        // The process is gone: notifications are lost, the applications still process the
+        // The process is gone: notifications are lost, and so are the changes its style worker
+        // could not make (windows that do not respond); the applications still process the
         // requests already posted to them.
+        sim.process_ended();
         sim.inbox.clear();
         sim.run_all();
         sim.inbox.clear();
@@ -1660,7 +1987,8 @@ impl World {
             let tail = sim.trace[sim.trace.len().saturating_sub(400)..].join("\n");
             panic!("foreign window shown:\n{v}\n--- trace ---\n{tail}");
         }
-        check_restored(&sim, "after a stop");
+        let recovery = crate::store::load_json::<RecoveryState>(&self.dir.join("recovery.json")).ok().flatten();
+        check_restored(&sim, recovery.as_ref(), "after a stop");
         if restart {
             self.launch(sim);
         }
@@ -1697,6 +2025,7 @@ impl World {
                 o.minimized_ambiguous = true;
             }
         }
+        sim.process_ended();
         sim.inbox.clear();
         sim.run_all();
         sim.inbox.clear();
@@ -1727,6 +2056,7 @@ impl World {
                     o.hidden_ambiguous = true;
                     o.minimized_ambiguous = true;
                     o.alpha_waived = true;
+                    o.caption_waived = true;
                 }
             }
         }
@@ -1799,6 +2129,10 @@ impl World {
                 while self.sim().inbox.iter().any(|n| n.window == Some(w)) {
                     self.deliver(1);
                 }
+                // So has the style worker taken its requests for the old window.
+                if self.sim().exec.style_inbox.iter().any(|(x, _)| *x == w) {
+                    self.sim().run_styles();
+                }
                 if self.sim().windows.contains_key(&w) {
                     return;
                 }
@@ -1818,6 +2152,24 @@ impl World {
                 if let Some(w) = self.app_window(slot) {
                     self.sim().app_show(w);
                 }
+            }
+            Step::AppReveal(slot) => {
+                if let Some(w) = self.app_window(slot) {
+                    self.sim().app_reveal(w);
+                }
+            }
+            Step::Hang(slot) => {
+                if let Some(w) = self.app_window(slot) {
+                    let sim = self.sim();
+                    if let Some(o) = sim.windows.get_mut(&w) {
+                        o.hung = !o.hung;
+                        let hung = o.hung;
+                        sim.log(format!("  {w} hung: {hung}"));
+                    }
+                }
+            }
+            Step::Styles => {
+                self.sim().run_styles();
             }
             Step::Fullscreen(slot) => {
                 if let Some(w) = self.app_window(slot) {
@@ -1952,15 +2304,18 @@ impl World {
             Step::Overtake(i) => self.sim().overtake(usize::from(i)),
             Step::Wait(ms) => {
                 self.sim().now += u64::from(ms);
+                self.sim().poll_mover();
                 self.guarded(Manager::fire_timers);
             }
             Step::TimeJump => {
                 self.sim().now += 3_000;
+                self.sim().poll_mover();
                 self.guarded(Manager::fire_timers);
             }
             Step::Settle => {
                 self.settle();
                 self.check_no_lost_windows("settled");
+                self.check_geometry("settled");
             }
             Step::Crash { panic_hook, lost_recovery, lost_session } => {
                 self.crash(panic_hook, lost_recovery, lost_session);
@@ -1982,6 +2337,7 @@ impl World {
         self.settle();
         self.check_violations();
         self.check_no_lost_windows("end of the session");
+        self.check_geometry("end of the session");
         self.stop(false);
     }
 }
@@ -2086,6 +2442,29 @@ impl Sim {
         }
     }
 
+    /// The application shows its window with `ShowWindow(SW_SHOW)` (from the notification area):
+    /// visible again, but a minimized window stays minimized.
+    fn app_reveal(&mut self, w: WindowId) {
+        let Some(o) = self.windows.get_mut(&w) else { return };
+        if !o.kind.shown_by_app() || o.info.flags.visible {
+            return;
+        }
+        // Undoes Tessera's hiding, or what Tessera may take for it.
+        let by_tessera = o.hidden_by == Some(Cause::Tessera) || o.hidden_ambiguous;
+        o.info.flags.visible = true;
+        o.hidden_by = None;
+        o.hidden_ambiguous = false;
+        let note = self.emit(RawKind::Shown, w);
+        if let Some(o) = self.windows.get_mut(&w)
+            && by_tessera
+        {
+            o.undid_tessera = Some(note);
+        }
+        if self.windows.get(&w).is_some_and(OsWindow::displayed) {
+            self.activate(w);
+        }
+    }
+
     fn toggle_fullscreen(&mut self, w: WindowId) {
         let Some(o) = self.windows.get(&w) else { return };
         if !o.displayed() || o.info.flags.maximized || matches!(o.kind, Kind::Helper | Kind::Tool) {
@@ -2114,6 +2493,7 @@ impl Sim {
         let o = self.windows.get_mut(&w).expect("exists");
         let from = if o.info.flags.maximized { o.normal } else { o.info.rect };
         o.info.flags.maximized = false;
+        o.user_moved = true;
         let r = Rect::new(from.x + i32::from(dx), from.y + i32::from(dy), from.width, from.height);
         o.info.rect = r;
         o.normal = r;
@@ -2197,6 +2577,9 @@ const STEPS: &[(u16, &str)] = &[
     (2, "destroy"),
     (2, "app-hide"),
     (2, "app-show"),
+    (1, "app-reveal"),
+    (1, "hang"),
+    (2, "styles"),
     (2, "minimize"),
     (2, "restore"),
     (1, "maximize"),
@@ -2241,6 +2624,9 @@ fn decode(pick: u16, bits: u32) -> Step {
         "destroy" => Step::Destroy(slot),
         "app-hide" => Step::AppHide(slot),
         "app-show" => Step::AppShow(slot),
+        "app-reveal" => Step::AppReveal(slot),
+        "hang" => Step::Hang(slot),
+        "styles" => Step::Styles,
         "minimize" => Step::Minimize(slot),
         "restore" => Step::Restore(slot),
         "maximize" => Step::Maximize(slot),
@@ -2280,6 +2666,7 @@ fn run_session(hiding: HidingBehaviour, initial: &[(u8, Kind)], steps: &[Step]) 
         world.sim().step = i + 1;
         world.snapshot_files();
         world.sim().now += 7;
+        world.sim().poll_mover();
         world.sim().log(format!("step {}: {step:?}", i + 1));
         world.apply(step);
         world.check_step();

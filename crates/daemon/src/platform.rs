@@ -7,6 +7,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use tessera_config::Hotkey;
 use tessera_core::settings::HidingBehaviour;
@@ -73,10 +74,15 @@ pub trait Platform {
     fn top_level_windows(&mut self) -> Vec<WindowId>;
     /// The file description in the version resource of an executable (`Google Chrome` for
     /// `chrome.exe`), which application specific hotkeys can match (whkd's application names).
-    /// `None` if the executable has none or cannot be read.
+    /// `None` if the executable has none or cannot be read. Must not block for long: reading the
+    /// version resource touches the disk, so the Windows implementation reads it in the
+    /// background (see [`Self::prefetch_file_description`]) and waits for it only briefly.
     fn file_description(&mut self, _exe_path: &str) -> Option<String> {
         None
     }
+    /// An executable whose window got the focus: its file description may be asked for soon (a
+    /// hotkey with application specific bindings), so it can be read in the background now.
+    fn prefetch_file_description(&mut self, _exe_path: &str) {}
     /// The foreground window.
     fn foreground_window(&mut self) -> Option<WindowId>;
     /// The connected monitors.
@@ -116,7 +122,37 @@ pub trait Platform {
     /// Asks the platform thread to exit its message loop.
     fn quit(&mut self);
     /// A window was destroyed: drop everything remembered about it (handles are reused).
+    /// Called for every destroyed window, so it must be cheap for windows the platform never
+    /// touched.
     fn forget_window(&mut self, _window: WindowId) {}
+    /// The window manager gave up a live window it kept hidden, without showing it (its
+    /// application hid it, see [`tessera_core::WindowManager::hidden_windows`]): drop what is
+    /// remembered about hiding and placing it, so that later requests for it (a restore when its
+    /// application shows it again, an unmaximize) are carried out at once. What is known about
+    /// its style (transparency, title bar) stays. The default forgets everything.
+    fn release_window(&mut self, window: WindowId) {
+        self.forget_window(window);
+    }
+    /// A minimized window was restored (by anyone): positions requested while it was minimized
+    /// (which only the platform's show would apply otherwise) are applied now.
+    fn window_restored(&mut self, _window: WindowId) {}
+    /// The user started or finished moving or resizing a window: positions Tessera requested
+    /// earlier no longer say where it is (focus follows mouse aims at the window's real frame)
+    /// and pending corrections of them must not move it.
+    fn moved_by_user(&mut self, _window: WindowId) {}
+    /// Waits at most `timeout` until the style changes requested so far (transparency, title
+    /// bars) have been carried out; they may run asynchronously. Returns the windows whose
+    /// changes are still outstanding because their application does not respond, or `None` if
+    /// that is not known (the wait timed out). Used when Tessera stops.
+    fn flush_styles(&mut self, _timeout: Duration) -> Option<Vec<WindowId>> {
+        Some(Vec::new())
+    }
+    /// Whether title bars are given back asynchronously and each restore is confirmed with
+    /// [`crate::msg::Msg::TitlebarRestored`] once it was carried out. Until then the window stays
+    /// in the crash recovery list. If `false`, a restore counts as done when it is requested.
+    fn confirms_titlebars(&self) -> bool {
+        false
+    }
     /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
     /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.
     fn adopt_hidden(&mut self, _window: WindowId, _how: HidingBehaviour) {}

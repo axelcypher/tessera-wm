@@ -34,14 +34,17 @@ use super::info::{self, InfoCache, frame_rect, hwnd, window_rect};
 use super::mover::{MoveCmd, Mover};
 use super::ui::{UiCmd, UiHandle};
 use super::worker::{StyleCmd, StyleWorker};
+use crate::descriptions::Descriptions;
 use crate::hotkeys::KeyBinding;
+use crate::motion::plan_position;
 use crate::msg::Msg;
 use crate::platform::{Companion, Platform, TrayStatus};
 
 /// `DWMWA_COLOR_DEFAULT`: let the system draw its own border colour.
 const DWM_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
-/// Delay of the position fix-up after a move to another monitor.
-const CROSS_MONITOR_FIXUP: Duration = Duration::from_millis(150);
+/// How long a hotkey waits for the file description of the focused application (normally it
+/// was read in the background when the application got the focus).
+const DESCRIPTION_WAIT: Duration = Duration::from_millis(100);
 
 /// Widths of the invisible resize borders around a window's visible frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -165,13 +168,16 @@ pub struct WinPlatform {
     /// Windows hidden with `SW_HIDE` that this executor asked to show again (see
     /// [`Self::shown`]).
     unhiding: HashSet<WindowId>,
+    /// Minimized windows this executor asked to restore (`SW_SHOWNOACTIVATE`); the request may
+    /// still be queued, so a position is applied at once (queued behind it) instead of being
+    /// deferred to a show that already happened.
+    restoring: HashSet<WindowId>,
+    /// Windows the style worker was asked to change (it only needs to forget those).
+    styled: HashSet<WindowId>,
     dwm_border_unsupported: bool,
-    /// File descriptions of executables by path (application specific hotkeys).
-    descriptions: HashMap<String, Option<String>>,
+    /// File descriptions of executables (application specific hotkeys).
+    descriptions: Descriptions,
 }
-
-/// Upper bound of cached file descriptions (the cache starts over when it is full).
-const MAX_CACHED_DESCRIPTIONS: usize = 256;
 
 impl std::fmt::Debug for WinPlatform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -186,13 +192,13 @@ impl WinPlatform {
             start: Instant::now(),
             info: InfoCache::new(),
             ui,
-            msg_tx,
+            msg_tx: msg_tx.clone(),
             mover: Mover::spawn()?,
             hiding: settings.general.window_hiding,
             border: settings.border.clone(),
             animation: settings.animation.clone(),
             stackbar: settings.stackbar.clone(),
-            style: StyleWorker::spawn()?,
+            style: StyleWorker::spawn(msg_tx.clone())?,
             offsets: HashMap::new(),
             targets: HashMap::new(),
             hidden: HashMap::new(),
@@ -200,8 +206,10 @@ impl WinPlatform {
             deferred_restore: HashSet::new(),
             deferred_unmaximize: HashSet::new(),
             unhiding: HashSet::new(),
+            restoring: HashSet::new(),
+            styled: HashSet::new(),
             dwm_border_unsupported: false,
-            descriptions: HashMap::new(),
+            descriptions: Descriptions::spawn(info::file_description),
         })
     }
 
@@ -233,8 +241,19 @@ impl WinPlatform {
             return;
         }
         self.targets.insert(w, rect);
-        if iconic {
-            // Moving a minimized window only moves its icon; apply when it is shown again.
+        // Moving a minimized window only moves its icon: the position is applied when the window
+        // is shown again. That includes a window this executor is minimizing (the request may
+        // still be queued, the move would run after it), but not one it is restoring (the move
+        // runs after the restore).
+        let minimized = if self.hidden.get(&w) == Some(&HidingBehaviour::Minimize) {
+            true
+        } else if iconic {
+            !self.restoring.contains(&w)
+        } else {
+            self.restoring.remove(&w);
+            false
+        };
+        if minimized {
             let cross = cross_monitor || self.deferred.get(&w).is_some_and(|(_, c)| *c);
             self.deferred.insert(w, (rect, cross));
             return;
@@ -242,38 +261,16 @@ impl WinPlatform {
         self.deferred.remove(&w);
         let measured = self.measure_offsets(w, h);
         let target = measured.unwrap_or_default().expand(rect);
-        let raw = h.0 as isize;
-        if measured.is_none() {
-            // The borders are unknown (e.g. a restore is still pending): correct the position
-            // once the window can be measured.
-            self.mover.send(MoveCmd::Fixup { hwnd: raw, frame: rect, delay: CROSS_MONITOR_FIXUP });
-        }
-        if animate
-            && self.animation.enabled
-            && visible
-            && !cross_monitor
-            && let Some(from) = window_rect(h)
-        {
-            self.mover.send(MoveCmd::Animate {
-                hwnd: raw,
-                from,
-                to: target,
-                duration: Duration::from_millis(u64::from(self.animation.duration_ms)),
-                easing: self.animation.easing,
-                fps: self.animation.fps,
-            });
-            return;
-        }
-        if self.animation.enabled {
-            self.mover.send(MoveCmd::Cancel(raw));
-        }
-        set_window_pos(h, target);
-        if cross_monitor {
-            // The first move changes the window's DPI; the application then resizes itself.
-            // The second request (queued behind the DPI change) and the delayed fix-up restore
-            // the exact frame.
+        let animation = (animate && self.animation.enabled && visible)
+            .then(|| window_rect(h))
+            .flatten()
+            .map(|from| (from, &self.animation));
+        // Every position request supersedes what the mover still has planned for the window (a
+        // fix-up of an earlier frame would move it back over its neighbour).
+        let plan = plan_position(h.0 as isize, rect, target, measured.is_some(), cross_monitor, animation);
+        self.mover.send(plan.mover);
+        for _ in 0..plan.moves {
             set_window_pos(h, target);
-            self.mover.send(MoveCmd::Fixup { hwnd: raw, frame: rect, delay: CROSS_MONITOR_FIXUP });
         }
     }
 
@@ -299,15 +296,23 @@ impl WinPlatform {
         let unmaximize = self.deferred_unmaximize.remove(&w);
         let posted = if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
+            self.restoring.insert(w);
             true
         } else {
             let posted = match hidden_by {
-                Some(how) => undo_hide_of(h, how, shown),
+                Some(how) => {
+                    let posted = undo_hide_of(h, how, shown);
+                    if posted && how == HidingBehaviour::Minimize {
+                        self.restoring.insert(w);
+                    }
+                    posted
+                }
                 // Hidden by a previous instance (crash recovery, restored session), maybe with
                 // another hiding behaviour: the window's state tells how. Tessera hides either
                 // with SW_HIDE (invisible) or by minimizing (visible and iconic).
                 None if is_visible(h) && is_iconic(h) => {
                     show_async(h, SW_SHOWNOACTIVATE);
+                    self.restoring.insert(w);
                     true
                 }
                 None => {
@@ -324,12 +329,14 @@ impl WinPlatform {
             self.unhiding.insert(w);
         }
         if let Some((rect, cross_monitor)) = self.deferred.remove(&w) {
-            // Queued behind the show request, so the window is restored when it moves.
+            // Queued behind the show request, so the window is restored when it moves. A DPI
+            // change or unknown borders are corrected once the window is visible.
             let known = self.offsets.get(&w).copied();
-            set_window_pos(h, known.unwrap_or_default().expand(rect));
-            if cross_monitor || known.is_none() {
-                // DPI change or unknown borders: correct once the window is visible.
-                self.mover.send(MoveCmd::Fixup { hwnd: h.0 as isize, frame: rect, delay: CROSS_MONITOR_FIXUP });
+            let target = known.unwrap_or_default().expand(rect);
+            let plan = plan_position(h.0 as isize, rect, target, known.is_some(), cross_monitor, None);
+            self.mover.send(plan.mover);
+            for _ in 0..plan.moves {
+                set_window_pos(h, target);
             }
         }
     }
@@ -337,10 +344,9 @@ impl WinPlatform {
     fn hide(&mut self, w: WindowId) {
         let h = hwnd(w);
         self.hidden.insert(w, self.hiding);
+        self.restoring.remove(&w);
         let shown = self.shown(w);
-        if self.animation.enabled {
-            self.mover.send(MoveCmd::Cancel(h.0 as isize));
-        }
+        self.mover.send(MoveCmd::Cancel(h.0 as isize));
         match self.hiding {
             HidingBehaviour::Hide => {
                 self.unhiding.remove(&w);
@@ -364,6 +370,7 @@ impl WinPlatform {
             self.deferred_unmaximize.insert(w);
         } else if iconic {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
+            self.styled.insert(w);
             self.style.send(StyleCmd::RestoreToNormal { hwnd: h.0 as isize });
         } else if zoomed {
             show_async(h, SW_SHOWNOACTIVATE);
@@ -378,6 +385,7 @@ impl WinPlatform {
             self.deferred_restore.insert(w);
         } else {
             show_async(h, SW_SHOWNOACTIVATE);
+            self.restoring.insert(w);
         }
     }
 
@@ -396,6 +404,7 @@ impl WinPlatform {
     }
 
     fn set_alpha(&mut self, w: WindowId, alpha: Option<u8>) {
+        self.styled.insert(w);
         self.style.send(StyleCmd::Alpha { hwnd: hwnd(w).0 as isize, alpha });
     }
 
@@ -540,15 +549,11 @@ impl Platform for WinPlatform {
     }
 
     fn file_description(&mut self, exe_path: &str) -> Option<String> {
-        if let Some(cached) = self.descriptions.get(exe_path) {
-            return cached.clone();
-        }
-        if self.descriptions.len() >= MAX_CACHED_DESCRIPTIONS {
-            self.descriptions.clear();
-        }
-        let description = info::file_description(exe_path);
-        self.descriptions.insert(exe_path.to_owned(), description.clone());
-        description
+        self.descriptions.get(exe_path, DESCRIPTION_WAIT)
+    }
+
+    fn prefetch_file_description(&mut self, exe_path: &str) {
+        self.descriptions.prefetch(exe_path);
     }
 
     fn foreground_window(&mut self) -> Option<WindowId> {
@@ -621,6 +626,7 @@ impl Platform for WinPlatform {
             }
             Effect::SetAlpha { window, alpha } => self.set_alpha(window, alpha),
             Effect::SetTitlebar { window, visible } => {
+                self.styled.insert(window);
                 self.style.send(StyleCmd::Titlebar { hwnd: hwnd(window).0 as isize, visible });
             }
             Effect::SetBorder { window, kind } => self.set_border(window, kind),
@@ -684,11 +690,21 @@ impl Platform for WinPlatform {
     }
 
     fn reset_alpha(&mut self, window: WindowId) {
+        self.styled.insert(window);
         self.style.send(StyleCmd::ResetAlpha { hwnd: hwnd(window).0 as isize });
     }
 
     fn restore_titlebar(&mut self, window: WindowId) {
+        self.styled.insert(window);
         self.style.send(StyleCmd::RestoreTitlebar { hwnd: hwnd(window).0 as isize });
+    }
+
+    fn flush_styles(&mut self, timeout: Duration) -> Option<Vec<WindowId>> {
+        self.style.flush(timeout).map(|raw| super::worker::window_ids(&raw))
+    }
+
+    fn confirms_titlebars(&self) -> bool {
+        true
     }
 
     fn adopt_hidden(&mut self, window: WindowId, how: HidingBehaviour) {
@@ -700,18 +716,48 @@ impl Platform for WinPlatform {
     }
 
     fn forget_window(&mut self, window: WindowId) {
+        self.release_window(window);
         self.offsets.remove(&window);
-        self.targets.remove(&window);
+        if self.styled.remove(&window) {
+            self.style.send(StyleCmd::Forget(hwnd(window).0 as isize));
+        }
+    }
+
+    fn release_window(&mut self, window: WindowId) {
         self.hidden.remove(&window);
         self.deferred.remove(&window);
         self.deferred_restore.remove(&window);
         self.deferred_unmaximize.remove(&window);
         self.unhiding.remove(&window);
-        let raw = hwnd(window).0 as isize;
-        self.style.send(StyleCmd::Forget(raw));
-        if self.animation.enabled {
-            self.mover.send(MoveCmd::Cancel(raw));
+        self.restoring.remove(&window);
+        // Every window the mover may know was positioned (and has a target).
+        if self.targets.remove(&window).is_some() {
+            self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
         }
+    }
+
+    fn window_restored(&mut self, window: WindowId) {
+        let h = hwnd(window);
+        if is_iconic(h) {
+            // Minimized again meanwhile.
+            return;
+        }
+        self.restoring.remove(&window);
+        if let Some((rect, cross_monitor)) = self.deferred.remove(&window) {
+            let measured = self.measure_offsets(window, h);
+            let target = measured.unwrap_or_default().expand(rect);
+            let plan = plan_position(h.0 as isize, rect, target, measured.is_some(), cross_monitor, None);
+            self.mover.send(plan.mover);
+            for _ in 0..plan.moves {
+                set_window_pos(h, target);
+            }
+        }
+    }
+
+    fn moved_by_user(&mut self, window: WindowId) {
+        // Where the user puts the window is where it is; a pending fix-up must not move it back.
+        self.targets.remove(&window);
+        self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
     }
 }
 

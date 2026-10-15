@@ -150,17 +150,18 @@ impl WindowManager {
             // The application showed the window again (see `on_hidden`).
             self.app_hidden.remove(&w);
         }
-        // Released while minimize-hiding kept it minimized (`release_app_hidden`): the minimize
-        // was Tessera's, so it is undone; the restore manages the window again.
-        if !managed
-            && let Some(identity) = self.released_minimized.remove(&w)
-            && info.flags.visible
-            && info.flags.minimized
-            && identity.matches(&info)
-        {
-            tracing::debug!(window = %w, "application showed a window Tessera had minimized; restoring it");
-            self.effects.push(Effect::Restore(w));
-            return false;
+        // Minimize-hiding kept it minimized and its application hid it on top: released
+        // (`release_app_hidden`), or Tessera's show was skipped because the window was invisible
+        // (see `adopt_released_minimized`). The minimize was Tessera's, so it is undone once the
+        // application shows the window again (`SW_SHOW` keeps it minimized); the restore manages
+        // the window (again).
+        if info.flags.visible && self.released_minimized.get(&w).is_some_and(|identity| identity.matches(&info)) {
+            self.released_minimized.remove(&w);
+            if info.flags.minimized {
+                tracing::debug!(window = %w, "application showed a window Tessera had minimized; restoring it");
+                self.effects.push(Effect::Restore(w));
+                return false;
+            }
         }
         // Expectations are consumed first so that a stale notification still settles the
         // bookkeeping of the show that caused it.

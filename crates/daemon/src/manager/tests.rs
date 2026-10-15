@@ -1708,7 +1708,10 @@ fn sim_recovery_file_records_how_windows_were_hidden() {
     env.write_config(BASE_CONFIG);
     let mut m = env.manager(desktop);
     m.start();
-    assert_eq!(m.platform.adopted, vec![(b, HidingBehaviour::Minimize)]);
+    // (Adopted again when it is shown: the executor shows windows the way they were hidden.)
+    let mut adopted = m.platform.adopted.clone();
+    adopted.dedup();
+    assert_eq!(adopted, vec![(b, HidingBehaviour::Minimize)]);
 }
 
 /// The hidden-window mirror of the panic hook follows the recovery list once the start has dealt

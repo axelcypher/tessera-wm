@@ -3,19 +3,35 @@
 //! Changing a window's extended style (`SetWindowLongPtrW(GWL_EXSTYLE)`) or its placement
 //! (`SetWindowPlacement`) sends `WM_STYLECHANGING`/`WM_WINDOWPOSCHANGING` synchronously to the
 //! window's thread. A hung application would block the caller until it responds, so these calls
-//! never run on the manager thread: they are queued to this worker. A hung window can only
-//! delay the transparency or title bar changes of other windows, never window management.
+//! never run on the manager thread: they are queued to this worker. Before such a change the
+//! worker checks that the window responds (`SendMessageTimeoutW` with `WM_NULL`); the commands for
+//! a window that does not wait and are retried every second, the commands for other windows go
+//! ahead ([`StyleQueue`]). A hung window therefore delays neither window management nor the
+//! changes of other windows. When Tessera stops, [`StyleWorker::flush`] waits (bounded) until
+//! everything queued has run and reports the windows that still wait.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender};
-use windows::Win32::Foundation::{COLORREF, HWND};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_core::WindowId;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SW_SHOWMINNOACTIVE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SW_SHOWMINNOACTIVE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_NULL,
+    WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
+
+use crate::msg::Msg;
+use crate::style_queue::StyleQueue;
+
+/// How long the worker waits for a window to answer before it leaves the window's commands
+/// waiting. Windows that Windows already considers hung (no response for 5 s) fail at once.
+const PING_TIMEOUT_MS: u32 = 200;
+/// Interval in which waiting commands are retried.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Requests for the style worker. Windows are identified by their raw handle value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,23 +69,67 @@ pub enum StyleCmd {
     Forget(isize),
 }
 
+impl StyleCmd {
+    const fn hwnd(self) -> isize {
+        match self {
+            Self::Alpha { hwnd, .. }
+            | Self::ResetAlpha { hwnd }
+            | Self::Titlebar { hwnd, .. }
+            | Self::RestoreTitlebar { hwnd }
+            | Self::RestoreToNormal { hwnd }
+            | Self::Forget(hwnd) => hwnd,
+        }
+    }
+}
+
+enum Job {
+    Cmd(StyleCmd),
+    /// Run everything queued (until `deadline`) and answer with the windows whose commands still
+    /// wait.
+    Flush {
+        deadline: Instant,
+        done: Sender<Vec<isize>>,
+    },
+}
+
 /// Handle to the style worker.
 #[derive(Debug, Clone)]
 pub struct StyleWorker {
-    tx: Sender<StyleCmd>,
+    tx: Sender<Job>,
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cmd(c) => c.fmt(f),
+            Self::Flush { .. } => f.write_str("Flush"),
+        }
+    }
 }
 
 impl StyleWorker {
-    /// Starts the worker thread.
-    pub fn spawn() -> std::io::Result<Self> {
+    /// Starts the worker thread. Restored title bars are confirmed to the manager with
+    /// [`Msg::TitlebarRestored`].
+    pub fn spawn(msg_tx: Sender<Msg>) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx))?;
+        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx))?;
         Ok(Self { tx })
     }
 
     /// Queues a request (ignored if the thread is gone).
     pub fn send(&self, cmd: StyleCmd) {
-        let _ = self.tx.send(cmd);
+        let _ = self.tx.send(Job::Cmd(cmd));
+    }
+
+    /// Waits at most `timeout` until everything queued so far has run. Returns the windows whose
+    /// commands still wait because they do not respond, or `None` if the worker did not answer
+    /// in time (a window stopped responding in the middle of a change) or is gone.
+    pub fn flush(&self, timeout: Duration) -> Option<Vec<isize>> {
+        let (done, rx) = crossbeam_channel::bounded(1);
+        // The worker stops retrying a little early, so that its answer arrives in time.
+        let deadline = Instant::now() + timeout.saturating_sub(Duration::from_millis(u64::from(PING_TIMEOUT_MS)));
+        self.tx.send(Job::Flush { deadline, done }).ok()?;
+        rx.recv_timeout(timeout).ok()
     }
 }
 
@@ -77,49 +137,120 @@ fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
-fn run(rx: &Receiver<StyleCmd>) {
-    // Windows that only became layered because of Tessera. The style is set once and kept: a
-    // layered window at full opacity looks and behaves like a normal one, and every further style
-    // change would send messages (and repaint) again.
-    let mut layered: HashSet<isize> = HashSet::new();
-    // Windows whose title bar Tessera removed (only those get it back).
-    let mut captionless: HashSet<isize> = HashSet::new();
-    while let Ok(cmd) = rx.recv() {
+/// Whether the window's thread answers a message in time (or the window is gone: commands for
+/// it complete at once).
+fn responsive(h: HWND) -> bool {
+    // SAFETY: IsWindow accepts any value; SendMessageTimeoutW with WM_NULL has no effect on the
+    // target and returns after the timeout at the latest (at once for a hung window).
+    unsafe {
+        !IsWindow(Some(h)).as_bool()
+            || SendMessageTimeoutW(
+                h,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                PING_TIMEOUT_MS,
+                None,
+            )
+            .0 != 0
+    }
+}
+
+struct Worker<'a> {
+    /// Windows that only became layered because of Tessera. The style is set once and kept: a
+    /// layered window at full opacity looks and behaves like a normal one, and every further
+    /// style change would send messages (and repaint) again.
+    layered: HashSet<isize>,
+    /// Windows whose title bar Tessera removed (only those get it back).
+    captionless: HashSet<isize>,
+    msg_tx: &'a Sender<Msg>,
+}
+
+impl Worker<'_> {
+    /// Executes a command. Returns `false` (without changing anything) if the window has to be
+    /// changed but does not respond.
+    fn execute(&mut self, cmd: StyleCmd) -> bool {
         match cmd {
-            StyleCmd::Alpha { hwnd: raw, alpha } => set_alpha(&mut layered, raw, alpha),
-            StyleCmd::ResetAlpha { hwnd: raw } => reset_alpha(&mut layered, raw),
-            StyleCmd::Titlebar { hwnd: raw, visible: false } => {
-                if set_caption(raw, false) {
-                    captionless.insert(raw);
-                }
+            StyleCmd::Alpha { hwnd: raw, alpha } => set_alpha(&mut self.layered, raw, alpha),
+            StyleCmd::ResetAlpha { hwnd: raw } => {
+                reset_alpha(&mut self.layered, raw);
+                true
             }
-            StyleCmd::Titlebar { hwnd: raw, visible: true } => {
-                if captionless.remove(&raw) {
-                    set_caption(raw, true);
+            StyleCmd::Titlebar { hwnd: raw, visible: false } => match set_caption(raw, false) {
+                Some(changed) => {
+                    if changed {
+                        self.captionless.insert(raw);
+                    }
+                    true
                 }
+                None => false,
+            },
+            StyleCmd::Titlebar { hwnd: raw, visible: true } => {
+                if self.captionless.contains(&raw) && set_caption(raw, true).is_none() {
+                    return false;
+                }
+                self.captionless.remove(&raw);
+                self.confirm_titlebar(raw);
+                true
             }
             StyleCmd::RestoreTitlebar { hwnd: raw } => {
-                captionless.remove(&raw);
-                set_caption(raw, true);
+                if set_caption(raw, true).is_none() {
+                    return false;
+                }
+                self.captionless.remove(&raw);
+                self.confirm_titlebar(raw);
+                true
             }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
             StyleCmd::Forget(raw) => {
-                layered.remove(&raw);
-                captionless.remove(&raw);
+                self.layered.remove(&raw);
+                self.captionless.remove(&raw);
+                true
             }
+        }
+    }
+
+    fn confirm_titlebar(&self, raw: isize) {
+        let _ = self.msg_tx.send(Msg::TitlebarRestored(super::info::window_id(hwnd(raw))));
+    }
+}
+
+fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>) {
+    let mut worker = Worker { layered: HashSet::new(), captionless: HashSet::new(), msg_tx };
+    let mut queue: StyleQueue<isize, StyleCmd> = StyleQueue::default();
+    loop {
+        let job = if queue.is_empty() {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(RETRY_INTERVAL)
+        };
+        match job {
+            Ok(Job::Cmd(StyleCmd::Forget(raw))) => {
+                queue.forget(raw);
+                worker.execute(StyleCmd::Forget(raw));
+            }
+            Ok(Job::Cmd(cmd)) => queue.submit(cmd.hwnd(), cmd, |c| worker.execute(*c)),
+            Ok(Job::Flush { deadline, done }) => {
+                queue.retry(|_, c| worker.execute(*c), || Instant::now() < deadline);
+                let _ = done.send(queue.waiting().collect());
+            }
+            Err(RecvTimeoutError::Timeout) => queue.retry(|_, c| worker.execute(*c), || true),
+            Err(RecvTimeoutError::Disconnected) => return,
         }
     }
 }
 
-fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) {
+/// Returns `false` if the window has to be made layered but does not respond.
+fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) -> bool {
     let h = hwnd(raw);
     // SAFETY: plain style queries and changes on a window handle (which may be stale; the calls
-    // then fail harmlessly). SetWindowLongPtrW may block on a hung window: that is why this runs
-    // on its own thread.
+    // then fail harmlessly). SetWindowLongPtrW may block on a window that stops responding right
+    // after the check: that is why this runs on its own thread.
     unsafe {
         if !IsWindow(Some(h)).as_bool() {
             layered.remove(&raw);
-            return;
+            return true;
         }
         match alpha {
             Some(a) => {
@@ -127,7 +258,10 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) {
                     let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
                     if ex as u32 & WS_EX_LAYERED.0 != 0 {
                         // The application uses layering itself (e.g. colour keys); leave it.
-                        return;
+                        return true;
+                    }
+                    if !responsive(h) {
+                        return false;
                     }
                     SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
                     layered.insert(raw);
@@ -141,6 +275,7 @@ fn set_alpha(layered: &mut HashSet<isize>, raw: isize, alpha: Option<u8>) {
             }
         }
     }
+    true
 }
 
 /// Makes a window that a crashed instance layered opaque again and adopts it (so that later
@@ -170,20 +305,24 @@ fn reset_alpha(layered: &mut HashSet<isize>, raw: isize) {
 }
 
 /// Adds or removes `WS_CAPTION` and lets the window recalculate its frame (the outer size stays
-/// the same; the client area grows or shrinks). Returns whether the style was changed.
-fn set_caption(raw: isize, visible: bool) -> bool {
+/// the same; the client area grows or shrinks). Returns whether the style was changed, `None` if
+/// the window does not respond (nothing changed).
+fn set_caption(raw: isize, visible: bool) -> Option<bool> {
     let h = hwnd(raw);
     // SAFETY: style query and change on a window handle that may be stale (the calls then fail
     // harmlessly); SetWindowPos with SWP_FRAMECHANGED sends WM_NCCALCSIZE, which is why this
     // runs on the worker thread.
     unsafe {
         if !IsWindow(Some(h)).as_bool() {
-            return false;
+            return Some(false);
         }
         let style = GetWindowLongPtrW(h, GWL_STYLE);
         let has = style as u32 & WS_CAPTION.0 == WS_CAPTION.0;
         if has == visible {
-            return false;
+            return Some(false);
+        }
+        if !responsive(h) {
+            return None;
         }
         let caption = WS_CAPTION.0 as isize;
         let new = if visible { style | caption } else { style & !caption };
@@ -197,23 +336,34 @@ fn set_caption(raw: isize, visible: bool) -> bool {
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
         );
-        true
+        Some(true)
     }
 }
 
-fn restore_to_normal(raw: isize) {
+/// Returns `false` if the window has to be changed but does not respond.
+fn restore_to_normal(raw: isize) -> bool {
     let h = hwnd(raw);
     // SAFETY: the placement structure is initialised with its size; only the flags and the show
     // command are changed before it is written back.
     unsafe {
         if !IsWindow(Some(h)).as_bool() || !IsIconic(h).as_bool() {
-            return;
+            return true;
         }
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if GetWindowPlacement(h, &raw mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            if !responsive(h) {
+                return false;
+            }
             placement.flags &= !WPF_RESTORETOMAXIMIZED;
             placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
             let _ = SetWindowPlacement(h, &raw const placement);
         }
     }
+    true
+}
+
+/// The windows of a [`StyleWorker::flush`] answer.
+#[must_use]
+pub fn window_ids(raw: &[isize]) -> Vec<WindowId> {
+    raw.iter().map(|r| super::info::window_id(hwnd(*r))).collect()
 }

@@ -46,6 +46,10 @@ const SESSION_SAVE_DELAY_MS: u64 = 5_000;
 const MAINTENANCE_INTERVAL_MS: u64 = 60_000;
 /// How long a stop waits for pending file writes.
 const WRITE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a stop waits for the transparency and title bar changes that give windows back
+/// their normal look (windows whose applications do not respond are skipped, see
+/// [`Platform::flush_styles`]).
+const STYLE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// More panics than this within [`PANIC_WINDOW_MS`] stop the daemon.
 const MAX_PANICS: usize = 3;
 const PANIC_WINDOW_MS: u64 = 10 * 60_000;
@@ -116,6 +120,13 @@ pub fn load_config(path: Option<&Path>) -> (LoadedConfig, Option<String>) {
     (loaded, error)
 }
 
+/// Whether a window Tessera hid with `how` is minimized and was hidden by its application on top
+/// (minimizing never hides a window): it was released by the core, or must be, and is restored if
+/// its application shows it again.
+fn released_minimized(how: HidingBehaviour, info: &tessera_core::WindowInfo) -> bool {
+    how == HidingBehaviour::Minimize && !info.flags.visible && info.flags.minimized
+}
+
 /// Why the manager stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exit {
@@ -143,6 +154,9 @@ pub struct Manager<P: Platform> {
     fx: Supervised,
     /// Windows hidden or made transparent by Tessera (crash recovery).
     tracked: Tracked,
+    /// Windows whose title bar is being given back: they stay in `tracked.captionless` until the
+    /// platform confirms it (see [`Platform::confirms_titlebars`]).
+    titlebar_restores: BTreeSet<WindowId>,
     /// The recovery state last handed to the writer.
     tracked_saved: RecoveryState,
     tracked_dirty: bool,
@@ -203,6 +217,7 @@ impl<P: Platform> Manager<P> {
             bar: Supervised::new("tessera-bar"),
             fx: Supervised::new("tessera-fx"),
             tracked: Tracked::default(),
+            titlebar_restores: BTreeSet::new(),
             tracked_saved: RecoveryState::default(),
             tracked_dirty: false,
             recovered: false,
@@ -287,11 +302,17 @@ impl<P: Platform> Manager<P> {
             }
         }
         // Title bars are given back before the windows are measured and managed again.
-        let captionless: Vec<SessionWindow> = std::mem::take(&mut self.tracked.captionless).into_values().collect();
+        let captionless: Vec<SessionWindow> = self.tracked.captionless.values().cloned().collect();
         for identity in captionless {
             if self.platform.window_info(identity.id).is_some_and(|info| identity.matches(&info)) {
                 self.platform.restore_titlebar(identity.id);
+                if self.platform.confirms_titlebars() {
+                    // Listed until the title bar is back (see `titlebar_restores`).
+                    self.titlebar_restores.insert(identity.id);
+                    continue;
+                }
             }
+            self.tracked.captionless.remove(&identity.id);
             self.tracked_dirty = true;
         }
         if recovery_file {
@@ -388,6 +409,7 @@ impl<P: Platform> Manager<P> {
         let mut recovered = 0;
         for identity in entries {
             let w = identity.id;
+            let mut shown = false;
             let keep = match self.platform.window_info(w) {
                 Some(info) if identity.matches(&info) => {
                     let hidden = !info.flags.visible || info.flags.minimized;
@@ -397,9 +419,15 @@ impl<P: Platform> Manager<P> {
                         // the session's inactive workspaces), whose hide requests have not been
                         // processed by their applications yet.
                         kept_hidden.contains(&w)
+                    } else if hidden && released_minimized(self.tracked.hiding(w), &info) {
+                        // Its application hid it on top of Tessera's minimize: it stays hidden. It
+                        // stays listed too, and is restored if its application shows it again.
+                        self.wm.adopt_released_minimized(identity.clone());
+                        true
                     } else {
                         if hidden {
-                            self.platform.apply(&Effect::Show(w));
+                            self.show_tracked(w);
+                            shown = true;
                             recovered += 1;
                         }
                         false
@@ -414,6 +442,11 @@ impl<P: Platform> Manager<P> {
             if !keep {
                 self.tracked.unhide(w);
                 self.tracked_dirty = true;
+            }
+            if !shown && !kept_hidden.contains(&w) {
+                // Adopted above, but not hidden by this instance: requests for it (restore,
+                // unmaximize) must not wait for a show.
+                self.platform.release_window(w);
             }
         }
         self.recovered = true;
@@ -453,6 +486,26 @@ impl<P: Platform> Manager<P> {
         self.platform.set_focus_follows_mouse(false);
         self.platform.set_watched_processes(Vec::new());
         self.watcher = None;
+        // Title bars and opacity are given back asynchronously; the process must not end before.
+        // A window whose application does not respond keeps its entries in the recovery list,
+        // so the next start gives them back.
+        match self.platform.flush_styles(STYLE_FLUSH_TIMEOUT) {
+            Some(outstanding) => {
+                if !outstanding.is_empty() {
+                    tracing::warn!(
+                        windows = outstanding.len(),
+                        "windows did not respond; their title bars or opacity are restored at the next start"
+                    );
+                }
+                let done: Vec<WindowId> =
+                    self.titlebar_restores.iter().filter(|w| !outstanding.contains(w)).copied().collect();
+                for w in done {
+                    self.titlebar_confirmed(w);
+                }
+            }
+            None => tracing::warn!("the style worker did not finish in time; the next start restores what is left"),
+        }
+        self.save_recovery();
         if !self.writer.flush(WRITE_FLUSH_TIMEOUT) {
             tracing::warn!("state files were not written in time");
         }
@@ -467,24 +520,43 @@ impl<P: Platform> Manager<P> {
         for e in &effects {
             self.platform.apply(e);
         }
-        self.tracked.minimized.clear();
-        for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
+        for (w, identity) in std::mem::take(&mut self.tracked.hidden) {
+            let how = self.tracked.hiding(w);
+            self.tracked.minimized.remove(&w);
             if !effects.contains(&Effect::Show(w)) {
-                self.platform.apply(&Effect::Show(w));
+                self.show_tracked_as(w, how);
+            }
+            if how == HidingBehaviour::Minimize
+                && self
+                    .platform
+                    .window_info(w)
+                    .is_some_and(|info| identity.matches(&info) && released_minimized(how, &info))
+            {
+                // Minimized by Tessera and hidden by its application on top: it stays hidden, and
+                // listed, so that the next start restores it if its application shows it again.
+                self.tracked.hide(identity, how);
             }
         }
+        let listed: BTreeSet<WindowId> = self.tracked.hidden.keys().copied().collect();
+        self.tracked.minimized.retain(|w| listed.contains(w));
         for w in self.tracked.transparent.keys().copied().collect::<Vec<_>>() {
             if !effects.contains(&Effect::SetAlpha { window: w, alpha: None }) {
                 self.platform.apply(&Effect::SetAlpha { window: w, alpha: None });
             }
         }
-        for w in std::mem::take(&mut self.tracked.captionless).into_keys() {
+        for w in self.tracked.captionless.keys().copied().collect::<Vec<_>>() {
             if !effects.contains(&Effect::SetTitlebar { window: w, visible: true }) {
                 self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
             }
+            if self.platform.confirms_titlebars() {
+                self.titlebar_restores.insert(w);
+            } else {
+                self.tracked.captionless.remove(&w);
+            }
         }
         // The windows stay layered (at full opacity) and stay listed: resetting them again
-        // after a crash does nothing.
+        // after a crash does nothing. Windows whose title bar is being given back stay listed
+        // until that is confirmed (`shutdown` waits for it).
         self.mirror_hidden();
         self.save_recovery();
     }
@@ -547,12 +619,7 @@ impl<P: Platform> Manager<P> {
         }
         if catch_unwind(AssertUnwindSafe(|| self.shutdown())).is_err() {
             tracing::error!("internal error while stopping; showing hidden windows");
-            self.tracked.minimized.clear();
-            for w in std::mem::take(&mut self.tracked.hidden).into_keys() {
-                self.platform.apply(&Effect::Show(w));
-            }
-            self.mirror_hidden();
-            self.platform.quit();
+            self.emergency_restore();
         }
         self.stopping.unwrap_or(Exit::Stopped("unknown"))
     }
@@ -610,6 +677,7 @@ impl<P: Platform> Manager<P> {
                 }
             }
             Msg::CompanionExited => self.poll_companions(),
+            Msg::TitlebarRestored(w) => self.titlebar_confirmed(w),
             Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
         }
     }
@@ -662,7 +730,20 @@ impl<P: Platform> Manager<P> {
                     self.platform.apply(e);
                 }
                 Effect::Show(w) => {
-                    hidden_changed |= self.tracked.unhide(*w);
+                    if self.tracked.hiding(*w) == HidingBehaviour::Minimize
+                        && let Some(identity) = self.tracked.hidden.get(w).cloned()
+                        && self
+                            .platform
+                            .window_info(*w)
+                            .is_some_and(|i| identity.matches(&i) && released_minimized(HidingBehaviour::Minimize, &i))
+                    {
+                        // Its application hid it on top of Tessera's minimize (the notification is
+                        // on its way): the show is skipped, the window stays minimized and listed,
+                        // and is restored when its application shows it again.
+                        self.wm.adopt_released_minimized(identity);
+                    } else {
+                        hidden_changed |= self.tracked.unhide(*w);
+                    }
                     self.platform.apply(e);
                 }
                 Effect::SetAlpha { window, alpha: Some(_) } => {
@@ -675,11 +756,22 @@ impl<P: Platform> Manager<P> {
                 }
                 Effect::SetTitlebar { window, visible } => {
                     if *visible {
-                        self.tracked_dirty |= self.tracked.captionless.remove(window).is_some();
-                    } else if !self.tracked.captionless.contains_key(window) {
-                        let identity = self.identity(*window);
-                        self.tracked.captionless.insert(*window, identity);
-                        self.tracked_dirty = true;
+                        if self.platform.confirms_titlebars() {
+                            // Listed until the title bar is back: a crash in between must not
+                            // lose it (a hung application may delay the change for long).
+                            if self.tracked.captionless.contains_key(window) {
+                                self.titlebar_restores.insert(*window);
+                            }
+                        } else {
+                            self.tracked_dirty |= self.tracked.captionless.remove(window).is_some();
+                        }
+                    } else {
+                        self.titlebar_restores.remove(window);
+                        if !self.tracked.captionless.contains_key(window) {
+                            let identity = self.identity(*window);
+                            self.tracked.captionless.insert(*window, identity);
+                            self.tracked_dirty = true;
+                        }
                     }
                     self.platform.apply(e);
                 }
@@ -693,10 +785,23 @@ impl<P: Platform> Manager<P> {
         // the list also holds those.)
         if self.recovered && !self.tracked.hidden.is_empty() {
             let kept: BTreeSet<WindowId> = self.wm.hidden_windows().collect();
-            let before = self.tracked.hidden.len();
-            self.tracked.hidden.retain(|w, _| kept.contains(w));
-            self.tracked.minimized.retain(|w| kept.contains(w));
-            hidden_changed |= self.tracked.hidden.len() != before;
+            let released: Vec<WindowId> = self.tracked.hidden.keys().filter(|w| !kept.contains(w)).copied().collect();
+            if !released.is_empty() {
+                let minimized: BTreeSet<WindowId> = self.wm.released_minimized().collect();
+                for w in released {
+                    // Not shown by Tessera: the executor must stop treating it as a window it hid
+                    // (it would defer a restore until a show that never comes).
+                    self.platform.release_window(w);
+                    if minimized.contains(&w) && self.tracked.hiding(w) == HidingBehaviour::Minimize {
+                        // Still minimized by Tessera, hidden by its application on top: listed
+                        // until the application shows it again (then it is restored), so that a
+                        // stop, the panic hook and the next start know.
+                        continue;
+                    }
+                    self.tracked.unhide(w);
+                    hidden_changed = true;
+                }
+            }
         }
         if hidden_changed {
             self.prune_tracked();
@@ -718,10 +823,23 @@ impl<P: Platform> Manager<P> {
     fn on_raw(&mut self, raw: RawEvent) {
         let w = raw.window;
         let managed = self.wm.is_managed(w);
+        // The window the core takes for the foreground window, also an unmanaged one: `manage`
+        // acts on it, so the core must hear when it is minimized or hidden.
+        let foreground = self.wm.foreground_window() == Some(w);
         let event = match raw.kind {
-            RawKind::Shown | RawKind::Uncloaked => self.platform.window_info(w).map(Event::WindowShown),
-            RawKind::MinimizeEnd => self.platform.window_info(w).map(Event::WindowRestored),
-            RawKind::Hidden | RawKind::Cloaked if managed => match self.platform.window_info(w) {
+            RawKind::Shown => self.platform.window_info(w).map(Event::WindowShown),
+            RawKind::Uncloaked => match self.platform.window_info(w) {
+                // Hidden by its application while the shell kept it cloaked (on another virtual
+                // desktop), and the hide notification is still on its way: what is true now is
+                // that the window is hidden, not that it is back.
+                Some(info) if !info.flags.visible => (managed || foreground).then_some(Event::WindowHidden(info)),
+                info => info.map(Event::WindowShown),
+            },
+            RawKind::MinimizeEnd => {
+                self.platform.window_restored(w);
+                self.platform.window_info(w).map(Event::WindowRestored)
+            }
+            RawKind::Hidden | RawKind::Cloaked if managed || foreground => match self.platform.window_info(w) {
                 None => Some(Event::WindowDestroyed(w)),
                 // Uncloaked again (an uncloak notification follows): a hide notification of a
                 // visible window would be taken for the late echo of a hide of Tessera's.
@@ -732,22 +850,32 @@ impl<P: Platform> Manager<P> {
                 if self.moving == Some(w) {
                     self.moving = None;
                 }
-                let tracked = self.tracked.forget(w);
-                if tracked {
+                if self.tracked.forget(w) {
                     self.tracked_dirty = true;
                     self.mirror_hidden();
                 }
-                if managed || tracked {
-                    self.platform.forget_window(w);
-                }
+                self.titlebar_restores.remove(&w);
+                // Also windows Tessera no longer manages: the executor may still remember them
+                // (a window the core released while it was hidden), and handles are reused.
+                self.platform.forget_window(w);
                 Some(Event::WindowDestroyed(w))
             }
-            RawKind::MinimizeStart if managed => {
+            RawKind::MinimizeStart if managed || foreground => {
                 Some(self.platform.window_info(w).map_or(Event::WindowDestroyed(w), Event::WindowMinimized))
             }
-            RawKind::Foreground => Some(Event::WindowFocused(self.platform.window_info(w))),
+            RawKind::Foreground => {
+                let info = self.platform.window_info(w);
+                if let Some(info) = &info
+                    && self.hotkeys.has_app_bindings()
+                {
+                    // Read before the next hotkey asks for it (it touches the disk).
+                    self.platform.prefetch_file_description(&info.path);
+                }
+                Some(Event::WindowFocused(info))
+            }
             RawKind::MoveSizeStart if managed => {
                 self.moving = Some(w);
+                self.platform.moved_by_user(w);
                 Some(Event::MoveResizeStarted(w))
             }
             RawKind::MoveSizeEnd => {
@@ -755,6 +883,7 @@ impl<P: Platform> Manager<P> {
                     self.moving = None;
                 }
                 if managed {
+                    self.platform.moved_by_user(w);
                     let cursor = self.platform.cursor_position();
                     self.platform.window_info(w).map(|info| Event::MoveResizeEnded {
                         window: w,
@@ -802,12 +931,14 @@ impl<P: Platform> Manager<P> {
         let focused =
             app.as_ref().map(|(exe, description)| FocusedApp::exe(exe).with_description(description.as_deref()));
         let press = self.hotkeys.press(key, focused);
+        // Passed through before the keys of a mode that ends now are unregistered: only a key
+        // that is registered can be passed on (it is unregistered while it is injected).
+        if press.pass_through {
+            self.platform.pass_through(key);
+        }
         if press.mode_changed {
             self.platform.set_hotkeys(self.hotkeys.registrations());
             self.sync_tray();
-        }
-        if press.pass_through {
-            self.platform.pass_through(key);
         }
         for command in press.commands {
             // Each command sees the effects of the previous one.
@@ -1170,6 +1301,52 @@ impl<P: Platform> Manager<P> {
         self.tracked_saved = state;
     }
 
+    /// What [`Self::shutdown`] does, from the recovery list alone (used when `shutdown` failed):
+    /// shows the windows Tessera hid, gives back opacity and title bars, and waits for the style
+    /// worker and the writer. The recovery file keeps what it lists, so a change that could not
+    /// be made is made by the next start.
+    fn emergency_restore(&mut self) {
+        for w in self.tracked.hidden.keys().copied().collect::<Vec<_>>() {
+            self.show_tracked(w);
+        }
+        self.tracked.hidden.clear();
+        self.tracked.minimized.clear();
+        self.mirror_hidden();
+        for w in self.tracked.transparent.keys().copied().collect::<Vec<_>>() {
+            self.platform.apply(&Effect::SetAlpha { window: w, alpha: None });
+        }
+        for w in self.tracked.captionless.keys().copied().collect::<Vec<_>>() {
+            self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
+        }
+        if self.platform.flush_styles(STYLE_FLUSH_TIMEOUT).is_none() {
+            tracing::warn!("the style worker did not finish in time; the next start restores what is left");
+        }
+        let _ = self.writer.flush(WRITE_FLUSH_TIMEOUT);
+        self.platform.quit();
+    }
+
+    /// Shows a window that Tessera hid, the way it was hidden (the executor may have forgotten it:
+    /// the core released it). A window hidden by minimizing that is invisible now was hidden by
+    /// its application and stays hidden.
+    fn show_tracked(&mut self, w: WindowId) {
+        let how = self.tracked.hiding(w);
+        self.show_tracked_as(w, how);
+    }
+
+    fn show_tracked_as(&mut self, w: WindowId, how: HidingBehaviour) {
+        self.platform.adopt_hidden(w, how);
+        self.platform.apply(&Effect::Show(w));
+    }
+
+    /// The platform gave a window its title bar back (or the window is gone).
+    fn titlebar_confirmed(&mut self, w: WindowId) {
+        // A later request may have removed the title bar again (`titlebar_restores` no longer
+        // lists the window then).
+        if self.titlebar_restores.remove(&w) && self.tracked.captionless.remove(&w).is_some() {
+            self.tracked_dirty = true;
+        }
+    }
+
     /// The identity of a window, recorded when Tessera changes it.
     fn identity(&mut self, w: WindowId) -> SessionWindow {
         if let Some(info) = self.wm.window_info(w) {
@@ -1322,3 +1499,5 @@ mod policy_tests;
 mod sim;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_rv3_2;

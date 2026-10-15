@@ -16,21 +16,28 @@
 //! * **IPC thread** ([`ipc`]): a single threaded tokio runtime serving the named pipe used by
 //!   `tesserac`, the bar and the settings application. Requests are forwarded to the manager.
 //! * **Mover thread** (Windows only): window animations and delayed position fix-ups after moves
-//!   between monitors with different DPI.
+//!   between monitors with different DPI ([`motion`]).
+//! * **Style worker** (Windows only): changes that make Windows send messages to other
+//!   applications' windows (transparency, title bars, placement); a window whose application
+//!   does not respond only holds up its own changes ([`style_queue`]).
+//! * **Writer thread** ([`store::Writer`]): writes the state files.
 //!
 //! Everything except the platform glue in `win` is portable and covered by tests that run the
 //! manager against a simulated desktop.
 
 #![warn(missing_docs)]
 
+pub mod descriptions;
 pub mod hotkeys;
 pub mod icon;
 pub mod ipc;
 pub mod manager;
+pub mod motion;
 pub mod msg;
 pub mod platform;
 pub mod recovery;
 pub mod store;
+pub mod style_queue;
 pub mod supervisor;
 pub mod timers;
 #[cfg(windows)]
