@@ -40,7 +40,8 @@ brauchen keine Abnahme.
   irrelevant.
 - **Agenten:** höchstens 5 gleichzeitig. Mit Kontingent sparsam umgehen: keine optionale
   Politur ohne Auftrag.
-- **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten.
+- **Keine Modellnamen** in Code, Doku oder Commit-Nachrichten. Ausgenommen ist die vorgeschriebene
+  `Co-Authored-By`-Zeile am Ende der Commit-Nachrichten.
 
 ## Technische Regeln
 
