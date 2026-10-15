@@ -14,6 +14,14 @@
 #include "raw_hid.h"
 #include "tessera_rgb.h"
 
+// A keyboard with a power limit (-DRGB_MATRIX_MAXIMUM_BRIGHTNESS=150) shows scaled colours.
+#ifdef RGB_MATRIX_MAXIMUM_BRIGHTNESS
+#    define TEST_MAX RGB_MATRIX_MAXIMUM_BRIGHTNESS
+#else
+#    define TEST_MAX 255
+#endif
+#define SCALED(v) ((uint8_t)((v) * TEST_MAX / 255))
+
 led_config_t g_led_config;
 
 static uint32_t now;
@@ -113,15 +121,20 @@ int main(void) {
     CHECK(tessera_rgb_active());
     render_all();
     CHECK(painted == TEST_LED_COUNT);
-    CHECK(shown[1][0] == 10 && shown[1][1] == 20 && shown[1][2] == 30);
-    CHECK(shown[3][0] == 70 && shown[3][1] == 80 && shown[3][2] == 90);
+    CHECK(shown[1][0] == SCALED(10) && shown[1][1] == SCALED(20) && shown[1][2] == SCALED(30));
+    CHECK(shown[3][0] == SCALED(70) && shown[3][1] == SCALED(80) && shown[3][2] == SCALED(90));
+    // Full white stays within the keyboard's brightness limit.
+    const uint8_t white[3] = {255, 255, 255};
+    CHECK(receive(0xE2, 5, 0, 1, white, sizeof white));
+    render_all();
+    CHECK(shown[5][0] == TEST_MAX && shown[5][1] == TEST_MAX && shown[5][2] == TEST_MAX);
 
     // A count beyond 9 or beyond the last LED writes nothing outside the matrix.
     uint8_t many[28];
     memset(many, 0xAB, sizeof many);
     CHECK(receive(0xE2, TEST_LED_COUNT - 1, 0, 200, many, sizeof many));
     render_all();
-    CHECK(shown[TEST_LED_COUNT - 1][0] == 0xAB);
+    CHECK(shown[TEST_LED_COUNT - 1][0] == SCALED(0xAB));
     CHECK(receive(0xE2, 0xFF, 0xFF, 9, many, sizeof many));
 
     // Without frames the keyboard takes over again after TESSERA_RGB_TIMEOUT ms.

@@ -131,9 +131,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Compile tessera_rgb.c against QMK stand-ins and play the protocol
-        # Once with RGB_MATRIX_LED_COUNT (QMK 0.19+), once with DRIVER_LED_TOTAL (older QMK).
+        # With RGB_MATRIX_LED_COUNT (QMK 0.19+), with DRIVER_LED_TOTAL (older QMK) and with a
+        # brightness limit.
         run: |
-          for variant in "" "-DTEST_LEGACY_QMK"; do
+          for variant in "" "-DTEST_LEGACY_QMK" "-DRGB_MATRIX_MAXIMUM_BRIGHTNESS=150"; do
             cc -std=gnu11 -Wall -Wextra -Wstrict-prototypes -Werror $variant -fsanitize=address,undefined \
               -Ifirmware/qmk/test -Ifirmware/qmk firmware/qmk/tessera_rgb.c firmware/qmk/test/test_tessera_rgb.c \
               -o "$RUNNER_TEMP/test_tessera_rgb"

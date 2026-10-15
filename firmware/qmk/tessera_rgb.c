@@ -5,7 +5,9 @@
 //   E1 start_lo start_hi              -> E1 start_lo start_hi n (x y flags) x n   (n <= 9)
 //   E2 start_lo start_hi n (r g b) x n                                          (no reply)
 //   E3                                 release: back to the keyboard's own effect (no reply)
-// Without frames for TESSERA_RGB_TIMEOUT ms the keyboard shows its own effect again.
+// Without frames for TESSERA_RGB_TIMEOUT ms the keyboard shows its own effect again. The
+// colours are scaled to the keyboard's RGB_MATRIX_MAXIMUM_BRIGHTNESS, the limit that keeps all
+// LEDs at full white within the USB power budget, as QMK's own effects are.
 //
 // SPDX-License-Identifier: MIT
 
@@ -19,6 +21,10 @@
 
 #ifndef RGB_MATRIX_LED_COUNT
 #    define RGB_MATRIX_LED_COUNT DRIVER_LED_TOTAL
+#endif
+
+#ifndef RGB_MATRIX_MAXIMUM_BRIGHTNESS
+#    define RGB_MATRIX_MAXIMUM_BRIGHTNESS 255
 #endif
 
 #define TSR_HELLO 0xE0
@@ -48,7 +54,7 @@ bool tessera_rgb_receive(uint8_t *data, uint8_t length) {
     if (length < TSR_REPORT) {
         return false;
     }
-    uint16_t start = data[1] | ((uint16_t)data[2] << 8);
+    uint16_t start = (uint16_t)(data[1] | (data[2] << 8));
     switch (data[0]) {
         case TSR_HELLO: {
             if (data[1] != 'T' || data[2] != 'S' || data[3] != 'R') {
@@ -89,11 +95,17 @@ bool tessera_rgb_receive(uint8_t *data, uint8_t length) {
     }
 }
 
+// A received channel value scaled to RGB_MATRIX_MAXIMUM_BRIGHTNESS (never above it).
+static uint8_t tsr_limit(uint8_t value) {
+    return (uint8_t)((uint16_t)value * (uint16_t)RGB_MATRIX_MAXIMUM_BRIGHTNESS / 255u);
+}
+
 void tessera_rgb_render(uint8_t led_min, uint8_t led_max) {
     if (!tessera_rgb_active()) {
         return;
     }
     for (uint8_t i = led_min; i < led_max && i < RGB_MATRIX_LED_COUNT; i++) {
-        rgb_matrix_set_color(i, tsr_colors[i][0], tsr_colors[i][1], tsr_colors[i][2]);
+        rgb_matrix_set_color(i, tsr_limit(tsr_colors[i][0]), tsr_limit(tsr_colors[i][1]),
+                             tsr_limit(tsr_colors[i][2]));
     }
 }
