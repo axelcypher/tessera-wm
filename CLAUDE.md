@@ -20,6 +20,17 @@ brauchen keine Abnahme.
 - **Unabhängigkeit:** Der Reviewer ändert keinen Produktcode. Seine Tests legt er unter
   `review-tests/` ab; wer die Befunde behebt, übernimmt sie in die regulären Test-Suites.
 
+## Branches und Releases
+
+- **Release-Kanal:** `claude/windows-window-manager-multimonitor-c4z0gh` ist der Standard-Branch
+  und der Release-Kanal. Der Name bleibt so. Releases entstehen durch ein Versions-Tag auf diesem
+  Branch.
+- **Entwicklung:** auf dem Branch `dev`. Nichts direkt in den Release-Kanal pushen.
+- **Übernahme:** Erst wenn der Review bestanden ist, wird ein Pull Request von `dev` in den
+  Release-Kanal geöffnet. Gemergt wird er vom Auftraggeber.
+- **Links auf Dateien im Repository** nutzen `HEAD` statt eines Branch-Namens, z. B.
+  `https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json`.
+
 ## Vorgaben des Auftraggebers
 
 - **Migration nachrangig:** Befunde zur Migration von komorebi, whkd oder yasb zählen höchstens

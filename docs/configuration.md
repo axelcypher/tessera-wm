@@ -26,11 +26,12 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
 * **Graphical editor:** `tessera-settings.exe` (tray icon → Settings) edits every key, shows
   locked and machine default values and validation problems, and keeps your comments and
   formatting when it saves (see [settings.md](settings.md)).
-* **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json`
+* **Editor support:** the first line `#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json`
   enables completion and validation in editors with a TOML language server (Even Better TOML,
-  taplo). `tesserac schema` prints the same JSON schema. That URL follows the development
-  branch, which may already know keys your version rejects. For the schema of exactly your
-  version, replace `main` with your release tag (e.g. `v0.1.0`), or point the line at the copy
+  taplo). `tesserac schema` prints the same JSON schema. That URL follows the repository's
+  default branch (the release channel), which may already know keys your version rejects. For
+  the schema of exactly your version, replace `HEAD` with your release tag (e.g. `v0.1.0`), or
+  point the line at the copy
   that comes with every release (`tessera.schema.json` in the zip and in
   `C:\Program Files\Tessera`), e.g. `#:schema file:///C:/Program%20Files/Tessera/tessera.schema.json`.
 * **Encoding:** UTF-8 (with or without byte order mark). Files saved as UTF-16 — the default of

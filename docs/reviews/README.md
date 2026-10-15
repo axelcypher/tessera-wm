@@ -33,6 +33,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
+| 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -111,6 +112,9 @@ abgelegt und begründet die vergebene Note.
   dauerhaft über den Cache; Budget und Kompilieren außerhalb des Manager-Threads fehlen), P8-M1
   (Platzierungsregeln ohne Aktion werden von einem Community-`ignore` still überschattet) und die
   niedrigen Befunde P8-N1 bis P8-N5.
+- **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden. Offen sind nur
+  niedrige Befunde P9-N1 bis N7 (siehe Bericht) und die Prüfung unter Windows (D3D11-Pfad,
+  echtes Loopback-Audio, GPU-Last).
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
@@ -119,14 +123,6 @@ abgelegt und begründet die vergebene Note.
   OpenRGB-QMK-Protokoll, das in die Firmware eingebaut wird). Offen: genaues Mainboard und
   Mausmodell, H110i-Variante (H110i, H110i GT oder Platinum) und ob OpenRGB als Zwischenschicht
   akzeptabel ist oder native Treiber gewünscht sind.
-- **Taskleiste wie TranslucentTB (Wunsch des Auftraggebers, 15.10.2026; zurückgestellt):** Der
-  Konfigurationsteil (`[taskbar]`) existiert nur auf einem nicht gemergten Branch; im Release ist
-  die Funktion nicht enthalten. Ursprünglicher Plan: Tessera soll die Windows-Taskleiste
-  transparent bzw. mit Blur/Acrylic darstellen (TranslucentTB ist beim Auftraggeber
-  fehlerhaft). Zielsystem: Windows 11 25H2 (Build 26200), also die XAML-Taskleiste;
-  das geht nur mit Code im Explorer-Prozess (XAML-Diagnoseschnittstelle
-  `InitializeXamlDiagnosticsEx`, wie TranslucentTB). Geplant: eine kleine, strikt abgesicherte
-  Hilfs-DLL (bei jedem Fehler bleibt die Taskleiste unverändert), Zustände wie TranslucentTB
-  (Desktop frei, Fenster maximiert, Startmenü, Suche), Einstellungen in einem Abschnitt
-  `[taskbar]`. Benötigte Effekte: Acrylic, klar (transparent) und verwischt (Blur), je Zustand
-  wählbar wie in TranslucentTB.
+- **Taskleiste wie TranslucentTB:** vom Auftraggeber gestrichen (15.10.2026). Auf der
+  XAML-Taskleiste von Windows 11 ginge es nur mit Code im Explorer-Prozess; der Auftraggeber
+  bleibt bei TranslucentTB.
