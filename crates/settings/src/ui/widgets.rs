@@ -272,8 +272,10 @@ pub(crate) fn label_with_help(
             ui.vertical(|ui| {
                 // The same width in every group of a page, so that the editors line up.
                 ui.set_width(HELP_WIDTH);
-                let resp = ui.label(rich);
-                ui.label(RichText::new(help).small().weak());
+                // The help line has the size and colour of normal text (weak small text is hard to
+                // read); the label above it stands out instead.
+                let resp = ui.label(rich.strong());
+                ui.label(help);
                 resp
             })
             .inner
@@ -293,9 +295,6 @@ pub(crate) fn label_with_help(
 
 /// Width of a label with a help line below it.
 const HELP_WIDTH: f32 = 300.0;
-
-/// Smallest width of the editor of a field row.
-const EDITOR_WIDTH: f32 = 240.0;
 
 /// The status after a field: policy lock, machine default, **Reset** and problems.
 pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
@@ -380,13 +379,11 @@ pub(crate) fn row_with_help(
 ) {
     label_with_help(ui, ctx, path, text, help, description);
     let locked = ctx.locked(path);
-    ui.add_enabled_ui(!locked, |ui| {
-        // Narrow editors (a checkbox) take the room of a wide one (a choice), so that the status
-        // after them lines up in every grid of a page.
-        ui.set_min_width(EDITOR_WIDTH);
-        editor(ui, ctx);
+    // The status (Reset, lock, problems) right after the editor, also after a narrow one.
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
+        status(ui, ctx, path);
     });
-    status(ui, ctx, path);
     ui.end_row();
 }
 

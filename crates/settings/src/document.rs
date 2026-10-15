@@ -22,7 +22,8 @@
 //! with its comments. Reloading the file is an undo step as well when it changes the state, also
 //! when another program wrote the file: every state remembers the version of the file it was
 //! edited against ([`Document::edited_against`]), and saving a state from before such a reload
-//! is a conflict like any other change of the file by another program.
+//! is a conflict like any other change of the file by another program. A merge of such a state
+//! compares it with that version too, so it keeps the other program's changes.
 
 use std::sync::Arc;
 
@@ -107,13 +108,34 @@ impl Working {
     }
 }
 
+/// The version of the file a state of the edits was edited against. It belongs to the state
+/// (also in the undo history), so that saving and merging a state from before a reload compare
+/// it with the version it was really edited against.
+#[derive(Debug)]
+struct Base {
+    /// Saving expects to find this version on disk ([`Document::edited_against`]).
+    fingerprint: Fingerprint,
+    /// The values the edits started from: that version of the file, or the template if there
+    /// was no file. A merge applies the difference between these and the edited values.
+    loaded: Table,
+    /// The values of that version of the file (empty if it was missing). A merge takes the
+    /// difference between these and the new version as the changes of the other program.
+    disk: Table,
+}
+
+impl Base {
+    fn new(fingerprint: Fingerprint, loaded: Table, disk: Table) -> Arc<Self> {
+        Arc::new(Self { fingerprint, loaded, disk })
+    }
+}
+
 /// One state of the edits for undo and redo: the edited values, the text they apply to and the
 /// version of the file they were edited against.
 #[derive(Debug, Clone)]
 struct Step {
     edited: Table,
     working: Arc<Working>,
-    edited_against: Fingerprint,
+    base: Arc<Base>,
 }
 
 /// The edited configuration file.
@@ -124,9 +146,6 @@ pub struct Document {
     disk: DiskState,
     /// The values of the file on disk when it was last read or written (empty if it is missing).
     disk_values: Table,
-    /// The values the edits started from: the file as it was loaded or last saved, or the
-    /// template. A merge with a newer version of the file applies the difference to these values.
-    loaded: Table,
     working: Arc<Working>,
     edited: Table,
     effective: Table,
@@ -140,7 +159,7 @@ pub struct Document {
     redo: Vec<Step>,
     last_edit: Option<KeyPath>,
     /// The version of the file the current state was edited against ([`Document::edited_against`]).
-    edited_against: Fingerprint,
+    base: Arc<Base>,
     /// The working text of the save in flight and the version of the file it was edited against
     /// ([`Document::begin_save`]).
     saving_from: Option<(Arc<Working>, Fingerprint)>,
@@ -173,13 +192,12 @@ impl Document {
     pub fn open(disk: DiskState, schema: Arc<Schema>, layers: Arc<Layers>) -> Self {
         let working = Self::working_for(&disk, &layers);
         let disk_values = if disk.exists() { working.values.clone() } else { Table::new() };
-        let edited_against = disk.fingerprint;
+        let base = Base::new(disk.fingerprint, working.values.clone(), disk_values.clone());
         let mut doc = Self {
             schema,
             layers,
             disk,
             disk_values,
-            loaded: working.values.clone(),
             edited: working.values.clone(),
             working,
             effective: Table::new(),
@@ -190,7 +208,7 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: None,
-            edited_against,
+            base,
             saving_from: None,
         };
         doc.recompute_effective();
@@ -448,7 +466,7 @@ impl Document {
 
     /// The current state of the edits (an undo step).
     fn step(&self) -> Step {
-        Step { edited: self.edited.clone(), working: Arc::clone(&self.working), edited_against: self.edited_against }
+        Step { edited: self.edited.clone(), working: Arc::clone(&self.working), base: Arc::clone(&self.base) }
     }
 
     /// Makes `step` the current state of the edits and returns the previous one.
@@ -456,7 +474,7 @@ impl Document {
         Step {
             edited: std::mem::replace(&mut self.edited, step.edited),
             working: std::mem::replace(&mut self.working, step.working),
-            edited_against: std::mem::replace(&mut self.edited_against, step.edited_against),
+            base: std::mem::replace(&mut self.base, step.base),
         }
     }
 
@@ -820,12 +838,12 @@ impl Document {
     /// went back past a reload of a version that another program wrote.
     #[must_use]
     pub fn edited_against(&self) -> Fingerprint {
-        self.edited_against
+        self.base.fingerprint
     }
 
     /// Notes that the current state is being saved; [`Document::saved`] receives the result.
     pub fn begin_save(&mut self) {
-        self.saving_from = Some((Arc::clone(&self.working), self.edited_against));
+        self.saving_from = Some((Arc::clone(&self.working), self.base.fingerprint));
     }
 
     /// Records a successful save of `text`, which is now the content of the file. Changes made
@@ -842,15 +860,16 @@ impl Document {
         let saved = parse(text).unwrap_or_else(|_| self.edited.clone());
         let (replaced, before) = match self.saving_from.take() {
             Some((from, against)) => (!Arc::ptr_eq(&from, &self.working), against),
-            None => (false, self.edited_against),
+            None => (false, self.base.fingerprint),
         };
+        let base = Base::new(disk.fingerprint, saved.clone(), saved.clone());
         for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            if step.edited_against == before {
-                step.edited_against = disk.fingerprint;
+            if step.base.fingerprint == before {
+                step.base = Arc::clone(&base);
             }
         }
-        if !replaced || self.edited_against == before {
-            self.edited_against = disk.fingerprint;
+        if !replaced || self.base.fingerprint == before {
+            self.base = base;
         }
         if !replaced {
             let since = value::diff(&value::normalized(&saved), &value::normalized(&self.edited));
@@ -864,17 +883,17 @@ impl Document {
             });
             self.edited = edited;
         }
-        self.disk_values = saved.clone();
-        self.loaded = saved;
+        self.disk_values = saved;
         self.disk = disk;
         self.last_edit = None;
         self.touch();
     }
 
     /// Accepts a new version of the file that was changed by another program and merges the
-    /// edits made here into it (three-way merge): the base is what the edits started from (the
-    /// file as it was loaded, or the template if there was no file), "theirs" is the new version
-    /// and "mine" are the values changed here since the base. Returns the values that were
+    /// edits made here into it (three-way merge): the base is the version the current state was
+    /// edited against (the file as it was loaded or saved, or the template if there was no file;
+    /// after Undo past a reload, the version before that reload), "theirs" is the new version and
+    /// "mine" are the values changed here since the base. Returns the values that were
     /// changed both here and there; the value from here wins. If their version turned a table
     /// into another kind of value (e.g. a binding with application entries into a plain
     /// command), a value of mine inside it cannot be set: my whole table replaces theirs there
@@ -886,8 +905,8 @@ impl Document {
             return Err(e.clone());
         }
         let base = working.values.clone();
-        let mine = value::diff(&value::normalized(&self.loaded), &value::normalized(&self.edited));
-        let their_changes = value::diff(&value::normalized(&self.disk_values), &value::normalized(&theirs));
+        let mine = value::diff(&value::normalized(&self.base.loaded), &value::normalized(&self.edited));
+        let their_changes = value::diff(&value::normalized(&self.base.disk), &value::normalized(&theirs));
         let mut conflicts: Vec<KeyPath> = mine
             .iter()
             .filter(|m| their_changes.iter().any(|t| t.path.overlaps(&m.path)))
@@ -906,10 +925,9 @@ impl Document {
         }
         self.snapshot(None);
         self.working = working;
-        self.loaded = base;
+        self.base = Base::new(disk.fingerprint, base, theirs.clone());
         self.disk_values = theirs;
         self.edited = merged;
-        self.edited_against = disk.fingerprint;
         self.disk = disk;
         self.touch();
         Ok(conflicts)
