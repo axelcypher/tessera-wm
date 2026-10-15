@@ -2260,6 +2260,11 @@ impl Renderer {
             }
             _ => return Ok(()),
         };
+        // An effect is stretched over its area on the desktop: drawn with that aspect ratio, as
+        // the whole of a desktop canvas of that size.
+        let effect_frame = plan.rgb.as_ref().and_then(|r| r.frame.as_ref());
+        let (effect_aspect, effect_view) =
+            (crate::rgb_frame::effect_aspect(effect_frame), crate::rgb_frame::effect_view(effect_frame));
         let (fps, proxy_max) = gpu_guard::canvas_limits(gpu.software, fps, PROXY_MAX);
         let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
         pacer.set_fps(fps);
@@ -2364,13 +2369,15 @@ impl Renderer {
                     None => {
                         let inputs_of =
                             ShaderInputs { params: &params, monitor_index, workspace, screen: None, canvas: None };
-                        let c = frame_constants(
+                        let mut c = frame_constants(
                             ClockSource { own: &mut shader.clock, shared: None },
                             &p,
                             &inputs_of,
                             (target.width, target.height),
                             &inputs,
                         );
+                        c.aspect = effect_aspect;
+                        c.set_canvas(effect_view.as_ref());
                         gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
                     }
                 };

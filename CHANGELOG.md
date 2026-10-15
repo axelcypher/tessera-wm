@@ -204,6 +204,21 @@ such as `-rc.1`.
   identical controllers ("… #2") became a device without a controller. It now lists only the
   controllers the FX service added automatically (`list-devices` and `rgb-preview` report their
   `controller`), never natively driven ones, and "… #2" matches the controller.
+* RGB device layout (settings application): after monitors were rearranged in Windows, another
+  monitor became the primary one or a monitor was plugged in or out while the settings were
+  open, the canvas kept showing the old monitors. It now takes the monitors from every answer of
+  the FX service (named like in the window manager), asks the window manager again when the tab
+  is opened, on **Refresh** and when the arrangement changes, and fits the view to it.
+* RGB device layout: a drag right after arrow-key moves of the same device is an undo step of
+  its own (one Undo took back both), as are **Place**, the ⋯ menu entries and the rotation field.
+  A drag across an automatic reload of the file no longer writes another device; it ends when the
+  dragged device is no longer where it was.
+* RGB: devices with canvas coordinates and a `rotation` are placed exactly as before desktop
+  placement existed (they differed by rounding, at most 1.8 · 10⁻⁷ of the canvas).
+* RGB effects with devices placed on the desktop: `aspect` is the aspect ratio of the area the
+  effect is stretched over (the bounding box of monitors and devices) instead of 2, so round
+  shapes stay round (over three monitors they were about 1.8 times as wide as high), and
+  `canvas_size` is that area in desktop pixels. Configurations without `position` are unchanged.
 
 ## [0.1.0] — first release (not yet published)
 
