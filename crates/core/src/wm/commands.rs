@@ -638,8 +638,8 @@ impl WindowManager {
     /// Replaces the runtime rules and re-evaluates managed windows. Rules decide how windows are
     /// managed when they appear; enforced workspace rules also move existing windows.
     fn set_runtime_rules(&mut self, runtime: Vec<crate::rules::Rule>, enforce: bool) -> Result<(), CommandError> {
-        let rules =
-            super::compile_rules(&self.settings.rules, &runtime).map_err(|e| CommandError::Invalid(e.to_string()))?;
+        let rules = super::compile_rules(&self.community_rules, &self.settings.rules, &runtime)
+            .map_err(|e| CommandError::Invalid(e.to_string()))?;
         self.runtime_rules = runtime;
         self.rules = rules;
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();

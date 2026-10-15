@@ -501,25 +501,50 @@ impl RuleOutcome {
 }
 
 /// A compiled, ready to evaluate set of rules.
+///
+/// A set can have a *base layer* ([`RuleSet::compile_layered`]): rules below the configured ones,
+/// such as the community rules. Within each layer the rules merge as described at
+/// [`RuleSet::evaluate`]; across layers the configured rules always win: an action they set
+/// replaces the base layer's action, `ignore` included.
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     rules: Vec<CompiledRule>,
     has_title_conditions: bool,
+    /// Number of rules of the base layer (they come first).
+    base_len: usize,
 }
 
 impl RuleSet {
     /// Compiles the rules, validating patterns and regular expressions.
     pub fn compile(rules: &[Rule]) -> Result<Self, RuleError> {
-        let mut set = Self { rules: Vec::with_capacity(rules.len()), has_title_conditions: false };
+        let mut set = Self { rules: Vec::with_capacity(rules.len()), has_title_conditions: false, base_len: 0 };
         for rule in rules {
             set.push(rule)?;
         }
         Ok(set)
     }
 
+    /// Compiles a base layer (`base`, e.g. the community rules) followed by the configured
+    /// `rules`, which take precedence over it. Errors name the index within the layer.
+    pub fn compile_layered(base: &[Rule], rules: &[Rule]) -> Result<Self, RuleError> {
+        let mut set = Self::compile(base)?;
+        set.base_len = set.rules.len();
+        set.rules.reserve(rules.len());
+        for rule in rules {
+            set.push(rule)?;
+        }
+        Ok(set)
+    }
+
+    /// Number of rules of the base layer.
+    #[must_use]
+    pub const fn base_len(&self) -> usize {
+        self.base_len
+    }
+
     /// Compiles one more rule and appends it (it is evaluated after all others).
     pub fn push(&mut self, rule: &Rule) -> Result<(), RuleError> {
-        let index = self.rules.len();
+        let index = self.rules.len() - self.base_len;
         let name = rule.name.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
         let mut conditions = Vec::new();
         let mut title = false;
@@ -565,7 +590,8 @@ impl RuleSet {
     }
 
     /// Evaluates all rules against a window and merges the matching ones. Later rules override
-    /// earlier ones for every attribute they set, except that an `ignore` action always wins;
+    /// earlier ones for every attribute they set, except that an `ignore` action always wins
+    /// within its layer (an action of a configured rule replaces the base layer's `ignore`);
     /// options are accumulated.
     #[must_use]
     pub fn evaluate(&self, w: &WindowInfo) -> RuleOutcome {
@@ -586,6 +612,10 @@ impl RuleSet {
             Field::Title => &lowered[2],
             Field::Path => &lowered[3],
         };
+        // Whether a configured rule (above the base layer) already decided `ignore`.
+        let mut upper_ignore = out.matched.iter().any(|&i| {
+            i >= self.base_len && self.rules.get(i).is_some_and(|r| r.rule.action == Some(RuleAction::Ignore))
+        });
         for (i, r) in self.rules.iter().enumerate().skip(start) {
             let all = r.conditions.iter().all(|(field, patterns)| {
                 let value = field.get(w);
@@ -597,10 +627,13 @@ impl RuleSet {
             }
             let rule = &r.rule;
             out.matched.push(i);
-            // `ignore` always wins (komorebi semantics): later rules cannot re-enable management.
-            if out.action != Some(RuleAction::Ignore) {
+            // `ignore` always wins within its layer (komorebi semantics): later rules cannot
+            // re-enable management. The configured rules override the base layer, though.
+            let upper = i >= self.base_len;
+            if out.action != Some(RuleAction::Ignore) || (upper && !upper_ignore) {
                 if let Some(a) = rule.action {
                     out.action = Some(a);
+                    upper_ignore |= upper && a == RuleAction::Ignore;
                 } else if rule.geometry.is_some() || rule.sticky == Some(true) {
                     out.action = Some(RuleAction::Float);
                 }
@@ -991,5 +1024,57 @@ mod tests {
         assert_eq!(r.workspace, Some(WorkspaceRef::Name("music".into())));
         assert_eq!(r.monitor, Some(MonitorRef::Index(1)));
         assert!(serde_json::from_str::<Rule>(r#"{"exe": "a", "bogus": 1}"#).is_err());
+    }
+
+    fn exe_rule(exe: &str, action: Option<RuleAction>) -> Rule {
+        Rule { exe: Some(Matcher::Equals(exe.into())), action, ..Rule::default() }
+    }
+
+    #[test]
+    fn configured_rules_override_the_base_layer_even_its_ignore() {
+        let base = [
+            exe_rule("steam.exe", Some(RuleAction::Ignore)),
+            Rule { transparency: Some(false), options: vec![RuleOption::Layered], ..exe_rule("steam.exe", None) },
+            exe_rule("calc.exe", Some(RuleAction::Float)),
+        ];
+        let user = [exe_rule("steam.exe", Some(RuleAction::Manage)), exe_rule("other.exe", Some(RuleAction::Ignore))];
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        assert_eq!(rs.base_len(), 3);
+        let steam = rs.evaluate(&win("steam.exe", "c", "Steam"));
+        assert_eq!(steam.action, Some(RuleAction::Manage), "a user rule wins over a community ignore");
+        assert!(!steam.transparency, "attributes the user rule does not set stay");
+        assert!(steam.has_option(RuleOption::Layered));
+        assert_eq!(rs.evaluate(&win("calc.exe", "c", "Calc")).action, Some(RuleAction::Float));
+        // Without the user rule the community ignore wins, as before.
+        let rs = RuleSet::compile_layered(&base, &[]).unwrap();
+        assert_eq!(rs.evaluate(&win("steam.exe", "c", "Steam")).action, Some(RuleAction::Ignore));
+        // A user geometry (implied float) also replaces the community's ignore.
+        let geometry = Geometry { x: None, y: None, width: Length::Px(10), height: Length::Px(10) };
+        let user = [Rule { geometry: Some(geometry), ..exe_rule("steam.exe", None) }];
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        assert_eq!(rs.evaluate(&win("steam.exe", "c", "Steam")).action, Some(RuleAction::Float));
+    }
+
+    #[test]
+    fn ignore_still_wins_within_the_configured_layer() {
+        let base = [exe_rule("a.exe", Some(RuleAction::Float))];
+        let user = [exe_rule("a.exe", Some(RuleAction::Ignore)), exe_rule("a.exe", Some(RuleAction::Manage))];
+        let rs = RuleSet::compile_layered(&base, &user).unwrap();
+        assert_eq!(rs.evaluate(&win("a.exe", "c", "t")).action, Some(RuleAction::Ignore));
+        // Also when rules are appended at runtime and evaluated incrementally.
+        let mut rs = RuleSet::compile_layered(&base, &user[..1]).unwrap();
+        let before = rs.evaluate(&win("a.exe", "c", "t"));
+        rs.push(&user[1]).unwrap();
+        let after = rs.evaluate_from(&win("a.exe", "c", "t"), 2, before);
+        assert_eq!(after.action, Some(RuleAction::Ignore));
+        assert_eq!(after, rs.evaluate(&win("a.exe", "c", "t")));
+    }
+
+    #[test]
+    fn layered_errors_name_the_index_within_the_layer() {
+        let base = [exe_rule("a.exe", None)];
+        let user = [exe_rule("b.exe", None), Rule::default()];
+        let e = RuleSet::compile_layered(&base, &user).unwrap_err();
+        assert!(matches!(e, RuleError::NoCondition { index: 1, .. }), "{e:?}");
     }
 }

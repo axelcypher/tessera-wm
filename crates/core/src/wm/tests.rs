@@ -3810,6 +3810,40 @@ fn runtime_rules_are_appended_incrementally() {
     assert_eq!(h.workspace_of(a), Some((0, 2)), "the enforced workspace rule moved it");
 }
 
+/// Community rules are the layer below the configured and runtime rules: new windows follow
+/// them, managed windows are evaluated again, and a configured rule's action always wins.
+#[test]
+fn community_rules_are_a_base_layer() {
+    let mut s = settings();
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("mine.exe".into())),
+        action: Some(RuleAction::Manage),
+        ..Rule::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    let a = h.spawn(1, "calc.exe");
+    let community = |exe: &str, action| Rule { exe: Some(Matcher::Equals(exe.into())), action, ..Rule::default() };
+    h.wm.set_community_rules(vec![
+        community("calc.exe", Some(RuleAction::Float)),
+        community("mine.exe", Some(RuleAction::Ignore)),
+        community("ghost.exe", Some(RuleAction::Ignore)),
+    ])
+    .unwrap();
+    assert_eq!(h.wm.windows[&a].rule.action, Some(RuleAction::Float), "managed windows are evaluated again");
+    let mine = h.spawn(2, "mine.exe");
+    assert!(h.wm.windows.contains_key(&mine), "the configured manage rule wins over the community ignore");
+    let ghost = h.spawn(3, "ghost.exe");
+    assert!(!h.wm.windows.contains_key(&ghost), "the community ignore applies");
+    // Runtime rules come after both layers; the community layer survives a reload.
+    h.cmd("float-rule exe mine.exe").unwrap();
+    assert_eq!(h.wm.windows[&mine].rule.action, Some(RuleAction::Float));
+    h.wm.update_settings(h.wm.settings().clone()).unwrap();
+    assert_eq!(h.wm.community_rules().len(), 3);
+    assert_eq!(h.wm.windows[&a].rule.action, Some(RuleAction::Float));
+    h.wm.set_community_rules(Vec::new()).unwrap();
+    assert_eq!(h.wm.windows[&a].rule.action, None);
+}
+
 /// Review 3 R-1: clear-workspace-rules also removes rules that target the workspace by name.
 #[test]
 fn clear_workspace_rules_removes_named_rules_too() {
