@@ -902,6 +902,8 @@ impl Renderer {
                 && layers.plan.images().any(|k| k == key)
             {
                 layers.dirty = true;
+                // Shown with the next tick, also on a surface that ticks slowly.
+                s.pacer.reset();
             }
         }
     }
@@ -1575,6 +1577,7 @@ impl Renderer {
             (Some(wanted), Some(layers)) if layers.plan != *wanted => {
                 layers.plan = Arc::clone(wanted);
                 layers.dirty = true;
+                surface.pacer.reset();
             }
             _ => {}
         }
@@ -1638,10 +1641,16 @@ impl Renderer {
         let mut render_background = true;
         if let Some(layers) = surface.layers.as_mut() {
             let size = [surface.window.width as f32, surface.window.height as f32];
-            let target = cursor().map_or_else(
-                || layers.motion.target(),
-                |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
-            );
+            // Layers that cannot move do not need the cursor.
+            let can_move = parallax::max_shift_px(&layers.plan.parallax, &layers.plan.layers, size) > 0.0;
+            let target = if can_move {
+                cursor().map_or_else(
+                    || layers.motion.target(),
+                    |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
+                )
+            } else {
+                layers.motion.target()
+            };
             let moving = layers.motion.update(&layers.plan, target, size, now);
             let background_size = (scaled(surface.window.width, scale), scaled(surface.window.height, scale));
             // Within half a frame counts as due: the tick and the background pacers drift apart
@@ -1658,6 +1667,7 @@ impl Renderer {
                 moving,
                 background_fps: fps,
                 layer_fps,
+                can_move,
             });
             if tick.fps != layers.tick_fps {
                 layers.tick_fps = tick.fps;

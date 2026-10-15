@@ -86,6 +86,13 @@ mod tests {
     use crate::package::Package;
 
     #[test]
+    fn the_configuration_knows_the_builtin_wallpapers() {
+        let mut names: Vec<&str> = WALLPAPERS.iter().map(|b| b.name).collect();
+        names.sort_unstable();
+        assert_eq!(names, tessera_config::fx::BUILTIN_WALLPAPERS, "update tessera_config::fx::BUILTIN_WALLPAPERS");
+    }
+
+    #[test]
     fn every_builtin_is_valid_and_assembles() {
         for b in WALLPAPERS.iter().chain(EFFECTS) {
             let pkg = Package::load_builtin(b);

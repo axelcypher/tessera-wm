@@ -6,7 +6,10 @@
 //! frame is only composited when the layers moved, and nothing at all happens on the GPU while
 //! the cursor rests and the smoothing has settled over a static background ([`plan_tick`]).
 //! The cursor is only looked at while the surface ticks, i.e. while it is visible and not
-//! paused.
+//! paused, and only if the layers can move at all (parallax strength, an axis and a layer depth
+//! other than 0): over a static background such a surface checks the cursor
+//! [`IDLE_POLL_FPS`] times a second, one whose layers cannot move ticks [`STILL_FPS`] times a
+//! second without looking at it.
 
 use std::time::Instant;
 
@@ -18,6 +21,10 @@ use crate::shader::{LayerConstants, MAX_LAYERS};
 /// The tick rate of a surface whose layers rest over a static background: how often it looks
 /// whether the cursor moved (no GPU work).
 pub const IDLE_POLL_FPS: u32 = 15;
+
+/// The tick rate of a surface whose layers cannot move, over a static background (it does not
+/// look at the cursor; a loaded or edited layer wakes it at once).
+pub const STILL_FPS: u32 = 1;
 
 /// Longest smoothing step in seconds (a stalled thread does not make the layers jump).
 const MAX_STEP: f32 = 0.25;
@@ -101,6 +108,8 @@ pub struct TickInputs {
     pub background_fps: u32,
     /// Frame rate while the layers move.
     pub layer_fps: u32,
+    /// The layers can move at all (otherwise the cursor does not matter).
+    pub can_move: bool,
 }
 
 /// What a layered surface does at one tick.
@@ -116,7 +125,8 @@ pub struct LayerTick {
 
 /// Decides one tick: the background renders when it is due (or outdated), a frame is
 /// composited when anything visible changed, and the tick rate is the layers' rate while they
-/// move, the background's rate while it animates and [`IDLE_POLL_FPS`] otherwise.
+/// move, the background's rate while it animates, [`IDLE_POLL_FPS`] while the layers rest and
+/// [`STILL_FPS`] if they cannot move.
 #[must_use]
 pub fn plan_tick(i: &TickInputs) -> LayerTick {
     let background = i.needs_background || (i.animated && i.background_due);
@@ -125,8 +135,10 @@ pub fn plan_tick(i: &TickInputs) -> LayerTick {
         i.layer_fps.max(i.background_fps)
     } else if i.animated {
         i.background_fps
-    } else {
+    } else if i.can_move {
         IDLE_POLL_FPS.min(i.layer_fps)
+    } else {
+        STILL_FPS
     };
     LayerTick { background, composite, fps: fps.max(1) }
 }
@@ -190,6 +202,7 @@ mod tests {
             moving: false,
             background_fps: 20,
             layer_fps: 30,
+            can_move: true,
         }
     }
 
@@ -208,6 +221,10 @@ mod tests {
         assert!(tick.composite && !tick.background);
         // A low frame rate is not raised by the idle poll.
         assert_eq!(plan_tick(&TickInputs { animated: false, layer_fps: 5, ..inputs() }).fps, 5);
+        // Layers that cannot move do not need the cursor: the surface nearly sleeps.
+        let tick = plan_tick(&TickInputs { animated: false, can_move: false, ..inputs() });
+        assert_eq!(tick, LayerTick { background: false, composite: false, fps: STILL_FPS });
+        assert_eq!(plan_tick(&TickInputs { can_move: false, ..inputs() }).fps, 20, "the background's rate");
     }
 
     #[test]

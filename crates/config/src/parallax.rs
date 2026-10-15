@@ -12,6 +12,9 @@ use crate::fx::{Parallax, WallpaperLayer};
 
 /// Remaining motion below this many pixels counts as settled (nothing left to draw).
 pub const SETTLE_PX: f32 = 0.05;
+/// A smoothing step that f32 can no longer represent ends the motion when less than this many
+/// pixels are left (the last steps of a long smoothing on a wide surface).
+pub const STALL_PX: f32 = 1.0;
 
 /// Largest `strength` (a quarter of the surface size).
 pub const MAX_STRENGTH: f32 = 0.25;
@@ -146,11 +149,15 @@ pub struct Smoothed {
 
 impl Smoothed {
     /// Moves towards `target` for `dt` seconds; returns whether the layers still move
-    /// afterwards (not [`settled`]). A settled position snaps onto the target.
+    /// afterwards (not [`settled`]). A settled position snaps onto the target, and so does one
+    /// that a step no longer changes (f32 resolution) while less than [`STALL_PX`] is left.
     pub fn step(&mut self, target: [f32; 2], dt: f32, smoothing: f32, max_shift_px: f32) -> bool {
         self.target = target;
-        self.position = smooth(self.position, target, dt, smoothing);
-        if settled(self.position, target, max_shift_px) {
+        let before = self.position;
+        self.position = smooth(before, target, dt, smoothing);
+        let left = (self.position[0] - target[0]).abs().max((self.position[1] - target[1]).abs());
+        let stalled = self.position == before && dt > 0.0 && left * max_shift_px.max(0.0) < STALL_PX;
+        if stalled || settled(self.position, target, max_shift_px) {
             self.position = target;
             return false;
         }
@@ -220,6 +227,28 @@ mod tests {
         let mut still = Smoothed::default();
         assert!(!still.step([1.0, 1.0], 0.0, 0.3, 0.0));
         assert!(settled([0.0, 0.0], [0.001, 0.0], 40.0) && !settled([0.0, 0.0], [0.01, 0.0], 40.0));
+    }
+
+    #[test]
+    fn the_longest_smoothing_settles_on_the_widest_surfaces() {
+        // f32 cannot represent the last steps: they end the motion once less than a pixel is
+        // left (P5v3-N4).
+        for (width, fps) in [(11_520.0, 60.0), (30_720.0, 240.0), (3840.0, 15.0)] {
+            let max = MAX_STRENGTH * DEPTH_RANGE.1 * width;
+            for target in [[1.0, 1.0], [-1.0, 0.5], [0.3, -1.0]] {
+                let mut s = Smoothed::default();
+                let mut frames = 0;
+                while s.step(target, 1.0 / fps, MAX_SMOOTHING, max) {
+                    frames += 1;
+                    assert!(frames < 20_000, "still moving at {:?} ({width} px, {fps} fps)", s.position);
+                }
+                assert_eq!(s.position, target);
+            }
+        }
+        // A step without time never jumps, however close the target is.
+        let mut s = Smoothed { position: [0.999, 0.0], target: [1.0, 0.0] };
+        assert!(s.step([1.0, 0.0], 0.0, MAX_SMOOTHING, 5760.0));
+        assert_eq!(s.position, [0.999, 0.0]);
     }
 
     #[test]

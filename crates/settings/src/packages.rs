@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// Names of the packages built into `tessera-fx` (used when the service does not run).
-pub const BUILTIN_WALLPAPERS: &[&str] = &["aurora", "gradient", "nebula", "plasma", "spectrum", "starfield", "waves"];
+pub use tessera_config::fx::BUILTIN_WALLPAPERS;
 /// Names of the RGB effects built into `tessera-fx`.
 pub const BUILTIN_EFFECTS: &[&str] = &["aurora", "breathing", "rainbow", "spectrum", "static", "wave"];
 

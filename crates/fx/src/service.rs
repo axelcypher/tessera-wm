@@ -445,6 +445,13 @@ impl Service {
         }
         self.config_error = None;
         self.rescan();
+        // A scene hides the package of the same name everywhere (validation names built-ins).
+        for name in self.wallpaper.scenes.keys().filter(|n| self.wallpapers.get(n).is_some()) {
+            tracing::warn!(
+                "scene '{name}' hides the wallpaper package of the same name wherever that name is used; give the \
+                 scene another name"
+            );
+        }
     }
 
     /// Re-reads the package directories and the sources of the active programs.

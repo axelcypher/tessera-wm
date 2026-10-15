@@ -618,16 +618,25 @@ monitors) decides where the layers are: at the right edge, a layer at depth 1 is
 the cursor is on another monitor, the layers there stay at the edge closest to it. `depth`
 scales the movement per layer: 0 keeps a layer still, values above 1 move it more, negative
 values move it the other way. The layers follow the cursor with exponential smoothing: after
-`smoothing` seconds they have covered about two thirds of the way.
+`smoothing` seconds they have covered about two thirds of the way. Once less than 0.05 pixels
+are left (or, with the longest smoothing on very wide spans, the last sub-pixel steps fall below
+the precision of the position), the layers snap onto their place and stop.
+
+A scene hides a wallpaper package of the same name everywhere that name is used (`default`,
+`[[wallpaper.monitors]]`, schedules and playlists): the configuration check warns about scenes
+named like a built-in wallpaper, and `tessera-fx` logs a warning for installed packages.
 
 **Resource use.** The background renders at its own frame rate (and internal resolution, see
 `render_scale` and `max_render_height`) into a texture, and the layers are drawn over it at the
 monitor's resolution, so a 4K monitor gets sharp layers over a 1080p shader. While the mouse
 moves, frames are drawn at `[wallpaper] fps`; once the cursor rests and the smoothing has
 settled, only the background's own frames are drawn, and over a background that does not
-change (for now: a package showing the fallback colour) nothing is drawn at all. The cursor is
-only read while the wallpaper renders, i.e. while it is visible and not paused; the pause rules
-above apply to scenes unchanged. The images are decoded once (PNG or JPEG, at most 8192 pixels
+change (for now: a package showing the fallback colour) nothing is drawn at all: the surface
+then only looks 15 times a second whether the cursor moved (reading the cursor position, no
+GPU work). Layers that cannot move (`strength = 0`, both axes off or every `depth = 0`) do not
+need the cursor: it is not read, and such a surface wakes once a second. The cursor is only read
+while the wallpaper renders, i.e. while it is visible and not paused; the pause rules above
+apply to scenes unchanged. The images are decoded once (PNG or JPEG, at most 8192 pixels
 per side and 128 MiB), kept on the GPU with mipmaps, and loaded again when the file changes
 (noticed the next time the service re-evaluates the wallpapers, e.g. when `tessera.toml` is
 saved or the workspace changes).

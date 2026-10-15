@@ -67,7 +67,7 @@ impl Checker {
 
     fn range_f(&mut self, path: &str, v: f64, min: f64, max: f64) {
         if !v.is_finite() || v < min || v > max {
-            self.error(path, format!("must be between {min} and {max} (is {v})"));
+            self.error(path, format!("must be between {} and {} (is {})", number(min), number(max), number(v)));
         }
     }
 
@@ -78,6 +78,14 @@ impl Checker {
             self.error(path, format!("custom layout '{name}' is not defined (add [layouts.{name}])"));
         }
     }
+}
+
+/// A number for a message: values that come from an `f32` are shown as written (`0.1`, not
+/// `0.10000000149011612`).
+fn number(v: f64) -> String {
+    #[allow(clippy::cast_possible_truncation)]
+    let single = v as f32;
+    if f64::from(single) == v { single.to_string() } else { v.to_string() }
 }
 
 /// Validates a configuration. Errors make the configuration unusable; warnings are reported.
@@ -612,6 +620,15 @@ fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir:
             c.error(&base, "scene names have 1-64 characters from a-z, 0-9, _ and - and start with a letter or digit");
             continue;
         }
+        if crate::fx::BUILTIN_WALLPAPERS.contains(&name.as_str()) {
+            c.warn(
+                &base,
+                format!(
+                    "the scene hides the built-in wallpaper '{name}' wherever that name is used (default, monitors, \
+                     schedules); give the scene another name"
+                ),
+            );
+        }
         let background = scene.background.trim();
         if background.is_empty() {
             c.error(format!("{base}.background"), "must name a wallpaper package");
@@ -1024,12 +1041,24 @@ mod tests {
                 "error: wallpaper.scenes.lake.layers[0].image: needs an image file (PNG or JPEG)",
                 "error: wallpaper.scenes.lake.layers[0].depth: must be between -2 and 2 (is 3)",
                 "error: wallpaper.scenes.lake.layers[0].opacity: must be between 0 and 1 (is 2)",
-                "error: wallpaper.scenes.lake.layers[0].scale: must be between 0.10000000149011612 and 10 (is 0)",
+                "error: wallpaper.scenes.lake.layers[0].scale: must be between 0.1 and 10 (is 0)",
                 "error: wallpaper.scenes.lake.layers[0].offset: x must be between -1 and 1 (is 2)",
             ]
         );
         let unknown = crate::parse_str("[wallpaper.scenes.a]\nbackground = \"b\"\nfoo = 1\n", "test");
         assert!(unknown.is_err(), "unknown keys are rejected");
+        // A scene named like a built-in wallpaper hides it.
+        let w = warnings("[wallpaper.scenes.aurora]\nbackground = \"plasma\"\n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("wallpaper.scenes.aurora: the scene hides the built-in wallpaper 'aurora'"), "{w:?}");
+        assert!(warnings("[wallpaper.scenes.my-aurora]\nbackground = \"aurora\"\n").is_empty());
+        // Values from f32 fields read as written.
+        assert_eq!(
+            (number(0.1f32.into()), number(2.5), number(0.1), number(-1.0)),
+            ("0.1".into(), "2.5".into(), "0.1".into(), "-1".into())
+        );
+        let e = errors("[wallpaper.scenes.s]\nbackground = \"b\"\nparallax = { strength = 0.3 }\n");
+        assert!(e[0].ends_with("must be between 0 and 0.25 (is 0.3)"), "{e:?}");
     }
 
     #[test]
