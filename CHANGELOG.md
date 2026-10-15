@@ -348,7 +348,8 @@ such as `-rc.1`.
   one is configured; before, it became "Name").
   Devices an earlier device layout wrote for "… #2" (`name = "Name #2"`, `match = "Name"`) still
   bind the first free stick; `tesserac check`, the settings and the log now warn about them and
-  name the fix (`match = "Name #2"`, see docs/rgb.md). The FX service and the device layout
+  name the fix (`match = "Name #2"`, see docs/rgb.md); devices with a `zone` (one controller
+  split by hand) are left alone. The FX service and the device layout
   share one rule for these numbers and for a blank `match` (it means the name, as for USB
   devices; the FX service took it for "any controller").
 * RGB, Gigabyte Fusion 2: when Tessera exits, a fixed zone whose black report failed was switched

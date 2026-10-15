@@ -1,6 +1,9 @@
 //! How OpenRGB controllers are named and how a device's `match` picks one: shared by
 //! `tessera-rgb`, which binds the devices to the controllers, and the settings app, which follows
-//! that binding for its list "Found by OpenRGB". Both use these functions, so they cannot disagree.
+//! that binding for its list "Found by OpenRGB". Both use these functions, so their rules are the
+//! same; what they apply them to differs: `tessera-rgb` knows every controller of the server, the
+//! settings app only the ones the FX service added automatically (it reports no names of the
+//! controllers that configured devices use), so in rare cases its view can still differ.
 //!
 //! Controller names are compared trimmed and without regard to case ([`name_key`]). Several
 //! controllers with the same name are told apart by their place among them in the server's order:
@@ -65,8 +68,16 @@ pub fn picked_copy<'m, 'n>(matcher: &'m str, names: impl IntoIterator<Item = &'n
 /// "Name #k": `name = "Name #k"` with `match = "Name"`. That `match` binds the first free
 /// controller called "Name", not the k-th, and the free k-th controller is listed as "Name #k"
 /// too. Returns the `match` that binds the k-th controller ("Name #k") for such a device.
+///
+/// A device with a `zone` is left alone: the earlier layout never wrote one for "Name #k", and
+/// "Desk Strip #1" and "Desk Strip #2" with `match = "Desk Strip"` and a zone each are one
+/// controller split by hand, which `match = "Desk Strip #2"` would break (there is no second
+/// controller of that name).
 #[must_use]
 pub fn plain_match_of_a_copy(device: &RgbDevice) -> Option<String> {
+    if device.zone.as_deref().is_some_and(|z| !z.trim().is_empty()) {
+        return None;
+    }
     let name = device.name.trim();
     let (base, k) = copy_number(name)?;
     let matcher = device.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty())?;
@@ -78,9 +89,16 @@ mod tests {
     use super::*;
 
     fn device(name: &str, matcher: Option<&str>) -> RgbDevice {
+        zoned(name, matcher, None)
+    }
+
+    fn zoned(name: &str, matcher: Option<&str>, zone: Option<&str>) -> RgbDevice {
         let mut text = format!("name = {name:?}\nbackend = \"openrgb\"\n");
         if let Some(m) = matcher {
             text.push_str(&format!("match = {m:?}\n"));
+        }
+        if let Some(z) = zone {
+            text.push_str(&format!("zone = {z:?}\n"));
         }
         toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"))
     }
@@ -140,8 +158,12 @@ mod tests {
             device("G.Skill Trident Z Neo 2", Some("G.Skill Trident Z Neo")),
             device("Left stick", Some("G.Skill Trident Z Neo")),
             device("Strip #1", Some("Strip")),
+            // P12v4-N1: one controller split into zones by hand.
+            zoned("Desk Strip #2", Some("Desk Strip"), Some("Right")),
         ] {
             assert_eq!(plain_match_of_a_copy(&fine), None, "{fine:?}");
         }
+        let blank_zone = zoned("G.Skill Trident Z Neo #2", Some("G.Skill Trident Z Neo"), Some(" "));
+        assert!(plain_match_of_a_copy(&blank_zone).is_some(), "a blank zone is no zone");
     }
 }

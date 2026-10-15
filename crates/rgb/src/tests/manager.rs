@@ -26,11 +26,14 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
             }]
         }))
     };
-    let mut m = manager(&cfg(true, udp1.port(), 1.0, 0.0));
-    wait_for("both devices streaming", T, || {
+    // Patient timeouts: a stalled machine must not reconnect, so every count of connections
+    // below shows that `update_config` kept the unchanged OpenRGB connection.
+    let mut m = patient_manager(&cfg(true, udp1.port(), 1.0, 0.0));
+    poll(T, || {
         m.render(&gradient, 1.0);
         (server.last_update(0).is_some() && udp1.recv(Duration::from_millis(5)).is_some()).then_some(())
-    });
+    })
+    .unwrap_or_else(|| panic!("timed out waiting for both devices streaming: {}", explain(&server, &m)));
 
     // Placement and calibration changes are applied to the running connections.
     m.update_config(&cfg(true, udp1.port(), 0.5, 0.2));
@@ -45,7 +48,7 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
         (p == expected).then_some(())
     });
     assert!(seen.iter().all(|p| p[1] == 2), "the strip was released in between: {seen:?}");
-    assert_eq!(server.state().connections, 1);
+    assert_eq!(server.state().connections, 1, "{}", explain(&server, &m));
 
     // Another port is another controller: the old one is released, the new one takes over.
     m.update_config(&cfg(true, udp2.port(), 0.5, 0.2));
@@ -56,7 +59,7 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
         m.render(&gradient, 1.0);
         udp2.recv(Duration::from_millis(5)).filter(|p| *p == expected)
     });
-    assert_eq!(server.state().connections, 1);
+    assert_eq!(server.state().connections, 1, "{}", explain(&server, &m));
 
     // Disabling the OpenRGB connection turns its controller off and disconnects.
     m.update_config(&cfg(false, udp2.port(), 0.5, 0.2));

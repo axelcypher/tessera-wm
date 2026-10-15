@@ -19,15 +19,18 @@ fn auto_config(port: u16) -> tessera_config::RgbConfig {
 #[test]
 fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     let server = MockOpenRgb::start(vec![TestController::new("Strip", &[("A", 4)])], Some(4));
-    let mut m = manager(&auto_config(server.port()));
+    // Patient timeouts: the handshake and the single connection below are what is checked, not
+    // a reply that came late on a loaded machine.
+    let mut m = patient_manager(&auto_config(server.port()));
     let strip =
         |y: f32| -> Vec<Rgb> { [0.125, 0.375, 0.625, 0.875].iter().map(|&x| [byte(x), byte(y), byte(0.4)]).collect() };
 
     // One controller fills the whole canvas: LED centres on the horizontal middle line.
-    let first = wait_for("colours for the strip", T, || {
+    let first = poll(T, || {
         m.render(&gradient, 1.0);
         server.last_update(0)
-    });
+    })
+    .unwrap_or_else(|| panic!("timed out waiting for colours for the strip: {}", explain(&server, &m)));
     assert_eq!(first, strip(0.5));
     // Handshake: version 3 announced, min(3, 4) used, the controller switched to Direct mode
     // before the first colours.
@@ -49,10 +52,11 @@ fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     // controllers now share the canvas in two rows.
     server.state().push.push(packet(0, 9999, &[7; 100]));
     server.set_controllers(vec![TestController::new("Strip", &[("A", 4)]), TestController::new("Fan", &[("F", 2)])]);
-    let fan = wait_for("colours for the new controller", T, || {
+    let fan = poll(T, || {
         m.render(&gradient, 1.0);
         server.last_update(1)
-    });
+    })
+    .unwrap_or_else(|| panic!("timed out waiting for colours for the new controller: {}", explain(&server, &m)));
     assert_eq!(fan, [[byte(0.25), byte(0.75), byte(0.4)], [byte(0.75), byte(0.75), byte(0.4)]]);
     wait_for("the strip in the top row", T, || {
         m.render(&gradient, 1.0);
@@ -166,7 +170,8 @@ fn reconnects_after_the_server_restarts() {
         m.render(&gradient, 1.0);
         server.last_update(0)
     });
-    server.stop();
+    // The server stops (it keeps its port, see `go_down`).
+    server.go_down();
     let lost = wait_for("the connection loss", T, || {
         m.render(&gradient, 1.0);
         Some(status(&m, "Strip")).filter(|s| s.state == ConnectionState::Failed)
@@ -175,7 +180,7 @@ fn reconnects_after_the_server_restarts() {
     // The last enumeration is kept while disconnected.
     assert_eq!(lost.led_count, Some(3));
 
-    let server = MockOpenRgb::start_on(port, vec![TestController::new("Strip", &[("A", 3)])], Some(3));
+    server.come_back();
     let got = wait_for("colours after the restart", T, || {
         m.render(&gradient, 1.0);
         server.last_update(0)
