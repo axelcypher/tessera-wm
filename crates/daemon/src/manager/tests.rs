@@ -2002,3 +2002,7 @@ fn community_rules_can_be_disabled_by_policy() {
 /// The tests of the review of phase 8, attempt 2 that use this simulated desktop.
 #[path = "tests_p8a2.rs"]
 mod review_p8a2;
+
+/// Regression tests for the findings of the review of phase 8, attempt 3.
+#[path = "tests_p8a3.rs"]
+mod review_p8a3;

@@ -116,6 +116,29 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui.label(RichText::new(format!("Your rules override {n} community rule(s) (hover for details).")).weak())
             .on_hover_text(details.join("\n"));
     }
+    if !s.uncovered.is_empty() {
+        let n = s.uncovered.len();
+        let details: Vec<String> = s.uncovered.iter().map(uncovered_text).collect();
+        ui.label(
+            RichText::new(format!(
+                "{n} community ignore rule(s) still apply to some windows of your rules (hover for details)."
+            ))
+            .color(widgets::WARNING),
+        )
+        .on_hover_text(details.join("\n"));
+    }
+}
+
+/// One community `ignore` that still applies to some windows of a rule of yours.
+fn uncovered_text(u: &tessera_config::community::Uncovered) -> String {
+    format!(
+        "{}: {} -> ignore still applies to windows of your rule {}: it does not look at the {}. Add that condition \
+         to your rule to manage these windows.",
+        u.entry,
+        u.conditions,
+        u.by,
+        u.missing.join(" and ")
+    )
 }
 
 /// One line about the community rules in use.
@@ -181,6 +204,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         return;
     }
     let overridden = ctx.live.community.as_ref().map(|s| s.overridden.as_slice()).unwrap_or_default();
+    let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
     let exclude_path = community_path().key("exclude");
     let strings = |v: Vec<Value>| -> Vec<String> { v.iter().filter_map(Value::as_str).map(str::to_owned).collect() };
     let effective = ctx.doc.effective_value(&exclude_path).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -225,14 +249,22 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                             .iter()
                             .find(|o| o.entry == entry.name && o.conditions == rule.conditions)
                             .map(|o| format!("Overridden by your rule {} ({})", o.by, o.instead));
+                        let still: Vec<String> = uncovered
+                            .iter()
+                            .filter(|u| u.entry == entry.name && u.conditions == rule.conditions)
+                            .map(uncovered_text)
+                            .collect();
                         if entry.rule_excluded(rule, &exclude) {
                             text = text.strikethrough().weak();
+                        } else if !still.is_empty() {
+                            text = text.color(widgets::WARNING);
                         } else if by.is_some() {
                             text = text.italics().weak();
                         }
                         let label = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
-                        if let Some(by) = by {
-                            label.on_hover_text(by);
+                        let hover: Vec<String> = by.into_iter().chain(still).collect();
+                        if !hover.is_empty() {
+                            label.on_hover_text(hover.join("\n"));
                         }
                     }
                 });
@@ -528,6 +560,12 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
                 ui.label(RichText::new(e).color(widgets::ERROR));
             }
         }
+        // Windows of the rule that a community `ignore` keeps ignored (as Tessera reports it for
+        // the saved rules; the ignored windows are not in the window list).
+        let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
+        for u in rules::uncovered_for(&rule, uncovered) {
+            ui.label(RichText::new(uncovered_text(u)).color(widgets::WARNING));
+        }
     }
 }
 
@@ -639,6 +677,12 @@ mod tests {
                 effect: "float".into(),
                 by: "exe = \"zoom.exe\"".into(),
                 instead: "tile".into(),
+            }],
+            uncovered: vec![tessera_config::community::Uncovered {
+                entry: "Steam".into(),
+                conditions: "exe = \"steam.exe\"".into(),
+                by: "steam.exe".into(),
+                missing: vec!["class".into()],
             }],
             preparing: true,
             ..CommunityStatus::default()

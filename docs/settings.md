@@ -220,7 +220,10 @@ the address and the `exclude` list. The list of community entries is read-only a
 (application name, conditions or action); the **⋯** menu of an entry excludes it or includes it
 again (it edits `community_rules.exclude`; save to apply). Excluded entries and rules are struck
 through; rules that your own rules override are shown in italics, and their tooltip names your
-rule (the status lists them too). After saving, the status follows the change. A cache that was
+rule (the status lists them too). Community `ignore`s that still keep some windows of a rule of
+yours ignored (your rule does not look at their class, say) are shown in the warning colour; the
+tooltip, a line of the status and the editor of your rule say which condition to add. After
+saving, the status follows the change. A cache that was
 downloaded from another address than the configured one is not listed (it is not in use). While
 the machine policy sets these keys, they are shown as locked.
 

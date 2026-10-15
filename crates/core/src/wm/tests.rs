@@ -3902,6 +3902,45 @@ fn a_placement_rule_wins_over_a_community_ignore() {
     assert_eq!(h.workspace_of(zoom), Some((0, 1)), "managed and placed by the user's rule");
 }
 
+/// P8v3-N1: a window that a community `ignore` keeps ignored although a rule of yours wants it
+/// managed (the rule names the executable, the community rule the class, as Unity's
+/// `UnityWndClass`) is noted for the log once per executable and class, until the rules change.
+#[test]
+fn a_window_kept_ignored_by_a_community_rule_is_noted() {
+    let mut s = settings();
+    s.rules = vec![Rule {
+        exe: Some(Matcher::Equals("MyUnityTool.exe".into())),
+        action: Some(RuleAction::Tile),
+        ..Rule::default()
+    }];
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800)]);
+    h.wm.set_community_rules(&[Rule {
+        name: Some("Unity".into()),
+        class: Some(Matcher::Equals("UnityWndClass".into())),
+        action: Some(RuleAction::Ignore),
+        ..Rule::default()
+    }])
+    .unwrap();
+    let unity = |i: &mut WindowInfo| i.class = "UnityWndClass".into();
+    let tool = h.spawn_with(1, "MyUnityTool.exe", unity);
+    assert!(!h.wm.is_managed(tool), "the community rule keeps it ignored");
+    let noted = || ("myunitytool.exe".to_owned(), "UnityWndClass".to_owned());
+    assert_eq!(h.wm.kept_noted.iter().cloned().collect::<Vec<_>>(), [noted()]);
+    // A second window of the application is not noted again; other ignored windows are not
+    // noted at all (no rule of yours wants them managed).
+    h.spawn_with(2, "MyUnityTool.exe", unity);
+    h.spawn_with(3, "game.exe", unity);
+    assert_eq!(h.wm.kept_noted.len(), 1);
+    // A changed configuration starts over; a rule with the class lifts the `ignore`.
+    let mut s = h.wm.settings().clone();
+    s.rules[0].class = Some(Matcher::Equals("UnityWndClass".into()));
+    h.wm.update_settings(s).unwrap();
+    assert!(h.wm.kept_noted.is_empty());
+    let tiled = h.spawn_with(4, "MyUnityTool.exe", unity);
+    assert!(h.wm.is_managed(tiled));
+    assert!(h.wm.kept_noted.is_empty());
+}
+
 /// Review 3 R-1: clear-workspace-rules also removes rules that target the workspace by name.
 #[test]
 fn clear_workspace_rules_removes_named_rules_too() {

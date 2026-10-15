@@ -976,7 +976,7 @@
           "default": true
         },
         "exclude": {
-          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`, which skips the rules for that\nexecutable). Case-insensitive.",
+          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`). No community rule applies to the windows\nof an excluded executable or of the executables an excluded entry names, also no rule of\nanother entry that only looks at the class or title. Case-insensitive.",
           "type": "array",
           "default": [],
           "items": {
