@@ -959,7 +959,42 @@ fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
     let target = autostart::Target::this_installation(config.as_deref());
     autostart::enable(&autostart::RegistryRunKey::run(), &target)?;
     outln!("Tessera starts at login ({})", target.exe.display());
+    note_elevated_task();
     Ok(())
+}
+
+/// Points out the scheduled task of "Running elevated" (docs/installation.md) next to the login
+/// entry; the Task Scheduler is only read. With both, a second Tessera starts at sign-in, and
+/// whichever starts first stays, possibly without administrator rights.
+fn note_elevated_task() {
+    match autostart::find_elevated_task() {
+        Ok(search) => {
+            if let Some(line) = elevated_task_note(&search) {
+                errln!("{line}");
+            }
+        }
+        Err(e) => errln!("note: cannot look for a scheduled task that starts Tessera elevated: {e}"),
+    }
+}
+
+/// The note about the elevated scheduled task while the login entry exists.
+fn elevated_task_note(search: &autostart::TaskSearch) -> Option<String> {
+    const ADVICE: &str = "remove the login entry with `tesserac autostart disable`";
+    if let Some(task) = &search.elevated {
+        return Some(format!(
+            "note: the scheduled task {} also starts Tessera elevated when you sign in; with both, Tessera may start \
+             without administrator rights: {ADVICE}",
+            task.path
+        ));
+    }
+    let unknown = search.unknown();
+    (!unknown.is_empty()).then(|| {
+        format!(
+            "note: scheduled tasks that cannot be read: {}; if one of them starts Tessera elevated when you sign in, \
+             {ADVICE}",
+            unknown.join(", ")
+        )
+    })
 }
 
 fn cmd_monitor_information(json: bool) -> Result<()> {
@@ -1091,7 +1126,10 @@ fn run(cli: Cli) -> Result<()> {
                     outln!("autostart disabled");
                 }
                 AutostartAction::Status => match autostart::read(&autostart::RegistryRunKey::run())? {
-                    Some(entry) => outln!("enabled: {}", entry.command_line),
+                    Some(entry) => {
+                        outln!("enabled: {}", entry.command_line);
+                        note_elevated_task();
+                    }
                     None => outln!("disabled"),
                 },
             }
@@ -1246,6 +1284,22 @@ mod tests {
         let text = parse_command("retil").unwrap_err().to_string();
         assert!(text.contains("did you mean 'retile'"), "{text}");
         assert_eq!(edit_distance("chek", "check"), 1);
+    }
+
+    /// P6v6-N2: `autostart enable` and `status` point out the elevated scheduled task, and tasks
+    /// that cannot be read, like the switch of the settings application.
+    #[test]
+    fn the_elevated_task_is_pointed_out() {
+        use autostart::{ScheduledTask, TaskSearch};
+        assert_eq!(elevated_task_note(&TaskSearch::default()), None);
+        let task = ScheduledTask { path: r"\Tessera".into(), ..ScheduledTask::default() };
+        let unreadable = vec![r"\Other".to_owned()];
+        let note = elevated_task_note(&TaskSearch { elevated: Some(task), unreadable: unreadable.clone() });
+        let note = note.unwrap_or_default();
+        assert!(note.starts_with(r"note: the scheduled task \Tessera also starts Tessera elevated"), "{note}");
+        assert!(note.ends_with("`tesserac autostart disable`") && !note.contains(r"\Other"), "{note}");
+        let note = elevated_task_note(&TaskSearch { elevated: None, unreadable }).unwrap_or_default();
+        assert!(note.starts_with(r"note: scheduled tasks that cannot be read: \Other; if one of them"), "{note}");
     }
 
     #[test]

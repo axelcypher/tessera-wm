@@ -40,11 +40,33 @@ impl ScheduledTask {
     }
 }
 
-/// The scheduled task that starts Tessera elevated when the user signs in, if there is one
-/// (see [`ScheduledTask::starts_tessera_elevated`]). It asks the Task Scheduler service, which
-/// takes some milliseconds: call it on a background thread. Off Windows there is none.
-pub fn find_elevated_task() -> io::Result<Option<ScheduledTask>> {
-    Ok(imp::root_tasks()?.into_iter().find(ScheduledTask::starts_tessera_elevated))
+/// What [`find_elevated_task`] found in the root folder of the Task Scheduler.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskSearch {
+    /// The task that starts Tessera elevated when the user signs in, if there is one.
+    pub elevated: Option<ScheduledTask>,
+    /// The tasks this user may not read (their path, or their place in the folder when even that
+    /// is hidden): any of them might start Tessera elevated. A task that another administrator
+    /// account created can be such a task.
+    pub unreadable: Vec<String>,
+}
+
+impl TaskSearch {
+    /// The tasks that may start Tessera elevated without this user knowing: only when no readable
+    /// task does.
+    #[must_use]
+    pub fn unknown(&self) -> &[String] {
+        if self.elevated.is_some() { &[] } else { &self.unreadable }
+    }
+}
+
+/// Looks for the scheduled task that starts Tessera elevated when the user signs in (see
+/// [`ScheduledTask::starts_tessera_elevated`]) and lists the tasks that cannot be read. It asks
+/// the Task Scheduler service, which takes some milliseconds: call it on a background thread. Off
+/// Windows there are no tasks.
+pub fn find_elevated_task() -> io::Result<TaskSearch> {
+    let (tasks, unreadable) = imp::root_tasks()?;
+    Ok(TaskSearch { elevated: tasks.into_iter().find(ScheduledTask::starts_tessera_elevated), unreadable })
 }
 
 #[cfg(windows)]
@@ -94,7 +116,8 @@ mod imp {
         v
     }
 
-    pub(super) fn root_tasks() -> io::Result<Vec<ScheduledTask>> {
+    /// The tasks of the root folder, and the ones this user may not read.
+    pub(super) fn root_tasks() -> io::Result<(Vec<ScheduledTask>, Vec<String>)> {
         // SAFETY: no reserved pointer; balanced by `Com` when it succeeds.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // A thread in a single threaded apartment already (RPC_E_CHANGED_MODE) can use COM too.
@@ -114,17 +137,24 @@ mod imp {
                 .map_err(|e| error(&e))?;
         // SAFETY: as above.
         let count = unsafe { tasks.Count() }.map_err(|e| error(&e))?;
-        let mut out = Vec::new();
+        let (mut out, mut unreadable) = (Vec::new(), Vec::new());
         for i in 1..=count {
             // SAFETY: as above; the collection counts from 1.
-            let described = unsafe { tasks.get_Item(&int(i)) }.and_then(|task| describe(&task));
-            match described {
+            let task = unsafe { tasks.get_Item(&int(i)) };
+            match task.as_ref().map_err(Clone::clone).and_then(describe) {
                 Ok(task) => out.push(task),
-                // Another user's task this user may not read: not one of ours.
-                Err(e) => tracing::debug!("scheduled task {i}: {}", e.message()),
+                Err(e) => {
+                    // Most likely a task of another account this user may not read. It might
+                    // still start Tessera elevated: it is reported, not only logged.
+                    // SAFETY: a plain COM call on a live interface.
+                    let path = task.ok().and_then(|t| unsafe { t.Path() }.ok()).map(|p| p.to_string());
+                    let name = path.unwrap_or_else(|| format!("number {i} of the root folder"));
+                    tracing::warn!("cannot read the scheduled task {name}: {}", e.message());
+                    unreadable.push(name);
+                }
             }
         }
-        Ok(out)
+        Ok((out, unreadable))
     }
 
     fn describe(task: &IRegisteredTask) -> windows::core::Result<ScheduledTask> {
@@ -177,8 +207,8 @@ mod imp {
 
     use super::ScheduledTask;
 
-    pub(super) fn root_tasks() -> io::Result<Vec<ScheduledTask>> {
-        Ok(Vec::new())
+    pub(super) fn root_tasks() -> io::Result<(Vec<ScheduledTask>, Vec<String>)> {
+        Ok((Vec::new(), Vec::new()))
     }
 }
 
@@ -232,7 +262,19 @@ mod tests {
         let found = find_elevated_task();
         assert!(found.is_ok(), "{found:?}");
         if !cfg!(windows) {
-            assert_eq!(found.ok().flatten(), None);
+            assert_eq!(found.ok(), Some(TaskSearch::default()));
         }
+    }
+
+    /// P6v6-N2: tasks that cannot be read are reported, unless a readable task already starts
+    /// Tessera elevated.
+    #[test]
+    fn unreadable_tasks_matter_only_without_a_known_task() {
+        let unreadable = vec![r"\Tessera".to_owned()];
+        let search = TaskSearch { elevated: None, unreadable: unreadable.clone() };
+        assert_eq!(search.unknown(), unreadable.as_slice());
+        let search = TaskSearch { elevated: Some(documented()), unreadable };
+        assert!(search.unknown().is_empty());
+        assert!(TaskSearch::default().unknown().is_empty());
     }
 }

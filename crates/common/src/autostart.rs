@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-pub use task::{ScheduledTask, find_elevated_task};
+pub use task::{ScheduledTask, TaskSearch, find_elevated_task};
 
 /// Name of the registry value.
 pub const VALUE_NAME: &str = "Tessera";

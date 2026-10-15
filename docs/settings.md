@@ -524,7 +524,8 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
   Entries written by hand or by other tools are understood (unquoted paths with spaces,
   `--config=<file>`, `-c <file>`, the long path forms `\\?\C:\…` and `\\?\UNC\server\share\…`,
   and environment variables such as `%LOCALAPPDATA%`, which Windows replaces when it runs the
-  entry; the line shows the entry as stored).
+  entry; in a plain `REG_SZ` value that is observed behaviour, not verified at a sign-in; the
+  line shows the entry as stored).
 * A configuration file whose path contains `%NAME%` of a defined environment variable (e.g. a
   folder named `%USERNAME%`) cannot be registered: Windows would replace it at sign-in and
   start another file. The notice says so; rename the folder or use another path.
@@ -538,6 +539,8 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
   status says to leave the switch off, and warns when it is on: with both, two instances start
   at sign-in, and if the one from the Run key is first, Tessera runs without administrator
   rights and cannot manage elevated windows. Turn the switch off then; the task is not changed.
+  Tasks in that folder which your account may not read (one that another administrator account
+  created, for example) are named in the note as well: one of them might start Tessera.
 * On other systems than Windows the switch is greyed out ("Only on Windows").
 * An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) is not
   shown here (see [installation.md](installation.md#start-at-login)).

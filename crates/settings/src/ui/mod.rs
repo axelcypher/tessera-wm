@@ -386,11 +386,11 @@ impl App {
                     }
                 },
                 Event::ElevatedTask(result) => {
-                    let task = result.unwrap_or_else(|e| {
-                        tracing::info!("cannot look for the elevated scheduled task: {e}");
-                        None
+                    let search = result.unwrap_or_else(|e| {
+                        tracing::warn!("cannot look for the elevated scheduled task: {e}");
+                        tessera_common::autostart::TaskSearch::default()
                     });
-                    self.autostart.set_elevated_task(task);
+                    self.autostart.set_task_search(&search);
                 }
             }
         }

@@ -31,6 +31,15 @@ pub const GROUP_LOOK: &str = "Look";
 pub const GROUP_SYSTEM: &str = "System";
 pub const GROUP_FILE: &str = "Whole file";
 
+// Start at sign-in: the scheduled task of "Running elevated" ({task}: its path, {tasks}: a list).
+pub const AUTOSTART_TASK: &str =
+    "The scheduled task {task} starts Tessera elevated when you sign in. Leave this switch off.";
+pub const AUTOSTART_TASK_AND_SWITCH: &str = "The scheduled task {task} also starts Tessera, elevated, when you sign \
+     in. With both, Tessera may start without administrator rights and then cannot manage elevated windows: turn \
+     this switch off.";
+pub const AUTOSTART_TASK_UNREADABLE: &str = "Scheduled tasks that cannot be read: {tasks}. If one of them starts \
+     Tessera elevated when you sign in, leave this switch off.";
+
 // Search.
 pub const SEARCH_HINT: &str = "Search settings (Ctrl+F)";
 pub const SEARCH_CLEAR: &str = "Clear the search (Esc)";

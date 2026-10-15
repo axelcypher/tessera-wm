@@ -181,8 +181,8 @@ pub enum Event {
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
     /// Result of [`Job::RgbPreview`].
     RgbPreview(Box<crate::device_layout::Fetched>),
-    /// Result of [`Job::ElevatedTask`]: the path of the task (`None`: there is none).
-    ElevatedTask(Result<Option<String>, String>),
+    /// Result of [`Job::ElevatedTask`]: the elevated task and the tasks that cannot be read.
+    ElevatedTask(Result<tessera_common::autostart::TaskSearch, String>),
 }
 
 /// Wakes the user interface.
@@ -401,9 +401,9 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
         Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
-        Job::ElevatedTask => vec![Event::ElevatedTask(
-            tessera_common::autostart::find_elevated_task().map(|t| t.map(|t| t.path)).map_err(|e| e.to_string()),
-        )],
+        Job::ElevatedTask => {
+            vec![Event::ElevatedTask(tessera_common::autostart::find_elevated_task().map_err(|e| e.to_string()))]
+        }
         Job::Command { command, reason } => {
             let result = ipc::command(&command);
             noticed(
