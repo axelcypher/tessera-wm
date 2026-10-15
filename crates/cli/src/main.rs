@@ -337,7 +337,17 @@ struct NotRunning(String);
 
 impl std::fmt::Display for NotRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is not running (start it with `tesserac start`)", self.0)
+        match tessera_ipc::current_namespace() {
+            None => write!(f, "{} is not running (start it with `tesserac start`)", self.0),
+            // `tesserac start` would not help: a Tessera started without the variable may well
+            // run, outside this namespace.
+            Some(_) => write!(
+                f,
+                "{} is not running{}; unset the variable to reach a Tessera started without it",
+                self.0,
+                tessera_ipc::namespace_note()
+            ),
+        }
     }
 }
 
@@ -628,6 +638,14 @@ fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFla
             }
             return Ok(());
         }
+    }
+    if tessera_ipc::current_namespace().is_some() {
+        // Only one Tessera runs per user: one started without the variable keeps the new one from
+        // starting.
+        bail!(
+            "Tessera did not respond after starting{}; one started without the variable may be running already (only              one runs per user), see the log (`tesserac log -n 50`)",
+            tessera_ipc::namespace_note()
+        )
     }
     bail!("Tessera did not respond after starting; see the log (`tesserac log -n 50`)")
 }

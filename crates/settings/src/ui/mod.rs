@@ -189,7 +189,8 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
             ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
         }
         Some(DaemonStatus::NotRunning) => {
-            ui.label(RichText::new(format!("○ {}", s::DAEMON_NOT_RUNNING)).weak());
+            let namespace = crate::backend::ipc::namespace_note();
+            ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
         }
         Some(DaemonStatus::Unreachable(e)) => {
             ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::WARNING)).on_hover_text(e);

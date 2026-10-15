@@ -40,8 +40,8 @@ impl DaemonStatus {
 /// Error text of a failed request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IpcError {
-    /// The service is not running.
-    #[error("{0} is not running")]
+    /// The service is not running (in the IPC namespace of this process, if it has one).
+    #[error("{0} is not running{}", namespace_note())]
     NotRunning(&'static str),
     /// The service did not answer in time.
     #[error("{0} did not answer in time")]
@@ -56,6 +56,17 @@ pub enum IpcError {
 
 fn label(service: &str) -> &'static str {
     if service == SERVICE_FX { "tessera-fx" } else { "Tessera" }
+}
+
+/// ` in the IPC namespace "<name>" (TESSERA_IPC_NAMESPACE)` while the endpoints of this process
+/// are in a namespace ([`tessera_ipc::namespace_note`]), otherwise nothing: for the messages that
+/// say a service is not running. The tests isolate first, so that asking does not fix the standard
+/// endpoints.
+#[must_use]
+pub fn namespace_note() -> String {
+    #[cfg(test)]
+    let _ = tessera_ipc::isolate();
+    tessera_ipc::namespace_note()
 }
 
 /// Sends one request and waits at most `timeout` for the answer.

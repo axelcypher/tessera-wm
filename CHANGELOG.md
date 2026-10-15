@@ -164,7 +164,8 @@ such as `-rc.1`.
 * IPC: the environment variable `TESSERA_IPC_NAMESPACE` moves the pipes of a process (and of the
   processes it starts) into a namespace of their own (docs/ipc.md). Without it the pipe names are
   unchanged. The test suites use a random namespace, so `cargo test` no longer talks to a Tessera
-  that runs on the same machine.
+  that runs on the same machine. The variable works in installed builds as well; messages that
+  Tessera is not running (`tesserac`, the settings, the bar's log) then name the namespace.
 
 ### Changed
 
