@@ -12,16 +12,19 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 3 | 8.2 | nicht bestanden | [phase-1-attempt-3.md](phase-1-attempt-3.md) |
 | 1 – tessera-core | 4 | 8.0 | nicht bestanden | [phase-1-attempt-4.md](phase-1-attempt-4.md) |
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
+| 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
+| 2 – Konfiguration, IPC, Common, CLI (Nachtrag: V4-N1 bis N4, IPC-Namespace der Tests) | 5 | 8.9 | **bestanden** | [phase-2-attempt-5.md](phase-2-attempt-5.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
+| 4 – Statusleiste tessera-bar (Nachtrag: V3-N1 bis N5) | 4 | 8.8 | **bestanden** | [phase-4-attempt-4.md](phase-4-attempt-4.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -68,14 +71,25 @@ abgelegt und begründet die vergebene Note.
   waren; dazu RV5-1 und zwei danach sichtbare Code-Fehler (maximiert geöffnete Floating-Fenster
   wurden auf ihre Regel-Geometrie verschoben; maximierte Floating-/Sticky-Fenster wurden
   maximiert verschoben). Die erweiterten Property-Tests laufen jetzt ohne `#[ignore]` mit allen
-  Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt.
+  Orakeln (3 × 300 000 Fälle je Test grün), nachts im Hauptschritt. Nachgeprüft in Versuch 6
+  (8.7; 1 000 000 Fälle je Modus grün, das Testgerüst schwächt kein Orakel ab). Offen aus
+  Versuch 6, niedrig (in Arbeit):
+  - RV6-1: Ein verstecktes, maximiertes Fenster, das seinen Marker verlor (Monitor abgesteckt,
+    Stapel gezogen, Neustart) und ohne Tesseras `Show` sichtbar wird, landet maximiert in seiner
+    Kachel (`core/src/wm/mod.rs:834-847`, `daemon/src/win/platform.rs:369-376`).
+  - T-4: Das Gerüst wendet `Unmaximize` sofort an und verdeckt RV6-1; der Übergang Vollbild →
+    maximiert wird nicht mehr erzeugt.
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
   (Datei sperren, nicht den Ordner); Warnung im erhöhten `tesserac check` und ein
   HKLM-Vertrauensanker fehlen. Offen bleiben Windows-Integrationstests für Rechteprüfung,
   Shell-Token und Pipe-Fallback. Neu: Alle Tests nutzen einen eigenen IPC-Namespace
-  (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr.
+  (`f1c6798`, `4a8e4e9`) und erreichen einen laufenden Tessera nicht mehr. Nachgeprüft in
+  Versuch 5 (8.9; V4-N3 Ende-zu-Ende mit echten Low-IL-Prozessen geprüft, der Namespace öffnet
+  keinen Weg über eine Rechtegrenze). Offen aus Versuch 5, niedrig (in Arbeit): P2v5-N1
+  (`TESSERA_IPC_NAMESPACE` wirkt auch in Release-Builds; „not running“ nennt ihn nicht, die Doku
+  erwähnt es nicht).
 - **Phase 3:** Versuch 3 mit 8.6 bestanden (M1–M4 und N1–N7 aus Versuch 2 behoben). Nach dem
   Review behoben, nicht nachgeprüft:
   - R3-1 (Wiederherstellen schob nicht verwaltete Fenster auf ihre alte Kachel): `1c51084`, mit
@@ -98,7 +112,11 @@ abgelegt und begründet die vergebene Note.
   nicht nachgeprüft (Poller der Helligkeit, Wetter-Abruf nach einer Vorhersage, Prüfung der
   schwebenden Leiste mit Overrides und physischen Pixeln, Doku, Migration der unteren Leiste).
   V3-N6 (Migration, Absicht des Nutzers unklar) bleibt bewusst offen, ebenso die
-  `--stats`-Messung unter Windows.
+  `--stats`-Messung unter Windows. Nachgeprüft in Versuch 4 (8.8). Offen aus Versuch 4, alle
+  niedrig (in Arbeit): P4v4-N1 (Helligkeitswert während des Rücklesens vom älteren Messwert
+  überholt), P4v4-N2 (ein `[[monitors]]`-Eintrag unterdrückt die Warnung zur schwebenden Leiste
+  für alle Monitore), P4v4-N3 (Wetter: Doku zum nächsten Abruf stimmt im Backoff nicht), P4v4-N4
+  (Migration: untere Leiste auf genau einer gängigen Monitorhöhe wird zur oberen).
 - **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
   dem Review bearbeitet, nicht nachgeprüft:
   - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
