@@ -72,8 +72,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 
     // Stars in cells of 3 canvas pixels: one grid for every monitor of the desktop canvas,
     // whatever its internal resolution (without the canvas, 3 render pixels). A render pixel
-    // larger than a cell (a very low render_scale) shows the brightest star of the cells
-    // starting in it, so none is skipped and the density stays the same.
+    // larger than a cell (a very low render_scale) shows a star of the cells starting in it,
+    // so none is skipped and the density stays the same.
     float2 texel2 = canvas_rect.zw / max(resolution, 1.0);
     float star = 0.0;
     [branch] if (max(texel2.x, texel2.y) <= 3.0)
@@ -82,14 +82,43 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     }
     else
     {
+        // The cells starting in this render pixel: the one with the largest hash is its star,
+        // if it has one (stars are rare), and only that one is drawn.
         float2 first = ceil((canvas_pos(uv) - 0.5 * texel2) / 3.0);
-        float2 end = min(ceil((canvas_pos(uv) + 0.5 * texel2) / 3.0), first + 8.0);
-        [loop] for (float cy = first.y; cy < end.y; cy += 1.0)
+        float2 end = ceil((canvas_pos(uv) + 0.5 * texel2) / 3.0);
+        float2 best = first;
+        float top = -1.0;
+        [branch] if (max(texel2.x, texel2.y) <= 6.0)
         {
-            [loop] for (float cx = first.x; cx < end.x; cx += 1.0)
+            // Up to 6 canvas pixels (a 4K monitor in software rendering): at most 2 x 2 cells.
+            [unroll] for (int j = 0; j < 2; j++)
             {
-                star = max(star, star_at(float2(cx, cy)));
+                [unroll] for (int i = 0; i < 2; i++)
+                {
+                    float2 cell = first + float2(i, j);
+                    float h = all(cell < end) ? hash12(cell) : -1.0;
+                    best = h > top ? cell : best;
+                    top = max(top, h);
+                }
             }
+        }
+        else
+        {
+            end = min(end, first + 4.0);
+            [loop] for (float cy = first.y; cy < end.y; cy += 1.0)
+            {
+                [loop] for (float cx = first.x; cx < end.x; cx += 1.0)
+                {
+                    float h = hash12(float2(cx, cy));
+                    best = h > top ? float2(cx, cy) : best;
+                    top = max(top, h);
+                }
+            }
+        }
+        // Most render pixels have no star: the rest of it only where one is.
+        [branch] if (top >= 0.997)
+        {
+            star = star_at(best);
         }
     }
     col += star * (1.0 - saturate(f * 1.5));
