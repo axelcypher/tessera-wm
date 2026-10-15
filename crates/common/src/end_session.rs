@@ -87,10 +87,33 @@ pub fn restart_command_line(args: &[String]) -> String {
     args.iter().map(|a| crate::process::quote_argument(a)).collect::<Vec<_>>().join(" ")
 }
 
+/// The longest command line `RegisterApplicationRestart` accepts, in UTF-16 units including the
+/// terminating NUL (`RESTART_MAX_CMD_LINE`).
+pub const RESTART_MAX_CMD_LINE: usize = 1024;
+
+/// Whether a restart command line fits into [`RESTART_MAX_CMD_LINE`].
+#[must_use]
+pub fn restart_line_fits(line: &str) -> bool {
+    line.encode_utf16().count() < RESTART_MAX_CMD_LINE
+}
+
 /// Registers the program with the Restart Manager, so that an installer that closed it to
 /// replace its files (an upgrade with the MSI) starts it again with `args` when it is done.
-/// Crashes, hangs and reboots for updates do not restart it. Does nothing on other platforms.
+/// Crashes, hangs and reboots for updates do not restart it. A command line that does not fit
+/// into [`RESTART_MAX_CMD_LINE`] (a very long `--config` path) is not registered; that and any
+/// other failure is logged as a warning, so call it after logging has started. Does nothing on
+/// other platforms.
 pub fn register_restart(args: &[String]) {
+    let line = restart_command_line(args);
+    if !restart_line_fits(&line) {
+        tracing::warn!(
+            length = line.encode_utf16().count(),
+            max = RESTART_MAX_CMD_LINE - 1,
+            "the command line is too long to register for a restart by installers; an installer that closes the \
+             program will not start it again"
+        );
+        return;
+    }
     #[cfg(windows)]
     {
         use windows::Win32::System::Recovery::{
@@ -98,17 +121,13 @@ pub fn register_restart(args: &[String]) {
         };
         use windows::core::HSTRING;
 
-        let line = HSTRING::from(restart_command_line(args));
+        let line = HSTRING::from(line);
         // SAFETY: the string is NUL terminated and outlives the call, which copies it.
         let result =
             unsafe { RegisterApplicationRestart(&line, RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT) };
         if let Err(e) = result {
-            tracing::debug!(error = %e, "cannot register for a restart by installers");
+            tracing::warn!(error = %e, "cannot register for a restart by installers");
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = args;
     }
 }
 
@@ -156,6 +175,21 @@ mod tests {
         assert_eq!(EndSession::query(sign_extended), EndSession::SessionEnd);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(EndSession::query(0x1_0000_0000 | CLOSEAPP), EndSession::CloseApp);
+    }
+
+    /// P7v3-N5: `RegisterApplicationRestart` refuses lines of `RESTART_MAX_CMD_LINE` units and
+    /// more (including the NUL), counted in UTF-16 units.
+    #[test]
+    fn restart_lines_are_checked_against_the_limit() {
+        assert!(restart_line_fits(""));
+        assert!(restart_line_fits(&"a".repeat(RESTART_MAX_CMD_LINE - 1)));
+        assert!(!restart_line_fits(&"a".repeat(RESTART_MAX_CMD_LINE)));
+        assert!(restart_line_fits(&"ü".repeat(RESTART_MAX_CMD_LINE - 1)), "one unit each");
+        assert!(!restart_line_fits(&"\u{1F600}".repeat(RESTART_MAX_CMD_LINE / 2)), "two units each");
+        let long = vec!["--config".to_owned(), format!(r"C:\{}\tessera.toml", "d".repeat(1100))];
+        assert!(!restart_line_fits(&restart_command_line(&long)));
+        // Not registered, only logged.
+        register_restart(&long);
     }
 
     #[test]

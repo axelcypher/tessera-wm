@@ -109,9 +109,6 @@ pub fn run() -> ExitCode {
         }
     };
 
-    // An installer that closes the window to replace the files opens it again afterwards.
-    tessera_common::end_session::register_restart(&session_end::restart_arguments(args.config.as_deref()));
-
     let path = args.config.clone().unwrap_or_else(adapter::default_config_path);
     let layers = Arc::new(adapter::machine_layers(&path));
     let schema = Arc::new(Schema::new(adapter::schema_json()));
@@ -132,6 +129,9 @@ pub fn run() -> ExitCode {
     if let Some(e) = &load_error {
         tracing::error!("cannot read the configuration: {e}");
     }
+    // An installer that closes the window to replace the files opens it again afterwards (after
+    // the start of logging, which records a failure).
+    tessera_common::end_session::register_restart(&session_end::restart_arguments(args.config.as_deref()));
     let startup = ui::Startup { path, config_arg: args.config, document, load_error, page: args.page };
     match ui::run(startup) {
         Ok(()) => ExitCode::SUCCESS,

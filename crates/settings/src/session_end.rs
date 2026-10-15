@@ -9,12 +9,21 @@
 //! * **No unsaved changes:** it agrees, and on `WM_ENDSESSION` the window closes the regular way
 //!   (a save in progress is completed first, see `on_exit`). The application is registered with
 //!   the Restart Manager ([`restart_arguments`]), so the installer opens it again afterwards.
-//! * **Unsaved changes** (or text typed into the TOML editor that was not applied): it refuses,
-//!   so nothing the user typed is lost, and the window tells the user to save or discard the
-//!   changes and close it. The installer then lists the application as a program in use (with
-//!   its user interface) or replaces the files at the next restart (exit code 3010).
+//! * **Unsaved changes** (also text typed into the TOML editor that was not applied, a key
+//!   combination typed into a field that still has the focus or a complete new binding that was
+//!   not added yet): it refuses, so nothing the user typed is lost, and the window tells the user
+//!   to save or discard the changes and close it. The installer then lists the application as a
+//!   program in use (with its user interface) or replaces the files at the next restart (exit
+//!   code 3010).
 //!
-//! The end of the session (sign-out, shutdown) is left to Windows as before.
+//! The answer is given on the thread of the hidden window with the state the UI thread reported
+//! after its last frame. Before the window closes, the UI thread checks again with its current
+//! state (the same check as when the user closes the window): something changed in between keeps
+//! the window open as well.
+//!
+//! The end of the session (sign-out, shutdown) is left to Windows as before. A forced shutdown
+//! (`RmForceShutdown`, Windows Installer with `MSIRMSHUTDOWN=1`) ends the process after a while
+//! even when it refuses; that cannot be prevented.
 //!
 //! The decisions live in [`SessionEnd`], which has no Windows dependency and is tested on every
 //! platform.
@@ -38,7 +47,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// requests) and the thread that receives the end session messages (which decides).
 #[derive(Default)]
 pub struct SessionEnd {
-    /// Unsaved changes or unapplied text of the TOML editor (updated after every frame).
+    /// Something would be lost by closing (`ui::unsaved_input`, updated after every frame).
     unsaved: AtomicBool,
     /// A save is being written.
     saving: AtomicBool,
@@ -107,9 +116,20 @@ impl SessionEnd {
         true
     }
 
-    /// The UI thread: whether to close the window now (once).
+    /// The UI thread: whether to close the window now (once). Unsaved changes reported since
+    /// the installer was told yes keep the window open (the user is told, see
+    /// [`SessionEnd::take_refused`]); the UI thread checks its current state again before it
+    /// closes.
     pub fn take_close(&self) -> bool {
-        self.close.swap(false, Ordering::SeqCst)
+        if !self.close.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        if self.unsaved.load(Ordering::SeqCst) {
+            tracing::warn!("an installer closes the settings, but there are unsaved changes by now; staying open");
+            self.refused.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
     }
 
     /// The UI thread: whether to tell the user that an installer waits for the window (once).

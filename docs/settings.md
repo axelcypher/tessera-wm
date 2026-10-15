@@ -489,9 +489,14 @@ Other details:
   unsaved changes a message offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
 * When an installer needs the program's files (an upgrade with the MSI), the window closes by
-  itself and opens again after the installation, unless there are unsaved changes (also typed
-  text): then it stays open and says so; save or discard them, close the window and retry in the
-  installer (see [installation.md](installation.md#upgrading-with-the-installer)).
+  itself and opens again after the installation, unless closing the window yourself would ask
+  first: unsaved changes, text typed into the TOML editor and not applied, a key combination
+  typed into a field that still has the focus, or a complete new binding that was not added
+  yet. Then it stays open and says so; save or discard them, close the window and retry in the
+  installer (see [installation.md](installation.md#upgrading-with-the-installer)). The window
+  checks again right before it closes, so a change made while the installer asks is kept as
+  well. Only a forced shutdown (`MSIRMSHUTDOWN=1`) ends the program anyway, after about 30
+  seconds.
 
 ### Backups
 
