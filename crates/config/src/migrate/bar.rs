@@ -239,10 +239,30 @@ fn point(v: Option<&Value>) -> Option<(f64, f64)> {
     Some((v.get("x")?.as_f64()?, v.get("y")?.as_f64()?))
 }
 
+/// Physical heights of common monitors (landscape and portrait), to tell the bottom edge of one
+/// monitor from the top edge of a monitor below it.
+const COMMON_HEIGHTS: [f64; 18] = [
+    720.0, 768.0, 800.0, 864.0, 900.0, 960.0, 1024.0, 1050.0, 1080.0, 1200.0, 1366.0, 1440.0, 1600.0, 1920.0, 2160.0,
+    2560.0, 2880.0, 4320.0,
+];
+
+/// Largest gap between a bar and a monitor edge that counts as "at the edge".
+const EDGE_GAP: f64 = 100.0;
+
+/// The distance to the closest common monitor edge for which `gap(height)` is in `0..=EDGE_GAP`.
+fn edge_distance(gap: impl Fn(f64) -> f64) -> Option<f64> {
+    COMMON_HEIGHTS.iter().map(|h| gap(*h)).filter(|d| (0.0..=EDGE_GAP).contains(d)).reduce(f64::min)
+}
+
 /// Converts `position` (`start`: the top left corner of the bar, `end`: its size, both in
 /// pixels). Tessera bars are attached to the top or the bottom edge of their monitor, so the
-/// position is approximated: a bar that starts far below the top edge goes to the bottom, a
+/// position is approximated: a bar that ends at the bottom of a monitor goes to the bottom, a
 /// small offset from the top left corner becomes a margin.
+///
+/// komorebi-bar positions are *screen* coordinates (its default `start` is the top left corner of
+/// the bar's monitor), so on a monitor that is not at the origin of the virtual screen `start`
+/// is mostly that monitor's position (V2-N11): such values are not taken for margins, and a bar
+/// that starts at the top edge of a monitor below another one stays at the top.
 fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationReport) {
     let Some((x, y)) = point(value.get("start")) else {
         report.skipped(SRC, format!("option 'position' has an unsupported value {value} (expected start {{x, y}}); the bar stays at the top edge"));
@@ -253,16 +273,9 @@ fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationRepor
     // Clamped to the margin range first; the cast cannot truncate.
     #[allow(clippy::cast_possible_truncation)]
     let px = |v: f64| v.round().clamp(0.0, 2_000.0) as i32;
-    if y > (2.0 * height).max(100.0) {
-        cfg.bar.position = BarPosition::Bottom;
-        report.approximated(
-            SRC,
-            format!(
-                "position: the bar starts at y = {y} px, near the bottom of its monitor → position = \"bottom\" \
-                 (Tessera bars are attached to the top or the bottom edge)"
-            ),
-        );
-    } else {
+    let screen = "komorebi-bar positions are screen coordinates, so this is probably the position of a monitor \
+                  that is not at the origin";
+    if (0.0..=(2.0 * height).max(EDGE_GAP)).contains(&y) {
         cfg.bar.position = BarPosition::Top;
         if y > 0.0 {
             cfg.bar.margin.top = px(y);
@@ -271,8 +284,42 @@ fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationRepor
             SRC,
             format!("position: the bar starts at y = {y} px → position = \"top\", margin.top = {}", px(y)),
         );
+    } else {
+        // The bottom edge of a monitor just below the bar, or the top edge of a monitor just
+        // above its start: whichever is closer.
+        let bottom = edge_distance(|h| h - (y + height));
+        let top = edge_distance(|h| y - h);
+        if y < 0.0 || top.is_some_and(|t| bottom.is_none_or(|b| t < b)) {
+            cfg.bar.position = BarPosition::Top;
+            report.approximated(
+                SRC,
+                format!(
+                    "position: start.y = {y} px is not taken for a margin ({screen} above or below the first one) \
+                     → position = \"top\"; set margin.top by hand if the bar was inset"
+                ),
+            );
+        } else {
+            cfg.bar.position = BarPosition::Bottom;
+            report.approximated(
+                SRC,
+                format!(
+                    "position: the bar starts at y = {y} px, near the bottom of its monitor → position = \"bottom\" \
+                     (Tessera bars are attached to the top or the bottom edge)"
+                ),
+            );
+        }
     }
-    if x > 0.0 {
+    // A margin wider than half the bar would leave little of it: a monitor position.
+    let widest_margin = size.map_or(960.0, |(w, _)| (w / 2.0).max(1.0));
+    if x < 0.0 || x > widest_margin {
+        report.approximated(
+            SRC,
+            format!(
+                "position: start.x = {x} px is not taken for margin.left ({screen} beside the first one); set \
+                 margin.left by hand if the bar was inset"
+            ),
+        );
+    } else if x > 0.0 {
         cfg.bar.margin.left = px(x);
         report.approximated(SRC, format!("position: start.x = {x} px → margin.left = {}", px(x)));
     }
@@ -462,5 +509,30 @@ mod tests {
         let (cfg, report) = run(r#"{"position": "somewhere"}"#);
         assert_eq!(cfg.bar.position, BarPosition::Top);
         assert!(report.to_markdown().contains("option 'position' has an unsupported value"));
+    }
+
+    /// V2-N11: positions are screen coordinates; on a monitor that is not at the origin they are
+    /// mostly the position of that monitor.
+    #[test]
+    fn positions_on_other_monitors_are_not_margins() {
+        // Right of a 1920 px monitor, at its top edge.
+        let (cfg, report) = run(r#"{"monitor": {"index": 1}, "height": 30,
+                "position": {"start": {"x": 1920, "y": 0}, "end": {"x": 1920, "y": 30}}}"#);
+        assert_eq!((cfg.bar.position, cfg.bar.margin.left, cfg.bar.margin.top), (BarPosition::Top, 0, 0));
+        assert!(report.to_markdown().contains("start.x = 1920 px is not taken for margin.left"));
+        // Left of the primary monitor.
+        let (cfg, _) = run(r#"{"position": {"start": {"x": -2560, "y": 4}}}"#);
+        assert_eq!((cfg.bar.position, cfg.bar.margin.left, cfg.bar.margin.top), (BarPosition::Top, 0, 4));
+        // At the top of a monitor below a 1080 px monitor: still a top bar.
+        let (cfg, report) = run(r#"{"position": {"start": {"x": 0, "y": 1080}, "end": {"x": 1920, "y": 30}}}"#);
+        assert_eq!((cfg.bar.position, cfg.bar.margin.top), (BarPosition::Top, 0), "{}", report.to_markdown());
+        // At the bottom of a 1440 px monitor, and of the lower one of two stacked 1080 px monitors.
+        let (cfg, _) = run(r#"{"position": {"start": {"x": 0, "y": 1404}, "end": {"x": 2560, "y": 36}}}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Bottom);
+        let (cfg, _) = run(r#"{"position": {"start": {"x": 0, "y": 2128}, "end": {"x": 1920, "y": 32}}}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Bottom);
+        // A real inset keeps its margin.
+        let (cfg, _) = run(r#"{"position": {"start": {"x": 12, "y": 8}, "end": {"x": 1896, "y": 30}}}"#);
+        assert_eq!((cfg.bar.margin.left, cfg.bar.margin.top), (12, 8));
     }
 }

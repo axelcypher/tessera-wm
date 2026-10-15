@@ -84,6 +84,22 @@ pub fn resolve(displays: &[MonitorInfo], state: Option<&StateSnapshot>) -> Vec<M
     targets
 }
 
+/// Whether the snapshot `new` gives the monitors the same indices and names as `old`: what
+/// [`resolve`] takes from a snapshot (id, index and alias). Window manager events that change
+/// windows, focus or workspaces leave the assignment as it is, so the bars need not be
+/// reconciled (V2-N19). Allocation free.
+#[must_use]
+pub fn same_assignment(old: Option<&StateSnapshot>, new: &StateSnapshot) -> bool {
+    old.is_some_and(|old| {
+        old.monitors.len() == new.monitors.len()
+            && old
+                .monitors
+                .iter()
+                .zip(&new.monitors)
+                .all(|(a, b)| a.index == b.index && a.id == b.id && a.alias == b.alias)
+    })
+}
+
 /// The targets selected by `bar.monitors`. Duplicate ids (which should not happen) are
 /// ignored so that a monitor never gets two bars.
 #[must_use]
@@ -154,6 +170,30 @@ mod tests {
         let t = resolve(&d, Some(&state));
         let new = t.iter().find(|t| t.id == "NEW").unwrap();
         assert_eq!((new.index, new.from_wm), (2, false));
+    }
+
+    /// V2-N19: only index, id and alias changes need a reconciliation.
+    #[test]
+    fn monitor_assignment_changes() {
+        let state = StateSnapshot {
+            monitors: vec![monitor(0, "MAIN", 0, vec![]), monitor(1, "SIDE", 0, vec![])],
+            ..StateSnapshot::default()
+        };
+        assert!(!same_assignment(None, &state), "the first snapshot");
+        let mut focus = state.clone();
+        focus.monitors[1].focused_workspace = 1;
+        focus.paused = true;
+        assert!(same_assignment(Some(&state), &focus), "focus and workspaces do not matter");
+        let mut named = state.clone();
+        named.monitors[0].alias = Some("Center".into());
+        assert!(!same_assignment(Some(&state), &named));
+        let mut swapped = state.clone();
+        swapped.monitors[0].index = 1;
+        swapped.monitors[1].index = 0;
+        assert!(!same_assignment(Some(&state), &swapped));
+        let mut fewer = state.clone();
+        fewer.monitors.pop();
+        assert!(!same_assignment(Some(&state), &fewer));
     }
 
     #[test]

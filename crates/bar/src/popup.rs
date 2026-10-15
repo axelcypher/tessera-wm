@@ -285,9 +285,36 @@ pub struct Slider {
     pub value: Option<u8>,
     /// The level is muted.
     pub muted: bool,
+    /// Percentage points per mouse wheel notch (the widget's `step`, see [`Level::step`]).
+    pub step: u8,
 }
 
 impl Slider {
+    /// A slider for `level` showing `reading` (value and muted state), stepping by the widget's
+    /// configured `step`.
+    #[must_use]
+    pub fn new(level: Level, reading: Option<(u8, bool)>, step: Option<u8>) -> Self {
+        Self { level, value: reading.map(|r| r.0), muted: reading.is_some_and(|r| r.1), step: level.step(step) }
+    }
+
+    /// Shows a new reading of the source; returns whether anything changed.
+    pub fn set_reading(&mut self, reading: Option<(u8, bool)>) -> bool {
+        let (value, muted) = (reading.map(|r| r.0), reading.is_some_and(|r| r.1));
+        let changed = (self.value, self.muted) != (value, muted);
+        self.value = value;
+        self.muted = muted;
+        changed
+    }
+
+    /// The value after one wheel notch up or down: the widget's step (like scrolling over the
+    /// widget, V2-N12). `None` while the value is unknown, so that the wheel never jumps to 0.
+    #[must_use]
+    pub fn wheel(&self, up: bool) -> Option<u8> {
+        let current = i16::from(self.value?);
+        let step = i16::from(self.step.max(1));
+        let value = (current + if up { step } else { -step }).clamp(0, 100);
+        u8::try_from(value).ok()
+    }
     /// The title shown above the track.
     #[must_use]
     pub const fn title(&self) -> &'static str {
@@ -510,7 +537,7 @@ mod tests {
 
     #[test]
     fn slider_scene_and_values() {
-        let slider = Slider { level: Level::Volume, value: Some(40), muted: false };
+        let slider = Slider::new(Level::Volume, Some((40, false)), None);
         let s = slider.scene(&style());
         let track = Slider::track(&s).unwrap();
         assert_eq!(Slider::value_at(track, track.x), 0);
@@ -523,8 +550,23 @@ mod tests {
         assert_eq!(s.hit(mute.x + 1.0, mute.y + 1.0).map(|h| h.1), Some(PopupHit::Mute));
         assert!(s.ops.iter().any(|o| matches!(o, Op::Label { text, .. } if text == "40%")));
         // Brightness has no mute button; an unknown value draws no knob.
-        let b = Slider { level: Level::Brightness, value: None, muted: false }.scene(&style());
+        let b = Slider::new(Level::Brightness, None, None).scene(&style());
         assert!(b.hits.iter().all(|(_, h)| *h == PopupHit::Track));
         assert!(b.ops.iter().any(|o| matches!(o, Op::Label { text, .. } if text == "\u{2013}")));
+    }
+
+    /// V2-N12: the wheel over the slider steps by the widget's `step` and does nothing while
+    /// the value is unknown.
+    #[test]
+    fn slider_wheel_uses_the_step() {
+        let mut s = Slider::new(Level::Volume, Some((40, false)), Some(5));
+        assert_eq!((s.wheel(true), s.wheel(false)), (Some(45), Some(35)));
+        assert_eq!(Slider::new(Level::Volume, Some((40, false)), None).wheel(true), Some(42), "default step 2");
+        assert_eq!(Slider::new(Level::Brightness, Some((98, false)), None).wheel(true), Some(100), "clamped");
+        assert_eq!(Slider::new(Level::Brightness, Some((3, false)), Some(0)).wheel(false), Some(2), "step at least 1");
+        assert_eq!(Slider::new(Level::Volume, None, Some(5)).wheel(true), None);
+        assert!(s.set_reading(Some((50, true))));
+        assert!(!s.set_reading(Some((50, true))), "unchanged");
+        assert_eq!((s.value, s.muted, s.step), (Some(50), true, 5), "the step is kept");
     }
 }

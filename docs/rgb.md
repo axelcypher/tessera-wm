@@ -2,12 +2,13 @@
 
 Tessera can drive the RGB lighting of your PC and room in sync with what is on screen, in the
 spirit of SignalRGB: keyboards, mice, RAM, fans, LED strips and monitor backlights all show one
-shared, animated picture. Five backends are supported:
+shared, animated picture. Six backends are supported:
 
 | backend    | covers                                                         | transport                   |
 |------------|----------------------------------------------------------------|-----------------------------|
 | `openrgb`  | everything [OpenRGB](https://openrgb.org) supports (hundreds of devices, among them many Corsair, Logitech, ASUS, MSI and Gigabyte products, RAM sticks and fan controllers) | OpenRGB SDK server (TCP)  |
 | `wled`     | [WLED](https://kno.wled.ge) LED controllers                     | realtime UDP + JSON API     |
+| `qmk`      | QMK keyboards with Tessera's firmware module (or SignalRGB's); every key individually, at its real position | raw HID (USB) |
 | `razer`    | Razer devices through Synapse's Chroma SDK                     | Chroma SDK REST API (HTTP)  |
 | `nanoleaf` | Nanoleaf Light Panels, Canvas, Shapes, Elements and Lines; every panel is one LED | Nanoleaf OpenAPI (HTTP) + UDP streaming |
 | `govee`    | Govee lights with *LAN Control*; one colour per light          | Govee LAN API (UDP)         |
@@ -64,7 +65,7 @@ and may stick out of the canvas (LEDs outside sample the nearest edge).
 
 | `layout`     | LED order                                                                          |
 |--------------|------------------------------------------------------------------------------------|
-| `auto`       | The device's own geometry: OpenRGB matrix zones (keyboards, matrix fans) and Razer grids at their real cell positions, Nanoleaf panels at their positions in your arrangement; anything else as `horizontal`. |
+| `auto`       | The device's own geometry: OpenRGB matrix zones (keyboards, matrix fans) and Razer grids at their real cell positions, QMK keys at the positions of the keyboard's `g_led_config`, Nanoleaf panels at their positions in your arrangement; anything else as `horizontal`. |
 | `horizontal` | One row through the middle of the rectangle, left to right.                       |
 | `vertical`   | One column through the middle of the rectangle, top to bottom.                    |
 | `ring`       | Around the edge of the rectangle, **clockwise starting at the top-left corner**: along the top edge to the right, down the right edge, back along the bottom, up the left edge. LEDs are spaced evenly along the *physical* perimeter, taking the canvas aspect ratio into account, so a 16:9 rectangle gets more LEDs on its long edges. |
@@ -208,12 +209,13 @@ One table per device. Keys that only apply to some backends are marked.
 | key            | type            | default      | description |
 |----------------|-----------------|--------------|-------------|
 | `name`         | string          | required     | Display name. For OpenRGB it is also the default `match`. |
-| `backend`      | string          | required     | `openrgb`, `wled`, `razer`, `nanoleaf` or `govee`. |
+| `backend`      | string          | required     | `openrgb`, `wled`, `qmk`, `razer`, `nanoleaf` or `govee`. |
 | `enabled`      | bool            | `true`       | Disabled devices open no connection and show as `disabled`. |
 | `host`         | string          | –            | **wled**, **nanoleaf**, **govee** (required): IP address or host name of the controller or light. **openrgb**: another OpenRGB server than `[rgb.openrgb]`. |
 | `port`         | integer         | –            | **wled**: realtime UDP port (default `21324`). **nanoleaf**: OpenAPI port (default `16021`). **govee**: LAN API port (default `4003`). **openrgb**: server port (default: `[rgb.openrgb] port`). |
 | `token`        | string          | –            | **nanoleaf** (required): the auth token of the local API (see [Nanoleaf panels](#nanoleaf-panels)). Never shown in the status or the log. |
-| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). |
+| `match`        | string          | `name`       | **openrgb**: part of the controller name to look for (case-insensitive). **qmk**: part of "manufacturer product" of the keyboard, or `vid:pid` in hex (`"feed:6060"`); without it the first keyboard with the module is used. |
+| `layout_file`  | string          | –            | **qmk**: path of the keyboard's `keyboard.json` (or `info.json`) in your QMK sources. Gives the key positions of keyboards with SignalRGB's firmware module (see [A QMK keyboard](#a-qmk-keyboard)). |
 | `zone`         | string          | –            | **openrgb**: use only this zone of the controller (case-insensitive; an exact name wins over a partial one). |
 | `led_count`    | integer 1–10000 | –            | **wled**: number of LEDs. Read from the controller (`/json/info`) when omitted. **govee**: number of points (laid out by `layout`) whose average colour the light shows (default 1: the centre of the rectangle; at most 256 are used). |
 | `razer_device` | string          | –            | **razer** (required): `keyboard`, `mouse`, `mousepad`, `headset`, `keypad` or `chromalink`. |
@@ -317,6 +319,90 @@ layout = "ring"
 
 If the strip runs counter-clockwise, add `reverse = true`. If it starts at another corner,
 remap it in WLED with an LED map (`ledmap.json`), or start the strip at the top-left corner.
+
+### A QMK keyboard
+
+Tessera drives every LED of a QMK keyboard's RGB matrix directly over USB (raw HID), at the key
+positions the firmware knows — no OpenRGB, no extra program. The keyboard needs Tessera's small
+firmware module, [`firmware/qmk/tessera_rgb.c`](../firmware/qmk/tessera_rgb.c) and
+[`tessera_rgb.h`](../firmware/qmk/tessera_rgb.h), built into its QMK firmware (QMK 0.19 or newer,
+RGB Matrix):
+
+1. Copy both files into your keymap folder.
+2. In the keymap's `rules.mk`:
+
+   ```make
+   RAW_ENABLE = yes
+   SRC += tessera_rgb.c
+   ```
+
+3. In `keymap.c`:
+
+   ```c
+   #include "tessera_rgb.h"
+
+   // Without VIA:
+   void raw_hid_receive(uint8_t *data, uint8_t length) {
+       tessera_rgb_receive(data, length);
+   }
+
+   // With VIA (VIA_ENABLE = yes) use this instead; VIA keeps working:
+   // bool via_command_kb(uint8_t *data, uint8_t length) {
+   //     return tessera_rgb_receive(data, length);
+   // }
+
+   bool rgb_matrix_indicators_advanced_user(uint8_t led_min, uint8_t led_max) {
+       tessera_rgb_render(led_min, led_max);
+       return false;
+   }
+   ```
+
+   If the keymap already has `raw_hid_receive`, `via_command_kb` or
+   `rgb_matrix_indicators_advanced_user`, call the module from it (first, for the first two).
+
+4. Build and flash as usual.
+
+```toml
+[[rgb.devices]]
+name = "Keyboard"
+backend = "qmk"
+# match = "corne"      # or "feed:6060"; without it the first keyboard with the module is used
+x = 0.15
+y = 0.55
+width = 0.7
+height = 0.35
+```
+
+**Keyboards with SignalRGB's QMK module** work without new firmware: Tessera recognises the
+module on its own (it tries its own module first, then SignalRGB's protocol 1.0.x). That module
+does not tell where its LEDs are, so point `layout_file` at the keyboard's `keyboard.json` (or
+`info.json`) in your QMK sources — its `rgb_matrix.layout` has the key positions. With QMK MSYS
+the sources are usually in `%USERPROFILE%\qmk_firmware`:
+
+```toml
+[[rgb.devices]]
+name = "Keyboard"
+backend = "qmk"
+layout_file = 'C:\Users\you\qmk_firmware\keyboards\vendor\board\keyboard.json'
+x = 0.15
+y = 0.55
+width = 0.7
+height = 0.35
+```
+
+Without `layout_file` the keys form a row. A file whose LED count differs from the keyboard's
+is refused (it belongs to another keyboard). SignalRGB must not run at the same time. The
+SignalRGB module has no timeout of its own: Tessera switches its mode off whenever it stops,
+but after a crash of `tessera-fx` the keyboard keeps the last colours until it is unplugged or
+Tessera runs again. Keyboards with more than 255 LEDs need Tessera's module.
+
+While Tessera sends colours, the keyboard shows them instead of its own effect. When Tessera
+stops (or crashes) the keyboard returns to its own effect, at the latest after 2.5 s without a
+frame (`#define TESSERA_RGB_TIMEOUT 2500` in `config.h` changes that). The RGB matrix must be on:
+if you switch it off on the keyboard, or `RGB_MATRIX_TIMEOUT` turns it off while you are away,
+Tessera's colours are not shown either. Brightness and gamma are applied by Tessera
+(`brightness`, `gamma` of the device); the keyboard's own brightness setting does not apply to
+them. Unchanged keys are not resent; the whole frame is repeated once a second.
 
 ### A Razer keyboard
 

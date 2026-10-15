@@ -32,7 +32,9 @@ use windows::Win32::System::Power::{
 };
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
+    WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{
@@ -44,6 +46,7 @@ use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetP
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, GetClassNameW, GetForegroundWindow, GetWindowRect,
 };
+use windows::core::PWSTR;
 use windows::core::{BOOL, s, w};
 
 use super::mailbox::Mailbox;
@@ -392,6 +395,48 @@ impl Drop for ActivityNotifications {
             // SAFETY: the handle was returned by RegisterPowerSettingNotification.
             let _ = unsafe { UnregisterPowerSettingNotification(h) };
         }
+    }
+}
+
+/// Whether the session is locked right now. The lock notifications only report changes, so a
+/// bar started in a locked session (restarted by the daemon after a crash, or started by a
+/// configuration change) asks once (V2-N18). The display state needs no such query: Windows
+/// sends the current state right after `RegisterPowerSettingNotification`. `None` when Windows
+/// cannot tell.
+pub(crate) fn session_locked() -> Option<bool> {
+    let mut buffer = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: valid out pointers; the buffer is allocated by WTS and freed below.
+    if let Err(e) = unsafe {
+        WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &raw mut buffer,
+            &raw mut bytes,
+        )
+    } {
+        tracing::debug!("cannot query the session state: {e}");
+        return None;
+    }
+    let info = buffer.0.cast::<WTSINFOEXW>();
+    let flags = if !info.is_null() && usize::try_from(bytes).unwrap_or(0) >= std::mem::size_of::<WTSINFOEXW>() {
+        // SAFETY: WTS returned a WTSINFOEXW of at least its size; it is copied (without assuming
+        // the alignment of the allocation) before it is freed.
+        let info = unsafe { info.read_unaligned() };
+        // SAFETY: level 1 is the only member of the union, and the one WTS fills.
+        let flags = unsafe { info.Data.WTSInfoExLevel1.SessionFlags };
+        (info.Level == 1).then_some(flags)
+    } else {
+        None
+    };
+    // SAFETY: allocated by WTSQuerySessionInformationW and freed exactly once.
+    unsafe { WTSFreeMemory(buffer.0.cast()) };
+    // (Windows 7 reported these two values swapped; Tessera needs Windows 10 or newer.)
+    match u32::from_ne_bytes(flags?.to_ne_bytes()) {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
     }
 }
 

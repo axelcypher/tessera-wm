@@ -787,6 +787,8 @@ mod tests {
             led_count: None,
             razer: None,
             token: None,
+            hid_match: None,
+            layout_file: None,
         }
     }
 

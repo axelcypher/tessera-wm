@@ -7,6 +7,7 @@ mod govee;
 mod manager;
 mod nanoleaf;
 mod openrgb;
+mod qmk;
 mod razer;
 mod review_p5v2;
 mod support;

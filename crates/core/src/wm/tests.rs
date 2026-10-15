@@ -3459,7 +3459,8 @@ fn run_one(h: &mut Harness, op: &Op) {
         }
         Op::Restore(n) => {
             let id = w(u64::from(*n) + 1);
-            if h.os.get(&id).is_some_and(|o| o.minimized) {
+            // Only windows with a taskbar button can be restored by the user (not hidden ones).
+            if h.os.get(&id).is_some_and(|o| o.minimized && o.visible) {
                 h.user_restore(id);
             }
         }
@@ -4092,3 +4093,5 @@ fn sim_show_of_a_window_hidden_before_switching_to_minimize_hiding_expects_its_e
     let believed_hidden = h.wm.hidden_windows().any(|w| w == a);
     assert!(!believed_hidden || effects.contains(&Effect::Hide(a)), "on screen but believed hidden: {effects:?}");
 }
+// Review 4 (phase 1): the reviewer's tests and extended property test.
+include!("tests_rv4.rs");

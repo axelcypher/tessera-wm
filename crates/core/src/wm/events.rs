@@ -4,6 +4,8 @@
 //! reconciliation for the frequent no-op events: our own show/hide echoes, title changes of
 //! unmanaged windows, mouse movement).
 
+use std::collections::BTreeSet;
+
 use crate::event::{Effect, Event};
 use crate::geometry::{Direction, Point, Rect};
 use crate::layout::{LayoutContext, resize};
@@ -57,6 +59,14 @@ impl WindowManager {
     }
 
     /// Stores fresh window information and synchronises the native maximized state.
+    /// Records only the reported visibility of a window (for notifications whose rectangle and
+    /// state are not trusted, such as the echo of Tessera's own hide).
+    fn note_visibility(&mut self, w: WindowId, info: &WindowInfo) {
+        if let Some(m) = self.windows.get_mut(&w) {
+            m.info.flags.visible = info.flags.visible;
+        }
+    }
+
     pub(super) fn update_info(&mut self, info: &WindowInfo) {
         let w = info.id;
         if !info.flags.maximized {
@@ -68,18 +78,28 @@ impl WindowManager {
         let now = self.now_ms;
         let maximized = info.flags.maximized && !self.unmaximizing.get(&w).is_some_and(|until| *until >= now);
         let Some(m) = self.windows.get_mut(&w) else { return };
-        let rect = m.info.rect;
+        let previous = m.info.clone();
         m.info = info.clone();
         // Keep the last applied rectangle as the reference; reported rectangles of hidden
         // windows can be stale.
         if info.rect.is_empty() {
-            m.info.rect = rect;
+            m.info.rect = previous.rect;
         }
-        if info.flags.minimized || !info.flags.visible {
+        if info.flags.minimized {
+            // A minimized window reports its iconic rectangle (at -32000, -32000) and is never
+            // "zoomed": the state it returns to lives in its placement. Keep the last known
+            // rectangle and state.
+            m.info.rect = previous.rect;
+            m.info.flags.maximized = previous.flags.maximized;
+            m.info.flags.fullscreen = previous.flags.fullscreen;
+            return;
+        }
+        if !info.flags.visible {
             return;
         }
         let native = maximized || info.flags.fullscreen;
-        let Some((mi, wi)) = self.locate(w).and_then(|l| l.workspace()) else { return };
+        // Only tiled windows are positioned by Tessera; a maximized floating window is left alone.
+        let Some(Location::Tiled { monitor: mi, workspace: wi, .. }) = self.locate(w) else { return };
         let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) else { return };
         match (ws.maximized == Some(w), native) {
             (true, false) => {
@@ -115,6 +135,16 @@ impl WindowManager {
             }
             self.unpark(w, &info);
             return true;
+        }
+        if managed && info.flags.visible && info.flags.cloaked && self.locate(w).is_some() {
+            // Shown (e.g. by Tessera as the next window of a stack) while the shell keeps it on
+            // another virtual desktop: it must not hold a tile and the focus here.
+            self.consume(w, PendingKind::Show);
+            // It is shown now (also if Tessera had hidden it and its application showed it).
+            self.known_visible.insert(w, true);
+            self.self_hidden.remove(&w);
+            self.app_hidden.remove(&w);
+            return self.park(w);
         }
         if managed && info.flags.visible {
             // The application showed the window again (see `on_hidden`).
@@ -197,6 +227,9 @@ impl WindowManager {
             return self.park(w);
         }
         if self.consume(w, PendingKind::Hide) {
+            // The echo of Tessera's own hide. The stored state must say "not visible", or the
+            // next show would not be expected and would look like the window showing itself.
+            self.note_visibility(w, info);
             return false;
         }
         let hidden_by = self.self_hidden.get(&w).copied();
@@ -229,6 +262,7 @@ impl WindowManager {
             // window invisible: a hide notification of a window Tessera minimized is the
             // application's, whatever the hiding behaviour is now.
             self.known_visible.insert(w, false);
+            self.note_visibility(w, info);
             return false;
         }
         if (!hide_mode || hidden_by == Some(HidingBehaviour::Minimize))
@@ -269,6 +303,7 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         self.released_minimized.remove(&w);
+        self.titlebar_state.remove(&w);
         if !self.windows.contains_key(&w) {
             if self.foreground.as_ref().is_some_and(|f| f.id == w) {
                 self.foreground = None;
@@ -306,6 +341,18 @@ impl WindowManager {
         }
         if !managed || self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             return false;
+        }
+        if let Some(m) = self.windows.get_mut(&w)
+            && let Some(spot) = m.parked.take()
+        {
+            // Minimized while on another virtual desktop (Tessera does not touch parked
+            // windows): it returns to its place when it is restored, not when it is uncloaked.
+            m.minimized = Some(spot);
+            m.info.flags.minimized = true;
+            self.known_visible.insert(w, false);
+            self.self_hidden.remove(&w);
+            self.changed("window-minimized");
+            return true;
         }
         if (self.settings.general.window_hiding == HidingBehaviour::Minimize
             || self.self_hidden.get(&w) == Some(&HidingBehaviour::Minimize))
@@ -356,7 +403,9 @@ impl WindowManager {
             Location::Tiled { monitor, workspace, container, .. } => (monitor, workspace, container, false),
             Location::Floating { monitor, workspace, .. } => (monitor, workspace, 0, true),
             Location::Sticky(_) => return Some(MinimizedFrom::Sticky),
-            Location::Scratchpad(_) => return Some(MinimizedFrom::Scratchpad),
+            Location::Scratchpad(_) => {
+                return Some(MinimizedFrom::Scratchpad { visible: self.scratchpad_visible == Some(w) });
+            }
         };
         let m = self.monitors.get(monitor)?;
         Some(MinimizedFrom::Workspace {
@@ -405,7 +454,11 @@ impl WindowManager {
 
     /// Puts a user-minimized window back where it was (by workspace name, then index).
     fn restore_minimized(&mut self, w: WindowId) {
-        let Some(from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
+        let Some(mut from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
+        if let MinimizedFrom::Scratchpad { visible } = &mut from {
+            // Restored from the taskbar: it becomes the visible scratchpad window.
+            *visible = true;
+        }
         if !self.place_back(w, from) {
             // No monitors: drop the registry entry rather than keeping an unlocated window.
             self.windows.remove(&w);
@@ -421,12 +474,19 @@ impl WindowManager {
     /// Puts a window back where it was minimized or parked. Returns `false` if there is no
     /// workspace to put it on (no monitors).
     fn place_back(&mut self, w: WindowId, from: MinimizedFrom) -> bool {
+        if self.locate(w).is_some() {
+            // Already in the tree (defensive): a second entry would break the layout.
+            tracing::warn!(window = %w, "window to put back is already located");
+            return true;
+        }
         match from {
             MinimizedFrom::Sticky => self.sticky.push(w),
-            MinimizedFrom::Scratchpad => {
-                // Back from the taskbar or another desktop: it becomes the visible scratchpad window.
+            MinimizedFrom::Scratchpad { visible } => {
+                // Back from another desktop as it was (shown or hidden in the scratchpad).
                 self.scratchpad.push(w);
-                self.scratchpad_visible = Some(w);
+                if visible {
+                    self.scratchpad_visible = Some(w);
+                }
             }
             MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating } => {
                 // The same workspace wherever it is now; if it was closed, the workspace at its
@@ -464,11 +524,9 @@ impl WindowManager {
         }
         let Some(spot) = self.minimized_from(w) else { return false };
         if let MinimizedFrom::Workspace { workspace_uid, floating: false, .. } = &spot {
-            let containers = self.monitors.iter().flat_map(|m| &m.workspaces).find(|ws| ws.uid.get() == *workspace_uid);
-            if let Some(ws) = containers {
-                let snapshot: super::ParkSnapshot =
-                    ws.containers().iter().map(|c| (c.windows().to_vec(), c.focused_window())).collect();
-                self.park_snapshots.entry(*workspace_uid).or_insert(snapshot);
+            let snapshot = self.park_snapshot(*workspace_uid);
+            if let Some(snapshot) = snapshot {
+                self.park_snapshots.insert(*workspace_uid, snapshot);
             }
         }
         if self.scratchpad_visible == Some(w) {
@@ -485,6 +543,32 @@ impl WindowManager {
         true
     }
 
+    /// The arrangement of a workspace for the park snapshot: its current containers plus the
+    /// windows of it that are still parked, where the previous snapshot had them. Rebuilt every
+    /// time a window of the workspace is parked, so it never brings back an older arrangement.
+    fn park_snapshot(&self, workspace_uid: u64) -> Option<super::ParkSnapshot> {
+        let ws = self.monitors.iter().flat_map(|m| &m.workspaces).find(|ws| ws.uid.get() == workspace_uid)?;
+        let mut out: super::ParkSnapshot =
+            ws.containers().iter().map(|c| (c.windows().to_vec(), c.focused_window())).collect();
+        let locked: BTreeSet<WindowId> =
+            ws.containers().iter().filter(|c| c.locked).flat_map(|c| c.windows().iter().copied()).collect();
+        if let Some(previous) = self.park_snapshots.get(&workspace_uid) {
+            let still_parked = |w: &WindowId| {
+                self.windows.get(w).is_some_and(|m| {
+                    matches!(&m.parked, Some(MinimizedFrom::Workspace { workspace_uid: u, floating: false, .. }) if *u == workspace_uid)
+                })
+            };
+            for (windows, _) in previous {
+                for w in windows {
+                    if still_parked(w) && !out.iter().any(|(c, _)| c.contains(w)) {
+                        insert_into_arrangement(&mut out, *w, previous, &locked);
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
     /// A parked window was uncloaked: it returns to its place.
     fn unpark(&mut self, w: WindowId, info: &WindowInfo) {
         let Some(from) = self.windows.get_mut(&w).and_then(|m| m.parked.take()) else { return };
@@ -494,6 +578,8 @@ impl WindowManager {
         }
         self.prune_park_snapshots();
         self.update_info(info);
+        // What is on screen now decides what the next reconciliation has to change.
+        self.known_visible.insert(w, info.flags.visible && !info.flags.minimized);
         tracing::debug!(window = %w, "window uncloaked; back in its place");
         self.changed("window-unparked");
     }
@@ -812,15 +898,32 @@ fn resize_edges(before: Rect, after: Rect) -> Option<Vec<(Direction, i32)>> {
     Some(deltas.into_iter().filter(|(_, d)| moved(*d)).collect())
 }
 
-/// Inserts `w` into `ws` where it was in `snapshot` (the containers of the workspace when its
-/// first window was parked): into the container of a former stack mate (in front again if it was
-/// in front), else as a new container before the first container that came after it.
+/// Where `w` is in `snapshot`: the index of its container and its index in that container.
+fn snapshot_position(snapshot: &super::ParkSnapshot, w: WindowId) -> Option<(usize, usize)> {
+    snapshot.iter().enumerate().find_map(|(ci, (c, _))| c.iter().position(|x| *x == w).map(|si| (ci, si)))
+}
+
+/// The position of the first container whose snapshot rank (the lowest snapshot index of its
+/// windows) comes after `ci`: a window that was in snapshot container `ci` goes before it.
+fn insertion_point<'a>(
+    containers: impl Iterator<Item = &'a [WindowId]>,
+    ci: usize,
+    snapshot: &super::ParkSnapshot,
+) -> Option<usize> {
+    containers
+        .map(|c| c.iter().filter_map(|x| snapshot_position(snapshot, *x).map(|(i, _)| i)).min())
+        .position(|rank| rank.is_some_and(|r| r > ci))
+}
+
+/// Inserts `w` into `ws` where it was in `snapshot` (the containers of the workspace, with its
+/// parked windows, when a window of it was last parked): into the container of a former stack
+/// mate (in front again if it was in front), else as a new container before the first
+/// container that came after it. The order of the other containers is kept (the user may have
+/// rearranged them meanwhile), except that locked containers return to their index of the
+/// snapshot: a lock is a fixed position, and one that had to move while its neighbours were
+/// away (the workspace shrank below its index) gets it back.
 fn insert_by_snapshot(ws: &mut crate::model::Workspace, w: WindowId, snapshot: &super::ParkSnapshot) {
-    let Some((ci, si)) =
-        snapshot.iter().enumerate().find_map(|(ci, (c, _))| c.iter().position(|x| *x == w).map(|si| (ci, si)))
-    else {
-        return;
-    };
+    let Some((ci, si)) = snapshot_position(snapshot, w) else { return };
     let (mates, front) = &snapshot[ci];
     let stack = ws.containers().iter().position(|c| c.windows().iter().any(|x| mates.contains(x)));
     if let Some(k) = stack {
@@ -835,15 +938,72 @@ fn insert_by_snapshot(ws: &mut crate::model::Workspace, w: WindowId, snapshot: &
         }
         return;
     }
-    let index_in_snapshot =
-        |c: &Container| c.windows().iter().filter_map(|x| snapshot.iter().position(|(sc, _)| sc.contains(x))).min();
-    let pos = ws
-        .containers()
-        .iter()
-        .position(|c| index_in_snapshot(c).is_some_and(|i| i > ci))
-        .unwrap_or(ws.containers().len());
-    // The snapshot order already respects locked containers.
+    let pos =
+        insertion_point(ws.containers().iter().map(Container::windows), ci, snapshot).unwrap_or(ws.containers().len());
     ws.insert_container_exact(pos, Container::new(w));
+    restore_locked_from_snapshot(ws, snapshot);
+}
+
+/// Moves the locked containers of `ws` to their index in `snapshot`.
+fn restore_locked_from_snapshot(ws: &mut crate::model::Workspace, snapshot: &super::ParkSnapshot) {
+    let entries: Vec<(bool, &[WindowId])> = ws.containers().iter().map(|c| (c.locked, c.windows())).collect();
+    if let Some(order) = locked_order(&entries, snapshot) {
+        ws.reorder_containers(&order);
+    }
+}
+
+/// The order that puts every locked container (`true`) at its index in `snapshot` (the lowest
+/// snapshot container index of its windows) and keeps the others in their order; `None` if
+/// there is nothing to move.
+fn locked_order(containers: &[(bool, &[WindowId])], snapshot: &super::ParkSnapshot) -> Option<Vec<usize>> {
+    let n = containers.len();
+    let mut locked: Vec<(usize, usize)> = containers
+        .iter()
+        .enumerate()
+        .filter(|(_, (is_locked, _))| *is_locked)
+        .filter_map(|(i, (_, windows))| {
+            let rank = windows.iter().filter_map(|x| snapshot_position(snapshot, *x).map(|(r, _)| r)).min()?;
+            Some((rank.min(n.saturating_sub(1)), i))
+        })
+        .collect();
+    if locked.is_empty() {
+        return None;
+    }
+    locked.sort_unstable();
+    let mut order: Vec<usize> = (0..n).filter(|i| !locked.iter().any(|(_, j)| j == i)).collect();
+    for (target, i) in locked {
+        order.insert(target.min(order.len()), i);
+    }
+    Some(order)
+}
+
+/// The same insertion on a snapshot-shaped arrangement (used to rebuild a park snapshot from
+/// the current tree and the windows that are still parked). `locked` are the windows of the
+/// tree's locked containers.
+fn insert_into_arrangement(
+    out: &mut super::ParkSnapshot,
+    w: WindowId,
+    snapshot: &super::ParkSnapshot,
+    locked: &BTreeSet<WindowId>,
+) {
+    let Some((ci, si)) = snapshot_position(snapshot, w) else { return };
+    let (mates, front) = &snapshot[ci];
+    if let Some((windows, focused)) = out.iter_mut().find(|(c, _)| c.iter().any(|x| mates.contains(x))) {
+        let before = windows.iter().filter(|x| mates.iter().position(|m| m == *x).is_some_and(|p| p < si)).count();
+        windows.insert(before.min(windows.len()), w);
+        if *front == w {
+            *focused = w;
+        }
+        return;
+    }
+    let pos = insertion_point(out.iter().map(|(c, _)| c.as_slice()), ci, snapshot).unwrap_or(out.len());
+    out.insert(pos, (vec![w], w));
+    let entries: Vec<(bool, &[WindowId])> =
+        out.iter().map(|(c, _)| (c.iter().any(|x| locked.contains(x)), c.as_slice())).collect();
+    if let Some(order) = locked_order(&entries, snapshot) {
+        let mut old: Vec<Option<(Vec<WindowId>, WindowId)>> = std::mem::take(out).into_iter().map(Some).collect();
+        *out = order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)).collect();
+    }
 }
 
 #[cfg(test)]

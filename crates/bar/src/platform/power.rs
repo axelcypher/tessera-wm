@@ -57,7 +57,8 @@ fn build_menu(entries: &[MenuEntry]) -> windows::core::Result<Menu> {
                 AppendMenuW(menu.0, MF_SEPARATOR, 0, PCWSTR::null())?;
                 continue;
             }
-            let label = wide(&entry.label);
+            // `&` would mark an access key (V2-N16).
+            let label = wide(&crate::power::menu_text(&entry.label));
             let flags = if entry.enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
             AppendMenuW(menu.0, flags, i + 1, PCWSTR(label.as_ptr()))?;
         }

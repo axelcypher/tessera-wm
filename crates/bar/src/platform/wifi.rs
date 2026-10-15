@@ -76,23 +76,28 @@ impl WifiProbe {
         Self { client: Client::open() }
     }
 
-    fn interfaces(client: &Client) -> Vec<WLAN_INTERFACE_INFO> {
+    /// The wireless interfaces; `Err` with the error code when the client handle failed (the
+    /// WLAN AutoConfig service was restarted, e.g. by a driver update).
+    fn interfaces(client: &Client) -> Result<Vec<WLAN_INTERFACE_INFO>, u32> {
         let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
         // SAFETY: valid client handle and out pointer; the list is freed by `WlanMemory`.
         let rc = unsafe { WlanEnumInterfaces(client.0, None, &raw mut list) };
-        if rc != ERROR_SUCCESS.0 || list.is_null() {
+        if rc != ERROR_SUCCESS.0 {
             tracing::debug!("WlanEnumInterfaces failed: {rc}");
-            return Vec::new();
+            return Err(rc);
+        }
+        if list.is_null() {
+            return Ok(Vec::new());
         }
         let list = WlanMemory(list);
         let count = usize::try_from(list.get().dwNumberOfItems).unwrap_or(0);
         // SAFETY: the list holds `dwNumberOfItems` entries laid out contiguously from the
         // declared one-element array; the pointer is derived from the allocation without a
         // reference to that array, and the entries are copied before the list is freed.
-        unsafe {
+        Ok(unsafe {
             let first = std::ptr::addr_of!((*list.0).InterfaceInfo).cast::<WLAN_INTERFACE_INFO>();
             std::slice::from_raw_parts(first, count).to_vec()
-        }
+        })
     }
 
     /// Queries a fixed-size value of an interface.
@@ -122,11 +127,16 @@ impl WifiProbe {
         (usize::try_from(size).unwrap_or(0) >= std::mem::size_of::<T>()).then(|| *data.get())
     }
 
-    fn reading(client: &Client) -> Option<WifiInfo> {
-        let interfaces = Self::interfaces(client);
+    /// The reading of the first wireless adapter (`None` without one); `Err` when the client
+    /// handle failed and must be opened again.
+    fn reading(client: &Client) -> Result<Option<WifiInfo>, u32> {
+        let interfaces = Self::interfaces(client)?;
         // The connected adapter if there is one, else the first.
-        let interface =
-            interfaces.iter().find(|i| i.isState == wlan_interface_state_connected).or(interfaces.first())?;
+        let Some(interface) =
+            interfaces.iter().find(|i| i.isState == wlan_interface_state_connected).or(interfaces.first())
+        else {
+            return Ok(None);
+        };
         let connected = interface.isState == wlan_interface_state_connected;
         let radios: Vec<(bool, bool)> =
             Self::query::<WLAN_RADIO_STATE>(client, interface, wlan_intf_opcode_radio_state)
@@ -158,7 +168,7 @@ impl WifiProbe {
         } else {
             (None, None)
         };
-        Some(WifiInfo { state, ssid, signal })
+        Ok(Some(WifiInfo { state, ssid, signal }))
     }
 }
 
@@ -167,9 +177,17 @@ impl Probe for WifiProbe {
         if self.client.is_none() {
             self.client = Client::open();
         }
-        match &self.client {
-            Some(client) => Reading::new(Some(SourceUpdate::Wifi(Self::reading(client))), interval),
-            None => Reading::new(Some(SourceUpdate::Wifi(None)), interval.max(REOPEN)),
+        let Some(client) = &self.client else {
+            return Reading::new(Some(SourceUpdate::Wifi(None)), interval.max(REOPEN));
+        };
+        match Self::reading(client) {
+            Ok(info) => Reading::new(Some(SourceUpdate::Wifi(info)), interval),
+            Err(_) => {
+                // The handle is no longer usable (V2-N14): it is closed, and the next reading
+                // opens a new one; the widget hides until then.
+                self.client = None;
+                Reading::new(Some(SourceUpdate::Wifi(None)), interval)
+            }
         }
     }
 }

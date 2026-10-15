@@ -34,6 +34,7 @@ pub(crate) fn fast_timing() -> Timing {
         razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
         nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
+        qmk_bus: crate::qmk::BusHandle::system(),
     }
 }
 

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::model::{Container, FloatingWindow, Workspace};
 use crate::settings::HidingBehaviour;
 use crate::snapshot::{
-    ContainerSnapshot, MonitorSnapshot, SessionMonitor, SessionState, SessionWindow, StateSnapshot, WindowSnapshot,
-    WorkspaceSnapshot,
+    ContainerSnapshot, MonitorSnapshot, SessionMinimized, SessionMonitor, SessionPlace, SessionState, SessionWindow,
+    StateSnapshot, WindowSnapshot, WorkspaceSnapshot,
 };
 use crate::window::{WindowId, WindowInfo};
 
-use super::{Detached, ManagedWindow, WindowManager};
+use super::{Detached, ManagedWindow, MinimizedFrom, WindowManager};
 
 impl WindowManager {
     fn window_snapshot(&self, w: WindowId) -> WindowSnapshot {
@@ -104,6 +104,28 @@ impl WindowManager {
             scratchpad: self.scratchpad.clone(),
             hidden: self.hidden_windows().collect(),
             windows: self.windows.values().map(|m| SessionWindow::of(&m.info)).collect(),
+            minimized: self
+                .windows
+                .iter()
+                .filter_map(|(w, m)| {
+                    m.minimized.as_ref().map(|from| SessionMinimized { id: *w, place: self.place_of(from) })
+                })
+                .collect(),
+        }
+    }
+
+    /// Where a minimized window returns to, by the current place of its workspace.
+    fn place_of(&self, from: &MinimizedFrom) -> SessionPlace {
+        match from {
+            MinimizedFrom::Workspace { workspace_uid, monitor_id, workspace, container, floating } => {
+                let current = self.monitors.iter().find_map(|m| {
+                    m.workspaces.iter().position(|ws| ws.uid.get() == *workspace_uid).map(|wi| (m.info.id.clone(), wi))
+                });
+                let (monitor_id, workspace) = current.unwrap_or_else(|| (monitor_id.clone(), *workspace));
+                SessionPlace::Workspace { monitor_id, workspace, container: *container, floating: *floating }
+            }
+            MinimizedFrom::Sticky => SessionPlace::Sticky,
+            MinimizedFrom::Scratchpad { .. } => SessionPlace::Scratchpad,
         }
     }
 
@@ -215,6 +237,12 @@ impl WindowManager {
                 self.scratchpad.push(*w);
             }
         }
+        // Windows the user minimized return to their place when they are restored.
+        for entry in &state.minimized {
+            if let Some(info) = same_window(&entry.id) {
+                self.adopt_minimized(&info, &entry.place);
+            }
+        }
         // Windows the user maximized natively stay maximized (their workspace stops positioning
         // them), as they were before the restart.
         let maximized: Vec<WindowInfo> = self
@@ -230,6 +258,53 @@ impl WindowManager {
         self.force_decorations = true;
         self.changed("session-restored");
         state.hidden.iter().copied().filter(|w| same_window(w).is_some() && !self.windows.contains_key(w)).collect()
+    }
+
+    /// Registers a window the user had minimized before the restart; it stays out of the
+    /// arrangement until it is restored. A window restored meanwhile is left to the initial
+    /// enumeration.
+    fn adopt_minimized(&mut self, info: &WindowInfo, place: &SessionPlace) {
+        let w = info.id;
+        if !info.flags.minimized || self.windows.contains_key(&w) || self.unmanaged.contains(&w) {
+            return;
+        }
+        let rule = self.rules.evaluate(info);
+        let mut probe = info.clone();
+        probe.flags.visible = true;
+        probe.flags.minimized = false;
+        let opts = crate::rules::ClassifyOptions {
+            float_override: self.float_override,
+            float_non_resizable: self.settings.general.float_non_resizable,
+            elevated: self.elevated,
+            forced: false,
+        };
+        if let crate::rules::Eligibility::Ignore(reason) = crate::rules::classify(&probe, &rule, opts) {
+            tracing::debug!(window = %info.describe(), reason, "not restoring minimized window from the session");
+            return;
+        }
+        let from = match place {
+            SessionPlace::Workspace { monitor_id, workspace, container, floating } => MinimizedFrom::Workspace {
+                // The workspace at that index of that monitor (0 = none: `place_back` falls back to
+                // the monitor and index).
+                workspace_uid: self
+                    .monitors
+                    .iter()
+                    .find(|m| m.info.id == *monitor_id)
+                    .and_then(|m| m.workspaces.get(*workspace))
+                    .map_or(0, |ws| ws.uid.get()),
+                monitor_id: monitor_id.clone(),
+                workspace: *workspace,
+                container: *container,
+                floating: *floating,
+            },
+            SessionPlace::Sticky => MinimizedFrom::Sticky,
+            SessionPlace::Scratchpad => MinimizedFrom::Scratchpad { visible: true },
+        };
+        let mut info = info.clone();
+        // The iconic rectangle of a minimized window is not where it returns.
+        info.rect = crate::geometry::Rect::default();
+        self.windows.insert(w, ManagedWindow { info, rule, origin: None, minimized: Some(from), parked: None });
+        self.known_visible.insert(w, false);
     }
 
     /// Registers a window from a restored session. Returns `false` if it cannot be adopted.

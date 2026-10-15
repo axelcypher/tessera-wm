@@ -75,6 +75,8 @@ pub(crate) struct Timing {
     pub wled_http_port: u16,
     /// Nanoleaf: UDP port of external control (60222; tests use a mock).
     pub nanoleaf_stream_port: u16,
+    /// QMK: the HID devices (the system's; tests use a simulated keyboard).
+    pub qmk_bus: crate::qmk::BusHandle,
 }
 
 impl Default for Timing {
@@ -96,6 +98,7 @@ impl Default for Timing {
             razer_sdk: crate::razer::DEFAULT_SDK.into(),
             wled_http_port: 80,
             nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
+            qmk_bus: crate::qmk::BusHandle::system(),
         }
     }
 }
@@ -148,6 +151,8 @@ pub(crate) enum Sink {
     Nanoleaf,
     /// A Govee light (one colour).
     Govee,
+    /// Every LED of a QMK keyboard.
+    Qmk,
 }
 
 /// Something the manager renders: a device with a known LED count.
@@ -198,6 +203,8 @@ pub(crate) enum Discovered {
     Razer(Vec<(RazerDevice, String)>),
     /// The panels of a Nanoleaf controller (in LED order).
     Nanoleaf(Arc<[crate::nanoleaf::Panel]>),
+    /// The QMK keyboard found, with its LED positions.
+    Qmk(Arc<crate::qmk::Keyboard>),
 }
 
 /// Targets and statuses derived from specs, link and discovered state.
@@ -217,6 +224,7 @@ fn derive(key: &WorkerKey, specs: &[DeviceSpec], settings: &Settings, link: &Lin
         WorkerKey::Razer { .. } => crate::razer::derive(specs, link, discovered),
         WorkerKey::Nanoleaf { .. } => crate::nanoleaf::derive(specs, link, discovered),
         WorkerKey::Govee { .. } => crate::govee::derive(specs, link),
+        WorkerKey::Qmk { .. } => crate::qmk::derive(specs, link, discovered),
     }
 }
 
@@ -942,6 +950,7 @@ fn worker_main(ctx: Ctx, predecessor: Option<Arc<Shared>>) {
         WorkerKey::Razer { .. } => run(crate::razer::Razer::new(), ctx),
         WorkerKey::Nanoleaf { host, port, token } => run(crate::nanoleaf::Nanoleaf::new(host, port, token.0), ctx),
         WorkerKey::Govee { host, port } => run(crate::govee::Govee::new(host, port), ctx),
+        WorkerKey::Qmk { matcher, .. } => run(crate::qmk::Qmk::new(matcher), ctx),
     }
 }
 
@@ -1044,6 +1053,8 @@ mod tests {
                 led_count: None,
                 razer: None,
                 token: None,
+                hid_match: None,
+                layout_file: None,
             };
             let mut ctx = ctx(WorkerKey::OpenRgb { host: "127.0.0.1".into(), port: 6742 }, vec![spec]);
             let blob = TestController::new("Strip", &[("A", 3)]).encode(3);

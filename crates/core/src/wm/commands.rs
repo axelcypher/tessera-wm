@@ -148,6 +148,20 @@ impl WindowManager {
             }
             C::ToggleTitleBars => {
                 self.remove_titlebars = !self.remove_titlebars;
+                if !self.remove_titlebars {
+                    // Windows no longer managed (hidden by their application) get their title
+                    // bar back too; managed ones are handled by the decorations.
+                    let released: Vec<WindowId> = self
+                        .titlebar_state
+                        .iter()
+                        .filter(|(w, removed)| **removed && !self.windows.contains_key(w))
+                        .map(|(w, _)| *w)
+                        .collect();
+                    for w in released {
+                        self.effects.push(Effect::SetTitlebar { window: w, visible: true });
+                        self.titlebar_state.remove(&w);
+                    }
+                }
                 self.changed("settings");
                 return Ok(());
             }

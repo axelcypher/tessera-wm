@@ -3158,6 +3158,7 @@ dependencies = [
 name = "tessera-config"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "notify",
  "proptest",
  "regex",
@@ -3249,6 +3250,7 @@ dependencies = [
  "tessera-core",
  "thiserror 2.0.21",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]

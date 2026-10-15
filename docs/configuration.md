@@ -651,72 +651,131 @@ other mode.
 ## [bar]
 
 The built-in status bar (`tessera-bar`), started by the daemon when `enabled = true` and
-`daemon.start_bar = true`. Widgets, their format placeholders and styling are described in
-[bar.md](bar.md).
+`daemon.start_bar = true`. Widgets, their format placeholders, mouse actions and styling are
+described in [bar.md](bar.md); this section lists every key.
+
+Lengths (`height`, `margin`, paddings, radii, widths, spacing) and font sizes are logical pixels
+(device independent pixels, 1/96 inch): they are scaled with the monitor's DPI setting, so
+`height = 32` is 48 physical pixels at 150 %, and `font_size = 13` is about 10 pt.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `accent` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Highlight colour (focused workspace, active elements). |
-| `backdrop` | `"none"` \| `"acrylic"` \| `"mica"` | `"none"` | System backdrop material behind the bar. |
-| `background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#1e1e2eee"` | Background colour (the alpha channel controls transparency). |
-| `border_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#45475a"` | Border colour. |
-| `border_width` | number | `0.0` | Border width in logical pixels (0 = no border). |
-| `center` | list of string | `["clock"]` | Widgets in the centre, by name. |
-| `corner_radius` | number | `0.0` | Corner radius in logical pixels. |
-| `critical_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f38ba8"` | Colour of values above a widget's critical threshold. |
-| `enabled` | bool | `true` | Show the bar (started and supervised by the daemon when `daemon.start_bar` is set). |
-| `font_family` | string | `"Segoe UI Variable Text"` | Text font family. |
-| `font_size` | number | `13.0` | Text font size in points. |
-| `foreground` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cdd6f4"` | Default text colour. |
-| `height` | integer | `32` | Height in logical pixels. |
-| `hide_on_fullscreen` | bool | `true` | Hide the bar while a fullscreen application runs on its monitor. |
-| `icon_font_family` | string | `"Segoe Fluent Icons"` | Font used for icon glyphs. |
-| `left` | list of string | `["workspaces", "layout", "title"]` | Widgets on the left side, by name. |
-| `margin` | `{ left, top, right, bottom }` | `{"bottom": 0, "left": 0, "right": 0, "top": 0}` | Space around the bar (a non-zero margin gives a floating look). |
-| `monitors` | `"all"`, `"primary"` or list of indices | `"all"` | Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices. |
-| `muted` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#6c7086"` | Colour of de-emphasized content (empty workspaces). |
-| `padding` | number | `8.0` | Horizontal padding inside the bar. |
+| `accent` | colour | `"#89b4fa"` | Highlight colour: the focused workspace (text and a translucent highlight behind it). |
+| `backdrop` | `"none"` \| `"blur"` \| `"acrylic"` \| `"mica"` | `"none"` | Material behind a translucent `background`: `"blur"` (Windows 10 and 11), `"acrylic"` (blur with noise, Windows 10 1803 or newer) or `"mica"` (Windows 11 22H2 or newer; shown in its inactive look, see [bar.md](bar.md#backdrops)). |
+| `background` | colour | `"#1e1e2eee"` | Background colour; the alpha channel controls transparency (`"#00000000"`: only the widgets are visible). |
+| `border_color` | colour | `"#45475a"` | Colour of the bar's border (and the default of the widgets' `border_color`). |
+| `border_width` | number | `0.0` | Width of the bar's border (0–20; 0 = no border). |
+| `center` | list of widget names | `["clock"]` | Widgets in the centre. |
+| `corner_radius` | number | `0.0` | Corner radius of the bar's background (0–100). |
+| `critical_color` | colour | `"#f38ba8"` | Text of widgets at or above their `critical` threshold. |
+| `enabled` | bool | `true` | Run the bar. Set to `false` while it runs, the bar exits. |
+| `font_family` | string | `"Segoe UI Variable Text"` | Text font (falls back to Segoe UI when it is not installed). |
+| `font_size` | number | `13.0` | Text size in logical pixels (4–72). |
+| `foreground` | colour | `"#cdd6f4"` | Default text colour. |
+| `height` | integer | `32` | Height of the bar (16–200). |
+| `hide_on_fullscreen` | bool | `true` | Hide the bar while a fullscreen application covers its monitor. |
+| `icon_font_family` | string | `"Segoe Fluent Icons"` | Font of the widget icons (falls back to Segoe MDL2 Assets, then to the text font). |
+| `left` | list of widget names | `["workspaces", "layout", "title"]` | Widgets on the left side. |
+| `margin` | `{ left, top, right, bottom }` | all `0` | Space around the bar (a margin gives a floating look). The space a bar reserves includes its top and bottom margin. |
+| `monitors` | `"all"`, `"primary"` or a list of monitors | `"all"` | Monitors that show a bar. A list holds monitor indices (as in `tesserac state`), `"primary"` and names; a name matches the `name` of a `[[monitors]]` entry, a part of the model name (`tesserac monitor-information`) or the device id, ignoring case: `[0, "primary", "DELL U2720Q"]`. |
+| `muted` | colour | `"#6c7086"` | De-emphasised content: empty workspaces, a muted volume, paused media, separators. |
+| `overrides` | list of tables | `[]` | Settings for some monitors, see [`[[bar.overrides]]`](#baroverrides). |
+| `padding` | number | `8.0` | Space between the bar's edges and the first and last widget (0–200). |
 | `position` | `"top"` \| `"bottom"` | `"top"` | Monitor edge the bar is attached to. |
-| `reserve_space` | bool | `true` | Reserve screen space so that windows do not overlap the bar. |
-| `right` | list of string | (see template) | Widgets on the right side, by name. |
-| `warning_color` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f9e2af"` | Colour of values above a widget's warning threshold. |
-| `widget_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Background of widget "pills" (none = transparent). |
-| `widget_corner_radius` | number | `6.0` | Corner radius of widget pills. |
-| `widget_padding` | number | `8.0` | Horizontal padding of each widget. |
-| `widget_spacing` | number | `6.0` | Space between widgets in logical pixels. |
-| `widgets` | table of WidgetConfig | `{}` | Widget instances (`[bar.widgets.<name>]`). |
+| `reserve_space` | bool | `true` | Reserve the bar's band at the monitor edge (as a shell AppBar): Windows shrinks the work area, so maximised and tiled windows never overlap the bar, and work area offsets come on top of it. With `false` the bar floats above the windows and the work area stays as it is: give the edge a work area offset (`general.global_work_area_offset` or `[[monitors]] work_area_offset`) of at least `margin.top + height + margin.bottom`, or the bar covers the edge of tiled windows (`tesserac check` warns). |
+| `right` | list of widget names | `["media", "cpu", "memory", "network", "volume", "battery", "power"]` | Widgets on the right side. |
+| `warning_color` | colour | `"#f9e2af"` | Text of widgets at or above their `warning` threshold. |
+| `widget_background` | colour |  | Background "pill" behind every widget (none = transparent). |
+| `widget_corner_radius` | number | `6.0` | Corner radius of the pills and of the focused workspace highlight. |
+| `widget_hover_background` | colour |  | Background of a widget while the mouse is over it (none = no hover effect). |
+| `widget_padding` | number | `8.0` | Horizontal space inside each widget cell (0–100). |
+| `widget_spacing` | number | `6.0` | Space between widgets and between the cells of a widget (0–100). |
+| `widgets` | table of widget tables | `{}` | Widget instances, see [`[bar.widgets.<name>]`](#barwidgetsname). |
+
+### [[bar.overrides]]
+
+Settings of the bars on some monitors. Every key an entry gives replaces the `[bar]` key on the
+monitors its `monitors` selects; when several entries select a monitor, later entries win. All
+other keys (colours, fonts, the widget tables) are shared. See
+[bar.md](bar.md#different-bars-per-monitor).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `center` | list of widget names |  | Widgets in the centre on these monitors. |
+| `height` | integer |  | Height of the bar (16–200). |
+| `left` | list of widget names |  | Widgets on the left side on these monitors. |
+| `margin` | `{ left, top, right, bottom }` |  | Space around the bar. |
+| `monitors` | `"all"`, `"primary"` or a list of monitors | `"all"` | The monitors the entry applies to (same syntax as `bar.monitors`). |
+| `padding` | number |  | Space between the bar's edges and the first and last widget. |
+| `position` | `"top"` \| `"bottom"` |  | Monitor edge. |
+| `right` | list of widget names |  | Widgets on the right side on these monitors. |
 
 ### [bar.widgets.<name>]
 
-A widget is referenced by name in `left`, `center` or `right`. Built-in widget types can be used by
-their type name without a `[bar.widgets]` entry (`"clock"`, `"cpu"`, ...); define an entry to
-configure one or to add further instances with `type`.
+A widget is referenced by name in `left`, `center` or `right` (of `[bar]` or of an override).
+The name of a built-in type can be used without a table (`"clock"`, `"cpu"`, ...); a table
+configures it, and further instances of a type need a table with `type`. `weather` needs a table
+with a place and `custom` one with a `command` (`tesserac check` reports them otherwise). Keys
+that do not apply to a widget's type are ignored.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `alt_format` | string |  | Alternative format shown while the widget is toggled with a click. |
-| `background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Background colour (default: `bar.widget_background`). |
-| `command` | string |  | Command line of `custom` widgets (its first output line is shown). |
-| `critical` | number |  | Critical threshold (percent) for cpu/memory/disk/battery. |
-| `foreground` | colour (`"#rrggbb"` / `"#rrggbbaa"`) |  | Text colour (default: `bar.foreground`). |
-| `format` | string |  | Format string. Placeholders depend on the widget (see docs/bar.md). |
-| `hide_empty` | bool |  | Workspaces widget: hide empty, unfocused workspaces. |
-| `icon` | string |  | Icon glyph (e.g. from Segoe Fluent Icons or a Nerd Font). |
-| `interface` | string |  | Network widget: interface name (default: all interfaces). |
-| `interval_ms` | integer |  | Refresh interval in milliseconds (default depends on the type). |
-| `label` | string |  | Text of `text` widgets. |
-| `max_length` | integer |  | Truncate the text after this many characters. |
-| `on_click` | command or list of commands |  | Command(s) run on a left click. |
-| `on_middle_click` | command or list of commands |  | Command(s) run on a middle click. |
-| `on_right_click` | command or list of commands |  | Command(s) run on a right click. |
-| `on_scroll_down` | command or list of commands |  | Command(s) run when scrolling down over the widget. |
-| `on_scroll_up` | command or list of commands |  | Command(s) run when scrolling up over the widget. |
-| `path` | string |  | Disk widget: drive or mount path (default `C:\`). |
-| `tooltip` | string |  | Tooltip text shown on hover. |
-| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` |  | Widget type; may be omitted when the widget name is a built-in type. |
-| `warning` | number |  | Warning threshold (percent) for cpu/memory/disk/battery. |
+| `active_format` | string |  | `workspaces`: format of the focused workspace (default: `format`). |
+| `alt_format` | string |  | Shown instead of `format` after a left click (or the `toggle-alt` action). |
+| `background` | colour |  | Pill colour of this widget (default: `bar.widget_background`). |
+| `border_color` | colour |  | Colour of the widget's border (default: `bar.border_color`). |
+| `border_width` | number |  | Width of a border around the widget's background (0–20; default: none). |
+| `command` | string |  | `custom`: the command line; its first output line is shown. |
+| `corner_radius` | number |  | Corner radius of the widget's background, border and highlight (0–100; default: `bar.widget_corner_radius`). |
+| `critical` | number |  | Critical threshold in percent for `cpu`, `memory`, `disk`, `gpu` (at or above) and `battery` (at or below). |
+| `empty_format` | string |  | `workspaces`: format of empty workspaces (default: `format`). |
+| `font_family` | string |  | Text font of this widget (default: `bar.font_family`; icons keep `icon_font_family`). |
+| `font_size` | number |  | Text and icon size of this widget in logical pixels (4–72; default: `bar.font_size`). |
+| `font_weight` | 1–1000 or a name |  | `400` normal, `700` bold, or `"thin"`, `"extra-light"`, `"light"`, `"normal"`, `"medium"`, `"semi-bold"`, `"bold"`, `"extra-bold"`, `"black"` (default: normal). |
+| `foreground` | colour |  | Text colour (default: `bar.foreground`; warning, critical and muted states keep the bar's colours). |
+| `format` | string |  | What the widget shows: placeholders in braces (see [bar.md](bar.md#format-strings)); a [chrono strftime](https://docs.rs/chrono/latest/chrono/format/strftime/) format for `clock` (`%-d` for a day without leading zero; `tesserac check` warns about an invalid one, the bar then shows `%H:%M`). |
+| `hide_empty` | bool |  | `workspaces`: hide empty workspaces (the focused one stays visible). |
+| `hover_background` | colour |  | Background while the mouse is over the widget (default: `bar.widget_hover_background`). |
+| `icon` | string |  | Icon glyph for `{icon}`, drawn with `icon_font_family` (`""` removes the default icon). |
+| `icons` | table of strings |  | Icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `{ bsp = "\uE80A" }`. |
+| `interface` | string |  | `network`: the interface alias or description (default: every connected physical interface). |
+| `interval_ms` | integer |  | Refresh interval of polled widgets (default depends on the type; at least 100, 1000 for `custom`, `wifi`, `bluetooth` and `brightness`, 600000 for `weather`). |
+| `label` | string |  | Text of `text` and `separator` widgets. |
+| `latitude` | number |  | `weather`: latitude of the place in degrees (with `longitude`, instead of `location`). |
+| `location` | string |  | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`). |
+| `longitude` | number |  | `weather`: longitude of the place in degrees. |
+| `margin` | number |  | Extra space on both sides of the widget, outside its background (0–100). |
+| `max_length` | integer |  | Truncate the text to this many characters (an ellipsis is added). |
+| `menu` | list of entries |  | `power`: the entries of the menu (default: lock, sleep, sign out, restart, shut down). An entry is a built-in action — `"lock"`, `"sleep"`, `"hibernate"`, `"sign-out"`, `"restart"`, `"shut-down"`, `"display-off"` or `"separator"` — or a table `{ label, action, command, confirm }` with a `label` and either an `action` or a `command` (any `tesserac` command), and `confirm = true/false` to ask first (or not). |
+| `offline_label` | string |  | `workspaces`, `layout`, `title`: text shown while the window manager is not running (`""` hides the widget). |
+| `on_click` | action or list of actions |  | Action(s) on a left click, replacing the built-in behaviour (see below). |
+| `on_middle_click` | action or list of actions |  | Action(s) on a middle click. |
+| `on_right_click` | action or list of actions |  | Action(s) on a right click. |
+| `on_scroll_down` | action or list of actions |  | Action(s) when scrolling down over the widget. |
+| `on_scroll_up` | action or list of actions |  | Action(s) when scrolling up over the widget. |
+| `padding` | number |  | Horizontal space inside the widget's cells (0–100; default: `bar.widget_padding`). |
+| `path` | string |  | `disk`: the drive or folder to report (default `C:\`). |
+| `populated_format` | string |  | `workspaces`: format of workspaces with windows (default: `format`). |
+| `step` | integer |  | `volume`, `microphone`, `brightness`: percentage points per scroll step, over the widget and over its slider (1–100; default 2, brightness 5). |
+| `tooltip` | string |  | Tooltip format (same placeholders as `format`; a strftime format for `clock`). |
+| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` |  | Widget type; may be omitted when the widget name is a type. |
+| `units` | `"metric"` \| `"imperial"` |  | `weather`: °C and km/h (the default) or °F and mph. |
+| `warning` | number |  | Warning threshold in percent (as `critical`). |
+| `week_numbers` | bool |  | `clock`: show ISO week numbers in the calendar popup (default `false`). |
+| `week_start` | `"monday"` \| `"sunday"` \| `"saturday"` |  | `clock`: first day of the week in the calendar popup (default `"monday"`). |
 
-Click and scroll actions take the same commands as hotkeys (a typo is reported with the line).
+An action of the `on_*` keys is a built-in action of the bar or any `tesserac` command (a typo
+is reported with the line); a list runs in order and may mix both, and `[]` disables the button.
+The built-in actions are `"toggle-alt"`, `"popup"` (the calendar of a clock, the slider of
+`volume`, `microphone` and `brightness`, the menu of `power`), `"toggle-mute"`, `"increase"`,
+`"decrease"` (by `step`), `"play-pause"`, `"next-track"`, `"previous-track"` and `"refresh"`
+(see [bar.md](bar.md#bar-actions)):
+
+```toml
+[bar.widgets.clock]
+on_click = "popup"
+on_right_click = ["toggle-alt", "exec cmd /c start ms-settings:dateandtime"]
+```
 
 ## [wallpaper]
 
@@ -765,7 +824,7 @@ See [wallpapers.md](wallpapers.md#schedules-and-playlists).
 
 ## [rgb]
 
-RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
+RGB device control (OpenRGB, WLED, QMK keyboards, Razer Chroma, Nanoleaf, Govee) by `tessera-fx`; see
 [rgb.md](rgb.md).
 
 | Key | Type | Default | Description |
@@ -795,7 +854,7 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backend` | `"openrgb"` \| `"wled"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
+| `backend` | `"openrgb"` \| `"wled"` \| `"qmk"` \| `"razer"` \| `"nanoleaf"` \| `"govee"` |  | How the device is driven. |
 | `brightness` | number | `1.0` | Per-device brightness multiplier (0.0–1.0). |
 | `enabled` | bool | `true` | Drive this device. |
 | `gamma` | number | `1.0` | Gamma correction exponent (0.1–5.0). |
@@ -804,7 +863,8 @@ RGB device control (OpenRGB, WLED, Razer Chroma, Nanoleaf, Govee) by `tessera-fx
 | `layout` | `"auto"` \| `"horizontal"` \| `"vertical"` \| `"ring"` \| `"circle"` \| `"custom"` | `"auto"` | How the LEDs are laid out within the rectangle. |
 | `led_count` | integer |  | 1–10000. WLED: number of LEDs (queried from the controller when omitted). Govee: number of points sampled and averaged into the light's single colour (default 1, the centre; at most 256 are used). |
 | `leds` | list of `[x, y]` | `[]` | `layout = "custom"`: the position of every LED in LED order, relative to the rectangle (each coordinate −1.0–2.0). |
-| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). |
+| `layout_file` | string |  | QMK: path of the keyboard's `keyboard.json`/`info.json`; its `rgb_matrix.layout` gives the key positions of keyboards with SignalRGB's firmware module. |
+| `match` | string |  | OpenRGB: controller name to match (defaults to `name`). QMK: part of the keyboard's manufacturer and product name, or `vid:pid` in hex; without it the first keyboard with Tessera's module. |
 | `name` | string |  | Display name. For OpenRGB devices this is matched (substring, case-insensitive) against the controller name unless `match` is set. |
 | `port` | integer |  | Port of the device or OpenRGB server (default: the backend's standard port). |
 | `razer_device` | `"keyboard"` \| `"mouse"` \| `"mousepad"` \| `"headset"` \| `"keypad"` \| `"chromalink"` |  | Razer: device category. |

@@ -323,14 +323,25 @@ pub fn arrange(items: &[LayoutItem], params: &LayoutParams) -> Vec<CellBox> {
     let (left, center, right) = (run(Section::Left), run(Section::Center), run(Section::Right));
     let has = |section: Section| slots.iter().any(|s| s.visible && s.item.section == section);
 
+    // Sections start on whole DIPs where they can (crisp text). The right section is placed
+    // first and the centre's bounds are derived from the rounded start, so that rounding never
+    // makes the centre overlap a neighbour (V2-N2): the centre is rounded inside its bounds, or
+    // sits exactly at a bound when no whole DIP fits.
+    let right_start = (width - padding - right).round();
     let center_start = {
         let ideal = (width - center) / 2.0;
         let lo = padding + left + if has(Section::Left) { spacing } else { 0.0 };
-        let hi = width - padding - right - center - if has(Section::Right) { spacing } else { 0.0 };
-        if lo > hi { lo } else { ideal.clamp(lo, hi) }
+        let hi = right_start - center - if has(Section::Right) { spacing } else { 0.0 };
+        if lo > hi {
+            lo
+        } else if lo.ceil() <= hi.floor() {
+            ideal.round().clamp(lo.ceil(), hi.floor())
+        } else {
+            ideal.clamp(lo, hi)
+        }
     };
 
-    let mut cursor = [padding, center_start.round(), (width - padding - right).round()];
+    let mut cursor = [padding, center_start, right_start];
     let mut out = Vec::with_capacity(slots.len());
     for s in slots.iter().filter(|s| s.visible) {
         let idx = match s.item.section {

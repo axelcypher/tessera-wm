@@ -225,6 +225,39 @@ pub struct SessionState {
     /// Executables of all windows referenced above.
     #[serde(default)]
     pub windows: Vec<SessionWindow>,
+    /// Windows the user minimized, with the place they return to when they are restored.
+    #[serde(default)]
+    pub minimized: Vec<SessionMinimized>,
+}
+
+/// A window the user minimized (it is not in the arrangement while minimized).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMinimized {
+    /// The window.
+    pub id: WindowId,
+    /// Where it returns when it is restored.
+    pub place: SessionPlace,
+}
+
+/// The place a minimized window returns to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum SessionPlace {
+    /// A workspace, by monitor id and index.
+    Workspace {
+        /// Monitor of the workspace.
+        monitor_id: String,
+        /// Index of the workspace on that monitor.
+        workspace: usize,
+        /// Index of its container (tiled windows).
+        container: usize,
+        /// Whether it was floating.
+        floating: bool,
+    },
+    /// The sticky windows.
+    Sticky,
+    /// The scratchpad.
+    Scratchpad,
 }
 
 impl SessionState {

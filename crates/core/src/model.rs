@@ -395,6 +395,23 @@ impl Workspace {
         self.clamp_focus();
     }
 
+    /// Reorders the containers: position `i` gets the container that was at `order[i]`. The
+    /// focus stays on the same container; locked containers move with the new order. `order`
+    /// must be a permutation of the indices, otherwise nothing changes.
+    pub fn reorder_containers(&mut self, order: &[usize]) {
+        let n = self.containers.len();
+        let mut seen = vec![false; n];
+        if order.len() != n || order.iter().any(|&i| i >= n || std::mem::replace(&mut seen[i], true)) {
+            return;
+        }
+        let mut old: Vec<Option<Container>> = self.containers.drain(..).map(Some).collect();
+        self.containers = order.iter().filter_map(|&i| old.get_mut(i).and_then(Option::take)).collect();
+        if let Some(f) = order.iter().position(|&i| i == self.focused) {
+            self.focused = f;
+        }
+        self.clamp_focus();
+    }
+
     /// Removes and returns the container at `index`. Locked containers keep their indices.
     pub fn remove_container(&mut self, index: usize) -> Option<Container> {
         if index >= self.containers.len() {

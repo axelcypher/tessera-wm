@@ -103,7 +103,8 @@ Tessera is built so that a window can never stay hidden or translucent because T
 unexpectedly:
 
 1. **Internal errors** inside the window manager are caught. Tessera undoes everything it did
-   to windows (shows hidden windows, removes transparency, borders and stack bars), starts the
+   to windows (shows hidden windows, removes transparency, borders, stack bars and gives removed
+   title bars back), starts the
    window manager again from the current desktop and shows a notification. After more than
    three internal errors within ten minutes it stops instead, again with all windows restored.
 2. **Process crashes** (killed from the Task Manager, power loss of the process, an error on the
@@ -148,10 +149,13 @@ the configuration file that asks for them is writable by unelevated processes (s
 ## Virtual desktops
 
 Windows' virtual desktops cloak the windows of the desktops that are not shown. Tessera treats a
-cloaked window like a hidden one: it is released from the layout when it moves to another
-virtual desktop and managed again when it comes back. Tessera's own workspaces are the
-recommended way to organise windows; mixing both works, but the arrangement of windows on other
-virtual desktops is not kept.
+cloaked window as *parked*: it leaves the layout of its workspace (no empty tile, no focus) but
+keeps its place. When it is uncloaked (you switch back, or move the window back) it returns to
+the same workspace, container, stack position and order — also around locked containers, and
+also when the arrangement changed in the meantime. A parked window that is minimized meanwhile
+comes back minimized; a parked window that returns while its monitor was disconnected and
+reconnected goes back to that monitor. Tessera's own workspaces remain the recommended way to
+organise windows; mixing both works.
 
 ## Bar and FX companions
 

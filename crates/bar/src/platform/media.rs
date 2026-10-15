@@ -14,7 +14,8 @@
 //!
 //! Every asynchronous WinRT call is awaited with a timeout and cancelled when it expires, so an
 //! unresponsive media application cannot hang the thread. Only changed information is posted to
-//! the UI thread.
+//! the UI thread. While nobody can see the bar (session locked, display off) the thread neither
+//! reads nor polls the session; it catches up when it is resumed.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -49,11 +50,14 @@ pub(crate) struct Media {
 }
 
 impl Media {
-    pub(crate) fn spawn(mailbox: Arc<Mailbox>, interval: Duration) -> std::io::Result<Self> {
+    /// Starts the thread, paused if `paused` (nobody can see the bar).
+    pub(crate) fn spawn(mailbox: Arc<Mailbox>, interval: Duration, paused: bool) -> std::io::Result<Self> {
         // Bounded: event handlers use `try_send` and a full queue already guarantees a query.
         let (tx, rx) = crossbeam_channel::bounded(64);
         let events = tx.clone();
-        super::spawn_worker("tessera-bar-media", Arc::clone(&mailbox), move || run(&mailbox, &rx, &events, interval))?;
+        super::spawn_worker("tessera-bar-media", Arc::clone(&mailbox), move || {
+            run(&mailbox, &rx, &events, interval, paused);
+        })?;
         Ok(Self { tx })
     }
 
@@ -61,6 +65,14 @@ impl Media {
     pub(crate) fn send(&self, cmd: MediaCmd) {
         if self.tx.try_send(cmd).is_err() {
             tracing::debug!("media request {cmd:?} dropped");
+        }
+    }
+
+    /// Pauses or resumes the thread. Waits briefly if the queue is full: the request must
+    /// arrive, and the thread drains the queue quickly.
+    pub(crate) fn pause(&self, paused: bool) {
+        if self.tx.send_timeout(MediaCmd::Pause(paused), Duration::from_millis(200)).is_err() {
+            tracing::debug!(paused, "the media thread did not take the pause request");
         }
     }
 }
@@ -239,7 +251,7 @@ impl Drop for SessionSub {
     }
 }
 
-fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd>, interval: Duration) {
+fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd>, interval: Duration, paused: bool) {
     let Some(_com) = ComApartment::multithreaded() else {
         tracing::warn!("COM is not available; the media widget is disabled");
         return;
@@ -251,30 +263,49 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd
     let mut next_manager_try = Instant::now();
     // Whether the current session must be compared with the subscribed one (safety-net poll).
     let mut check_current = false;
+    // The session must be looked up and subscribed again.
+    let mut resubscribe = false;
+    // While nobody can see the bar (session locked, display off) the session is neither read
+    // nor polled; events only mark what must be done on resume (V2-N18).
+    let mut paused = paused;
     loop {
-        if manager.is_none() && Instant::now() >= next_manager_try {
-            manager = ManagerSub::new(events);
-            session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
-            next_manager_try = Instant::now() + MANAGER_RETRY;
-        }
-        let mut info = session.as_ref().and_then(SessionSub::query);
-        if check_current && let Some(m) = &manager {
-            // A new session without `CurrentSessionChanged`, or a subscribed session that can no
-            // longer be read (its application ended).
-            let switched = session_switched(session.as_ref().and_then(|s| s.id.as_deref()), m.current_id().as_deref());
-            if switched || (session.is_some() && info.is_none()) {
+        if !paused {
+            if manager.is_none() && Instant::now() >= next_manager_try {
+                manager = ManagerSub::new(events);
+                session = None;
+                resubscribe = true;
+                next_manager_try = Instant::now() + MANAGER_RETRY;
+            }
+            if resubscribe {
+                // Unregister from the old session before subscribing to the new one.
                 drop(session.take());
-                session = SessionSub::new(&m.manager, events);
-                info = session.as_ref().and_then(SessionSub::query);
+                session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
+                resubscribe = false;
+            }
+            let mut info = session.as_ref().and_then(SessionSub::query);
+            if check_current && let Some(m) = &manager {
+                // A new session without `CurrentSessionChanged`, or a subscribed session that can
+                // no longer be read (its application ended).
+                let switched =
+                    session_switched(session.as_ref().and_then(|s| s.id.as_deref()), m.current_id().as_deref());
+                if switched || (session.is_some() && info.is_none()) {
+                    drop(session.take());
+                    session = SessionSub::new(&m.manager, events);
+                    info = session.as_ref().and_then(SessionSub::query);
+                }
+            }
+            check_current = false;
+            if last.as_ref() != Some(&info) {
+                mailbox.post_source(SourceUpdate::Media(info.clone()));
+                last = Some(info);
             }
         }
-        check_current = false;
-        if last.as_ref() != Some(&info) {
-            mailbox.post_source(SourceUpdate::Media(info.clone()));
-            last = Some(info);
-        }
-        let wait_for = if manager.is_some() { resync } else { MANAGER_RETRY };
-        let first = match rx.recv_timeout(wait_for) {
+        let first = if paused {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(if manager.is_some() { resync } else { MANAGER_RETRY })
+        };
+        let first = match first {
             Ok(cmd) => cmd,
             Err(RecvTimeoutError::Timeout) => {
                 check_current = true;
@@ -297,10 +328,13 @@ fn run(mailbox: &Arc<Mailbox>, rx: &Receiver<MediaCmd>, events: &Sender<MediaCmd
         if burst.stop {
             return;
         }
-        if burst.session_changed {
-            // Unregister from the old session before subscribing to the new one.
-            drop(session.take());
-            session = manager.as_ref().and_then(|m| SessionSub::new(&m.manager, events));
+        resubscribe |= burst.session_changed;
+        if let Some(p) = burst.pause {
+            if paused && !p {
+                // Whatever happened meanwhile: compare the current session on resume.
+                check_current = true;
+            }
+            paused = p;
         }
     }
 }
@@ -313,6 +347,6 @@ fn handle(cmd: MediaCmd, resync: &mut Duration, session: Option<&SessionSub>) {
             Some(s) => s.control(cmd),
             None => tracing::debug!("no media session for {cmd:?}"),
         },
-        MediaCmd::Changed | MediaCmd::SessionChanged | MediaCmd::Stop => {}
+        MediaCmd::Changed | MediaCmd::SessionChanged | MediaCmd::Pause(_) | MediaCmd::Stop => {}
     }
 }

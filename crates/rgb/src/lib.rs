@@ -97,6 +97,9 @@ mod mapping;
 mod nanoleaf;
 mod net;
 mod openrgb;
+mod qmk;
+#[cfg(windows)]
+mod qmk_hid;
 mod razer;
 mod spec;
 mod wled;
