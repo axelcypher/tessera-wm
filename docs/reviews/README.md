@@ -38,9 +38,11 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 2 | 8.6 | **bestanden** | [phase-8-attempt-2.md](phase-8-attempt-2.md) |
 | 8 – Community-Regeln (Nachprüfung: Abdeckungsregel, `overridden`, Abschalten) | 3 | 8.7 | **bestanden** | [phase-8-attempt-3.md](phase-8-attempt-3.md) |
+| 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
+| 9 – Wallpaper-Widgets (Nachprüfung: P9v3-N1 bis N3) | 4 | 8.9 | **bestanden** | [phase-9-attempt-4.md](phase-9-attempt-4.md) |
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
@@ -146,32 +148,33 @@ abgelegt und begründet die vergebene Note.
   (übersprungene CI-Jobs bei PRs aus eigenen Branches), kleine Doku-Reste (V2-N4) und N10
   (keine Versionsressource in den EXEs). V2-N1 (Autostart-Befehl für PowerShell) ist behoben.
 - **Phase 8:** Versuch 2 mit 8.6 bestanden, Versuch 3 (Korrekturen `682d9c1`) mit 8.7.
-  P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Offen sind nur niedrige
-  Befunde aus Versuch 3:
-  - P8v3-N1: Nicht aufgehobene schmale Community-`ignore`s sind unsichtbar. Das betrifft auch
-    `action = "tile"` nach `exe`, z. B. Unitys `UnityWndClass`. Weder `overridden` noch der
-    Regeltester oder das Log zeigen es.
-  - P8v3-N2: Der Doku-Ausweg „add the entry to `exclude`“ hilft bei geteilten Klassen-Regeln
-    nicht (`SunAwtDialog` in neun JetBrains-Einträgen).
-  - P8v3-N3: Negiertes oder alles treffendes `exe`/`path` zählt als Abdeckung. Eine breite
-    Stilregel hebt alle 63 Ganz-Anwendungs-`ignore`s auf.
-  - P8v3-N4: Die Reihenfolge eigener Regeln entscheidet, ob eine nicht abdeckende Aktion gilt.
-  - P8v3-N5: Restfehler in `overridden`: falscher Treffer bei mehreren passenden `ignore`s,
-    Benutzer-Regex nicht erkannt, Laufzeitregeln fehlen.
-  - P8v3-N6: `overridden_by` wächst quadratisch (368 Regeln: 248 ms Release) und liegt vor der
-    ersten Schicht auf dem Startpfad.
+  P8v2-M1 (Release-Bedingung), N2 und N3 sind behoben, N1 weitgehend. Die Befunde P8v3-N1 bis
+  N6 sind in `7d197cb` behoben, nachgeprüft in Versuch 4 (8.9; `overridden_by` für die
+  migrierte Datei 387–426 ms → 13–18 ms, Auswertung pro Fenster unverändert). Offen aus
+  Versuch 4, alle niedrig:
+  - P8v4-N1: Negierte Klassen- oder Titelbedingungen zählen immer als Abdeckung, auch wenn jedes
+    Fenster sie erfüllt (`class != ""` hebt 54 von 168 `ignore`s auf); die Doku sagt das
+    Gegenteil.
+  - P8v4-N2: Die Probe kennt nur `C:\Program Files` und `AppData\Local`; Ordnerbedingungen für
+    `Program Files (x86)`, `AppData\Roaming`, `WindowsApps`, `D:\` oder UNC gelten als
+    „nennt die Anwendung“.
+  - P8v4-N3: `exclude` eines Eintrags nimmt geteilte Host-Prozesse ganz heraus
+    (`exclude = ["MaxxAudioPro"]` nimmt `ApplicationFrameHost.exe` und damit alle Store-Apps aus
+    den Community-Regeln).
   - Zugegeben: WinHTTP nicht unter Windows ausgeführt, Simulation ohne Community-Schicht,
     Fenster, die eine neue Version nicht mehr schweben lässt, bleiben schwebend.
 - **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (`a6930f7`)
-  mit 9.0, Versuch 3 (Korrekturen `bf53964`) mit 8.7. P9v2-N1 bis N4 sind behoben. Offen:
-  - P9v3-N1 (Mittel): Das Beat-Raster lässt Hi-Hats pulsen: bei 90–108 BPM (die Achtel gilt als
-    Periode), nach Tempowechseln und im Trap (mit Bursts). Etwa einmal pro Takt; Commit und Doku
-    sagen „0“. Gemessene Korrektur (a) im Bericht.
-  - P9v3-N2 (Niedrig): Ecken-Punkte lassen den Ring überlaufen, wenn sie häufiger sind als die
-    regulären (gedrehter 32:9-Monitor, `speed` 0.01, 4 Beats/s); die Doku nennt 40 statt 70 ms.
-  - P9v3-N3 (Niedrig): Die Doku-Zahlen zum gehaltenen Bass gelten nur mit Claps auf 2 und 4.
-  - Dokumentierte Grenzen (vertretbar): Trance mit Off-Beat-Bass pulst versetzt, Trap-Claps
-    pulsen nicht. Ein Band-Schalter hilft nicht (gemessen).
+  mit 9.0, Versuch 3 (Korrekturen `bf53964`) mit 8.7. P9v2-N1 bis N4 sind behoben. P9v3-N1 bis
+  N3 sind in `f1296bb`/`08bd6e9` behoben, nachgeprüft in Versuch 4 (8.9; ab 100 BPM keine
+  Hi-Hat-Pulse, Trap ohne Fehlbeats, Ring höchstens 8181 von 8192 Punkten; Preis: Pop 100–112
+  BPM findet im Mittel ~7 Punkte weniger Schläge). Offen aus Versuch 4, beide niedrig:
+  - P9v4-N1: Im Trap mit Triolen-Hi-Hat-Roll pulst bei 130 BPM ein Hi-Hat kurz vor der 808
+    (innerhalb von `GRID_SNAP` = 75 ms; 60 ms würden es beheben). Der CHANGELOG verallgemeinert.
+  - P9v4-N2: Mehrere neue Doku-Zahlen gelten nur für das Referenzstück (Fehlbeats unter 100
+    BPM bis 9.4 statt „1 to 6“, Breakbeat bis 5 Doppelpulse, `sensitivity` hilft bei langsamen
+    Songs mit vielen Hi-Hats doch).
+  - Dokumentierte Grenzen (vertretbar): Pop unter ~100 BPM pulst gelegentlich (bräuchte einen
+    Tempo-Tracker), Trance mit Off-Beat-Bass pulst versetzt, Trap-Claps pulsen nicht.
   Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
   Loopback-Audio, GPU-Last.
 - **Phase 10:** Versuch 2 (Desktop-Icons, Korrekturen `14643b5`) mit 8.8 bestanden; P10-H1,
