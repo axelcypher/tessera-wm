@@ -34,6 +34,7 @@ abgelegt und begründet die vergebene Note.
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 8 – Community-Regeln (komorebis `applications.json`) | 1 | 8.0 | nicht bestanden | [phase-8-attempt-1.md](phase-8-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
+| 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -112,9 +113,18 @@ abgelegt und begründet die vergebene Note.
   dauerhaft über den Cache; Budget und Kompilieren außerhalb des Manager-Threads fehlen), P8-M1
   (Platzierungsregeln ohne Aktion werden von einem Community-`ignore` still überschattet) und die
   niedrigen Befunde P8-N1 bis P8-N5.
-- **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden. Offen sind nur
-  niedrige Befunde P9-N1 bis N7 (siehe Bericht) und die Prüfung unter Windows (D3D11-Pfad,
-  echtes Loopback-Audio, GPU-Last).
+- **Phase 9:** Versuch 1 (Wallpaper-Widgets, Audio-Spur) mit 8.7 bestanden, Versuch 2 (Korrekturen
+  `a6930f7`) mit 9.0. P9-N1 und N3–N7 sind behoben, P9-N2 nur im Renderer. Offen sind die
+  niedrigen Befunde aus Versuch 2:
+  - P9v2-N1: Die Beat-Erkennung verliert Kicks unter einem gehaltenen Bass (41–69 %), rastet auf
+    Off-Beat-Bässe ein und ignoriert Claps ohne Bassanteil. Ein gemessener Vorschlag steht im
+    Bericht (Taktraster, Periode ab 0.27 s).
+  - P9v2-N2: Bei langsamen Linien werden die Zacken gekappt (bis auf 31 %).
+  - P9v2-N3: Die Vorschau ignoriert die Monitor-DPI.
+  - P9v2-N4: Doku-Kleinigkeiten.
+
+  Dazu kommt die Prüfung unter Windows: D3D11-Pfad mit `ClearView`, Scissor und Guard, echtes
+  Loopback-Audio, GPU-Last.
 - **RGB-Prioritäten des Auftraggebers (14.10.2026):** benötigt werden Gigabyte-Mainboard
   (RGB Fusion 2), die AIO-Wasserkühlung, eine Roccat/Turtle-Beach-Maus, QMK-Tastaturen, WLED und
   die Kopplung an das Wallpaper. Nanoleaf, Govee und Razer sind irrelevant (Befunde dazu
