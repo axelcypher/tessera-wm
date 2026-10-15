@@ -94,6 +94,9 @@ const RGB_RETIRE_TIMEOUT: Duration = Duration::from_secs(3);
 /// away.
 const VIDEO_RETRY: Duration = Duration::from_secs(2);
 const VIDEO_RETRY_MAX: Duration = Duration::from_secs(300);
+/// A video that played this long since it was opened again ends its series of retries: a later
+/// break waits [`VIDEO_RETRY`] again and is reported again.
+const VIDEO_STABLE: Duration = Duration::from_secs(60);
 
 /// A wallpaper window as reported by the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,33 +402,70 @@ fn choose_media(
     }
 }
 
-/// The retry schedule of a video (`retry`, `None` while nothing failed) for a player that
-/// `failed` (cannot play, or broke while playing) or is `live` (delivers frames); returns
-/// whether to open the video again now. The first failure waits [`VIDEO_RETRY`]; every new
-/// attempt doubles the wait before the next one, up to [`VIDEO_RETRY_MAX`]; a video that plays
-/// starts a new series.
-fn media_retry(retry: &mut Option<Retry>, failed: bool, live: bool, now: Instant) -> bool {
-    if live {
-        *retry = None;
-        return false;
+/// What [`VideoRetry::step`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VideoStep {
+    /// Nothing to do.
+    Wait,
+    /// The player failed (cannot play, or broke while playing): it is opened again after
+    /// `delay`. `first`: the first failure of a series (warn and report it; the others are
+    /// repeats).
+    Failed { delay: Duration, first: bool },
+    /// Open the video again now.
+    Reopen,
+    /// The video played long enough ([`VIDEO_STABLE`]): the series ended, a later break is a
+    /// new one (reported again, retried after [`VIDEO_RETRY`]).
+    Stable,
+}
+
+/// The retry schedule of one video. Every failure waits twice as long as the one before
+/// ([`VIDEO_RETRY`] up to [`VIDEO_RETRY_MAX`]), counted from the failure, also when the video
+/// opened and played a while before it broke again (a damaged part of the file breaks it at the
+/// same place every time). Only a video that played for [`VIDEO_STABLE`] starts a new series.
+#[derive(Debug)]
+struct VideoRetry {
+    retry: Retry,
+    /// The failure of the current player was counted (it waits for its attempt).
+    counted: bool,
+    /// Since when the current player plays (shows frames and more come).
+    playing_since: Option<Instant>,
+}
+
+impl VideoRetry {
+    fn new() -> Self {
+        Self { retry: Retry::new(VIDEO_RETRY, VIDEO_RETRY_MAX), counted: false, playing_since: None }
     }
-    if !failed {
-        return false;
+
+    /// The next step for a player that `failed` or is `live` (delivers frames) at `now`.
+    fn step(&mut self, failed: bool, live: bool, now: Instant) -> VideoStep {
+        if live {
+            let since = *self.playing_since.get_or_insert(now);
+            if self.retry.next().is_some() && now.saturating_duration_since(since) >= VIDEO_STABLE {
+                self.retry.succeeded();
+                return VideoStep::Stable;
+            }
+            return VideoStep::Wait;
+        }
+        self.playing_since = None;
+        if !failed {
+            // Loading.
+            return VideoStep::Wait;
+        }
+        if !self.counted {
+            self.counted = true;
+            let (delay, first) = self.retry.failed(now);
+            return VideoStep::Failed { delay, first };
+        }
+        if self.retry.ready(now) {
+            self.counted = false;
+            return VideoStep::Reopen;
+        }
+        VideoStep::Wait
     }
-    match retry {
-        None => {
-            let mut r = Retry::new(VIDEO_RETRY, VIDEO_RETRY_MAX);
-            let (delay, _) = r.failed(now);
-            tracing::debug!("opening the video again in {delay:?}");
-            *retry = Some(r);
-            false
-        }
-        Some(r) if r.ready(now) => {
-            // The attempt now; should it fail too, the next one waits longer.
-            let _ = r.failed(now);
-            true
-        }
-        Some(_) => false,
+
+    /// When the failed player is due to be opened again (`None`: nothing failed).
+    fn next(&self) -> Option<Instant> {
+        self.retry.next().filter(|_| self.counted)
     }
 }
 
@@ -549,6 +589,9 @@ struct Surface {
     media: Option<MediaShown>,
     /// The video frame (its counter) of the last drawn frame.
     media_drawn: u64,
+    /// The surface holds what it shows while its picture loads for the first time: the previous
+    /// wallpaper stands still (it cannot be drawn with the inputs of the new scene).
+    holding: bool,
     clock: ShaderClock,
     pacer: Pacer,
     stats: FrameStats,
@@ -582,6 +625,7 @@ impl Surface {
             showing_fallback: false,
             media: None,
             media_drawn: 0,
+            holding: false,
             clock: ShaderClock::default(),
             pacer: Pacer::new(30),
             stats: FrameStats::default(),
@@ -604,7 +648,18 @@ impl Surface {
         match &self.media {
             Some(m) if m.is_moving() => Showing::Program,
             Some(_) => Showing::Still,
+            None if self.holding => Showing::Still,
             None => showing(self.shown.as_ref(), self.showing_fallback),
+        }
+    }
+
+    /// A frame must be drawn while the surface holds the previous wallpaper (a new size, new
+    /// layers): it shows `color` from now on until its picture is ready, instead of drawing the
+    /// previous program with the parameters and the time of the new scene.
+    fn stop_holding(&mut self, color: [f32; 4]) {
+        if self.holding {
+            self.holding = false;
+            self.media = Some(MediaShown::Fill(color));
         }
     }
 
@@ -857,6 +912,7 @@ impl Surface {
         self.shown = None;
         self.media = None;
         self.media_drawn = 0;
+        self.holding = false;
         self.timer = None;
         self.widget_targets = None;
         if let Some(layers) = self.layers.as_mut() {
@@ -993,10 +1049,10 @@ struct Renderer {
     clocks: HashMap<String, SharedClock>,
     /// One player per video in the plan (per file version), shared by its surfaces.
     videos: HashMap<ImageKey, VideoPlayer>,
-    /// When a video that cannot be played is opened again (see [`media_retry`]).
-    video_retry: HashMap<ImageKey, Retry>,
-    /// Images and videos whose failure was reported (once per file version, again after a
-    /// video played in between).
+    /// When a video that cannot be played is opened again (see [`VideoRetry`]).
+    video_retry: HashMap<ImageKey, VideoRetry>,
+    /// Images and videos whose failure was reported (once per file version; a video again once
+    /// it played for [`VIDEO_STABLE`] in between).
     media_reported: HashSet<ImageKey>,
 }
 
@@ -1569,11 +1625,9 @@ impl Renderer {
             Ok(_) if !gpu_guard::may_run(gpu.software, builtin) => Outcome::Failed(gpu_guard::SOFTWARE_REFUSED.into()),
             Ok(p) => match gpu.pixel_shader(&p.bytecode) {
                 Err(GpuError::Failed(e)) if p.from_cache.is_some() && !recompiled => {
-                    // A damaged or foreign cache entry: drop it and compile again.
+                    // A damaged or foreign cache entry: the worker drops it and compiles again
+                    // (the render thread does not touch the file system).
                     tracing::warn!(name = %prepared.name, "cached shader rejected ({e}); recompiling");
-                    if let Some(path) = &p.from_cache {
-                        ShaderCache::invalidate(path);
-                    }
                     if let Some(entry) = self.programs.get_mut(&prepared.hash) {
                         entry.recompiled = true;
                     }
@@ -1750,7 +1804,9 @@ impl Renderer {
         for s in &mut self.surfaces {
             s.release();
         }
-        // The decoders use the device: they stop first (a new device starts them again).
+        // The decoders use the device: they are told to stop (without waiting for them; a
+        // decoder may hold the old device until its current read returns), and a new device
+        // starts them again.
         self.videos.clear();
         self.video_retry.clear();
         self.canvas = None;
@@ -1930,21 +1986,28 @@ impl Renderer {
         self.videos.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         self.video_retry.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
         for (key, playing) in &wanted {
-            // A video that cannot be played (or broke while playing) is opened again later; one
-            // that plays may be reported again when it breaks.
+            // A video that cannot be played (or broke while playing) is opened again later,
+            // waiting longer every time; one that played for a while is reported again when it
+            // breaks. Only the first failure of a series is a warning.
             if let Some(player) = self.videos.get(key) {
-                let live = player.is_live();
-                let mut retry = self.video_retry.remove(key);
-                let reopen = media_retry(&mut retry, player.failed(), live, now);
-                if let Some(retry) = retry {
-                    self.video_retry.insert(key.clone(), retry);
-                }
-                if live && !self.media_reported.is_empty() {
-                    self.media_reported.remove(key);
-                }
-                if reopen {
-                    tracing::debug!(path = %key.0.display(), "opening the video again");
-                    self.videos.remove(key);
+                let retry = self.video_retry.entry(key.clone()).or_insert_with(VideoRetry::new);
+                match retry.step(player.failed(), player.is_live(), now) {
+                    VideoStep::Wait => {}
+                    VideoStep::Failed { delay, first } => {
+                        let error = player.error().unwrap_or_default();
+                        if first {
+                            tracing::warn!(path = %key.0.display(), "video cannot be shown: {error}; opening it again in {delay:?}");
+                        } else {
+                            tracing::debug!(path = %key.0.display(), "video cannot be shown: {error}; opening it again in {delay:?}");
+                        }
+                    }
+                    VideoStep::Reopen => {
+                        tracing::debug!(path = %key.0.display(), "opening the video again");
+                        self.videos.remove(key);
+                    }
+                    VideoStep::Stable => {
+                        self.media_reported.remove(key);
+                    }
                 }
             }
             if !self.videos.contains_key(key) && gpu.can_draw_media() {
@@ -1955,7 +2018,8 @@ impl Renderer {
                 player.advance(gpu, now, *playing)?;
             }
         }
-        // Failures, for the `media-error` notification (the log has them already).
+        // Failures, for the `media-error` notification (the log has them already): once per
+        // file version, for a video once per series of retries.
         let mut failed = Vec::new();
         for m in self.plan.surfaces.iter().filter_map(|s| s.media.as_ref()) {
             let error = match m.kind {
@@ -2038,18 +2102,16 @@ impl Renderer {
                 if surface.media.take().is_some() {
                     surface.needs_frame = true;
                 }
+                surface.holding = false;
                 true
             }
             Some(m) => {
                 let status = media_status(images, videos, m, gpu.can_draw_media());
                 let shows_something = surface.shown.is_some() || surface.showing_fallback;
-                let (next, use_program) = match choose_media(
-                    status,
-                    surface.media.as_ref(),
-                    sp.program.is_some(),
-                    shows_something,
-                    m.color,
-                ) {
+                let choice =
+                    choose_media(status, surface.media.as_ref(), sp.program.is_some(), shows_something, m.color);
+                surface.holding = matches!(choice, MediaChoice::Keep);
+                let (next, use_program) = match choice {
                     MediaChoice::Show(shown) => (Some(shown), false),
                     MediaChoice::Program => (None, true),
                     MediaChoice::Keep => (None, false),
@@ -2169,6 +2231,12 @@ impl Renderer {
         if !surface.frame(sp.paused).due(now) {
             return Ok(());
         }
+        // Holding the previous wallpaper (it stands still), a frame without layers is only due
+        // when one must be drawn.
+        let hold_color = sp.media.as_ref().map_or(WALLPAPER_FALLBACK, |m| m.color);
+        if surface.layers.is_none() {
+            surface.stop_holding(hold_color);
+        }
         // A video draws a frame only when the decoder delivered a new one.
         let fresh_video = surface.media.as_ref().is_some_and(|m| m.is_video() && m.serial() != surface.media_drawn);
         let stale_video = surface.media.as_ref().is_some_and(MediaShown::is_video) && !fresh_video;
@@ -2246,6 +2314,10 @@ impl Renderer {
                 return Ok(());
             }
             render_background = tick.background;
+            // The layers composite over the held background; it is only drawn anew when it must.
+            if render_background {
+                surface.stop_holding(hold_color);
+            }
         }
 
         // Swap chain.
@@ -2990,40 +3062,199 @@ mod tests {
         assert_eq!(fill(&choose_media(ready, None, true, true, COLOR)), Some([0.5; 4]));
     }
 
-    /// A video that cannot be played is opened again with a growing delay; a video that plays
-    /// starts a new series.
+    /// A video that cannot be played is opened again with a growing delay, counted from each
+    /// failure; only the first failure of a series is a warning.
     #[test]
     fn broken_videos_are_retried_with_backoff() {
         let ms = Duration::from_millis;
         let t0 = Instant::now();
-        let mut retry = None;
-        assert!(!media_retry(&mut retry, false, false, t0), "loading: nothing to do");
-        assert!(retry.is_none());
-        assert!(!media_retry(&mut retry, true, false, t0), "the first failure waits");
-        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t0 + VIDEO_RETRY));
-        assert!(!media_retry(&mut retry, true, false, t0 + VIDEO_RETRY - ms(1)));
+        let mut r = VideoRetry::new();
+        assert_eq!(r.step(false, false, t0), VideoStep::Wait, "loading: nothing to do");
+        assert_eq!(r.next(), None);
+        assert_eq!(r.step(true, false, t0), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+        assert_eq!(r.next(), Some(t0 + VIDEO_RETRY));
+        assert_eq!(r.step(true, false, t0 + VIDEO_RETRY - ms(1)), VideoStep::Wait);
         let t1 = t0 + VIDEO_RETRY;
-        assert!(media_retry(&mut retry, true, false, t1), "opened again");
-        // The new player loads, then fails at once: the next attempt waits twice as long.
-        assert!(!media_retry(&mut retry, false, false, t1 + ms(1)));
-        assert!(!media_retry(&mut retry, true, false, t1 + ms(2)));
-        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t1 + VIDEO_RETRY * 2));
-        let t2 = t1 + VIDEO_RETRY * 2;
-        assert!(media_retry(&mut retry, true, false, t2));
-        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t2 + VIDEO_RETRY * 4));
-        // It plays again: a later break starts with the short delay.
-        assert!(!media_retry(&mut retry, false, true, t2 + ms(500)));
-        assert!(retry.is_none());
-        let t3 = t2 + Duration::from_secs(60);
-        assert!(!media_retry(&mut retry, true, false, t3));
-        assert_eq!(retry.as_ref().and_then(Retry::next), Some(t3 + VIDEO_RETRY));
+        assert_eq!(r.step(true, false, t1), VideoStep::Reopen);
+        assert_eq!(r.next(), None, "no wake-up while the new player loads");
+        // The new player loads, then fails: the next attempt waits twice as long, quietly.
+        assert_eq!(r.step(false, false, t1 + ms(1)), VideoStep::Wait);
+        let t2 = t1 + ms(300);
+        assert_eq!(r.step(true, false, t2), VideoStep::Failed { delay: VIDEO_RETRY * 2, first: false });
+        assert_eq!(r.next(), Some(t2 + VIDEO_RETRY * 2));
         // The delay is capped.
-        let mut now = t3;
+        let mut now = t2;
         for _ in 0..20 {
-            now = retry.as_ref().and_then(Retry::next).unwrap();
-            assert!(media_retry(&mut retry, true, false, now));
+            now = r.next().unwrap();
+            assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+            assert!(matches!(r.step(true, false, now), VideoStep::Failed { first: false, .. }));
         }
-        assert_eq!(retry.as_ref().and_then(Retry::next), Some(now + VIDEO_RETRY_MAX));
+        assert_eq!(r.next(), Some(now + VIDEO_RETRY_MAX));
+    }
+
+    /// P11v2-N1: a video that opens, plays a few seconds and breaks again at the same place is
+    /// not opened again every few seconds: the delays keep growing, and only the first break
+    /// is a warning. Only after it played for [`VIDEO_STABLE`] does a later break start anew.
+    #[test]
+    fn a_video_that_breaks_again_after_playing_backs_off() {
+        let s = Duration::from_secs;
+        let mut r = VideoRetry::new();
+        let mut now = Instant::now();
+        // It plays for 5 s, then breaks: the first failure of the series.
+        assert_eq!(r.step(false, true, now), VideoStep::Wait);
+        now += s(5);
+        assert_eq!(r.step(true, false, now), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+        let mut delays = Vec::new();
+        for _ in 0..8 {
+            now = r.next().unwrap();
+            assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+            // Opened again, it plays for 5 s and breaks at the same place.
+            now += s(1);
+            assert_eq!(r.step(false, true, now), VideoStep::Wait);
+            now += s(5);
+            match r.step(true, false, now) {
+                VideoStep::Failed { delay, first: false } => delays.push(delay.as_secs()),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(delays, [4, 8, 16, 32, 64, 128, 256, 300], "counted from each break");
+        // Once it plays for a minute, the series ends: a later break waits 2 s and is reported.
+        now = r.next().unwrap();
+        assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+        now += s(1);
+        assert_eq!(r.step(false, true, now), VideoStep::Wait);
+        assert_eq!(r.step(false, true, now + VIDEO_STABLE - s(1)), VideoStep::Wait);
+        now += VIDEO_STABLE;
+        assert_eq!(r.step(false, true, now), VideoStep::Stable);
+        assert_eq!(r.step(false, true, now + s(1)), VideoStep::Wait, "once");
+        now += s(10);
+        assert_eq!(r.step(true, false, now), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+    }
+
+    /// A renderer on WARP without a window, its control channel (notifications to the service)
+    /// and the surface plan of a video background `path` without a fallback.
+    fn renderer_with_video(
+        path: &std::path::Path,
+    ) -> (Renderer, Receiver<ControlEvent>, SurfacePlan, std::path::PathBuf) {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (jobs, _jobs_rx) = crossbeam_channel::unbounded();
+        let (control, control_rx) = crossbeam_channel::unbounded();
+        let mut renderer = Renderer::new(
+            rx,
+            Arc::new(Event::new().unwrap()),
+            WaitableTimer::new().unwrap(),
+            jobs,
+            control,
+            SharedTelemetry::default(),
+            SharedAudio::default(),
+        );
+        let (cache, dir) = temp_cache("render-video-retry");
+        renderer.gpu = Some(Gpu::warp(&cache).unwrap());
+        let media = MediaPlan {
+            kind: MediaKind::Video,
+            key: (path.to_path_buf(), None),
+            fit: tessera_config::fx::MediaFit::default(),
+            color: COLOR,
+        };
+        let plan = SurfacePlan {
+            key: SurfaceKey::Monitor("m".into()),
+            monitor_index: 0,
+            program: None,
+            media: Some(Arc::new(media)),
+            layers: None,
+            params: [[0.0; 4]; crate::package::manifest::MAX_PARAMS],
+            fps: 30,
+            paused: false,
+            rgb_sample: false,
+            workspace: WorkspaceInputs::default(),
+            widgets: Vec::new(),
+            widget_fps: 30,
+            widget_audio: false,
+            canvas: None,
+        };
+        renderer.plan.surfaces = vec![plan.clone()];
+        (renderer, control_rx, plan, dir)
+    }
+
+    /// P11v2-M1 and N1, through `update_media`: a video that cannot be opened (a missing file;
+    /// the check runs on the decoder thread) is opened again with growing delays, and the
+    /// service hears about it once, not with every attempt.
+    #[test]
+    fn a_missing_video_is_retried_quietly() {
+        let path = std::env::temp_dir().join(format!("tessera-fx-{}-missing.mp4", std::process::id()));
+        let (mut renderer, control, plan, dir) = renderer_with_video(&path);
+        let key = plan.media.as_ref().map(|m| m.key.clone()).unwrap();
+        let failed = |r: &Renderer| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !r.videos.get(&key).is_some_and(VideoPlayer::failed) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(r.videos.get(&key).is_some_and(VideoPlayer::failed), "the player did not fail");
+        };
+        let mut now = Instant::now();
+        let t = Instant::now();
+        renderer.update_media(now).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(200), "update_media blocked for {:?}", t.elapsed());
+        let mut delays = Vec::new();
+        for _ in 0..5 {
+            failed(&renderer);
+            renderer.update_media(now).unwrap();
+            let next = renderer.video_retry.get(&key).and_then(VideoRetry::next).unwrap();
+            delays.push((next - now).as_secs());
+            now = next;
+            // The attempt: a new player.
+            renderer.update_media(now).unwrap();
+        }
+        assert_eq!(delays, [2, 4, 8, 16, 32]);
+        let notices: Vec<String> = control
+            .try_iter()
+            .filter_map(|e| match e {
+                ControlEvent::Input(Input::Media(n)) => Some(n.error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].ends_with("does not exist"), "{notices:?}");
+        drop(renderer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P11v2-N2: while a picture loads for the first time the surface holds what it shows (the
+    /// previous wallpaper) as a still picture: no frames of the previous program with the inputs
+    /// of the new scene. When a frame must be drawn meanwhile (a new size), it shows the colour.
+    #[test]
+    fn a_held_wallpaper_stands_still_while_the_picture_loads() {
+        let window = SurfaceWindow {
+            key: SurfaceKey::Monitor("m".into()),
+            hwnd: 0,
+            width: 4,
+            height: 4,
+            screen: Rect::new(0, 0, 4, 4),
+        };
+        let mut surface = Surface::new(window);
+        surface.showing_fallback = true;
+        surface.needs_frame = false;
+        let now = Instant::now();
+        surface.pacer.frame_done(now);
+        assert_eq!(surface.showing(), Showing::Fallback);
+        surface.holding = true;
+        assert_eq!(surface.showing(), Showing::Still, "held: no animation");
+        assert!(!surface.animated());
+        assert!(!surface.frame(false).due(now + Duration::from_secs(5)), "no frames while held");
+        // A frame is needed: the colour from now on, until the picture is ready.
+        surface.needs_frame = true;
+        assert!(surface.frame(false).due(now));
+        surface.stop_holding(COLOR);
+        assert!(!surface.holding);
+        assert!(matches!(surface.media, Some(MediaShown::Fill(c)) if c == COLOR));
+        assert!(matches!(
+            choose_media(MediaStatus::Pending, surface.media.as_ref(), false, true, [0.0; 4]),
+            MediaChoice::Show(MediaShown::Fill(c)) if c == COLOR
+        ));
+        // Not holding: nothing changes.
+        surface.media = None;
+        surface.stop_holding([1.0; 4]);
+        assert!(surface.media.is_none());
     }
 
     /// A video that broke holds its last frame like a still image: the surface is no longer

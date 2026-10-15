@@ -565,8 +565,10 @@ effect at once (a notice confirms it, or shows why the registry refused it) and 
   status says to leave the switch off, and warns when it is on: with both, two instances start
   at sign-in, and if the one from the Run key is first, Tessera runs without administrator
   rights and cannot manage elevated windows. Turn the switch off then; the task is not changed.
-  Tasks in that folder which your account may not read (one that another administrator account
-  created, for example) are named in the note as well: one of them might start Tessera.
+  Should the Task Scheduler list tasks in that folder which your account may not read (one that
+  another administrator account created, for example), the note names them as well: one of them
+  might start Tessera. Whether Windows lists such tasks to your account at all has not been
+  verified.
 * On other systems than Windows the switch is greyed out ("Only on Windows").
 * An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) is not
   shown here (see [installation.md](installation.md#start-at-login)).

@@ -18,6 +18,8 @@ mod monitors;
 mod pages;
 #[cfg(test)]
 mod review_p7a3;
+#[cfg(test)]
+mod review_p7a4;
 mod rules_page;
 mod scene;
 mod search;
@@ -187,7 +189,8 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
             ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
         }
         Some(DaemonStatus::NotRunning) => {
-            ui.label(RichText::new(format!("○ {}", s::DAEMON_NOT_RUNNING)).weak());
+            let namespace = crate::backend::ipc::namespace_note();
+            ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
         }
         Some(DaemonStatus::Unreachable(e)) => {
             ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::WARNING)).on_hover_text(e);
@@ -200,13 +203,21 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
-        let egui_ctx = cc.egui_ctx.clone();
+        let autostart = crate::autostart::Autostart::for_file(&startup.path);
+        let app = Self::create(&cc.egui_ctx, startup, autostart);
+        crate::session_end::watch(&app.session_end);
+        app
+    }
+
+    /// The application without the window that answers installers ([`crate::session_end::watch`]),
+    /// which [`App::new`] adds; the tests drive [`SessionEnd`] directly.
+    fn create(ctx: &egui::Context, startup: Startup, autostart: crate::autostart::Autostart) -> Self {
+        let egui_ctx = ctx.clone();
         let worker = Worker::start(&startup.path, Arc::new(move || egui_ctx.request_repaint()));
-        let egui_ctx = cc.egui_ctx.clone();
+        let egui_ctx = ctx.clone();
         let session_end = SessionEnd::new(move || egui_ctx.request_repaint());
-        crate::session_end::watch(&session_end);
         worker.send(Job::Ping);
-        cc.egui_ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+        ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
         let page = match startup.page.as_deref().map(Page::parse) {
             Some(Some(p)) => p,
             Some(None) => Page::General,
@@ -214,7 +225,7 @@ impl App {
             None => Page::General,
         };
         let mut app = Self {
-            autostart: crate::autostart::Autostart::for_file(&startup.path),
+            autostart,
             path: startup.path,
             config_arg: startup.config_arg,
             doc: startup.document,
@@ -712,6 +723,9 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         if installer {
             tracing::warn!("an installer closes the settings, but there are unsaved changes; staying open");
+            // The window stays open until the user closes it, also when the changes are saved
+            // within the grace period of the exit armed for the installer.
+            self.session_end.cancel_close();
             self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
         } else {
             self.dialog = Some(Dialog::ConfirmClose);

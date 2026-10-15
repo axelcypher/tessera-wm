@@ -203,9 +203,12 @@ fn missing_and_damaged_videos_fail_clearly() {
     let (cache, dir) = temp_cache("video-errors");
     let gpu = Gpu::warp(&cache).unwrap();
     let wake = Arc::new(Event::new().unwrap());
+    // The decoder thread finds out that the file is missing (not the caller).
     let mut missing = VideoPlayer::open(&gpu, &dir.join("gone.mp4"), Arc::clone(&wake));
-    assert!(matches!(missing.status(), VideoStatus::Failed));
+    let status = wait_for(&mut missing, &gpu, Instant::now());
+    assert!(matches!(status, VideoStatus::Failed), "{status:?}");
     assert!(missing.error().unwrap().ends_with("does not exist"));
+    assert!(wake.wait(Some(Duration::ZERO)), "the render thread is woken for the error");
     missing.advance(&gpu, Instant::now(), true).unwrap();
     let broken = dir.join("broken.mp4");
     std::fs::write(&broken, vec![0x5au8; 4096]).unwrap();

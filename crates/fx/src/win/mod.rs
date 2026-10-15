@@ -28,6 +28,8 @@ mod media_tests;
 mod render;
 #[cfg(test)]
 mod review_p11;
+#[cfg(test)]
+mod review_p11a2;
 mod ui;
 mod util;
 mod video;
