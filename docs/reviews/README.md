@@ -46,6 +46,7 @@ abgelegt und begründet die vergebene Note.
 | 10 – Desktop-Icons | 1 | 8.0 | nicht bestanden | [phase-10-attempt-1.md](phase-10-attempt-1.md) |
 | 10 – Desktop-Icons | 2 | 8.8 | **bestanden** | [phase-10-attempt-2.md](phase-10-attempt-2.md) |
 | 10 – Desktop-Icons (Nachprüfung: P10v2-N1 bis N4) | 3 | 8.9 | **bestanden** | [phase-10-attempt-3.md](phase-10-attempt-3.md) |
+| 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
@@ -195,6 +196,22 @@ abgelegt und begründet die vergebene Note.
 
   Vor dem Release offen: die Testmatrix der Deckkraft auf echten Systemen (Windows 10, 11 23H2,
   11 24H2; mit und ohne Live-Wallpaper; Klick, Drag & Drop, Auswahl, Umbenennen).
+- **Phase 11:** Versuch 1 (`span = "desktop"`, Bild über WIC, Video über Media Foundation)
+  mit 8.8 bestanden. Leinwand nahtlos (20 000 zufällige Anordnungen, Fehler 2·10⁻¹³ px), GPU-Zeit
+  unverändert, keine Lecks über 300 Video-Schleifen. Offen, alle niedrig:
+  - N1: Sterne in `aurora`/`nebula` liegen in Zellen aus Render-Pixeln und setzen sich neben
+    einem Monitor mit anderer interner Auflösung nicht fort; die Doku verspricht Nahtlosigkeit.
+  - N2: Verwerfen eines Video-Players während des Öffnens blockiert den Render-Thread (216 ms
+    gemessen, bis 2 s möglich).
+  - N3: Bricht ein Video mitten im Abspielen ab, weckt es den Render-Thread weiter mit seiner
+    Bildrate und wird nie neu versucht.
+  - N4 (vermutet): Der GPU-Pfad hat keinen Rückfall pro Sample auf die CPU.
+  - N5: Beim ersten Laden eines Bildes blitzt das Fallback-Paket kurz auf.
+  - N6: Eigene Shader mit eigener `canvas_uv`/`canvas_size` übersetzen nicht mehr (X3003);
+    `wallpaper-changed` liefert `span` auch als String. Beides fehlt im CHANGELOG.
+  - N7: Bildvorschau im Editor ignoriert Monitor-Overrides; Doku ordnet die 1,4 ms pro
+    Videoframe falsch zu (Kopie und Zeichnen 0,13 ms); doppelter Code, ungenutztes
+    `SharedClock::continue_from`.
 - **Phase 12:** Versuch 1 (RGB-Canvas: Geräte in Desktop-Pixeln, Editor „Device layout“,
   Live-Vorschau über `rgb-preview`) mit 8.5 knapp bestanden. Laufzeit und Geometrie sind solide
   (20 000 Property-Fälle, keine Neuberechnung pro Frame). Vor dem Release-PR zu beheben:
