@@ -315,6 +315,15 @@ such as `-rc.1`.
   the list then offers the other stick. Identical controllers added automatically are numbered
   by their place among all controllers of that name ("Name #2" stays "Name #2" when the first
   one is configured; before, it became "Name").
+  Devices an earlier device layout wrote for "… #2" (`name = "Name #2"`, `match = "Name"`) still
+  bind the first free stick; `tesserac check`, the settings and the log now warn about them and
+  name the fix (`match = "Name #2"`, see docs/rgb.md). The FX service and the device layout
+  share one rule for these numbers and for a blank `match` (it means the name, as for USB
+  devices; the FX service took it for "any controller").
+* RGB, Gigabyte Fusion 2: when Tessera exits, a fixed zone whose black report failed was switched
+  all the same and kept Tessera's last colour (or, if no colour had reached it, showed whatever
+  its effect register held). A failed black is now sent once more, and only the zones that took
+  the black are switched.
 * RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.

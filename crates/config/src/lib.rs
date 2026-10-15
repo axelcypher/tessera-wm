@@ -22,6 +22,7 @@ pub mod hotkey;
 mod load;
 pub mod media;
 pub mod migrate;
+pub mod openrgb;
 pub mod parallax;
 pub mod paths;
 pub mod policy;
