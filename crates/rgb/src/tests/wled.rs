@@ -106,14 +106,9 @@ fn invalid_json_info_is_reported() {
     let mut timing = fast_timing();
     timing.wled_http_port = http.port();
     let m = DeviceManager::with_timing(&wled_config(udp.port(), json!({})), timing);
-    let s = wait_state(&m, "Strip", ConnectionState::Failed);
-    assert_eq!(
-        s.error.as_deref(),
-        Some(
-            format!("unexpected answer from http://127.0.0.1:{}/json/info: WLED reports 0 LEDs", http.port()).as_str()
-        )
-    );
-    assert_eq!(s.led_count, None);
+    let expected = format!("unexpected answer from http://127.0.0.1:{}/json/info: WLED reports 0 LEDs", http.port());
+    wait_error(&m, "Strip", &expected);
+    assert_eq!(status(&m, "Strip").led_count, None);
     assert!(udp.recv(Duration::from_millis(50)).is_none());
 }
 

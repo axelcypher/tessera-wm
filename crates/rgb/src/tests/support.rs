@@ -32,17 +32,24 @@ pub(crate) fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Short delays so reconnects and keepalives happen within milliseconds.
 ///
-/// The timeouts for answers that the mock servers do give are generous instead: on a loaded
-/// machine a mock may take a second to accept or answer, and a timeout then fails the connection
-/// with an error the test does not expect (a "refused" connection, a missing answer, a second
-/// session). Tests of a server that never answers set a short timeout themselves.
+/// Every limit for something the mocks do give is [`WAIT`] instead (connecting, an answer, the
+/// protocol version reply, a predecessor stopping, the shutdown): on a loaded machine (parallel
+/// builds, many test instances) a mock may stand still for many seconds, and a timeout then fails
+/// the connection with an error the test does not expect (a "refused" connection, a missing
+/// answer, a second connection or session, protocol 0), or the shutdown leaves a worker behind
+/// before it handed its device back, which the test checks next. Tests of a server that never
+/// answers, of protocol 0 or of a bounded shutdown set their short limits themselves.
 pub(crate) fn fast_timing() -> Timing {
     Timing {
-        connect: Duration::from_secs(5),
-        io: Duration::from_secs(5),
-        reply: Duration::from_secs(5),
-        // Waited for in full by servers of protocol 0, which never answer the version request.
-        version_reply: Duration::from_secs(1),
+        // Not longer: on a loaded Windows machine a connection to a listening socket of this
+        // machine sometimes never completes (seen as a timed-out connect); the worker then tries
+        // again after its backoff.
+        connect: Duration::from_secs(10),
+        io: WAIT,
+        reply: WAIT,
+        // Waited for in full by servers of protocol 0, which never answer the version request:
+        // their test sets a short one.
+        version_reply: WAIT,
         backoff_min: Duration::from_millis(20),
         backoff_max: Duration::from_millis(200),
         stable_after: Duration::from_secs(10),
@@ -50,8 +57,8 @@ pub(crate) fn fast_timing() -> Timing {
         wled_keepalive: Duration::from_millis(150),
         razer_heartbeat: Duration::from_millis(100),
         enumerate_debounce: Duration::from_millis(20),
-        predecessor: Duration::from_secs(2),
-        shutdown: Duration::from_secs(3),
+        predecessor: WAIT,
+        shutdown: WAIT,
         razer_sdk: crate::razer::DEFAULT_SDK.into(),
         wled_http_port: 80,
         nanoleaf_stream_port: crate::nanoleaf::STREAM_PORT,
@@ -62,22 +69,6 @@ pub(crate) fn fast_timing() -> Timing {
 
 pub(crate) fn manager(config: &RgbConfig) -> DeviceManager {
     DeviceManager::with_timing(config, fast_timing())
-}
-
-/// [`fast_timing`] with a minute for every answer of the mocks (and the protocol version reply),
-/// for tests that count connections or check the handshake: a reply that times out ends the
-/// connection and the worker connects again (or assumes protocol 0), so on a machine that stalls
-/// for a few seconds (parallel builds) a second connection would not show what the test checks.
-/// With these timeouts only the cause under test (a changed configuration, a lost connection)
-/// can open one. Reconnect delays (backoff) stay short.
-pub(crate) fn patient_timing() -> Timing {
-    let minute = Duration::from_secs(60);
-    Timing { connect: minute, io: minute, reply: minute, version_reply: minute, ..fast_timing() }
-}
-
-/// A manager with [`patient_timing`].
-pub(crate) fn patient_manager(config: &RgbConfig) -> DeviceManager {
-    DeviceManager::with_timing(config, patient_timing())
 }
 
 pub(crate) fn config(json: serde_json::Value) -> RgbConfig {
@@ -167,6 +158,9 @@ pub(crate) struct MockState {
     pub controllers: Vec<TestController>,
     /// `None`: never answer the protocol version request (a protocol 0 server).
     pub version: Option<u32>,
+    /// Connections over which the client sent something. A connection that never sends is not
+    /// counted, nor its end recorded: on a loaded Windows machine a connect attempt the client
+    /// gave up (a timed-out connect) may still reach the listener later.
     pub connections: usize,
     pub events: Vec<Event>,
     /// Raw bytes to push to the client.
@@ -197,7 +191,6 @@ impl MockOpenRgb {
                 match listener.accept() {
                     Ok((stream, _)) if lock(&s).down => drop(stream),
                     Ok((stream, _)) => {
-                        lock(&s).connections += 1;
                         let (s, st) = (s.clone(), st.clone());
                         connections.push(std::thread::spawn(move || serve_openrgb(stream, &s, &st)));
                     }
@@ -214,6 +207,18 @@ impl MockOpenRgb {
 
     pub(crate) fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Whether a thread of the mock panicked while it held the state (a failed check of a
+    /// connection).
+    pub(crate) fn poisoned(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
+    /// The connections counted so far ([`MockState::connections`]); unlike `state()` it leaves
+    /// the state unlocked (for a message that reads it as well).
+    pub(crate) fn connections(&self) -> usize {
+        self.state().connections
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, MockState> {
@@ -335,6 +340,13 @@ fn serve_openrgb(mut stream: TcpStream, state_mutex: &Mutex<MockState>, stop: &A
     nonblocking(&stream);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 65536];
+    // Whether the client sent anything (see `MockState::connections`).
+    let mut used = false;
+    let ended = |used: bool| {
+        if used {
+            lock(state_mutex).events.push(Event::Disconnected);
+        }
+    };
     loop {
         if stop.load(Ordering::SeqCst) || lock(state_mutex).down {
             let _ = stream.shutdown(Shutdown::Both);
@@ -342,18 +354,24 @@ fn serve_openrgb(mut stream: TcpStream, state_mutex: &Mutex<MockState>, stop: &A
         }
         let pushes = std::mem::take(&mut lock(state_mutex).push);
         if !pushes.iter().all(|p| send_all(&mut stream, p, stop)) {
-            lock(state_mutex).events.push(Event::Disconnected);
+            ended(used);
             return;
         }
         match stream.read(&mut chunk) {
             Ok(0) => {
-                lock(state_mutex).events.push(Event::Disconnected);
+                ended(used);
                 return;
             }
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if !used {
+                    used = true;
+                    lock(state_mutex).connections += 1;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
             Err(e) if idle(&e) => {}
             Err(_) => {
-                lock(state_mutex).events.push(Event::Disconnected);
+                ended(used);
                 return;
             }
         }
@@ -420,7 +438,7 @@ fn serve_openrgb(mut stream: TcpStream, state_mutex: &Mutex<MockState>, stop: &A
             if let Some(answer) = answer
                 && !send_all(&mut stream, &answer, stop)
             {
-                lock(state_mutex).events.push(Event::Disconnected);
+                ended(used);
                 return;
             }
         }
@@ -752,6 +770,47 @@ pub(crate) fn hid_manager(bus: SimBus, backend: &str, extra: serde_json::Value) 
     let mut timing = fast_timing();
     timing.hid_bus = BusHandle(Arc::new(bus));
     DeviceManager::with_timing(&cfg, timing)
+}
+
+/// Asserts that the updates recorded at `times` came at most once per `min` (less `slack`).
+///
+/// A time is taken when a simulated device or a mock sees the update, so a thread that stood
+/// still for a moment between the update and its record (a loaded machine) takes it late: the gap
+/// before it grows and the gap after it shrinks by the same amount. A short gap therefore also
+/// counts if it and the gap before it add up to two intervals. Updates that really came too soon
+/// (a broken limit sends with every frame) make both gaps short and still fail.
+pub(crate) fn assert_spaced(times: &[Instant], min: Duration, slack: Duration) {
+    if let Err(e) = spaced(times, min, slack) {
+        panic!("{e}");
+    }
+}
+
+/// The check of [`assert_spaced`], for a test that judges several measurements.
+pub(crate) fn spaced(times: &[Instant], min: Duration, slack: Duration) -> Result<(), String> {
+    let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    for (i, gap) in gaps.iter().enumerate() {
+        let alone = *gap + slack >= min;
+        let with_previous = i > 0 && gaps[i - 1] + *gap + slack >= min * 2;
+        if !alone && !with_previous {
+            return Err(format!("{gaps:?}: gap {i} came sooner than {min:?} after the previous update"));
+        }
+    }
+    Ok(())
+}
+
+/// Waits until the device `name` failed with `expected`. On a loaded machine another failure may
+/// come first (a connection the mock was slow to accept, say), and the worker tries again; the
+/// timeout message names the errors seen.
+pub(crate) fn wait_error(manager: &DeviceManager, name: &str, expected: &str) {
+    let mut seen: Vec<Option<String>> = Vec::new();
+    poll(WAIT, || {
+        let s = status(manager, name);
+        if s.state == ConnectionState::Failed && !seen.contains(&s.error) {
+            seen.push(s.error.clone());
+        }
+        (s.error.as_deref() == Some(expected)).then_some(())
+    })
+    .unwrap_or_else(|| panic!("{name} never failed with '{expected}', only with {seen:?}"));
 }
 
 /// Waits until the device `name` failed and returns its error.

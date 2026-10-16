@@ -4,14 +4,14 @@
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::support::*;
 use crate::color::Rgb;
 use crate::hid::{BusHandle, HidBus, HidDevice, HidFilter, HidLink};
-use crate::qmk::{PER_PACKET, REPORT_LEN, Report};
+use crate::qmk::{KEEPALIVE, PER_PACKET, REPORT_LEN, Report};
 use crate::{ConnectionState, DeviceManager};
 
 const T: Duration = WAIT;
@@ -34,6 +34,8 @@ struct Keyboard {
     direct: bool,
     releases: usize,
     set_reports: usize,
+    /// When the last colour report came.
+    last_report: Option<Instant>,
     replies: VecDeque<Report>,
 }
 
@@ -98,6 +100,7 @@ impl Keyboard {
                 }
                 self.direct = true;
                 self.set_reports += 1;
+                self.last_report = Some(Instant::now());
             }
             0xE3 => {
                 self.direct = false;
@@ -237,12 +240,29 @@ fn unchanged_frames_send_nothing_until_the_keepalive() {
         kb.lock().unwrap().direct.then_some(())
     });
     std::thread::sleep(Duration::from_millis(100));
-    let before = kb.lock().unwrap().set_reports;
+    let (before, last) = {
+        let k = kb.lock().unwrap();
+        (k.set_reports, k.last_report)
+    };
     for _ in 0..20 {
         m.render(&solid, 1.0);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(kb.lock().unwrap().set_reports, before, "identical frames were sent again");
+    let added = kb.lock().unwrap().set_reports - before;
+    // The worker restarts the keepalive after its last report went out, so none is due before
+    // KEEPALIVE after the keyboard got that report. On a loaded machine the loop above may take
+    // longer: then only whole frames, at most one per KEEPALIVE since, may have come.
+    let since = last.map_or(Duration::ZERO, |t| t.elapsed());
+    if since < KEEPALIVE {
+        assert_eq!(added, 0, "identical frames were sent again");
+    } else {
+        let frame = 30usize.div_ceil(PER_PACKET);
+        let most = frame * (since.as_millis() / KEEPALIVE.as_millis()) as usize;
+        assert!(
+            added.is_multiple_of(frame) && added <= most,
+            "{added} reports in {since:?}: identical frames were sent again"
+        );
+    }
     // The keepalive (well below the firmware's 2.5 s timeout) repeats the whole frame, also
     // while the same frame keeps arriving (a still screen, a paused source: P5v3-M1).
     wait_for("the keepalive", Duration::from_millis(1600), || {
