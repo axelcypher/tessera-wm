@@ -38,6 +38,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: OpenRGB-Nachbarschaft, Standby, P5v4-N1/N2) | 6 | 8.9 | **bestanden** | [phase-5-attempt-6.md](phase-5-attempt-6.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v7-N1/N2) | 8 | 9.1 | **bestanden** | [phase-5-attempt-8.md](phase-5-attempt-8.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: Härtung der Mock-Tests) | 9 | 9.0 | **bestanden** | [phase-5-attempt-9.md](phase-5-attempt-9.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -71,10 +72,12 @@ abgelegt und begründet die vergebene Note.
 | 11 – Wallpaper-Canvas über alle Monitore, Bild- und Video-Hintergründe | 1 | 8.8 | **bestanden** | [phase-11-attempt-1.md](phase-11-attempt-1.md) |
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v2-M1, N1–N3, Controller ohne Dateisystem-Wartezeit) | 3 | 9.1 | **bestanden** | [phase-11-attempt-3.md](phase-11-attempt-3.md) |
+| 11 – Wallpaper-Canvas (Nachprüfung: P11v3-N1 bis N3) | 4 | 9.2 | **bestanden** | [phase-11-attempt-4.md](phase-11-attempt-4.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
+| 12 – RGB-Canvas (Nachprüfung: P12v4-N1) | 5 | 9.1 | **bestanden** | [phase-12-attempt-5.md](phase-12-attempt-5.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
@@ -117,6 +120,18 @@ abgelegt und begründet die vergebene Note.
   (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
   P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
   (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
+- **Nachprüfung fx und RGB am 17.10.2026 (Versuche 11/4, 12/5, 5/9):** `b7e1ab3`, `eca2219` und
+  `75c8699` bestanden (9.2, 9.1, 9.0); P11v3-N1 bis N3 und P12v4-N1 behoben. Offen, alle niedrig:
+  - P11v4-N1: Vor dem ersten Scan gibt es keine Ausgabe; liegt ein Paketverzeichnis auf einem
+    nicht erreichbaren NAS, starten Wallpaper **und RGB** etwa 21 s später (`service.rs:1121`);
+    die Doku nennt nur das Wallpaper.
+  - P5v9-N1: Rund 40 RGB-Mock-Tests nutzen weiter 5 s Antwort- und 3 s Beenden-Grenzen; unter
+    starker paralleler Last fallen einzelne aus (z. B. `wled.rs:110`, `razer.rs:111`). In CI
+    läuft das Testprogramm allein, Risiko gering.
+  - P5v9-N2 (Produktcode): Der OpenRGB-Client liest mit `SO_RCVTIMEO` und benutzt den Socket nach
+    einem abgelaufenen Lesen weiter (`openrgb/mod.rs:531-548`); unter Windows kann ein späteres
+    Lesen mit `os error 997` scheitern. Heilt sich durch Neuaufbau, selten; Abhilfe: nicht
+    blockierend lesen.
 - **Phase 2:** Versuch 4 mit 8.7 bestanden. Nach dem Review behoben, nicht nachgeprüft: V4-N1
   (`b4bb931`), V4-N3 (`673bd04`: Owner-Fallback nur mit Integritätslabel ≥ medium) und V4-N4
   (`673bd04`: Hot-Reload der Bar mit Fallback). V4-N2 ist nur in der Doku richtiggestellt
