@@ -130,11 +130,16 @@ Gigabyte board is `D_LED1`) is shown as that choice and kept as it is written. A
 not set shows the value Tessera uses for it (an unset rotation is 0°).
 
 A length (the size and position of a rule's `geometry`, the size of the scratchpad) is a number
-with its unit next to it: **px** (pixels, written as a bare number such as `800`) or **%**
-(percent of the work area, written as `"50%"`). Switching the unit keeps the number and changes
-how it is written (`99` becomes `"99%"`); it does not convert. A number typed with its unit
-(`50%`, `400px`) takes that unit. A rule geometry so small that percent was probably meant (for
-example `width = 99, height = 99`) gets a warning that suggests the percentages.
+with its unit next to it: **px** (pixels, written as a bare number such as `800` or with the
+unit, `"800px"`) or **%** (percent of the work area, written as `"50%"`). The number is shown
+and written as it is in the file (`"33.3%"` stays 33.3). Switching the unit keeps the number and
+changes how it is written; it does not convert: `99` becomes `"99%"`, and switching to px writes
+`"99px"` (pixels meant explicitly). Pixels are whole numbers: switching `"12.5%"` to px writes
+`"13px"` and shows *rounded from 12.5*; switching back to % (or Undo) brings `"12.5%"` back. A
+number typed with its unit (`50%`, `400px`) takes that unit; text that is no length (`inf`,
+`1e12`, a fraction of a pixel, more than the pixel range) is not written. A rule geometry so
+small that percent was probably meant (for example `width = 99, height = 99`) gets a warning that
+suggests the percentages; pixels written with their unit (`"99px"`) do not.
 
 Every list of monitors (which monitors show the bar, the monitors of a bar override and of a
 wallpaper widget, also on **All settings**) is the same editor: *every monitor*, *the primary

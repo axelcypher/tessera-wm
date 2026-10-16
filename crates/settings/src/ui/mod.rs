@@ -22,6 +22,8 @@ mod review_p6a10;
 #[cfg(test)]
 mod review_p6a10_pages;
 #[cfg(test)]
+mod review_p6a11;
+#[cfg(test)]
 mod review_p6a9;
 #[cfg(test)]
 mod review_p7a3;

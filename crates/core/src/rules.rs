@@ -146,8 +146,12 @@ impl fmt::Display for MonitorRef {
 /// A length in pixels or percent of the reference extent.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
-    /// Absolute length in pixels.
+    /// Absolute length in pixels, written as a bare number (`99`).
     Px(i32),
+    /// Absolute length in pixels written with its unit (`"99px"`): the same as [`Self::Px`], but
+    /// the pixels are meant explicitly (`tesserac check` does not suggest percent for a tiny
+    /// geometry), and it is written back that way.
+    ExplicitPx(i32),
     /// Percentage of the reference extent.
     Percent(f32),
 }
@@ -157,7 +161,7 @@ impl Length {
     #[must_use]
     pub fn resolve(self, extent: i32) -> i32 {
         match self {
-            Self::Px(v) => v,
+            Self::Px(v) | Self::ExplicitPx(v) => v,
             Self::Percent(p) => ((extent as f32) * p / 100.0).round() as i32,
         }
     }
@@ -167,6 +171,7 @@ impl fmt::Display for Length {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Px(v) => write!(f, "{v}"),
+            Self::ExplicitPx(v) => write!(f, "{v}px"),
             Self::Percent(p) => write!(f, "{p}%"),
         }
     }
@@ -184,9 +189,9 @@ impl std::str::FromStr for Length {
             }
             return Ok(Self::Percent(v));
         }
-        let px = t.strip_suffix("px").unwrap_or(t).trim();
+        let (px, explicit) = t.strip_suffix("px").map_or((t, false), |p| (p.trim(), true));
         px.parse::<i32>()
-            .map(Self::Px)
+            .map(|v| if explicit { Self::ExplicitPx(v) } else { Self::Px(v) })
             .map_err(|_| format!("invalid length '{s}' (expected pixels or a percentage like \"50%\")"))
     }
 }
@@ -195,7 +200,7 @@ impl Serialize for Length {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Px(v) => serializer.serialize_i32(*v),
-            Self::Percent(_) => serializer.serialize_str(&self.to_string()),
+            Self::ExplicitPx(_) | Self::Percent(_) => serializer.serialize_str(&self.to_string()),
         }
     }
 }
@@ -1844,7 +1849,10 @@ mod tests {
     #[test]
     fn length_parsing() {
         assert_eq!("50%".parse::<Length>().unwrap(), Length::Percent(50.0));
-        assert_eq!("120px".parse::<Length>().unwrap(), Length::Px(120));
+        assert_eq!("120px".parse::<Length>().unwrap(), Length::ExplicitPx(120));
+        assert_eq!(Length::ExplicitPx(120).resolve(400), 120);
+        assert_eq!(Length::ExplicitPx(120).to_string(), "120px");
+        assert_eq!(serde_json::to_string(&Length::ExplicitPx(120)).unwrap(), "\"120px\"");
         assert_eq!("-5".parse::<Length>().unwrap(), Length::Px(-5));
         assert!("abc".parse::<Length>().is_err());
         assert!("NaN%".parse::<Length>().is_err());

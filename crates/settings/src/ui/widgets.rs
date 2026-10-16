@@ -156,6 +156,9 @@ pub(crate) struct UiState {
     pub custom_values: HashSet<KeyPath>,
     /// The unit chosen for a length that is not set yet (it applies to the number typed next).
     pub length_units: HashMap<KeyPath, LengthUnit>,
+    /// A length a switch to pixels rounded: the whole number written and the number before
+    /// (`"13"`, `"12.5"`); switching back to % restores it.
+    pub length_rounded: HashMap<KeyPath, (String, String)>,
     /// The lists of monitors left for "every" or "the primary monitor": they come back with "these
     /// monitors" (`monitor_list`).
     pub monitor_lists: HashMap<KeyPath, Vec<Value>>,
@@ -939,8 +942,7 @@ pub(crate) fn edit_color(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current
     });
 }
 
-/// The unit of a length (`tessera_core::rules::Length`): a bare number is pixels, `"NN%"` percent
-/// of the work area.
+/// The unit of a length (`tessera_core::rules::Length`): pixels or percent of the work area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LengthUnit {
     Px,
@@ -963,41 +965,96 @@ impl LengthUnit {
     }
 }
 
-/// The number and unit of a length value: `400` and `"400px"` are 400 px, `"60%"` is 60 %.
-pub(crate) fn split_length(v: &Value) -> Option<(f64, LengthUnit)> {
-    use tessera_core::rules::Length;
-    match v {
-        Value::Integer(i) => Some((*i as f64, LengthUnit::Px)),
-        Value::String(t) => match t.parse::<Length>().ok()? {
-            Length::Px(px) => Some((f64::from(px), LengthUnit::Px)),
-            Length::Percent(p) => Some((f64::from(p), LengthUnit::Percent)),
-        },
-        _ => None,
+/// How a length is written in the file: a bare number (pixels, `99`), pixels with their unit
+/// (`"99px"`, explicitly meant; `tesserac check` does not suggest percent for them) or percent
+/// (`"99%"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Notation {
+    Bare,
+    Px,
+    Percent,
+}
+
+impl Notation {
+    pub(crate) fn unit(self) -> LengthUnit {
+        if self == Self::Percent { LengthUnit::Percent } else { LengthUnit::Px }
     }
 }
 
-/// `number` in `unit` as it is written in the file: `99` (pixels, whole) or `"99%"`.
-pub(crate) fn length_value(number: f64, unit: LengthUnit) -> Value {
-    match unit {
-        LengthUnit::Px => Value::Integer(number.round() as i64),
-        LengthUnit::Percent => Value::String(format!("{}%", number_text(number))),
+/// Whether `t` is a number as a length writes it (the schema's `-?[0-9.]+`): digits with at
+/// most one point, no exponent, no `inf` or `NaN`.
+fn is_decimal(t: &str) -> bool {
+    let digits = t.strip_prefix('-').unwrap_or(t);
+    digits.chars().any(|c| c.is_ascii_digit())
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && digits.matches('.').count() <= 1
+}
+
+/// The number of a length as it is written in the file (the text, so that `"33.3%"` stays
+/// `33.3`) and its notation; `None` for a value that is no length. A float is pixels (Tessera
+/// rounds it).
+pub(crate) fn split_length(v: &Value) -> Option<(String, Notation)> {
+    let (number, notation) = match v {
+        Value::Integer(i) => (i.to_string(), Notation::Bare),
+        Value::Float(f) => (f.to_string(), Notation::Bare),
+        Value::String(t) => {
+            let t = t.trim();
+            match (t.strip_suffix('%'), t.strip_suffix("px")) {
+                (Some(n), _) => (n.trim().to_owned(), Notation::Percent),
+                (None, Some(n)) => (n.trim().to_owned(), Notation::Px),
+                (None, None) => (t.to_owned(), Notation::Bare),
+            }
+        }
+        _ => return None,
+    };
+    is_decimal(&number).then_some((number, notation))
+}
+
+/// `number` written as a length in `notation`: `99`, `"99px"` or `"33.3%"` (the number as it
+/// is typed). Pixels are whole numbers in the range of the configuration (`i32`); percent is
+/// any finite number.
+pub(crate) fn length_value(number: &str, notation: Notation) -> Result<Value, String> {
+    let n = number.trim();
+    if !is_decimal(n) {
+        return Err(format!("expected a number, e.g. 50 ({})", notation.unit().hint()));
+    }
+    match notation {
+        Notation::Bare | Notation::Px => {
+            let px: i32 = n.parse().map_err(|_| {
+                if n.contains('.') { "pixels are whole numbers".to_owned() } else { "too large for pixels".to_owned() }
+            })?;
+            Ok(if notation == Notation::Px { Value::String(format!("{px}px")) } else { Value::Integer(px.into()) })
+        }
+        Notation::Percent => {
+            let finite = n.parse::<f32>().is_ok_and(f32::is_finite);
+            if finite { Ok(Value::String(format!("{n}%"))) } else { Err("too large a percentage".to_owned()) }
+        }
     }
 }
 
-/// A number without a needless fraction: `99`, `33.5`.
-fn number_text(number: f64) -> String {
-    if number.fract() == 0.0 { format!("{number:.0}") } else { format!("{number}") }
+/// `number` rounded to whole pixels (`12.5` → `13`); `None` outside the range of pixels.
+fn whole_pixels(number: &str) -> Option<String> {
+    let n: f64 = number.trim().parse().ok()?;
+    let rounded = n.round();
+    (rounded >= f64::from(i32::MIN) && rounded <= f64::from(i32::MAX)).then(|| format!("{rounded:.0}"))
 }
 
 /// A length (P6, user report: `width = 99` was meant as 99 %): the number, and the unit chosen
-/// next to it (Scry's duration pattern). Switching the unit keeps the number and changes how it
-/// is written (`99` ↔ `"99%"`); it does not convert. A number typed with its unit (`"99%"`,
-/// `"400px"`) takes that unit.
+/// next to it (Scry's duration pattern). The number is shown and written as it is in the file.
+/// Switching the unit keeps the number and changes how it is written: `99` → `"99%"`, and a
+/// deliberate switch to pixels writes `"99px"` (explicit pixels, no "did you mean percent").
+/// Pixels are whole: switching `"12.5%"` to px writes `"13px"` and says "rounded from 12.5";
+/// switching back to % restores `"12.5%"` (as does Undo). A number typed with its unit
+/// (`"99%"`, `"400px"`) takes that unit.
 pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
-    let parsed = current.and_then(split_length);
-    let unit = parsed.map(|(_, u)| u).or_else(|| ctx.state.length_units.get(path).copied()).unwrap_or(LengthUnit::Px);
-    let display = match (parsed, current) {
-        (Some((n, _)), _) => number_text(n),
+    let written = current.and_then(split_length);
+    let notation = written.as_ref().map(|(_, n)| *n).unwrap_or_else(|| match ctx.state.length_units.get(path) {
+        Some(LengthUnit::Percent) => Notation::Percent,
+        Some(LengthUnit::Px) | None => Notation::Bare,
+    });
+    let unit = notation.unit();
+    let display = match (&written, current) {
+        (Some((n, _)), _) => n.clone(),
         (None, Some(v)) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
         (None, None) => String::new(),
     };
@@ -1006,17 +1063,11 @@ pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curren
         ui.spacing_mut().item_spacing.x = theme::GAP_XS;
         buffered_text(ui, ctx, path, display, theme::LENGTH_WIDTH, move |t| {
             let t = t.trim();
-            if t.ends_with('%') || t.ends_with("px") {
-                let typed = Value::String(t.to_owned());
-                let (n, u) =
-                    split_length(&typed).ok_or_else(|| format!("expected a number, e.g. 50{}", unit.label()))?;
-                return Ok(length_value(n, u));
+            match (t.strip_suffix('%'), t.strip_suffix("px")) {
+                (Some(n), _) => length_value(n, Notation::Percent),
+                (None, Some(n)) => length_value(n, Notation::Px),
+                (None, None) => length_value(t, notation),
             }
-            let n: f64 = t.parse().map_err(|_| format!("expected a number, e.g. 50 ({})", unit.hint()))?;
-            if unit == LengthUnit::Px && n.fract() != 0.0 {
-                return Err("pixels are whole numbers".to_owned());
-            }
-            Ok(length_value(n, unit))
         });
         let mut chosen = unit;
         let combo = combo((path, "unit")).selected_text(unit.label()).width(theme::LENGTH_UNIT_WIDTH);
@@ -1028,12 +1079,40 @@ pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curren
             })
             .response
             .on_hover_text(unit.hint());
-        if chosen != unit {
-            ctx.state.length_units.insert(path.clone(), chosen);
-            ctx.state.buffers.remove(path);
-            if let Some((n, _)) = parsed {
-                ctx.set(path, length_value(n, chosen));
+        // The number a switch to pixels rounded, while the value is still that rounded number.
+        let rounded_from = match (&written, ctx.state.length_rounded.get(path)) {
+            (Some((n, Notation::Px | Notation::Bare)), Some((rounded, original))) if n == rounded => {
+                Some(original.clone())
             }
+            _ => None,
+        };
+        if let Some(original) = &rounded_from {
+            ui.label(RichText::new(format!("{} {original}", s::LENGTH_ROUNDED)).size(theme::SMALL_SIZE).weak())
+                .on_hover_text(s::LENGTH_ROUNDED_HINT);
+        }
+        if chosen == unit {
+            return;
+        }
+        ctx.state.length_units.insert(path.clone(), chosen);
+        ctx.state.buffers.remove(path);
+        let Some((number, _)) = written else { return };
+        let value = match chosen {
+            LengthUnit::Percent => length_value(rounded_from.as_deref().unwrap_or(&number), Notation::Percent),
+            LengthUnit::Px => {
+                let whole = whole_pixels(&number).unwrap_or_else(|| number.clone());
+                if whole != number {
+                    ctx.state.length_rounded.insert(path.clone(), (whole.clone(), number.clone()));
+                }
+                length_value(&whole, Notation::Px)
+            }
+        };
+        match value {
+            Ok(v) => {
+                ctx.doc.end_edit();
+                ctx.set(path, v);
+                ctx.doc.end_edit();
+            }
+            Err(e) => ctx.error(e),
         }
     });
 }
@@ -1348,19 +1427,41 @@ mod tests {
         }
     }
 
-    /// Lengths are a number and a unit: a bare number is pixels, `"NN%"` percent (`"400px"` is
-    /// pixels too); the value is written back in the same notation.
+    /// Lengths are a number and a notation: a bare number is pixels, `"NNpx"` explicit pixels,
+    /// `"NN%"` percent; the number is kept as it is written (`33.3`, not the f32 value), and only
+    /// lengths the configuration reads are written (P6v11-N1, N2).
     #[test]
-    fn lengths_are_a_number_and_a_unit() {
+    fn lengths_are_a_number_and_a_notation() {
         let s = |t: &str| Value::String(t.to_owned());
-        assert_eq!(split_length(&Value::Integer(99)), Some((99.0, LengthUnit::Px)));
-        assert_eq!(split_length(&s("99%")), Some((99.0, LengthUnit::Percent)));
-        assert_eq!(split_length(&s("33.5%")), Some((33.5, LengthUnit::Percent)));
-        assert_eq!(split_length(&s("400px")), Some((400.0, LengthUnit::Px)));
+        let n = |t: &str, notation| Some((t.to_owned(), notation));
+        assert_eq!(split_length(&Value::Integer(99)), n("99", Notation::Bare));
+        assert_eq!(split_length(&Value::Float(99.5)), n("99.5", Notation::Bare));
+        assert_eq!(split_length(&s("99%")), n("99", Notation::Percent));
+        assert_eq!(split_length(&s("33.3%")), n("33.3", Notation::Percent));
+        assert_eq!(split_length(&s("400px")), n("400", Notation::Px));
         assert_eq!(split_length(&s("wide")), None);
-        assert_eq!(length_value(99.0, LengthUnit::Px), Value::Integer(99));
-        assert_eq!(length_value(99.0, LengthUnit::Percent), s("99%"));
-        assert_eq!(length_value(33.5, LengthUnit::Percent), s("33.5%"));
+        assert_eq!(split_length(&s("inf%")), None);
+        assert_eq!(length_value("99", Notation::Bare), Ok(Value::Integer(99)));
+        assert_eq!(length_value("99", Notation::Px), Ok(s("99px")));
+        assert_eq!(length_value("33.3", Notation::Percent), Ok(s("33.3%")));
+        for (typed, notation) in [
+            ("inf", Notation::Percent),
+            ("NaN", Notation::Percent),
+            ("1e5", Notation::Percent),
+            ("1e12", Notation::Bare),
+            ("1000000000000", Notation::Bare),
+            ("12.5", Notation::Px),
+            ("", Notation::Bare),
+            ("1.2.3", Notation::Percent),
+        ] {
+            assert!(length_value(typed, notation).is_err(), "{typed} {notation:?}");
+        }
+        // Whatever is written is a length the configuration reads.
+        for (number, notation) in [("99", Notation::Bare), ("-5", Notation::Px), ("33.3", Notation::Percent)] {
+            let v = length_value(number, notation).unwrap();
+            let text = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            assert!(text.parse::<tessera_core::rules::Length>().is_ok(), "{text}");
+        }
     }
 
     /// Draws [`edit_length`] for `path` with `events` as input; the texts with their centres.
@@ -1388,7 +1489,7 @@ mod tests {
 
     /// User report: `geometry = { width = 99, … }` was meant as 99 % but is 99 pixels. The field
     /// shows the number with its unit next to it; switching the unit to % keeps the number and
-    /// writes `"99%"` (and back to px writes `99`).
+    /// writes `"99%"`; back to px writes `"99px"`.
     #[test]
     fn a_length_shows_its_unit_and_switches_the_notation() {
         let mut doc = t::doc("[[rules]]\nexe = \"chrome.exe\"\ngeometry = { width = 99, height = 99 }\n");
@@ -1412,7 +1513,8 @@ mod tests {
         };
         switch(&mut doc, &mut state, "px", "%");
         assert_eq!(doc.effective_value(&path), Some(&Value::String("99%".into())));
+        // A deliberate switch to pixels writes them with their unit (P6v11-N3).
         switch(&mut doc, &mut state, "%", "px");
-        assert_eq!(doc.effective_value(&path), Some(&Value::Integer(99)));
+        assert_eq!(doc.effective_value(&path), Some(&Value::String("99px".into())));
     }
 }
