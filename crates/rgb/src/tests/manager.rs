@@ -275,24 +275,48 @@ fn render_and_update_config_never_wait_for_the_network() {
         "openrgb": { "host": "127.0.0.1", "port": silent.port(), "auto_add": false },
         "devices": [{ "name": "Ram", "backend": "openrgb" }]
     }));
-    // The answer that never comes is waited for a minute (the test timing): a call that waited
-    // for the worker would take about that long, so the bound of 10 s tells the two apart also
-    // on a machine that stands still for a few seconds.
-    let bound = Duration::from_secs(10);
+    // The answer that never comes is waited for a minute (the test timing).
     let mut m = crate::DeviceManager::with_timing(&cfg, fast_timing());
     wait_for("the connection", T, || (silent.connections() > 0).then_some(()));
-    let start = Instant::now();
-    for _ in 0..100 {
-        m.render(&gradient, 1.0);
+    // The same calls on a manager whose server answers are the reference: they take as long as
+    // the calls above should, also on a loaded machine. Taking 100 ms, or not more than four
+    // times the reference measured right after, counts; a call that waited for the worker (even
+    // a few milliseconds each time) does not. A round that misses is measured again, up to five
+    // times, since a thread may stand still during one measurement but not the other.
+    let server = MockOpenRgb::start(vec![TestController::new("Ram", &[("A", 4)])], Some(3));
+    let reference_cfg = config(json!({
+        "enabled": true,
+        "openrgb": { "host": "127.0.0.1", "port": server.port(), "auto_add": false },
+        "devices": [{ "name": "Ram", "backend": "openrgb" }]
+    }));
+    let mut reference = manager(&reference_cfg);
+    wait_state(&reference, "Ram", ConnectionState::Connected);
+    let calls = |m: &mut crate::DeviceManager, cfg: &tessera_config::RgbConfig| {
+        let start = Instant::now();
+        for _ in 0..100 {
+            m.render(&gradient, 1.0);
+        }
+        m.all_off();
+        m.update_config(cfg);
+        let _ = m.devices();
+        start.elapsed()
+    };
+    let mut rounds = Vec::new();
+    loop {
+        let waiting = calls(&mut m, &cfg);
+        let answered = calls(&mut reference, &reference_cfg);
+        if waiting <= Duration::from_millis(100) || waiting <= answered * 4 {
+            break;
+        }
+        rounds.push((waiting, answered));
+        assert!(rounds.len() < 5, "(waiting for the network, reference) in each round: {rounds:?}");
     }
-    m.all_off();
-    m.update_config(&cfg);
-    let _ = m.devices();
-    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
-    // Shutdown is bounded even while a worker waits for a reply.
+    drop(reference);
+    // Shutdown is bounded even while a worker waits for a reply (a minute; the shutdown takes
+    // `LINGER` at most).
     let start = Instant::now();
     m.shutdown();
-    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 
     // With an answer waited for 1 s, the device fails with a clear message. (On a loaded
     // machine another failure may come first, e.g. a reconnect the server is slow to accept.)

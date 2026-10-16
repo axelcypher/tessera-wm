@@ -1087,6 +1087,7 @@ mod tests {
 
     #[test]
     fn repeated_failures_are_warned_once() {
+        crate::test_tracing::install();
         let recorder = Recorder::default();
         tracing::subscriber::with_default(recorder.clone(), || {
             let mut ctx = ctx(WorkerKey::Wled { host: "10.0.0.2".into(), port: 21324 }, Vec::new());
@@ -1114,6 +1115,7 @@ mod tests {
 
     #[test]
     fn device_errors_are_warned_once_across_reconnects() {
+        crate::test_tracing::install();
         let recorder = Recorder::default();
         tracing::subscriber::with_default(recorder.clone(), || {
             let spec = DeviceSpec {

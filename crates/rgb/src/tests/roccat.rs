@@ -3,7 +3,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -11,7 +11,7 @@ use super::support::*;
 use crate::ConnectionState;
 use crate::color::Rgb;
 use crate::hid::HidDevice;
-use crate::roccat::LED_COUNT;
+use crate::roccat::{KEEPALIVE, LED_COUNT};
 
 const T: Duration = WAIT;
 
@@ -24,6 +24,8 @@ struct Mouse {
     /// Control reports received (`true`: host control).
     controls: Vec<bool>,
     led_reports: usize,
+    /// When the last LED report came.
+    last_report: Option<Instant>,
     /// LED reports received while the mouse showed its own effect.
     ignored: usize,
     /// Refuses every report (another program holds the mouse).
@@ -63,6 +65,7 @@ impl SimDevice for Mouse {
                     assert_eq!(data[5 + i * 4], 0);
                 }
                 self.led_reports += 1;
+                self.last_report = Some(Instant::now());
             }
             id => panic!("unexpected feature report {id:#04x}"),
         }
@@ -165,12 +168,26 @@ fn unchanged_frames_wait_for_the_keepalive() {
         (mouse.lock().unwrap().led_reports > 0).then_some(())
     });
     std::thread::sleep(Duration::from_millis(50));
-    let before = mouse.lock().unwrap().led_reports;
+    let (before, last) = {
+        let s = mouse.lock().unwrap();
+        (s.led_reports, s.last_report)
+    };
     for _ in 0..20 {
         m.render(&solid, 1.0);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(mouse.lock().unwrap().led_reports, before, "identical frames were sent again");
+    let added = mouse.lock().unwrap().led_reports - before;
+    // The worker restarts the keepalive after its last report went out, so none is due before
+    // KEEPALIVE after the mouse got that report. On a loaded machine the loop above may take
+    // longer: then at most one report per KEEPALIVE since may have come (as for QMK).
+    let since = last.map_or(Duration::ZERO, |t| t.elapsed());
+    if since < KEEPALIVE {
+        assert_eq!(added, 0, "identical frames were sent again");
+    } else {
+        let most = (since.as_millis() / KEEPALIVE.as_millis()) as usize;
+        assert!(added <= most, "{added} reports in {since:?}: identical frames were sent again");
+    }
+    let before = before + added;
     wait_for("the keepalive", Duration::from_millis(1600), || {
         (mouse.lock().unwrap().led_reports > before).then_some(())
     });

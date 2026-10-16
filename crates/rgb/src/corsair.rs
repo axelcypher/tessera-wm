@@ -287,14 +287,16 @@ impl Channel {
         self.link.write(&buf)?;
         let deadline = Instant::now() + REPLY_TIMEOUT;
         loop {
+            // Read first, then judge the deadline: a reply that arrived while this thread stood
+            // still past it (a loaded machine) is still taken, with one read of what is waiting.
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
             match self.link.read(left)? {
                 Some(report) => {
                     if let Some(reply) = parse_reply(&report) {
                         return Ok(Some(reply));
+                    }
+                    if left.is_zero() {
+                        return Ok(None);
                     }
                 }
                 None => return Ok(None),
@@ -690,5 +692,28 @@ mod tests {
         assert!(coolit.model.contains("CoolIT") && coolit.note.contains("pump LED"), "{coolit:?}");
         assert_eq!(coolit.backend, Some(RgbBackend::CorsairHydro));
         assert_eq!(identify(VID, 0x0C21).unwrap().backend, Some(RgbBackend::CorsairHydro));
+    }
+
+    /// A link whose write takes longer than the reply may take (a worker thread that stood
+    /// still): the reply is waiting when the exchange reads.
+    struct Stalling(Option<Vec<u8>>);
+
+    impl HidLink for Stalling {
+        fn write(&mut self, _data: &[u8]) -> io::Result<()> {
+            std::thread::sleep(REPLY_TIMEOUT + Duration::from_millis(30));
+            self.0 = Some(vec![0; REPORT_LEN + 1]);
+            Ok(())
+        }
+
+        fn read(&mut self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.0.take())
+        }
+    }
+
+    /// P5v10-N3: a reply that came is read even if the deadline passed meanwhile.
+    #[test]
+    fn a_reply_that_came_is_read_after_the_deadline() {
+        let mut channel = Channel::new(Box::new(Stalling(None)));
+        assert!(channel.exchange(CMD_STATUS, Some(SUB_STATUS), &[]).unwrap().is_some());
     }
 }
