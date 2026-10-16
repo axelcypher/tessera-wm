@@ -38,19 +38,19 @@ Alle Phasen sind bestanden (Schwelle 8.5). Angegeben ist der letzte Versuch.
 
 | Phase | Note |
 |---|---|
-| 1 Core | 8.7 |
+| 1 Core | 8.9 |
 | 2 Konfiguration, IPC, CLI | 9.0 |
-| 3 Daemon | 8.8 |
+| 3 Daemon | 8.9 |
 | 4 Bar | 8.9 |
-| 5 Wallpaper/RGB | 9.0 |
-| 6 Einstellungen | 9.2 |
+| 5 Wallpaper/RGB | 9.1 |
+| 6 Einstellungen (inkl. Politur und Scry-Design) | 8.8 |
 | 7 Doku, CI, Release | 9.2 |
-| 8 Community-Regeln (komorebis `applications.json`) | 9.0 |
+| 8 Community-Regeln (komorebis `applications.json`) | 8.9 |
 | 9 Wallpaper-Widgets (Audio-Trace) | 9.0 |
 | 10 Desktop-Icons | 9.1 |
-| 11 Wallpaper-Canvas über alle Monitore, Bild/Video | 9.2 |
+| 11 Wallpaper-Canvas über alle Monitore, Bild/Video | 9.3 |
 | 12 RGB-Canvas | 9.1 |
-| 13 Stapel-Gruppen in Regeln | 9.0 |
+| 13 Stapel-Gruppen in Regeln | 9.1 |
 
 Alle Korrekturen nach den ersten Abnahmen sind in Nachtrags-Reviews derselben Phasen geprüft
 (Stand 16.10.2026). Offen sind nur niedrige Befunde; sie stehen unter „Offene Punkte“ in
@@ -77,6 +77,13 @@ P11v4-N1).
 - **Desktop-Icons:**
   - Deckkraft, Ein- und Ausblenden und Auto-Hide, konfiguriert über `[desktop_icons]`;
   - Befehle `toggle-desktop-icons`, `show-desktop-icons` und `hide-desktop-icons`.
+- **Einstellungsoberfläche überarbeitet** (16.10.2026, vom Auftraggeber vorgezogen): feste und
+  bekannte Wertemengen als Auswahlfelder, nur geltende Felder (RGB je Backend, Bar-Widgets je
+  Art), Längen mit `px`/`%`, Gestaltung wie die Einstellungen von Scry, aber kompakt (Tabelle in
+  `docs/settings.md`, Abschnitt „Look“).
+- **Regeln:** `float` zwingt keine Popups, Menüs oder Tool-Fenster mehr in die Verwaltung (wie
+  komorebi); erzwingen geht mit `manage`/`tile`. Winzige Geometrien in Pixeln lösen eine Warnung
+  aus („did you mean percent?“).
 - **Stapel-Gruppen in Regeln** (Wunsch vom 15.10.2026): `stack = "<gruppe>"` in `[[rules]]`
   legt Fenster derselben Gruppe pro Workspace in einen gemeinsamen Stapel; in den Einstellungen
   das Feld „Stack group“ auf der Seite „App rules“. Abnahme als Phase 13.
@@ -94,7 +101,7 @@ P11v4-N1).
 
 1. **Pull Request `dev` → `main`** (geöffnet am 16.10.2026); der Auftraggeber merged. GitHub
    Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
-2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.8 (`dist\`,
+2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.12 (`dist\`,
    Checkliste unten). Befunde daraus beheben.
 3. Die offenen niedrigen Befunde aus `docs/reviews/README.md` abarbeiten.
 4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
@@ -151,11 +158,17 @@ waren dort noch nicht installiert.
   - [ ] Einstellungsseite „App rules“.
 - [ ] **Autostart:** Schalter in den Einstellungen, Anmeldung, „Fix“ nach dem Verschieben der
   Installation.
+- [ ] **Chrome-Popups** (Download-Blase, Menüs) bleiben mit einer `float`-Regel für
+  `chrome.exe` unberührt; Bild-im-Bild schwebt mit dem Beispiel aus `docs/configuration.md`.
+- [ ] **Einstellungen:** Auswahlfelder, Felder je RGB-Backend, USB-Geräte als `match`-Vorschläge,
+  Hell/Dunkel, Schrift (Segoe UI Variable), Dichte.
 - [ ] **Stapel-Gruppen:** zwei Anwendungen mit derselben `stack`-Gruppe öffnen; landen sie in
   einem Stapel (auch auf einem anderen Workspace über `workspace = …`)? Bleibt ein herausgezogenes
   Fenster draußen?
-- [ ] **Upgrade per MSI bei laufendem Tessera:**
-  - [ ] mit voller Oberfläche und mit `/qn`;
+- [x] **Upgrade per MSI bei laufendem Tessera** mit voller Oberfläche: am 16.10.2026 von 0.1.0.7
+  auf 0.1.0.10 erfolgreich (Restart Manager beendet Tessera, 3 s später läuft es wieder mit allen
+  Monitoren und der Sitzung). Offen bleiben:
+  - [ ] mit `/qn`;
   - [ ] Einstellungen offen, mit und ohne ungespeicherte Änderungen (Ablehnung, „Retry“);
   - [ ] Starten Daemon und Einstellungen danach wieder, und zwar **nicht** erhöht?
   - [ ] ein laufendes `tesserac log -f` (Konsolenprogramm ohne Fenster);

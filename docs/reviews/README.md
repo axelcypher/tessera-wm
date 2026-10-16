@@ -191,9 +191,10 @@ abgelegt und begründet die vergebene Note.
   `dbc1382` bestanden (8.9, 8.9, 9.1, 8.9). Nutzermeldung behoben: Eine `float`-Regel zwingt keine
   Popups mehr in die Verwaltung (Chromes Download-Blase), wie bei komorebi; Sammelregeln der
   Community ziehen keine Menüs und Tooltips mehr an. P3v7-N1, P1v9-N1/N2 und P13v3-N1 behoben.
-  Offen, alle niedrig (in Arbeit): P8v8-N1/P1v10-N1 (eine eigene `float`-Regel nach einem
-  `manage` – auch der Community – lässt ein von der Heuristik abgelehntes Fenster unverwaltet),
-  P8v8-N2 (Bild-im-Bild-Beispiel greift nicht), P13v4-N1 (Fokus-Tests ohne Prüfkraft).
+  Die drei niedrigen Befunde daraus sind in `80c288f` behoben: P8v8-N1/P1v10-N1 (jede passende
+  `manage`/`tile`-Regel in jeder Schicht erzwingt die Verwaltung, `float` entscheidet nur noch
+  über das Schweben), P8v8-N2 (Bild-im-Bild-Beispiel für Chromium und Firefox, mit Test gegen die
+  Community-Datei), P13v4-N1 (Fokus-Tests mit Gegenprobe).
 - **Dritte Nachprüfung Einstellungen, RGB, Wallpaper am 16.10.2026 (Versuche 6/11, 5/11,
   11/6):** bestanden (8.8, 9.1, 9.3). P6v10-N1 bis N8 (u. a. Schrift-Absturz, Hilfezeilen 41–47 px),
   P5v10-N1 bis N4, Happy Eyeballs (`localhost` auf IPv4-Server 250 ms statt 2 s) und P11v5-N1
