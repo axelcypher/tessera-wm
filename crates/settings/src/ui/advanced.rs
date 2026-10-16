@@ -1,11 +1,12 @@
 //! The raw TOML editor: the complete file as text, syntax-checked before it is applied. The
 //! text and its rules for saving live in [`crate::raw_text`].
 
-use eframe::egui::{self, Color32, FontId, RichText, TextFormat, Ui, text::LayoutJob};
+use eframe::egui::{self, FontId, RichText, TextFormat, Ui, text::LayoutJob};
 
 use crate::raw_text::{self, RawText};
 use crate::strings as s;
 
+use super::theme::Syntax as Palette;
 use super::widgets::{self, Ctx};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
@@ -26,17 +27,17 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
         }
         match &check {
             Ok(()) => {
-                ui.label(RichText::new(s::RAW_SYNTAX_OK).color(widgets::OK));
+                ui.label(RichText::new(s::RAW_SYNTAX_OK).color(widgets::ok()));
             }
             Err(e) => {
-                let summary = RichText::new(format!("⛔ {}", raw_text::summary(e))).color(widgets::ERROR);
+                let summary = RichText::new(format!("⛔ {}", raw_text::summary(e))).color(widgets::error());
                 ui.add(egui::Label::new(summary).truncate()).on_hover_text(RichText::new(e).monospace());
             }
         }
     });
     ui.horizontal(|ui| {
         if stale {
-            ui.label(RichText::new(s::RAW_STALE).color(widgets::WARNING));
+            ui.label(RichText::new(s::RAW_STALE).color(widgets::warning()));
         } else if raw.has_unapplied() {
             ui.label(RichText::new(s::RAW_UNAPPLIED).weak());
         } else {
@@ -64,37 +65,13 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>, raw: &mut RawText) {
     });
     // The full message (with the line and a pointer to the column) below the editor.
     if let Err(e) = &check {
-        ui.label(RichText::new(e).monospace().color(widgets::ERROR));
+        ui.label(RichText::new(e).monospace().color(widgets::error()));
     }
 }
 
-/// Colours of the highlighter.
-struct Palette {
-    comment: Color32,
-    header: Color32,
-    key: Color32,
-    string: Color32,
-    other: Color32,
-}
-
+/// Colours of the highlighter ([`super::theme::syntax`]).
 fn palette(dark: bool) -> Palette {
-    if dark {
-        Palette {
-            comment: Color32::from_rgb(0x7f, 0x84, 0x9c),
-            header: Color32::from_rgb(0x89, 0xb4, 0xfa),
-            key: Color32::from_rgb(0xf5, 0xc2, 0xe7),
-            string: Color32::from_rgb(0xa6, 0xe3, 0xa1),
-            other: Color32::from_rgb(0xcd, 0xd6, 0xf4),
-        }
-    } else {
-        Palette {
-            comment: Color32::from_rgb(0x6c, 0x6f, 0x85),
-            header: Color32::from_rgb(0x1e, 0x66, 0xf5),
-            key: Color32::from_rgb(0x88, 0x39, 0xef),
-            string: Color32::from_rgb(0x40, 0xa0, 0x2b),
-            other: Color32::from_rgb(0x4c, 0x4f, 0x69),
-        }
-    }
+    super::theme::syntax(dark)
 }
 
 /// Splits one line into highlighted spans: (byte range, kind).

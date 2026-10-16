@@ -60,7 +60,7 @@ fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &st
     let parsed = parse_hotkey(&text);
     let mut edit = egui::TextEdit::singleline(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
     if parsed.is_err() {
-        edit = edit.text_color(widgets::ERROR);
+        edit = edit.text_color(widgets::error());
     }
     let resp = ui.add(edit);
     let resp = match &parsed {
@@ -185,7 +185,7 @@ fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 .desired_width(175.0)
                 .font(egui::TextStyle::Monospace);
             if !keys_ok {
-                keys = keys.text_color(widgets::ERROR);
+                keys = keys.text_color(widgets::error());
             }
             let keys = ui.add(keys);
             let current = draft.keys.clone();
@@ -196,7 +196,7 @@ fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 .desired_width(240.0)
                 .font(egui::TextStyle::Monospace);
             if !command_ok {
-                command = command.text_color(widgets::ERROR);
+                command = command.text_color(widgets::error());
             }
             let command = ui.add(command);
             if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
@@ -349,7 +349,7 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 let nested: Vec<String> =
                     ctx.doc.problems().under(&kp).filter(|p| p.path != kp).map(|p| p.message.clone()).collect();
                 if !nested.is_empty() {
-                    ui.label(RichText::new("⛔").color(widgets::ERROR)).on_hover_text(nested.join("\n"));
+                    ui.label(RichText::new("⛔").color(widgets::error())).on_hover_text(nested.join("\n"));
                 }
             });
             ui.add_enabled_ui(whole, |ui| {
@@ -515,7 +515,7 @@ fn new_mode_row(ui: &mut Ui, ctx: &mut Ctx<'_>, modes_path: &KeyPath) {
                 .desired_width(175.0)
                 .font(egui::TextStyle::Monospace);
             if !keys_ok {
-                edit = edit.text_color(widgets::ERROR);
+                edit = edit.text_color(widgets::error());
             }
             ui.add(edit);
             record_button(ui, ctx, CaptureTarget::NewMode, &keys);
@@ -564,10 +564,7 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let mp = modes_path.key(name.clone());
         let locked = ctx.locked(&mp);
         let mut title = RichText::new(format!("Mode \"{name}\"")).strong();
-        if let Some(sev) = ctx.doc.worst_under(&mp) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&mp));
         let in_file = ctx.doc.user_value(&mp).is_some();
         let remove = generic::collapsing_with_menu(
             ui,

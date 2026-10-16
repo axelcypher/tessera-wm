@@ -99,7 +99,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let when = s.last_error_at.map(|t| format!(" ({})", relative_time(t, now))).unwrap_or_default();
         ui.label(
             RichText::new(format!("The last check failed{when}: {e}. The last good version stays in use."))
-                .color(widgets::ERROR),
+                .color(widgets::error()),
         );
     }
     if !s.skipped.is_empty() {
@@ -124,7 +124,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             RichText::new(format!(
                 "{n} community ignore rule(s) still apply to some windows of your rules (hover for details)."
             ))
-            .color(widgets::WARNING),
+            .color(widgets::warning()),
         )
         .on_hover_text(details.join("\n"));
     }
@@ -258,7 +258,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                         if entry.rule_excluded(rule, &exclude) {
                             text = text.strikethrough().weak();
                         } else if !still.is_empty() {
-                            text = text.color(widgets::WARNING);
+                            text = text.color(widgets::warning());
                         } else if by.is_some() {
                             text = text.italics().weak();
                         }
@@ -368,7 +368,7 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             match rules::matching_windows(&table, &ctx.live.windows) {
                 Ok(m) => widgets::hint(ui, &format!("Matches {} of the open windows.", m.len())),
                 Err(e) => {
-                    ui.label(RichText::new(e).color(widgets::ERROR));
+                    ui.label(RichText::new(e).color(widgets::error()));
                 }
             }
             if ui.button(format!("{} rule", s::ADD)).clicked() {
@@ -464,9 +464,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
 
 /// Where the values of a choice come from, or why there are none (ⓘ with a tooltip).
 fn note(ui: &mut Ui, c: &choices::Choices) {
-    if let Some(n) = &c.note {
-        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
-    }
+    widgets::note_icon(ui, c.note.as_deref());
 }
 
 fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -484,10 +482,7 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let p = path.index(i);
         let summary = rule.as_table().map(rules::summary).unwrap_or_default();
         let mut title = RichText::new(format!("{}. {summary}", i + 1));
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&p));
         let action = generic::collapsing_with_menu(
             ui,
             ctx,
@@ -577,14 +572,14 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
                 widgets::hint(ui, &text);
             }
             Err(e) => {
-                ui.label(RichText::new(e).color(widgets::ERROR));
+                ui.label(RichText::new(e).color(widgets::error()));
             }
         }
         // Windows of the rule that a community `ignore` keeps ignored (as Tessera reports it for
         // the saved rules; the ignored windows are not in the window list).
         let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
         for u in rules::uncovered_for(&rule, uncovered) {
-            ui.label(RichText::new(uncovered_text(u)).color(widgets::WARNING));
+            ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
         }
     }
 }

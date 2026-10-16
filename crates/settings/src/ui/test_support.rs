@@ -42,6 +42,7 @@ pub(crate) fn render(
     body: impl Fn(&mut Ui, &mut Ctx<'_>),
 ) -> Vec<String> {
     let egui_ctx = egui::Context::default();
+    super::theme::install(&egui_ctx);
     let mut texts = Vec::new();
     for _ in 0..3 {
         let input = egui::RawInput {
@@ -60,6 +61,11 @@ pub(crate) fn render(
         }
     }
     texts
+}
+
+/// Draws `body` like [`render`] when only what it does to the document matters.
+pub(crate) fn show(d: &mut Document, state: &mut UiState, live: &Live, body: impl Fn(&mut Ui, &mut Ctx<'_>)) {
+    let _ = render(d, state, live, body);
 }
 
 /// A window manager state with the monitors `names` (index 0, 1, …; 1920 × 1080 side by side).

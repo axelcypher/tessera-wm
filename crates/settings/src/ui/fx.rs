@@ -79,7 +79,7 @@ pub(crate) fn package_combo_with(
         for p in packages {
             let mut text = RichText::new(&p.name);
             if p.error.is_some() {
-                text = text.color(widgets::ERROR);
+                text = text.color(widgets::error());
             }
             let resp = ui.selectable_label(p.name == current, text);
             let hover = p.error.clone().unwrap_or_else(|| p.description.clone());
@@ -90,7 +90,7 @@ pub(crate) fn package_combo_with(
         }
     });
     if !current.is_empty() && !packages.iter().any(|p| p.name == current) && !scenes.contains(&current) {
-        ui.label(RichText::new("⚠ not installed").color(widgets::WARNING));
+        ui.label(RichText::new("⚠ not installed").color(widgets::warning()));
     }
 }
 

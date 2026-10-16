@@ -1196,3 +1196,31 @@ fn deciding_never_waits_for_media_files() {
     assert!(out.plan.is_some(), "a replaced file gets a new plan");
     assert_eq!(key(&f).1, time(2));
 }
+
+/// Only requests that name or list packages wait for a scan, and not when the machine policy
+/// refuses them anyway; before the first scan `wallpaper set` says that it appears later.
+#[test]
+fn only_requests_that_can_use_a_scan_wait_for_it() {
+    let tmp = TempDir::new("service-scan-for");
+    let user = tmp.path().join("user");
+    let search: SearchFn =
+        Arc::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
+    let mut service =
+        Service::new(&config("[wallpaper]\nenabled = true\n"), PathBuf::from("tessera.toml"), None, search);
+    let (post, _inputs) = crossbeam_channel::unbounded::<Input>();
+    service.work_in_background(move |input| {
+        let _ = post.send(input);
+    });
+    let set = FxRequest::SetWallpaper { monitor: None, name: "plasma".into() };
+    assert!(service.scan_for(&FxRequest::ListWallpapers).is_some());
+    assert!(service.scan_for(&set).is_some());
+    assert!(service.scan_for(&FxRequest::Status).is_none());
+    let (response, _) = service.request(set.clone(), &RuntimeInfo::default());
+    match response {
+        Response::Ok { message: Some(m) } => assert!(m.contains("appears once the package directories"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    service.set_locked_keys(vec!["wallpaper".into()]);
+    assert!(service.scan_for(&set).is_none(), "a refused request is answered at once");
+    assert!(service.scan_for(&FxRequest::ListWallpapers).is_some());
+}
