@@ -28,6 +28,8 @@ tessera-core.workspace = true
 tessera-config.workspace = true
 tessera-ipc.workspace = true
 tessera-common.workspace = true
+# Lists the USB devices for the `match` of USB RGB devices (only reads the device list).
+tessera-rgb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

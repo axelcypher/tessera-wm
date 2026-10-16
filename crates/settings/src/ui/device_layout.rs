@@ -11,6 +11,8 @@
 //! asked again: once a second while the live colours are shown, otherwise every few seconds (the
 //! monitors are updated with every answer).
 
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
@@ -24,6 +26,7 @@ use crate::device_layout::{
 use crate::keypath::KeyPath;
 use crate::worker::Job;
 
+use super::generic;
 use super::widgets::{self, Action, Ctx};
 
 /// Height of the canvas in points.
@@ -98,7 +101,17 @@ pub(crate) struct DeviceLayoutEditor {
     arrangement: Vec<Monitor>,
     /// The canvas image as a texture, and the answer it belongs to.
     texture: Option<(egui::TextureHandle, u64)>,
+    /// A file dialog for a QMK layout file that is open: the key it fills in and where its
+    /// answer arrives.
+    picking: Option<(KeyPath, PickedFile)>,
+    /// The backend chosen in the "New device" row of the Lighting tab.
+    new_backend: RgbBackend,
+    /// The name typed into the "New device" row.
+    new_name: String,
 }
+
+/// Where the answer of a file dialog arrives (see [`crate::platform::pick_file`]).
+type PickedFile = Receiver<Result<Option<PathBuf>, String>>;
 
 impl Default for DeviceLayoutEditor {
     fn default() -> Self {
@@ -119,6 +132,9 @@ impl Default for DeviceLayoutEditor {
             shown_pass: None,
             arrangement: Vec::new(),
             texture: None,
+            picking: None,
+            new_backend: RgbBackend::Openrgb,
+            new_name: String::new(),
         }
     }
 }
@@ -252,6 +268,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 
 fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     poll(ui, ctx, ed);
+    take_picked_file(ui, ctx, &mut ed.picking);
     let fetched = ctx.live.rgb.clone();
     let list = KeyPath::parse("rgb.devices");
     let items = layout::items(&ctx.doc.own_items(&list));
@@ -287,7 +304,7 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
     });
     ui.add_space(6.0);
     match ed.selected.and_then(|i| scene.item(i)) {
-        Some(item) => inspector(ui, ctx, &scene, item),
+        Some(item) => inspector(ui, ctx, &scene, item, &mut ed.picking),
         None => {
             widgets::hint(ui, "Select a device (in the list or on the canvas) to set its exact place, size and shape.")
         }
@@ -941,15 +958,18 @@ fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], label
     let mut stopped = false;
     ui.horizontal(|ui| {
         for (value, label) in v.iter_mut().zip(labels) {
+            let before = *value;
+            // A value outside the range stays as it is until it is edited.
             let resp = ui.add(
                 egui::DragValue::new(value)
                     .speed(1.0)
                     .range(min..=100_000.0)
+                    .clamp_existing_to_range(false)
                     .max_decimals(0)
                     .prefix(format!("{label} "))
                     .suffix(" px"),
             );
-            changed |= resp.changed();
+            changed |= resp.changed() && value.to_bits() != before.to_bits();
             stopped |= resp.drag_stopped() || resp.lost_focus();
         }
     });
@@ -962,9 +982,9 @@ fn pair(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: [f32; 2], label
 }
 
 /// Whether a device is (or can be) one zone of a controller, so that zones are placed one by one:
-/// OpenRGB devices, and devices of any backend that name a `zone`.
+/// the devices whose backend reads `zone` (OpenRGB, Gigabyte Fusion 2), also without a zone yet.
 fn zoned(item: &Item) -> bool {
-    item.device.backend == RgbBackend::Openrgb || item.device.zone.is_some()
+    item.device.backend.uses("zone")
 }
 
 /// The LED shapes with their names in the editor.
@@ -996,7 +1016,13 @@ fn layout_value(layout: LedLayout) -> Value {
 }
 
 #[allow(clippy::too_many_lines)]
-fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
+fn inspector(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    scene: &Scene<'_>,
+    item: &Item,
+    picking: &mut Option<(KeyPath, PickedFile)>,
+) {
     let path = scene.list.index(item.index);
     let editable = scene.editable(ctx, item.index);
     let live = scene.live_device(item);
@@ -1043,161 +1069,482 @@ fn inspector(ui: &mut Ui, ctx: &mut Ctx<'_>, scene: &Scene<'_>, item: &Item) {
             }
         }
     });
-    if !item.on_desktop() {
-        ui.horizontal(|ui| {
-            widgets::hint(
-                ui,
-                &format!(
-                    "Uses canvas coordinates on monitor {} (drawn dashed). Put it on the desktop to place it freely.",
-                    scene.sample_monitor
-                ),
-            );
-            if ui.add_enabled(editable, egui::Button::new("Place on the desktop")).clicked() {
-                let table = layout::placed_table(&item.table, &item.rect(&scene.legacy), item.rotation());
-                replace_device(ctx, &path, table);
+    // Placed devices: where they are, their size, rotation and LED shape. Every device: the fields
+    // of its backend, like the Lighting tab shows them.
+    let placed = item.on_desktop().then(|| item.rect(&scene.legacy));
+    match placed {
+        None => {
+            ui.horizontal(|ui| {
+                widgets::hint(
+                    ui,
+                    &format!(
+                        "Uses canvas coordinates on monitor {} (drawn dashed). Put it on the desktop to place it \
+                         freely.",
+                        scene.sample_monitor
+                    ),
+                );
+                if ui.add_enabled(editable, egui::Button::new("Place on the desktop")).clicked() {
+                    let table = layout::placed_table(&item.table, &item.rect(&scene.legacy), item.rotation());
+                    replace_device(ctx, &path, table);
+                }
+            });
+        }
+        Some(rect) => {
+            if let Some((monitor, offset)) = layout::monitor_of(&scene.monitors, &rect) {
+                widgets::hint(
+                    ui,
+                    &format!(
+                        "Near monitor {} ({}): {:.0} px right and {:.0} px below its top-left corner.",
+                        monitor.index, monitor.name, offset[0], offset[1]
+                    ),
+                );
             }
-        });
-        return;
-    }
-    let rect = item.rect(&scene.legacy);
-    if let Some((monitor, offset)) = layout::monitor_of(&scene.monitors, &rect) {
-        widgets::hint(
-            ui,
-            &format!(
-                "Near monitor {} ({}): {:.0} px right and {:.0} px below its top-left corner.",
-                monitor.index, monitor.name, offset[0], offset[1]
-            ),
-        );
+        }
     }
     ui.add_enabled_ui(editable, |ui| {
         widgets::grid(ui, (&path, "device-layout"), |ui| {
-            let p = path.key("position");
-            row(ui, ctx, &p, "Position", "Top-left corner in desktop pixels (before the rotation).", |ui, ctx| {
-                pair(ui, ctx, &p, [rect.x, rect.y], ["x", "y"], -100_000.0);
-            });
-            let p = path.key("size");
-            row(ui, ctx, &p, "Size", "Width and height in desktop pixels.", |ui, ctx| {
-                pair(ui, ctx, &p, [rect.width, rect.height], ["w", "h"], 1.0);
-            });
-            let p = path.key("rotation");
-            row(ui, ctx, &p, "Rotation", "Clockwise, in degrees, around the centre.", |ui, ctx| {
-                let mut v = f64::from(item.rotation());
-                let resp =
-                    ui.add(egui::DragValue::new(&mut v).speed(0.5).range(-360.0..=360.0).max_decimals(1).suffix(" °"));
-                // The rotation replaces the whole table, like the arrow keys: a step of its own.
-                if resp.drag_started() || resp.gained_focus() {
-                    ctx.doc.end_edit();
-                }
-                if resp.changed() {
-                    let table = layout::placed_table(&item.table, &rect, v as f32);
-                    ctx.set(&path, Value::Table(table));
-                }
-                if resp.drag_stopped() || resp.lost_focus() {
-                    ctx.doc.end_edit();
-                }
-            });
-            let p = path.key("flip_x");
-            row(
-                ui,
-                ctx,
-                &p,
-                "Mirror",
-                "Mirror the LED positions inside the rectangle (e.g. a device seen from behind).",
-                |ui, ctx| {
-                    ui.horizontal(|ui| {
-                        for (key, label, current) in [
-                            ("flip_x", "left ↔ right", item.device.flip_x),
-                            ("flip_y", "top ↕ bottom", item.device.flip_y),
-                        ] {
-                            let mut v = current;
-                            if ui.checkbox(&mut v, label).changed() {
-                                let k = path.key(key);
-                                if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
-                            }
-                        }
-                    });
-                },
-            );
-            let p = path.key("layout");
-            row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
-                let current = item.device.layout;
-                egui::ComboBox::from_id_salt(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
-                    for (shape, name, help) in SHAPES {
-                        let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
-                        let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));
-                        if resp.on_hover_text(help).clicked() && current != shape {
-                            ctx.set(&p, layout_value(shape));
-                        }
+            if let Some(rect) = placed {
+                geometry_rows(ui, ctx, &path, item, rect);
+            }
+            device_rows(ui, ctx, &path, item, picking);
+        });
+        // Keys of another backend (or LED layout) that are set: why they do nothing, and Remove.
+        generic::unused_set_fields(ui, ctx, &path);
+    });
+}
+
+/// The rows of a placed device: position, size, rotation, mirroring, LED shape and order.
+fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, rect: DesktopRect) {
+    let p = path.key("position");
+    row(ui, ctx, &p, "Position", "Top-left corner in desktop pixels (before the rotation).", |ui, ctx| {
+        pair(ui, ctx, &p, [rect.x, rect.y], ["x", "y"], -100_000.0);
+    });
+    let p = path.key("size");
+    row(ui, ctx, &p, "Size", "Width and height in desktop pixels.", |ui, ctx| {
+        pair(ui, ctx, &p, [rect.width, rect.height], ["w", "h"], 1.0);
+    });
+    let p = path.key("rotation");
+    row(ui, ctx, &p, "Rotation", "Clockwise, in degrees, around the centre.", |ui, ctx| {
+        let before = f64::from(item.rotation());
+        let mut v = before;
+        let resp = ui.add(
+            egui::DragValue::new(&mut v)
+                .speed(0.5)
+                .range(-360.0..=360.0)
+                .clamp_existing_to_range(false)
+                .max_decimals(1)
+                .suffix(" °"),
+        );
+        // The rotation replaces the whole table, like the arrow keys: a step of its own.
+        if resp.drag_started() || resp.gained_focus() {
+            ctx.doc.end_edit();
+        }
+        if resp.changed() && v.to_bits() != before.to_bits() {
+            let table = layout::placed_table(&item.table, &rect, v as f32);
+            ctx.set(path, Value::Table(table));
+        }
+        if resp.drag_stopped() || resp.lost_focus() {
+            ctx.doc.end_edit();
+        }
+    });
+    let p = path.key("flip_x");
+    row(
+        ui,
+        ctx,
+        &p,
+        "Mirror",
+        "Mirror the LED positions inside the rectangle (e.g. a device seen from behind).",
+        |ui, ctx| {
+            ui.horizontal(|ui| {
+                for (key, label, current) in
+                    [("flip_x", "left ↔ right", item.device.flip_x), ("flip_y", "top ↕ bottom", item.device.flip_y)]
+                {
+                    let mut v = current;
+                    if ui.checkbox(&mut v, label).changed() {
+                        let k = path.key(key);
+                        if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
                     }
-                });
+                }
             });
-            if item.device.layout == LedLayout::Matrix {
-                let p = path.key("columns");
-                row(ui, ctx, &p, "Columns", "LEDs per row of the matrix.", |ui, ctx| {
-                    let current = i64::from(item.device.columns.unwrap_or(0));
-                    widgets::edit_int(ui, ctx, &p, current, Some(1), Some(10_000));
-                });
-            }
-            let p = path.key("reverse");
-            row(ui, ctx, &p, "Reverse order", "The last LED first (a strip that runs the other way).", |ui, ctx| {
-                widgets::edit_bool(ui, ctx, &p, item.device.reverse);
-            });
-            if item.device.backend == RgbBackend::Openrgb {
-                let p = path.key("match");
-                row(
-                    ui,
-                    ctx,
-                    &p,
-                    "Controller",
-                    "Part of the controller name in OpenRGB (default: the name).",
-                    |ui, ctx| {
-                        let current = item.device.matcher.clone().unwrap_or_default();
-                        widgets::edit_string(ui, ctx, &p, &current, &item.device.name);
-                    },
-                );
-            }
-            if zoned(item) {
-                let p = path.key("zone");
-                row(
-                    ui,
-                    ctx,
-                    &p,
-                    "Zone",
-                    "Only this zone of the controller, as its backend names it (OpenRGB's zone names; D_LED1 or \
-                     LED1 of a Gigabyte board, see docs/rgb.md).",
-                    |ui, ctx| {
-                        let current = item.device.zone.clone().unwrap_or_default();
-                        widgets::edit_string(ui, ctx, &p, &current, "e.g. Logo");
-                    },
-                );
-            }
-            if item.device.backend == RgbBackend::Qmk {
-                let p = path.key("layout_file");
-                row(
-                    ui,
-                    ctx,
-                    &p,
-                    "Layout file",
-                    "keyboard.json of a QMK keyboard with SignalRGB's module (the key positions).",
-                    |ui, ctx| {
-                        let current = item.device.layout_file.clone().unwrap_or_default();
-                        widgets::edit_string(
-                            ui,
-                            ctx,
-                            &p,
-                            &current,
-                            "C:\\Users\\me\\qmk_firmware\\keyboards\\…\\keyboard.json",
-                        );
-                    },
-                );
+        },
+    );
+    let p = path.key("layout");
+    row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
+        let current = item.device.layout;
+        egui::ComboBox::from_id_salt(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
+            for (shape, name, help) in SHAPES {
+                let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
+                let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));
+                if resp.on_hover_text(help).clicked() && current != shape {
+                    ctx.set(&p, layout_value(shape));
+                }
             }
         });
     });
+    if item.device.layout == LedLayout::Matrix {
+        let p = path.key("columns");
+        row(ui, ctx, &p, "Columns", "LEDs per row of the matrix.", |ui, ctx| {
+            let current = i64::from(item.device.columns.unwrap_or(0));
+            widgets::edit_int(ui, ctx, &p, current, Some(1), Some(10_000));
+        });
+    }
+    let p = path.key("reverse");
+    row(ui, ctx, &p, "Reverse order", "The last LED first (a strip that runs the other way).", |ui, ctx| {
+        widgets::edit_bool(ui, ctx, &p, item.device.reverse);
+    });
+}
+
+/// The keys of [`tessera_config::fx::RGB_BACKEND_KEYS`] the inspector shows for a device: those its
+/// backend reads and that apply to it ([`crate::choices::rgb_device_fields`]: no LED count for a
+/// fixed zone of a Fusion 2 board), in the backend's order. The generic editor of the Lighting
+/// tab shows the same ones.
+fn device_fields(item: &Item) -> Vec<&'static str> {
+    let unused = crate::choices::rgb_device_fields(&item.table);
+    item.device.backend.fields().iter().copied().filter(|k| !unused.iter().any(|u| u.key == *k)).collect()
+}
+
+/// The label and the help line of a backend key in the inspector, in the words of the backend.
+fn field_text(backend: RgbBackend, key: &str) -> (&'static str, &'static str) {
+    match (key, backend) {
+        ("match", RgbBackend::Openrgb) => (
+            "Controller",
+            "The controller in OpenRGB: a part of its name, \"Name #2\" the second of several (not set: the device's \
+             name).",
+        ),
+        ("match", _) => (
+            "USB device",
+            "vid:pid or a part of the product name of the device on this PC (not set: the first suitable device).",
+        ),
+        ("zone", RgbBackend::Openrgb) => {
+            ("Zone", "One zone of the controller as OpenRGB names it, e.g. Logo (not set: the whole controller).")
+        }
+        ("zone", _) => (
+            "Zone",
+            "An addressable header D_LED1–D_LED4 (an LED strip) or a fixed zone LED1–LED8 of the board (not set: \
+             the board's fixed zones together).",
+        ),
+        ("led_count", RgbBackend::Govee) => {
+            ("Sampled points", "Points averaged into the light's one colour (default 1).")
+        }
+        ("led_count", RgbBackend::GigabyteFusion2) => ("LED count", "The number of LEDs on the strip of this header."),
+        ("led_count", _) => ("LED count", "The number of LEDs (not set: asked from the controller)."),
+        ("host", RgbBackend::Openrgb) => ("Server", "The OpenRGB server of this device (not set: [rgb.openrgb])."),
+        ("host", _) => ("Address", "The device's host name or IP address in the network."),
+        ("port", _) => ("Port", "Not set: the backend's standard port."),
+        ("token", _) => ("API token", "The token of the Nanoleaf OpenAPI (see docs/rgb.md for pairing)."),
+        ("razer_device", _) => ("Razer device", "Which kind of Razer Chroma device it is."),
+        ("layout_file", _) => (
+            "Layout file",
+            "keyboard.json of the keyboard in the QMK sources: the key positions for SignalRGB's firmware module.",
+        ),
+        _ => ("", ""),
+    }
+}
+
+/// The rows of the backend keys of a device ([`device_fields`]), with the choices of the generic
+/// editor (the OpenRGB controllers, the recognised USB devices, the Fusion 2 zones, …).
+fn device_rows(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    item: &Item,
+    picking: &mut Option<(KeyPath, PickedFile)>,
+) {
+    let schema = ctx.doc.schema_arc();
+    for key in device_fields(item) {
+        let p = path.key(key);
+        let (label, help) = field_text(item.device.backend, key);
+        row(ui, ctx, &p, label, help, |ui, ctx| {
+            if key == "layout_file" {
+                layout_file_editor(ui, ctx, &p, picking);
+            } else if let Some(node) = schema.node_at(&p, Some(ctx.doc.user())) {
+                generic::simple_editor(ui, ctx, &p, node);
+            }
+        });
+    }
+}
+
+/// The file kinds of the QMK layout file dialog.
+const JSON_FILES: &[&str] = &["json"];
+
+/// The QMK layout file of a device (`layout_file`): its path (removed from the file when the
+/// field is emptied) and **Browse…** for the Windows file dialog.
+fn layout_file_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, picking: &mut Option<(KeyPath, PickedFile)>) {
+    let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    let mut text = current.clone();
+    let field = egui::TextEdit::singleline(&mut text)
+        .hint_text("C:\\Users\\me\\qmk_firmware\\keyboards\\…\\keyboard.json")
+        .desired_width(260.0);
+    let resp = ui.add(field);
+    if resp.changed() && text != current {
+        if text.trim().is_empty() { ctx.reset(path) } else { ctx.set(path, Value::String(text)) }
+    }
+    if resp.lost_focus() {
+        ctx.doc.end_edit();
+    }
+    let open = picking.is_some();
+    if ui
+        .add_enabled(!open, egui::Button::new("Browse…"))
+        .on_hover_text("Choose the keyboard.json (or info.json) of the keyboard in the QMK sources")
+        .clicked()
+    {
+        let dialog = crate::platform::pick_file("Choose the QMK layout file of the keyboard", "JSON files", JSON_FILES);
+        *picking = Some((path.clone(), dialog));
+    }
+}
+
+/// Takes the answer of an open file dialog: the chosen file goes to the key it was opened for.
+fn take_picked_file(ui: &Ui, ctx: &mut Ctx<'_>, picking: &mut Option<(KeyPath, PickedFile)>) {
+    let Some((key, rx)) = picking.as_ref() else { return };
+    let (key, answer) = (key.clone(), rx.try_recv());
+    match answer {
+        Ok(Ok(Some(file))) => {
+            ctx.doc.end_edit();
+            ctx.set(&key, Value::String(file.display().to_string()));
+            ctx.doc.end_edit();
+            *picking = None;
+        }
+        Ok(Ok(None)) | Err(TryRecvError::Disconnected) => *picking = None,
+        Ok(Err(e)) => {
+            ctx.error(e);
+            *picking = None;
+        }
+        // The dialog is still open: look again in a moment.
+        Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(150)),
+    }
+}
+
+/// What a backend is for, in the "New device" row.
+const fn backend_hint(backend: RgbBackend) -> &'static str {
+    match backend {
+        RgbBackend::Openrgb => "A device of an OpenRGB server: RAM, graphics cards and hundreds of others",
+        RgbBackend::Wled => "A WLED controller in the network (LED strips)",
+        RgbBackend::Razer => "A Razer device through Razer Synapse on this PC",
+        RgbBackend::Nanoleaf => "Nanoleaf panels in the network",
+        RgbBackend::Govee => "A Govee light with LAN control",
+        RgbBackend::Qmk => "A QMK keyboard with Tessera's or SignalRGB's RGB module (USB)",
+        RgbBackend::Roccat => "A Roccat Kone Aimo mouse (USB)",
+        RgbBackend::CorsairHydro => "A Corsair Hydro cooler with Corsair Link (USB)",
+        RgbBackend::HyperxMic => "A HyperX QuadCast microphone (USB)",
+        RgbBackend::GigabyteFusion2 => {
+            "The RGB Fusion 2 controller of a Gigabyte mainboard: its headers and zones (USB)"
+        }
+    }
+}
+
+/// The devices of `[[rgb.devices]]` on the Lighting tab: each with the fields of its backend (the
+/// generic editor, a QMK layout file with **Browse…**) and a "⋯" menu, and the "New device" row,
+/// which asks for the backend first.
+pub(crate) fn lighting_devices(ui: &mut Ui, ctx: &mut Ctx<'_>) {
+    let mut ed = std::mem::take(&mut ctx.state.device_layout);
+    lighting_devices_body(ui, ctx, &mut ed);
+    ctx.state.device_layout = ed;
+}
+
+fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
+    let list = KeyPath::parse("rgb.devices");
+    take_picked_file(ui, ctx, &mut ed.picking);
+    widgets::section_title_at(
+        ui,
+        Some((&mut *ctx, &list)),
+        "Devices",
+        Some("Each device shows the fields of its backend. Place the devices on the Device layout tab."),
+    );
+    let own = ctx.doc.own_items(&list);
+    let len = own.len();
+    let locked = ctx.locked(&list);
+    for (i, element) in own.iter().enumerate() {
+        let p = list.index(i);
+        let backend = element.get("backend").and_then(Value::as_str).and_then(RgbBackend::from_name);
+        let mut text = generic::element_title(element, i);
+        if let Some(b) = backend {
+            text.push_str(&format!(" ({})", b.label()));
+        }
+        let mut title = RichText::new(text);
+        if let Some(sev) = ctx.doc.worst_under(&p) {
+            let color = if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING };
+            title = title.color(color);
+        }
+        let picking = &mut ed.picking;
+        let op = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &p,
+            title,
+            false,
+            |ui, _| ui.add_enabled_ui(!locked, |ui| widgets::element_menu(ui, i, len)).inner,
+            |ui, ctx| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    let qmk = backend.is_some_and(|b| b.uses("layout_file"));
+                    generic::section(ui, ctx, &p, if qmk { &["layout_file"] } else { &[] });
+                    if qmk {
+                        let f = p.key("layout_file");
+                        let (label, help) = field_text(RgbBackend::Qmk, "layout_file");
+                        widgets::grid(ui, (&f, "layout-file"), |ui| {
+                            row(ui, ctx, &f, label, help, |ui, ctx| layout_file_editor(ui, ctx, &f, picking));
+                        });
+                    }
+                });
+            },
+        );
+        if let Some(op) = op {
+            widgets::apply_element_op(ctx, &list, i, op);
+        }
+    }
+    ui.add_enabled_ui(!locked, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("New device:");
+            egui::ComboBox::from_id_salt("rgb-new-device-backend")
+                .selected_text(ed.new_backend.label())
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    for b in RgbBackend::ALL {
+                        ui.selectable_value(&mut ed.new_backend, b, b.label()).on_hover_text(backend_hint(b));
+                    }
+                });
+            let field =
+                egui::TextEdit::singleline(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
+            ui.add(field).on_hover_text("The device's name (shown in the list and the status)");
+            let add = ui
+                .button("Add device")
+                .on_hover_text("Adds the device; set its fields above and place it on the Device layout tab.");
+            if add.clicked() {
+                let table = layout::configured_device(&ed.new_name, ed.new_backend, &layout::items(&own));
+                ctx.doc.end_edit();
+                ctx.insert(&list, len, Value::Table(table));
+                ctx.doc.end_edit();
+                ed.new_name.clear();
+                // The new device opens (and is scrolled to).
+                ctx.state.highlight = Some(list.index(len));
+            }
+        });
+    });
+    widgets::appended_note(ui, ctx, &list, |v| generic::element_title(v, 0));
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use tessera_config::fx::RGB_BACKEND_KEYS;
+
     use super::*;
+    use crate::choices::UsbChoice;
+    use crate::ui::test_support::{doc, render, shows, shows_part};
+    use crate::ui::widgets::{Live, UiState};
+
+    /// The inspector of the device `index` of `text`, drawn with `live`: its texts.
+    fn inspect(text: &str, index: usize, live: &Live) -> (Vec<String>, crate::document::Document) {
+        let mut d = doc(text);
+        let mut state = UiState::default();
+        state.device_layout.selected = Some(index);
+        let texts = render(&mut d, &mut state, live, editor);
+        (texts, d)
+    }
+
+    fn placed(name: &str, backend: RgbBackend, extra: &str) -> String {
+        format!(
+            "[[rgb.devices]]\nname = \"{name}\"\nbackend = \"{}\"\nposition = [0, 1200]\nsize = [400, 100]\n{extra}",
+            backend.name()
+        )
+    }
+
+    /// The inspector shows the fields of the device's backend and no others, like the generic
+    /// editor of the Lighting tab (and the Fusion 2 LED count only for an LED strip header).
+    #[test]
+    fn the_inspector_shows_only_the_fields_of_the_backend() {
+        let live = Live::default();
+        for backend in RgbBackend::ALL {
+            let zone = if backend == RgbBackend::GigabyteFusion2 { "zone = \"D_LED1\"\n" } else { "" };
+            let text = placed("dev", backend, zone);
+            let item = Item::new(0, &toml::from_str::<Table>(&text).unwrap()["rgb"]["devices"][0]);
+            let item = item.unwrap();
+            assert_eq!(device_fields(&item), backend.fields(), "{backend:?}");
+            let (texts, d) = inspect(&text, 0, &live);
+            assert!(shows(&texts, "Position"), "{backend:?}: {texts:?}");
+            for key in RGB_BACKEND_KEYS {
+                let (label, _) = field_text(backend, key);
+                if backend.uses(key) {
+                    assert!(shows(&texts, label), "{backend:?} shows {key} ({label}): {texts:?}");
+                } else if !backend.fields().iter().any(|k| field_text(backend, k).0 == label) {
+                    assert!(!shows(&texts, label), "{backend:?} hides {key} ({label}): {texts:?}");
+                }
+            }
+            assert!(!d.is_dirty(), "{backend:?}: showing changes nothing");
+        }
+        // A fixed zone of a Fusion 2 board has no LED count.
+        let board = placed("board", RgbBackend::GigabyteFusion2, "zone = \"LED2\"\n");
+        let item = Item::new(0, &toml::from_str::<Table>(&board).unwrap()["rgb"]["devices"][0]);
+        assert_eq!(device_fields(&item.unwrap()), ["match", "zone"]);
+        let (texts, _) = inspect(&board, 0, &live);
+        assert!(!shows(&texts, "LED count"), "{texts:?}");
+        // A key of another backend that is set: shown as not used, with its reason; kept.
+        let cooler = placed("cooler", RgbBackend::CorsairHydro, "host = \"10.0.0.2\"\n");
+        let (texts, d) = inspect(&cooler, 0, &live);
+        assert!(shows(&texts, crate::strings::NOT_USED) && shows(&texts, "Not used by Corsair Hydro devices"));
+        assert!(!d.is_dirty() && d.user_value(&KeyPath::parse("rgb.devices[0].host")).is_some());
+    }
+
+    /// C1/C2/C3: the zone of a Fusion 2 device is a choice (also before a zone is set), the
+    /// `match` of a USB device offers the recognised devices of its backend.
+    #[test]
+    fn zones_and_usb_devices_are_choices() {
+        let board = placed("board", RgbBackend::GigabyteFusion2, "");
+        let (texts, _) = inspect(&board, 0, &Live::default());
+        assert!(shows(&texts, "Zone") && shows(&texts, crate::strings::NOT_SET), "{texts:?}");
+        let board = placed("board", RgbBackend::GigabyteFusion2, "zone = \"D_LED2\"\nled_count = 30\n");
+        let (texts, _) = inspect(&board, 0, &Live::default());
+        assert!(shows(&texts, "D_LED2") && shows(&texts, "LED count"), "{texts:?}");
+        let usb = vec![
+            UsbChoice {
+                id: "1b1c:0c17".into(),
+                name: "Corsair Hydro H115i Platinum".into(),
+                backend: Some(RgbBackend::CorsairHydro),
+            },
+            UsbChoice { id: "1e7d:2e2c".into(), name: "Roccat Kone Aimo".into(), backend: Some(RgbBackend::Roccat) },
+        ];
+        let live = Live { usb_devices: Some(usb), ..Live::default() };
+        let cooler = placed("cooler", RgbBackend::CorsairHydro, "match = \"1b1c:0c17\"\n");
+        let (texts, d) = inspect(&cooler, 0, &live);
+        assert!(shows(&texts, "USB device") && shows(&texts, "1b1c:0c17 (Corsair Hydro H115i Platinum)"), "{texts:?}");
+        assert!(!d.is_dirty());
+        let ram = placed("ram", RgbBackend::Openrgb, "match = \"Trident Z Neo\"\n");
+        let (texts, _) = inspect(&ram, 0, &live);
+        assert!(shows(&texts, "Controller") && shows(&texts, "Trident Z Neo"), "{texts:?}");
+        // Devices that are not on the canvas show their fields too.
+        let (texts, _) = inspect("[[rgb.devices]]\nname = \"kbd\"\nbackend = \"qmk\"\n", 0, &live);
+        assert!(shows(&texts, "Place on the desktop") && shows(&texts, "Layout file"), "{texts:?}");
+        assert!(shows(&texts, "Browse…"));
+    }
+
+    /// C6: a position, size or rotation outside the range of its field stays as it is.
+    #[test]
+    fn values_out_of_range_are_kept_by_the_inspector() {
+        let text = "[[rgb.devices]]\nname = \"far\"\nbackend = \"wled\"\nposition = [-200000, 50]\nsize = [400, 100]\n\
+                    rotation = 500\n";
+        let (texts, d) = inspect(text, 0, &Live::default());
+        assert!(shows(&texts, "Rotation"), "{texts:?}");
+        assert!(!d.is_dirty());
+        assert_eq!(d.user_value(&KeyPath::parse("rgb.devices[0].rotation")).and_then(Value::as_integer), Some(500));
+    }
+
+    /// C17: the file chosen in the dialog becomes the layout file of the device it was opened for.
+    #[test]
+    fn a_chosen_layout_file_is_stored() {
+        let mut d = doc("[[rgb.devices]]\nname = \"kbd\"\nbackend = \"qmk\"\n");
+        let key = KeyPath::parse("rgb.devices[0].layout_file");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(Some(PathBuf::from("C:\\qmk\\keyboard.json")))).unwrap();
+        let picking = std::cell::RefCell::new(Some((key.clone(), rx)));
+        render(&mut d, &mut UiState::default(), &Live::default(), |ui, ctx| {
+            take_picked_file(ui, ctx, &mut picking.borrow_mut());
+        });
+        assert!(picking.borrow().is_none());
+        assert_eq!(d.user_value(&key).and_then(Value::as_str), Some("C:\\qmk\\keyboard.json"));
+        // The Lighting tab lists the devices with their backend and the "New device" row.
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), lighting_devices);
+        assert!(shows(&texts, "1: kbd (QMK)") && shows_part(&texts, "New device"), "{texts:?}");
+    }
 
     fn monitor(id: &str, x: f32) -> Monitor {
         Monitor {

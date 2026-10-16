@@ -3280,6 +3280,7 @@ dependencies = [
  "tessera-config",
  "tessera-core",
  "tessera-ipc",
+ "tessera-rgb",
  "thiserror 2.0.21",
  "tokio",
  "toml",

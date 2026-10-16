@@ -214,6 +214,28 @@ such as `-rc.1`.
   the reason and **Remove**.
 * Settings application: numbers have the ranges of the validation (sliders and fields stop at
   them), and labels spell abbreviations as such (*LED count*, *URL*).
+* Settings application, RGB page: the `match` of a QMK, Roccat, Corsair Hydro, HyperX or
+  Gigabyte Fusion 2 device offers the devices of its backend recognised on this PC (`vid:pid`
+  with the model, the list of `tesserac fx usb-devices`, read again when the RGB page is
+  opened). The listing only reads the device lists; nothing is sent to a device. The Lighting tab
+  asks the FX service once for the OpenRGB controllers when a device uses OpenRGB.
+* Settings application, RGB page: the inspector of the Device layout shows the fields of the
+  device's backend and no others, like the Lighting tab, with the same choices (the zone of a
+  Fusion 2 board, also before one is set; the controller or USB device; the LED count only for
+  an LED strip header), keys of other backends as *Set, but not used*, and the fields also for
+  devices that are not placed yet. **New device** on the Lighting tab asks for the backend first
+  and names the device after it. The effect and its parameters are shown only with the source
+  *effect*. The QMK layout file has **Browse…**; the device fields have labels in everyday words
+  (*Device to drive*, *Mirror left ↔ right*, *White balance*).
+* Settings application, Wallpaper page: the parameters with a declared range are sliders, also
+  on **All settings** (parameter values used to be inline TOML there); the monitor of a
+  per-monitor wallpaper is chosen from the connected monitors and **Add monitor assignment**
+  takes the first one without an assignment; the render height and the times of a schedule are
+  choices; a scene layer's image has **Browse…**; the monitors of a widget come from the
+  `[[monitors]]` names and the connected monitors (also from the FX service), never three
+  made-up ones; *Dot after silence* is only shown with a dot. The sliders of scene layers and
+  widgets cover the whole allowed range (a layer up to 10 times the screen, a line up to 20 px,
+  speed and sizes on a logarithmic scale).
 * Window manager: with `general.new_window = "append"`, a new window on a workspace without
   tiling gets a tile of its own instead of joining the focused stack. Such a workspace draws no
   stackbars, so the window behind it was out of reach.
@@ -296,6 +318,12 @@ such as `-rc.1`.
 * Settings application: a number outside its range (for example `port = 70000` of an RGB
   device) was set to the nearest allowed value as soon as its page was shown, which changed the
   file without an edit. It now stays as it is until it is edited; the problems list reports it.
+* Settings application: the same for the sliders and number fields of the Wallpaper and RGB
+  pages: a package parameter outside its declared range, a scene layer's size, position, depth or
+  opacity, the parallax strength and smoothing, a widget's position, direction, speed,
+  thickness, dot size and timeout, and a device's position, size and rotation in the device
+  layout. Showing them rewrote the file, also allowed values beyond a slider's end (a layer of
+  size 5 became 3, a widget's thickness of 15 became 10).
 * Upgrading with the MSI while the settings application is open: a key combination typed into
   a field that still had the focus, or a complete new binding that was not added yet, was
   dropped when the installer closed the window, and a change made while the installer asked
