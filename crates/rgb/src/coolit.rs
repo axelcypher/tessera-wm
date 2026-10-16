@@ -483,4 +483,13 @@ mod tests {
         assert_eq!(label(&d, 0x3C), "Corsair Hydro H100i (1b1c:0c04, device id 0x3c)");
         assert_eq!(label(&d, 0x99), "Corsair Link device (1b1c:0c04, device id 0x99)");
     }
+
+    /// P5v11-N1: reports that are no reply, without a pause, end the wait at its deadline.
+    #[test]
+    fn a_flood_of_other_reports_ends_at_the_deadline() {
+        let mut channel = Channel::new(Box::new(crate::hid::Flood(vec![0; 2])));
+        let t = Instant::now();
+        assert!(channel.exchange(&Request::new()).unwrap().is_none());
+        assert!(t.elapsed() < REPLY_TIMEOUT + Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 }

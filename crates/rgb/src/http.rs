@@ -681,6 +681,40 @@ mod tests {
         assert!(matches!(input.fill(), Err(ReadError::Timeout)), "no read after a late one");
     }
 
+    /// A body without a length that never ends, a byte every few milliseconds.
+    struct Drip(&'static [u8]);
+
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some((first, rest)) = self.0.split_first() {
+                buf[0] = *first;
+                self.0 = rest;
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+                buf[0] = b'x';
+            }
+            Ok(1)
+        }
+    }
+
+    /// P5v11-N1: data that keeps coming does not make a response wait longer than its deadline
+    /// (one read after it).
+    #[test]
+    fn a_response_that_never_ends_ends_at_the_deadline() {
+        let mut reader = Drip(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut input = Input {
+            reader: &mut reader,
+            buf: Vec::new(),
+            pos: 0,
+            deadline: Instant::now() + Duration::from_millis(100),
+            received: false,
+            late: false,
+        };
+        let t = Instant::now();
+        assert!(matches!(read_response(&mut input), Err(ReadError::Timeout)));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
     #[test]
     fn client_reuses_connections_and_retries_stale_ones() {
         let stop = AtomicBool::new(false);
