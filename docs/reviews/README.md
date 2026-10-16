@@ -51,6 +51,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachprüfung Autostart: P6v5-N1 bis N4) | 6 | 9.0 | **bestanden** | [phase-6-attempt-6.md](phase-6-attempt-6.md) |
 | 6 – Einstellungsanwendung (Nachtrag: P6v6-N1/N2) | 7 | 9.1 | **bestanden** | [phase-6-attempt-7.md](phase-6-attempt-7.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v7-N1) | 8 | 9.2 | **bestanden** | [phase-6-attempt-8.md](phase-6-attempt-8.md) |
+| 6 – Einstellungsanwendung (Nachtrag: Politur der gesamten Oberfläche) | 9 | 8.7 | **bestanden** | [phase-6-attempt-9.md](phase-6-attempt-9.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -126,6 +127,16 @@ abgelegt und begründet die vergebene Note.
   (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
   P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
   (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
+- **Politur der Einstellungsoberfläche (17.10.2026, vom Auftraggeber vorgezogen):** Audit
+  aller Seiten (52 Befunde) und Umsetzung in drei Stufen (`b206705` Fundament mit Optionsquellen
+  und Feldfiltern, `86d0a2a` FX/RGB-Seiten, `e5c515e` Fenster-Manager-Seiten). Feste und bekannte
+  Wertemengen sind Auswahlfelder, RGB-Geräte und Bar-Widgets zeigen nur ihre Felder, Werte werden
+  beim Anzeigen nicht mehr geklemmt. Versuch 9 mit 8.7 bestanden, alle 52 Audit-Befunde behoben.
+  Offen (in Arbeit): P6v9-N1 (Mittel: ein nicht gesetztes `rotation` erscheint als −360°), N2
+  (`d_led1` „not in the list“), N3 (Migration schreibt `interval_ms` für `clock`/`volume`), N4
+  (drei Editoren und zwei Parser für Monitorlisten), N5 (Wechsel des Monitor-Modus verwirft die
+  Liste), N6 (Label-Suche ~26 ms pro Frame bei 40 Geräten), N7 (Doppelungen), N8 (Leerzeichen in
+  einem Text), N9 (`wallpaper.schedule` ohne Feldfilter), N10 (Doku zur USB-Aufzählung).
 - **Nachprüfung Kern, Daemon, Stapel-Gruppen am 17.10.2026 (Versuche 13/2, 1/8, 3/6, 8/7, 2/7,
   4/6):** bestanden (9.0, 8.7, 8.8, 9.0, 9.0, 8.9); P13-M1, P13-N1 bis N4, D-4, P3v5-N1, P8v6-N1,
   P2v6-N1 und P4v5-N1 behoben. Die beiden offenen Property-Fälle sind geklärt: (a) ist echt
