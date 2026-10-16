@@ -527,7 +527,7 @@ fn rv4_reload_keeps_workspace_of_parked_window() {
     assert_eq!(rv3_name_of(&h, b), "x");
     rv4_cloak(&mut h, b);
     h.tick();
-    h.wm.update_settings(settings()).unwrap();
+    h.wm.update_settings(settings(), h.now).unwrap();
     h.settle();
     rv4_uncloak(&mut h, b);
     assert_eq!(rv3_name_of(&h, b), "x", "the workspace of the parked window was removed by the reload");
@@ -683,7 +683,7 @@ const fn rv4_user_op_target(op: &Op3) -> Option<u8> {
 }
 
 fn rv4_assert_app_hidden_stay_hidden(h: &Harness) {
-    for id in &h.app_hidden {
+    for id in h.app_hidden.difference(&h.ambiguous_app_hidden) {
         if let Some(o) = h.os.get(id) {
             assert!(!o.visible, "window {id} was hidden by its application but Tessera showed it");
         }
@@ -776,6 +776,22 @@ fn rv4_report_state_changes(h: &mut Harness) {
     }
 }
 
+/// Before the user changes the state of a window (maximizes or restores it), the daemon has
+/// reported the state it is in now (`LocationChanged`, see `rv4_report_state_changes`): an
+/// earlier change, such as Tessera's own unmaximize, reaches the core first. With delayed
+/// echoes `rv4_report_state_changes` does not run after every operation.
+fn report_state_before_user_change(h: &mut Harness, id: WindowId) {
+    let Some(o) = h.os.get(&id) else { return };
+    if !o.visible || o.minimized || o.info.flags.cloaked {
+        return;
+    }
+    let now = (o.info.flags.maximized, o.info.flags.fullscreen);
+    if h.wm.window_info(id).is_some_and(|i| (i.flags.maximized, i.flags.fullscreen) != now) {
+        let info = h.info(id);
+        h.event(Event::WindowStateChanged(info));
+    }
+}
+
 /// Exclusion switches to look for further failures once the known ones are confirmed:
 /// RV4_NO_ICONIC (no iconic reports), RV4_NO_RESTART, RV4_NO_CLOAK (no cloak ops and no desktop
 /// round trips), RV4_NO_PARKED_APPHIDE (applications do not hide parked windows),
@@ -830,6 +846,7 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                         let id = w(u64::from(*n) + 1);
                         // A fullscreen window has no title bar to maximize it with.
                         if h.os_visible(id) && !h.os[&id].info.flags.maximized && !h.os[&id].info.flags.fullscreen {
+                            report_state_before_user_change(&mut h, id);
                             let r = h.rect(id);
                             let m = rv3_monitor_rect_of(&h, &r)
                                 .or_else(|| h.wm.monitors().iter().find(|m| m.info.primary).map(|m| m.info.rect))
@@ -845,6 +862,7 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     Op3::NativeRestore(n) => {
                         let id = w(u64::from(*n) + 1);
                         if h.os_visible(id) && h.os[&id].info.flags.maximized {
+                            report_state_before_user_change(&mut h, id);
                             h.os.get_mut(&id).unwrap().info.flags.maximized = false;
                             let info = h.info(id);
                             h.event(Event::WindowStateChanged(info));
@@ -852,7 +870,7 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     }
                     Op3::Reload => {
                         h.tick();
-                        h.wm.update_settings(property_settings(hiding)).unwrap();
+                        h.wm.update_settings(property_settings(hiding), h.now).unwrap();
                         h.settle();
                     }
                     Op3::Restart => rv3_restart(&mut h, hiding, &tessera_hidden),

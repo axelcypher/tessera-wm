@@ -38,6 +38,11 @@ impl WindowManager {
             Event::WindowTitleChanged(info) => self.on_title_changed(info),
             Event::WindowStateChanged(info) => {
                 if !self.windows.contains_key(&info.id) {
+                    // The foreground window is not managed: keep what `manage` acts on up to date
+                    // (maximized by the user meanwhile, for example).
+                    if let Some(fg) = self.foreground.as_mut().filter(|f| f.id == info.id) {
+                        *fg = info;
+                    }
                     return false;
                 }
                 self.update_info(&info);
@@ -113,11 +118,13 @@ impl WindowManager {
                 // positioning it until it returns to the normal state.
                 let previous = ws.maximized.replace(w);
                 if let Some(previous) = previous {
-                    if self.windows.get(&previous).is_some_and(|p| p.info.flags.maximized) {
-                        self.restore_native(previous);
-                    } else {
+                    if self.windows.get(&previous).is_some_and(|p| p.info.flags.fullscreen) {
                         // A fullscreen window cannot be asked to leave fullscreen; it is tiled.
                         self.applied.remove(&previous);
+                    } else {
+                        // Natively maximized, also if its report has not arrived yet (Tessera
+                        // maximized it a moment ago with `toggle-maximize`).
+                        self.restore_native(previous);
                     }
                 }
                 self.changed("maximize");
@@ -375,12 +382,23 @@ impl WindowManager {
         if !managed || self.windows.get(&w).is_some_and(|m| m.minimized.is_some()) {
             return false;
         }
+        let parked = self.windows.get(&w).is_some_and(|m| m.parked.is_some());
+        if parked
+            && self.self_hidden.get(&w) == Some(&HidingBehaviour::Minimize)
+            && self.known_visible.get(&w) == Some(&false)
+        {
+            // Minimize-hiding minimized it before the shell moved it to another virtual
+            // desktop: the late echo of Tessera's own minimize (its expectation may have
+            // expired), not a minimize of the user's. It stays parked.
+            return false;
+        }
         if let Some(m) = self.windows.get_mut(&w)
             && let Some(spot) = m.parked.take()
         {
             // Minimized while on another virtual desktop (Tessera does not touch parked
             // windows): it returns to its place when it is restored, not when it is uncloaked.
             m.minimized = Some(spot);
+            self.parked_maximized.remove(&w);
             m.info.flags.minimized = true;
             self.known_visible.insert(w, false);
             self.self_hidden.remove(&w);
@@ -569,6 +587,17 @@ impl WindowManager {
         if self.scratchpad_visible == Some(w) {
             self.scratchpad_visible = None;
         }
+        // The native maximization marker is kept for when the window comes back: a hidden
+        // window (minimized by minimize-hiding) reports no maximization, so nothing would find it
+        // again, and the window would be restored maximized into a tile.
+        let marked = self
+            .locate(w)
+            .and_then(|l| l.workspace())
+            .and_then(|(mi, wi)| self.monitors.get(mi).and_then(|m| m.workspaces.get(wi)))
+            .is_some_and(|ws| ws.maximized == Some(w));
+        if marked {
+            self.parked_maximized.insert(w);
+        }
         self.detach(w);
         self.applied.remove(&w);
         if let Some(m) = self.windows.get_mut(&w) {
@@ -625,11 +654,28 @@ impl WindowManager {
     /// A parked window was uncloaked: it returns to its place.
     fn unpark(&mut self, w: WindowId, info: &WindowInfo) {
         let Some(from) = self.windows.get_mut(&w).and_then(|m| m.parked.take()) else { return };
+        let marked = self.parked_maximized.remove(&w);
         if !self.place_back(w, from) {
             self.windows.remove(&w);
             return;
         }
         self.prune_park_snapshots();
+        if marked {
+            // It held the marker when it was parked: it gets it back if its workspace has none
+            // (the window is still natively maximized); otherwise it leaves the maximized state.
+            let ws = self
+                .locate(w)
+                .and_then(|l| match l {
+                    Location::Tiled { monitor, workspace, .. } => Some((monitor, workspace)),
+                    _ => None,
+                })
+                .and_then(|(mi, wi)| self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)));
+            match ws {
+                Some(ws) if ws.maximized.is_none() => ws.maximized = Some(w),
+                Some(_) => self.restore_native(w),
+                None => {}
+            }
+        }
         self.update_info(info);
         // What is on screen now decides what the next reconciliation has to change.
         self.known_visible.insert(w, info.flags.visible && !info.flags.minimized);
@@ -733,6 +779,8 @@ impl WindowManager {
         if current == Some((tm, tw)) || current.is_none() {
             return;
         }
+        // The window the user works in, moved to a visible workspace, stays in view.
+        let in_view = self.focused_window() == Some(w) && self.is_workspace_visible(tm, tw);
         let loc = self.detach_for_move(w);
         // A tiled window of a stack group joins the group's stack on the target workspace.
         let joined = match (&loc, outcome.stack.as_deref()) {
@@ -747,7 +795,10 @@ impl WindowManager {
             match loc {
                 Some(Location::Floating { .. }) => ws.floating.push(FloatingWindow { id: w, pending_rect: None }),
                 _ => match joined.and_then(|ci| ws.container_mut(ci)) {
-                    // Behind the window in front: what is shown, and the focus, do not change.
+                    // In front if it has the focus and the stack is in view (it stays the window
+                    // the user works in), else behind the window in front: what is shown, and the
+                    // focus, do not change.
+                    Some(c) if in_view => c.push(w),
                     Some(c) => c.insert(c.focused_index(), w),
                     None => {
                         let index = outcome.slot.unwrap_or(ws.containers().len());
@@ -755,6 +806,10 @@ impl WindowManager {
                     }
                 },
             }
+        }
+        if in_view {
+            self.focus_location_of(w);
+            self.request_focus(Some(w), false);
         }
         self.changed("rule-enforced");
     }

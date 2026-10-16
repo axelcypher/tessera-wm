@@ -654,9 +654,12 @@ workspace = "music"
 * The group goes before `general.new_window`, and `slot` is ignored while the group's stack
   exists. Windows without a group behave as before.
 * Groups apply per workspace: a window of the group on another workspace does not count.
-* On a workspace without tiling (`tiling = false`, `toggle-tiling`) nothing is stacked: such a
-  workspace draws no stackbars, so the windows behind the front window of a stack would be out
-  of reach. Every new window gets a tile of its own there, also with `new_window = "append"`.
+* On a workspace without tiling (`tiling = false`, `toggle-tiling`) Tessera stacks nothing:
+  such a workspace draws no stackbars, so the windows behind the front window of a stack would be
+  out of reach. Every new window gets a tile of its own there, also with
+  `new_window = "append"`. Stacks that existed before tiling was switched off (a group's or your
+  own) stay as they are, without stackbars: switch tiling on again to reach their other
+  windows, or `unstack` them first.
 * Floating (`action = "float"`, `geometry`), sticky and ignored windows are not stacked;
   `tesserac check` warns about a rule that combines `stack` with one of them, and about an empty
   group name (which Tessera ignores).
@@ -679,7 +682,8 @@ Tessera places a window, and stacks it, in these cases:
 * **A rule with `enforce = "always"` brings it to another workspace** (when it is shown again or
   changes its title, or right away for a rule added with a command such as `workspace-rule`).
   The window joins the stack behind the window in front: what you see and
-  the focus do not change.
+  the focus do not change. If you are working in the window itself and the stack is on screen,
+  it comes to the front of the stack and keeps the focus.
 
 These do not place the window, so it keeps its tile: restoring it from the minimized state,
 its return from another virtual desktop, `toggle-float` back to tiling, a reload of the

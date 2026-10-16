@@ -460,7 +460,7 @@ impl<P: Platform> Manager<P> {
                     // The session (a file the user can edit) restores the layout, paddings,
                     // tiling and flip of every workspace; while the policy locks these, the
                     // workspaces take them from the configuration again.
-                    if let Err(e) = self.wm.update_settings(self.config.wm_settings()) {
+                    if let Err(e) = self.wm.update_settings(self.config.wm_settings(), self.now()) {
                         tracing::warn!(error = %e, "cannot reapply the workspace settings after restoring the session");
                     }
                     self.flush();
@@ -1106,15 +1106,17 @@ impl<P: Platform> Manager<P> {
                 }
             }
             RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
-            RawKind::LocationChanged if managed && self.moving != Some(w) => {
-                if !self.kept_at_a_frame(w) {
+            RawKind::LocationChanged if (managed || foreground) && self.moving != Some(w) => {
+                if managed && !self.kept_at_a_frame(w) {
                     // Tessera does not keep such a window at a frame (a tiled one returns to its
                     // tile anyway).
                     self.platform.moved_elsewhere(w);
                 }
                 // Only state changes matter (maximized, fullscreen); moves by Tessera itself and
-                // by the application are not reported to the core.
-                let known = self.wm.window_info(w).map(|i| (i.flags.maximized, i.flags.fullscreen));
+                // by the application are not reported to the core. Also for the foreground window
+                // that Tessera does not manage: `manage` acts on what the core knows of it.
+                let known = if managed { self.wm.window_info(w) } else { self.wm.foreground_info() }
+                    .map(|i| (i.flags.maximized, i.flags.fullscreen));
                 if known == Some((self.platform.is_maximized(w), self.platform.is_fullscreen(w))) {
                     None
                 } else {
@@ -1458,7 +1460,7 @@ impl<P: Platform> Manager<P> {
     }
 
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
-        self.wm.update_settings(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
+        self.wm.update_settings(loaded.config.wm_settings(), self.now()).map_err(|e| e.to_string())?;
         let community_changed = loaded.config.community_rules != self.config.community_rules;
         let rules_changed = loaded.config.rules != self.config.rules;
         self.platform.configure(self.wm.settings());

@@ -20,10 +20,10 @@ use tessera_core::WindowId;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SW_SHOWMINNOACTIVE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_NULL,
-    WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
+    IsZoomed, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageTimeoutW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    ShowWindowAsync, WINDOWPLACEMENT, WM_NULL, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
 
 use super::icons::{ICONS_KEY, IconView, Published as IconsPublished};
@@ -69,6 +69,18 @@ pub enum StyleCmd {
         /// Window handle.
         hwnd: isize,
     },
+    /// Restore a minimized window without activating it (`SW_SHOWNOACTIVATE`), in order with the
+    /// commands for it before (a [`StyleCmd::RestoreToNormal`]).
+    ShowNoActivate {
+        /// Window handle.
+        hwnd: isize,
+    },
+    /// End the maximization of a window shown meanwhile, in order with the commands for it
+    /// before (a [`StyleCmd::RestoreToNormal`] that came too late leaves it as it is).
+    EndMaximization {
+        /// Window handle.
+        hwnd: isize,
+    },
     /// The window was destroyed: forget it.
     Forget(isize),
     /// Give the desktop icon view a look (see [`crate::desktop_icons`]).
@@ -95,6 +107,8 @@ impl StyleCmd {
             | Self::Titlebar { hwnd, .. }
             | Self::RestoreTitlebar { hwnd }
             | Self::RestoreToNormal { hwnd }
+            | Self::ShowNoActivate { hwnd }
+            | Self::EndMaximization { hwnd }
             | Self::Forget(hwnd) => hwnd,
             // One key for the icon view, whatever its handle is now (Explorer restarts).
             Self::DesktopIcons { .. } | Self::ResetDesktopIcons { .. } => ICONS_KEY,
@@ -243,6 +257,23 @@ impl Worker<'_> {
                 true
             }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
+            StyleCmd::ShowNoActivate { hwnd: raw } => {
+                // SAFETY: posted; any handle is accepted.
+                unsafe {
+                    let _ = ShowWindowAsync(hwnd(raw), SW_SHOWNOACTIVATE);
+                }
+                true
+            }
+            StyleCmd::EndMaximization { hwnd: raw } => {
+                let h = hwnd(raw);
+                // SAFETY: state queries accept any handle; the restore is posted.
+                unsafe {
+                    if IsZoomed(h).as_bool() && !IsIconic(h).as_bool() {
+                        let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+                    }
+                }
+                true
+            }
             StyleCmd::DesktopIcons { visible, alpha } => {
                 self.icons.apply(Look { visible, alpha }, PING_TIMEOUT_MS, self.msg_tx)
             }
@@ -416,6 +447,20 @@ fn restore_to_normal(raw: isize) -> bool {
         if GetWindowPlacement(h, &raw mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
             if !responsive(h) {
                 return false;
+            }
+            // While the window answered, its thread may have run a restore posted before (Tessera
+            // showed the window): writing the placement with `SW_SHOWMINNOACTIVE` now would
+            // minimize it again. Read its state again: restored meanwhile, it is left shown, and
+            // if the restore brought it back maximized, the maximization is ended like
+            // `WinPlatform::unmaximize_now` does.
+            if !IsIconic(h).as_bool() {
+                if IsZoomed(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+                }
+                return true;
+            }
+            if GetWindowPlacement(h, &raw mut placement).is_err() {
+                return true;
             }
             placement.flags &= !WPF_RESTORETOMAXIMIZED;
             placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;

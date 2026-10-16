@@ -120,6 +120,7 @@ impl WindowManager {
                     m.minimized.as_ref().map(|from| SessionMinimized { id: *w, place: self.place_of(from) })
                 })
                 .collect(),
+            app_hidden: self.app_hidden.iter().copied().collect(),
         }
     }
 
@@ -263,6 +264,19 @@ impl WindowManager {
         for w in cloaked {
             self.park(w);
         }
+        // Windows the previous instance kept out of view by minimizing and whose application hid
+        // them on top stay so: released when they would come into view, not shown (the platform
+        // does not show an invisible window it hid by minimizing). Without this a window the user
+        // restored meanwhile (invisible, not minimized) would be taken for one hidden with
+        // `SW_HIDE`.
+        for w in &state.app_hidden {
+            let still_hidden = self.windows.get(w).is_some_and(|m| !m.info.flags.visible && m.minimized.is_none())
+                && self.known_visible.get(w) == Some(&false);
+            if still_hidden {
+                self.app_hidden.insert(*w);
+                self.self_hidden.insert(*w, HidingBehaviour::Minimize);
+            }
+        }
         // Windows the user maximized natively stay maximized (their workspace stops positioning
         // them), as they were before the restart.
         let maximized: Vec<WindowInfo> = self
@@ -292,6 +306,8 @@ impl WindowManager {
         let mut probe = info.clone();
         probe.flags.visible = true;
         probe.flags.minimized = false;
+        // Minimized on another virtual desktop: judged as it looks when it comes back.
+        probe.flags.cloaked = false;
         let opts = crate::rules::ClassifyOptions {
             float_override: self.float_override,
             float_non_resizable: self.settings.general.float_non_resizable,

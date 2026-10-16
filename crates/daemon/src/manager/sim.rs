@@ -136,7 +136,7 @@ use tessera_ipc::{Peer, Request};
 
 use super::{Exit, Manager, Options, load_config};
 use crate::hotkeys::KeyBinding;
-use crate::motion::{MoveAction, MoverState, plan_position};
+use crate::motion::{EarlierTargets, MoveAction, MoverState, plan_position};
 
 type MoveCmd = crate::motion::MoveCmd<WindowId>;
 use crate::msg::{IpcCall, Msg, RawEvent, RawKind, StopSignal};
@@ -438,6 +438,10 @@ struct Executor {
     deferred_restore: BTreeSet<WindowId>,
     /// Hidden windows whose maximization must end when shown.
     deferred_unmaximize: BTreeSet<WindowId>,
+    /// `WinPlatform::placement_pending`.
+    placement_pending: BTreeSet<WindowId>,
+    /// `WinPlatform::earlier_targets`.
+    earlier_targets: BTreeMap<WindowId, EarlierTargets>,
     /// Windows the style worker made layered.
     layered: BTreeSet<WindowId>,
     /// Windows hidden with `SW_HIDE` the executor asked to show again.
@@ -1079,7 +1083,12 @@ impl Sim {
                 o.user_moved = false;
                 let f = o.info.flags;
                 self.requested.insert(window, rect);
-                self.exec.targets.insert(window, rect);
+                if let Some(old) = self.exec.targets.insert(window, rect)
+                    && old != rect
+                {
+                    let now = self.now;
+                    self.exec.earlier_targets.entry(window).or_default().replaced(old, now);
+                }
                 // Minimized, or being minimized by the executor, and not being restored by it.
                 let minimized = if self.exec.hidden.get(&window) == Some(&HidingBehaviour::Minimize) {
                     true
@@ -1202,6 +1211,17 @@ impl Sim {
         let hidden_by = self.exec.hidden.remove(&w);
         let unmaximize = self.exec.deferred_unmaximize.remove(&w);
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
+        // `WinPlatform::show`: restored behind the change of its placement (the style worker's
+        // requests and the window's own run in one queue here).
+        let behind_placement = self.exec.placement_pending.remove(&w)
+            && f.minimized
+            && (self.exec.deferred_restore.contains(&w) || (hidden_by == Some(HidingBehaviour::Minimize) && shown));
+        if behind_placement {
+            self.exec.deferred_restore.remove(&w);
+            self.post(w, Req::ShowNoActivate, Why::Layout);
+            self.exec.restoring.insert(w);
+            return;
+        }
         let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !f.visible);
         let posted = if self.exec.deferred_restore.remove(&w) {
             self.post(w, Req::ShowNoActivate, Why::User);
@@ -1252,6 +1272,7 @@ impl Sim {
             // at the show if the change has not run by then).
             self.post(w, Req::RestoreToNormal, Why::Layout);
             self.exec.deferred_unmaximize.insert(w);
+            self.exec.placement_pending.insert(w);
         } else if self.exec.hidden.contains_key(&w) || !f.visible {
             self.exec.deferred_unmaximize.insert(w);
         } else {
@@ -1505,6 +1526,7 @@ impl Platform for Sim {
 
     fn forget_window(&mut self, window: WindowId) {
         self.release_window(window);
+        self.exec.earlier_targets.remove(&window);
         self.exec.measured.remove(&window);
         self.submit_style(window, StyleOp::Forget);
     }
@@ -1515,9 +1537,13 @@ impl Platform for Sim {
         self.exec.deferred.remove(&window);
         self.exec.deferred_restore.remove(&window);
         self.exec.deferred_unmaximize.remove(&window);
+        self.exec.placement_pending.remove(&window);
         self.exec.unhiding.remove(&window);
         self.exec.restoring.remove(&window);
-        self.exec.targets.remove(&window);
+        if let Some(old) = self.exec.targets.remove(&window) {
+            let now = self.now;
+            self.exec.earlier_targets.entry(window).or_default().replaced(old, now);
+        }
         self.mover_cmd(MoveCmd::Cancel(window));
     }
 
@@ -1551,6 +1577,7 @@ impl Platform for Sim {
 
     fn moved_by_user(&mut self, window: WindowId) {
         self.exec.targets.remove(&window);
+        self.exec.earlier_targets.remove(&window);
         self.mover_cmd(MoveCmd::Cancel(window));
     }
 
@@ -1560,8 +1587,11 @@ impl Platform for Sim {
         if o.info.flags.minimized || o.info.flags.maximized {
             return;
         }
-        if o.info.rect != target {
+        if o.info.rect == target {
+            self.exec.earlier_targets.remove(&window);
+        } else if !self.exec.earlier_targets.get(&window).is_some_and(|e| e.reports_own(o.info.rect, self.now)) {
             self.exec.targets.remove(&window);
+            self.exec.earlier_targets.remove(&window);
         }
     }
 
@@ -3585,3 +3615,7 @@ mod tests_p3v4;
 /// The tests of the phase 3 review, attempt 5 (they use the simulation).
 #[path = "tests_p3v5.rs"]
 mod tests_p3v5;
+
+/// The tests of the phase 3 review, attempt 6 (they use the simulation).
+#[path = "tests_p3v6.rs"]
+mod tests_p3v6;

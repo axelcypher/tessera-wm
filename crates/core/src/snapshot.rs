@@ -228,6 +228,11 @@ pub struct SessionState {
     /// Windows the user minimized, with the place they return to when they are restored.
     #[serde(default)]
     pub minimized: Vec<SessionMinimized>,
+    /// Windows among `hidden` that minimize-hiding kept out of view and whose application hid
+    /// them on top (closed to the tray): they are released when they would come into view
+    /// instead of being shown, also after a restart.
+    #[serde(default)]
+    pub app_hidden: Vec<WindowId>,
 }
 
 /// A window the user minimized (it is not in the arrangement while minimized).

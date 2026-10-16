@@ -299,6 +299,9 @@ pub struct WindowManager {
     /// parked, so that windows coming back from another virtual desktop get their stacks and
     /// order back.
     park_snapshots: BTreeMap<u64, ParkSnapshot>,
+    /// Parked windows that held the native maximization marker of their workspace when they were
+    /// parked (see `park`, `unpark`).
+    parked_maximized: BTreeSet<WindowId>,
     /// Windows that minimize-hiding keeps minimized and that their application hid on top (e.g.
     /// closed to the tray). They stay in place; when their workspace becomes visible they are
     /// released instead of being shown.
@@ -369,6 +372,7 @@ impl WindowManager {
             remove_titlebars: true,
             titlebar_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
+            parked_maximized: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
             settings,
@@ -471,6 +475,13 @@ impl WindowManager {
         self.foreground.as_ref().map(|f| f.id)
     }
 
+    /// What the window manager knows about the foreground window, managed or not (the last
+    /// focus or state report of it).
+    #[must_use]
+    pub fn foreground_info(&self) -> Option<&WindowInfo> {
+        self.foreground.as_ref()
+    }
+
     /// The managed window that currently has focus according to the window manager.
     #[must_use]
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -514,9 +525,13 @@ impl WindowManager {
         Ok(())
     }
 
-    /// Replaces the settings (configuration hot reload). On error the old settings stay active.
-    pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
+    /// Replaces the settings (configuration hot reload) at `now_ms`, like the other entry points:
+    /// the expectations of the effects the reload causes (shows and hides) expire relative to
+    /// it, not to the last event. On error the old settings stay active.
+    pub fn update_settings(&mut self, settings: WmSettings, now_ms: u64) -> Result<(), SettingsError> {
         validate_settings(&settings)?;
+        self.now_ms = now_ms;
+        self.expire_pending();
         let rules = compile_rules(&self.community, &settings.rules, &self.runtime_rules)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
@@ -950,7 +965,9 @@ impl WindowManager {
                     && let Some(info) = self.windows.get(&w).map(|mw| &mw.info)
                     && !on_own(info)
                 {
-                    release.push((mi, wi, w, info.flags.maximized));
+                    // A marker holder that is not fullscreen is natively maximized, also while the
+                    // report of a maximization Tessera asked for has not arrived yet.
+                    release.push((mi, wi, w, !info.flags.fullscreen));
                     marked = None;
                 }
                 if !ws.tiling {
@@ -1057,6 +1074,7 @@ impl WindowManager {
     fn forget(&mut self, w: WindowId) {
         self.detach(w);
         self.app_hidden.remove(&w);
+        self.parked_maximized.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1469,8 +1487,10 @@ impl WindowManager {
         }
 
         if !self.paused {
-            self.sync_maximized();
+            // Releasing a window its application hid can bring the next window of its stack into
+            // view: the markers are synchronised with the front windows after that.
             self.release_app_hidden();
+            self.sync_maximized();
             let DesiredLayout { visible, positions, bars } = self.desired_layout();
             self.apply_positions(positions);
             self.apply_stackbars(bars);
