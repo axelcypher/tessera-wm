@@ -5,10 +5,14 @@
 
 use crate::geometry::{Axis, Direction, MAX_RATIO, MIN_RATIO, sanitize_ratio};
 
-use super::{CustomLayout, Layout, LayoutContext, LayoutParams, bsp, bsp_axis};
+use super::{CustomLayout, CustomParams, Layout, LayoutContext, LayoutParams, bsp, bsp_axis};
 
 /// Minimum weight of a column/row relative to the average weight.
 const MIN_WEIGHT_FRACTION: f32 = 0.1;
+
+/// Minimum size of a column or row of a custom layout relative to the whole area (the smallest
+/// size a definition may give it: 1 percent).
+const MIN_TRACK_FRACTION: f32 = 0.01;
 
 /// Moves the `edge` of container `idx` outwards by `delta_px` pixels (inwards if negative).
 ///
@@ -73,10 +77,21 @@ pub fn resize(ctx: &LayoutContext<'_>, params: &mut LayoutParams, idx: usize, ed
         }
         Layout::UltrawideVerticalStack => resize_ultrawide(params, area, n, idx, edge, delta),
         // Without a usable definition the custom layout is arranged as BSP, so it resizes as BSP.
-        Layout::Custom(_) => match ctx.custom.filter(|c| c.arrange(area, n, ctx.params).len() == n) {
-            Some(custom) => resize_custom(custom, params, area, n, idx, edge, delta),
-            None => resize_bsp(params, area, n, idx, edge, delta),
-        },
+        Layout::Custom(name) => {
+            let mut state = params.custom_params(name).into_owned();
+            match ctx.custom.filter(|c| c.arrange(area, n, &state).len() == n) {
+                Some(custom) => {
+                    // Every custom layout keeps its own state, so that resizing one does not
+                    // distort another one.
+                    let changed = resize_custom(custom, &mut state, area, n, idx, edge, delta);
+                    if changed {
+                        params.custom.insert(name.clone(), state);
+                    }
+                    changed
+                }
+                None => resize_bsp(params, area, n, idx, edge, delta),
+            }
+        }
         Layout::Grid | Layout::Scrolling => false,
     }
 }
@@ -152,11 +167,11 @@ fn resize_ultrawide(
 }
 
 /// Custom layouts: an edge between two containers of one column or row moves the border between
-/// them (`custom_cells`); an edge between two columns or rows changes their widths or heights
-/// (`custom_tracks`). Columns and rows are the same code with the axes swapped.
+/// them (`cells`); an edge between two columns or rows changes their widths or heights
+/// (`tracks`). Columns and rows are the same code with the axes swapped.
 fn resize_custom(
     layout: &CustomLayout,
-    params: &mut LayoutParams,
+    params: &mut CustomParams,
     area: crate::geometry::Rect,
     n: usize,
     idx: usize,
@@ -187,11 +202,11 @@ fn resize_custom(
         let mut weights = plan.cell_weights(track, params);
         let changed = transfer(&mut weights, cells.len(), pos, other, delta, extent(*rect, edge_axis));
         let last = cells.iter().copied().max().unwrap_or(0);
-        if params.custom_cells.len() <= last {
-            params.custom_cells.resize(last + 1, 1.0);
+        if params.cells.len() <= last {
+            params.cells.resize(last + 1, 1.0);
         }
         for (c, w) in cells.iter().zip(weights) {
-            params.custom_cells[*c] = w;
+            params.cells[*c] = w;
         }
         return changed;
     }
@@ -201,12 +216,14 @@ fn resize_custom(
     }
     let Some(other) = neighbour(slot, plan.used.len()) else { return false };
     let mut weights = plan.track_weights(params);
-    let changed = transfer(&mut weights, plan.used.len(), slot, other, delta, extent(area, plan.axis));
-    if params.custom_tracks.len() < plan.tracks.len() {
-        params.custom_tracks.resize(plan.tracks.len(), 1.0);
+    // Columns and rows may be configured as narrow as 1 percent: that is their lower limit.
+    let min = |total: f32, _: usize| total * MIN_TRACK_FRACTION;
+    let changed = transfer_with_min(&mut weights, plan.used.len(), slot, other, delta, extent(area, plan.axis), min);
+    if params.tracks.len() < plan.tracks.len() {
+        params.tracks.resize(plan.tracks.len(), 1.0);
     }
     for s in [slot, other] {
-        params.custom_tracks[plan.used[s]] = weights[s] / plan.base[s];
+        params.tracks[plan.used[s]] = weights[s] / plan.base[s];
     }
     changed
 }
@@ -222,6 +239,21 @@ fn adjust_ratio(ratio: &mut f32, change: f32) -> bool {
 /// Moves `delta` pixels worth of weight from `shrink` to `grow` among `n` weights spanning
 /// `extent` pixels.
 fn transfer(weights: &mut Vec<f32>, n: usize, grow: usize, shrink: usize, delta: f32, extent: f32) -> bool {
+    transfer_with_min(weights, n, grow, shrink, delta, extent, |total, n| (total / n as f32) * MIN_WEIGHT_FRACTION)
+}
+
+/// [`transfer`] with the lower limit of a weight given by `min(total, n)`. The limit never lies
+/// above the smaller weight of the pair: a weight that is already smaller stays where it is, so a
+/// resize never works in the opposite direction.
+fn transfer_with_min(
+    weights: &mut Vec<f32>,
+    n: usize,
+    grow: usize,
+    shrink: usize,
+    delta: f32,
+    extent: f32,
+    min: impl Fn(f32, usize) -> f32,
+) -> bool {
     if extent <= 0.0 || grow >= n || shrink >= n {
         return false;
     }
@@ -234,7 +266,7 @@ fn transfer(weights: &mut Vec<f32>, n: usize, grow: usize, shrink: usize, delta:
         }
     }
     let total: f32 = weights.iter().take(n).sum();
-    let min = (total / n as f32) * MIN_WEIGHT_FRACTION;
+    let min = min(total, n).min(weights[grow]).min(weights[shrink]);
     let pair = weights[grow] + weights[shrink];
     let change = delta / extent * total;
     let new_grow = (weights[grow] + change).clamp(min, (pair - min).max(min));
@@ -429,10 +461,10 @@ mod tests {
         let r = apply_custom(&def, &mut p, Flip::default(), 0, Direction::Up, 100).unwrap();
         assert_eq!(r[1], Rect::new(0, 0, 1000, 100));
         assert_eq!(r[0], Rect::new(0, 100, 1000, 580));
-        // Shrinking (a negative delta) stops at a tenth of the average height.
+        // Shrinking (a negative delta) stops at 1 percent, the smallest height a row may have.
         let r = apply_custom(&def, &mut p, Flip::default(), 1, Direction::Down, -100).unwrap();
-        assert_eq!(r[1].height, 27, "{r:?}");
-        assert_eq!(r[0], Rect::new(0, 27, 1000, 653));
+        assert_eq!(r[1].height, 8, "{r:?}");
+        assert_eq!(r[0], Rect::new(0, 8, 1000, 672));
     }
 
     #[test]
