@@ -79,6 +79,35 @@ pub fn tab_layout(width: i32, count: usize, max_width: i32, gap: i32) -> Vec<Tab
         .collect()
 }
 
+/// How a tab is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabLook {
+    /// The visible window of the stack that has the focus: the focused colours.
+    Focused,
+    /// The visible window of a stack without the focus: the colours of the other tabs with a
+    /// line in the focused background colour (the accent) along its lower edge.
+    Front,
+    /// Any other tab.
+    Other,
+}
+
+/// How tab `index` of a bar whose visible tab is `focused` looks; `active` is whether the
+/// bar's container has the focus.
+#[must_use]
+pub fn tab_look(index: usize, focused: usize, active: bool) -> TabLook {
+    match (index == focused, active) {
+        (true, true) => TabLook::Focused,
+        (true, false) => TabLook::Front,
+        (false, _) => TabLook::Other,
+    }
+}
+
+/// The height of the accent line of a [`TabLook::Front`] tab at `dpi` (2 logical pixels).
+#[must_use]
+pub fn accent_line(dpi: u32) -> i32 {
+    scale(2, dpi).max(1)
+}
+
 /// The tab under the horizontal position `x` (relative to the bar), `None` in a gap or beside
 /// the tabs.
 #[must_use]
@@ -230,6 +259,17 @@ mod tests {
         assert!(many.iter().all(|t| t.width >= 1));
         let single = tab_layout(100, 1, 180, 4);
         assert_eq!(single, vec![TabSpan { x: 0, width: 100 }]);
+    }
+
+    #[test]
+    fn only_the_focused_stack_gets_the_accent() {
+        assert_eq!(tab_look(1, 1, true), TabLook::Focused);
+        assert_eq!(tab_look(1, 1, false), TabLook::Front);
+        assert_eq!(tab_look(0, 1, true), TabLook::Other);
+        assert_eq!(tab_look(0, 1, false), TabLook::Other);
+        assert_eq!(accent_line(96), 2);
+        assert_eq!(accent_line(144), 3);
+        assert_eq!(accent_line(1), 1, "at least one pixel");
     }
 
     #[test]

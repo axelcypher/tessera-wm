@@ -7,7 +7,12 @@
 //! only drawn again when what it shows changes (titles, focus, size, DPI, icons or settings);
 //! moving it only moves the window. Clicking a tab focuses its window; on fully transparent
 //! pixels (the gaps between the tabs, alpha 0) clicks go to the window below, as Windows hit
-//! tests layered windows by their alpha.
+//! tests layered windows by their alpha. A bar that cannot be drawn is hidden (with no click
+//! targets) until a drawing succeeds.
+//!
+//! Program icons are kept by executable, window class and size, so they survive workspace
+//! switches. Icons of executables are read in the background ([`IconLoader`]); a tab is drawn
+//! without its icon until [`Stackbars::icon_loaded`] brings it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,8 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use super::app_icon::{IconImage, window_icon};
-use super::info::hwnd;
+use super::app_icon::{IconImage, IconLoader, LoadedIcon, class_icon, class_name, is_shared_host};
+use super::info::{hwnd, window_process_path};
 use super::stackbar_paint::Painter;
 use crate::msg::Msg;
 use crate::stackbar::{ICON, TabSpan, hit_test, scale};
@@ -89,6 +94,7 @@ unsafe extern "system" fn stackbar_proc(window: HWND, msg: u32, wparam: WPARAM, 
 struct Look {
     tabs: Vec<StackbarTab>,
     focused: usize,
+    active: bool,
     size: (i32, i32),
     dpi: u32,
     icons: Vec<bool>,
@@ -113,11 +119,36 @@ pub struct Stackbars {
     bars: Vec<Stackbar>,
     painter: Option<Painter>,
     painter_failed: bool,
-    /// Program icons by window and size (`None`: the window has none).
-    icons: HashMap<(isize, i32), Option<IconImage>>,
+    /// The executable and the window class of every window with a tab.
+    windows: HashMap<isize, (String, String)>,
+    /// Class icons by executable, class and size (`None`: the class has none).
+    class_icons: HashMap<(String, String, i32), Option<IconImage>>,
+    /// Executable icons by path and size: `None` while loading, `Some(None)` without an icon.
+    exe_icons: HashMap<(String, i32), Option<Option<IconImage>>>,
+    loader: Option<IconLoader>,
 }
 
+/// Upper bound of the cached icons of each kind (the caches are emptied beyond it).
+const MAX_CACHED_ICONS: usize = 256;
+
 impl Stackbars {
+    /// A pool that reads icons of executables with `loader`.
+    #[must_use]
+    pub fn with_icon_loader(loader: IconLoader) -> Self {
+        let mut bars = Self::default();
+        bars.loader = Some(loader);
+        bars
+    }
+
+    /// Takes an icon read by the loader and redraws the bars that show it.
+    pub fn icon_loaded(&mut self, icon: LoadedIcon) {
+        if self.exe_icons.len() >= MAX_CACHED_ICONS {
+            self.exe_icons.clear();
+        }
+        self.exe_icons.insert((icon.path, icon.size), Some(icon.image));
+        let bars = std::mem::take(&mut self.bars);
+        self.set(bars);
+    }
     /// Sets the function used to report clicks.
     pub fn set_click_handler(report: fn(Msg)) {
         CLICK.with(|cell| cell.set(Some(report)));
@@ -180,26 +211,52 @@ impl Stackbars {
         self.painter.as_mut()
     }
 
-    /// The icons of the tabs of `bar` at `dpi` (fetched once per window and size).
-    fn icons_for(&mut self, bar: &Stackbar, dpi: u32) -> Vec<bool> {
+    /// The icon of window `w` at `size` pixels: the class icon, else the icon of its executable
+    /// (requested from the loader the first time; `None` until it arrives).
+    fn icon(&mut self, w: WindowId, size: i32) -> Option<IconImage> {
+        let h = hwnd(w);
+        let (exe, class) = self
+            .windows
+            .entry(h.0 as isize)
+            .or_insert_with(|| (window_process_path(h).unwrap_or_default(), class_name(h)))
+            .clone();
+        if self.class_icons.len() >= MAX_CACHED_ICONS {
+            self.class_icons.clear();
+        }
+        let from_class = self.class_icons.entry((exe.clone(), class, size)).or_insert_with(|| class_icon(h, size));
+        if from_class.is_some() {
+            return from_class.clone();
+        }
+        if exe.is_empty() || is_shared_host(&exe) {
+            return None;
+        }
+        match self.exe_icons.get(&(exe.clone(), size)) {
+            Some(state) => state.clone().flatten(),
+            None => {
+                let requested = self.loader.as_mut().is_some_and(|l| l.request(&exe, size));
+                self.exe_icons.insert((exe, size), if requested { None } else { Some(None) });
+                None
+            }
+        }
+    }
+
+    /// The icons of the tabs of `bar` at `dpi`.
+    fn icons_for(&mut self, bar: &Stackbar, dpi: u32) -> Vec<Option<IconImage>> {
         if !self.settings.show_icons {
-            return vec![false; bar.tabs.len()];
+            return vec![None; bar.tabs.len()];
         }
         let size = scale(ICON, dpi);
-        bar.tabs
-            .iter()
-            .map(|t| {
-                let h = hwnd(t.window);
-                self.icons.entry((h.0 as isize, size)).or_insert_with(|| window_icon(h, size)).is_some()
-            })
-            .collect()
+        bar.tabs.iter().map(|t| self.icon(t.window, size)).collect()
     }
 
     /// Draws `bar` into `slot` and puts the pixels on the screen at the bar's position.
-    fn paint(&mut self, slot: usize, bar: &Stackbar, look: &Look) -> Option<Vec<(TabSpan, WindowId)>> {
-        let size = scale(ICON, look.dpi);
-        let icons: Vec<Option<IconImage>> =
-            bar.tabs.iter().map(|t| self.icons.get(&(hwnd(t.window).0 as isize, size)).cloned().flatten()).collect();
+    fn paint(
+        &mut self,
+        slot: usize,
+        bar: &Stackbar,
+        look: &Look,
+        icons: &[Option<IconImage>],
+    ) -> Option<Vec<(TabSpan, WindowId)>> {
         let window = self.slots.get(slot)?.window;
         let settings = self.settings.clone();
         let painter = self.painter()?;
@@ -255,9 +312,9 @@ impl Stackbars {
                 }
             }
         }
-        // Forget the icons of windows that no longer have a tab.
+        // Forget windows that no longer have a tab (their handles may be reused); the icons stay.
         let live: Vec<isize> = bars.iter().flat_map(|b| b.tabs.iter().map(|t| hwnd(t.window).0 as isize)).collect();
-        self.icons.retain(|(h, _), _| live.contains(h));
+        self.windows.retain(|h, _| live.contains(h));
         let mut targets: Vec<Vec<(TabSpan, WindowId)>> =
             TARGETS.with(|c| c.try_borrow().map(|t| t.clone()).unwrap_or_default());
         targets.resize(self.slots.len(), Vec::new());
@@ -277,24 +334,34 @@ impl Stackbars {
             };
             let (w, h) = (bar.rect.width.max(1), bar.rect.height.max(1));
             let dpi = dpi_for(bar.rect);
+            let icons = self.icons_for(bar, dpi);
             let look = Look {
                 tabs: bar.tabs.clone(),
                 focused: bar.focused,
+                active: bar.active,
                 size: (w, h),
                 dpi,
-                icons: self.icons_for(bar, dpi),
+                icons: icons.iter().map(Option::is_some).collect(),
                 generation: self.generation,
             };
             if self.slots.get(i).and_then(|s| s.look.as_ref()) != Some(&look) {
-                // A bar that could not be drawn is tried again with the next change.
-                let painted = self.paint(i, bar, &look);
-                let done = painted.is_some();
-                if let (Some(tabs), Some(t)) = (painted, targets.get_mut(i)) {
-                    *t = tabs;
+                let painted = self.paint(i, bar, &look, &icons);
+                let Some(slot) = self.slots.get_mut(i) else { continue };
+                let drawn = painted.is_some();
+                if let Some(t) = targets.get_mut(i) {
+                    *t = painted.unwrap_or_default();
                 }
-                if let Some(slot) = self.slots.get_mut(i) {
-                    slot.look = done.then_some(look);
+                if !drawn {
+                    // The window would show the previous picture at the new place: hide it (and
+                    // its click targets) until a drawing succeeds with the next change.
+                    // SAFETY: our own window.
+                    unsafe {
+                        let _ = ShowWindow(slot.window, SW_HIDE);
+                    }
+                    slot.look = None;
+                    continue;
                 }
+                slot.look = Some(look);
             }
             let Some(slot) = self.slots.get(i) else { continue };
             let anchor = bar.tabs.get(bar.focused).map(|t| hwnd(t.window));
