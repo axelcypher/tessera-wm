@@ -16,6 +16,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachprüfung: RV6-1, T-4) | 7 | 8.9 | **bestanden** | [phase-1-attempt-7.md](phase-1-attempt-7.md) |
 | 1 – tessera-core (Nachprüfung: D-4, offene Property-Fälle) | 8 | 8.7 | **bestanden** | [phase-1-attempt-8.md](phase-1-attempt-8.md) |
 | 1 – tessera-core (Nachprüfung: P1v8-N1 bis N4, T-5) | 9 | 8.8 | **bestanden** | [phase-1-attempt-9.md](phase-1-attempt-9.md) |
+| 1 – tessera-core (Nachprüfung: P1v9-N1/N2, `float` ohne Zwang) | 10 | 8.9 | **bestanden** | [phase-1-attempt-10.md](phase-1-attempt-10.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -30,6 +31,7 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v4-N1, `unmaximize_now`) | 5 | 8.8 | **bestanden** | [phase-3-attempt-5.md](phase-3-attempt-5.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v5-N1) | 6 | 8.8 | **bestanden** | [phase-3-attempt-6.md](phase-3-attempt-6.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v6-N1 bis N3) | 7 | 8.8 | **bestanden** | [phase-3-attempt-7.md](phase-3-attempt-7.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v7-N1) | 8 | 8.9 | **bestanden** | [phase-3-attempt-8.md](phase-3-attempt-8.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -70,6 +72,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v6-N1) | 7 | 9.0 | **bestanden** | [phase-8-attempt-7.md](phase-8-attempt-7.md) |
+| 8 – Community-Regeln (Nachprüfung: `float` ohne Zwang) | 8 | 8.9 | **bestanden** | [phase-8-attempt-8.md](phase-8-attempt-8.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -95,6 +98,7 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
+| 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v3-N1) | 4 | 9.1 | **bestanden** | [phase-13-attempt-4.md](phase-13-attempt-4.md) |
 
 ## Offene Punkte (Stand 16.10.2026)
 
@@ -183,13 +187,22 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
+- **Dritte Nachprüfung Kern, Daemon, Regeln am 16.10.2026 (Versuche 1/10, 3/8, 13/4, 8/8):**
+  `dbc1382` bestanden (8.9, 8.9, 9.1, 8.9). Nutzermeldung behoben: Eine `float`-Regel zwingt keine
+  Popups mehr in die Verwaltung (Chromes Download-Blase), wie bei komorebi; Sammelregeln der
+  Community ziehen keine Menüs und Tooltips mehr an. P3v7-N1, P1v9-N1/N2 und P13v3-N1 behoben.
+  Offen, alle niedrig (in Arbeit): P8v8-N1/P1v10-N1 (eine eigene `float`-Regel nach einem
+  `manage` – auch der Community – lässt ein von der Heuristik abgelehntes Fenster unverwaltet),
+  P8v8-N2 (Bild-im-Bild-Beispiel greift nicht), P13v4-N1 (Fokus-Tests ohne Prüfkraft).
 - **Dritte Nachprüfung Einstellungen, RGB, Wallpaper am 16.10.2026 (Versuche 6/11, 5/11,
   11/6):** bestanden (8.8, 9.1, 9.3). P6v10-N1 bis N8 (u. a. Schrift-Absturz, Hilfezeilen 41–47 px),
   P5v10-N1 bis N4, Happy Eyeballs (`localhost` auf IPv4-Server 250 ms statt 2 s) und P11v5-N1
   bestätigt. Offen (in Arbeit): P6v11-N1 (Mittel: Prozentwerte über `f32`, `"33.3%"` erscheint
   als `33.29999…`, Umschalten rundet), P6v11-N2 (`inf`/`NaN`/zu große Werte), P6v11-N3 (Warnung
   „did you mean percent“ nicht abstellbar), P5v11-N1 (Regression: ein Strom fremder Pakete
-  verlängert die Frist in `Conn::recv` unbegrenzt).
+  verlängert die Frist in `Conn::recv` unbegrenzt). Alle vier danach behoben (`daff10c`,
+  `4454136`): Längen verlustfrei, nur gültige Werte, `"99px"` unterdrückt die Warnung; eine
+  Wartezeit endet an ihrer Frist.
 - **Zweite Nachprüfung fx und RGB am 16.10.2026 (Versuche 5/10, 11/5):** `cdc3511` und `44af23c`
   bestanden (9.1, 9.2). P5v9-N2 behoben (OpenRGB-Client ohne `SO_RCVTIMEO`, nichts verloren bei
   110 000 Paketen), P11v4-N1 behoben (LEDs warten nicht auf den Paket-Scan). Die 60-s-Stillstände
