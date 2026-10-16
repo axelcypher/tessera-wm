@@ -524,6 +524,11 @@ such as `-rc.1`.
   fully loaded PC), an answer that had already arrived counted as missing. OpenRGB then assumed
   protocol 0 for the whole connection, a cooler was asked for its status again. What has arrived
   is now always read before the time limit is judged.
+* RGB, connecting to `localhost` (an OpenRGB server on this PC, the Razer Chroma SDK): Windows
+  tries `::1` first, and a server that listens on IPv4 only refuses it only after about two
+  seconds, so every connection (and every reconnect) took two seconds longer. The addresses of a
+  name are now tried 250 ms apart while the earlier ones keep trying ("Happy Eyeballs"): such a
+  connection takes about 250 ms; servers on IPv6 only are reached as before.
 * RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.

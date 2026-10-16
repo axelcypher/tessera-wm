@@ -392,7 +392,7 @@ fn ok_owners_pc_keeps_ram_and_gpu_and_leaves_out_the_native_devices() {
     let cfg = config(json!({
         "enabled": true,
         "fps": 60,
-        "openrgb": { "host": "localhost", "port": server.port(), "auto_add": true },
+        "openrgb": { "host": "127.0.0.1", "port": server.port(), "auto_add": true },
         "devices": [
             { "name": "Mic", "backend": "hyperx-mic" },
             { "name": "Board", "backend": "gigabyte-fusion2" },
