@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use super::app_icon::{IconLoader, LoadedIcon};
 use super::border::Border;
 use super::info::window_id;
 use super::stackbar::Stackbars;
@@ -125,6 +126,8 @@ pub enum UiCmd {
     Stackbars(Vec<Stackbar>),
     /// New stackbar appearance.
     StackbarSettings(StackbarSettings),
+    /// A program icon read in the background for the stackbars.
+    StackbarIcon(LoadedIcon),
     /// Leave the message loop.
     Quit,
 }
@@ -275,7 +278,9 @@ impl Ui {
             Ok(b) => BORDER.with(|c| *c.borrow_mut() = Some(b)),
             Err(e) => tracing::warn!(error = %e, "cannot create the overlay border window"),
         }
-        let mut bars = Stackbars::default();
+        let handle = UiHandle { window: window.0 as isize, tx };
+        let icons = handle.clone();
+        let mut bars = Stackbars::with_icon_loader(IconLoader::new(move |icon| icons.send(UiCmd::StackbarIcon(icon))));
         bars.set_settings(stackbar);
         Stackbars::set_click_handler(send);
         STACKBARS.with(|c| *c.borrow_mut() = Some(bars));
@@ -284,7 +289,7 @@ impl Ui {
             let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, super::system_dpi()) }.max(16);
             TRAY.with(|c| *c.borrow_mut() = Some(Tray::new(window, size)));
         }
-        Ok(Self { window, handle: UiHandle { window: window.0 as isize, tx } })
+        Ok(Self { window, handle })
     }
 
     /// A handle for other threads.
@@ -818,6 +823,13 @@ fn process_commands(window: HWND) {
                     && let Some(s) = s.as_mut()
                 {
                     s.set_settings(settings);
+                }
+            }),
+            UiCmd::StackbarIcon(icon) => STACKBARS.with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut()
+                    && let Some(s) = s.as_mut()
+                {
+                    s.icon_loaded(icon);
                 }
             }),
             UiCmd::Quit => {

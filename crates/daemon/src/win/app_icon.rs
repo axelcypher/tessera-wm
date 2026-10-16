@@ -4,20 +4,24 @@
 //! the icon of its executable. `WM_GETICON` would ask the application itself, and a hung
 //! application must never block the platform thread. Windows of packaged (UWP) apps are hosted
 //! by `ApplicationFrameHost.exe`, whose icon would be wrong for all of them: they get none.
+//!
+//! The class icon is in memory and read on the platform thread ([`class_icon`]). Reading the
+//! icon of an executable means file I/O (slow on a network drive), so it is done by a
+//! background thread ([`IconLoader`]); the tab is drawn without the icon until it arrives.
 
 use std::ffi::c_void;
 
+use crossbeam_channel::Sender;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     GdiFlush, HGDIOBJ, SelectObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DI_NORMAL, DestroyIcon, DrawIconEx, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, LR_DEFAULTCOLOR,
-    PrivateExtractIconsW,
+    DI_NORMAL, DestroyIcon, DrawIconEx, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetClassNameW, HICON,
+    LR_DEFAULTCOLOR, PrivateExtractIconsW,
 };
 
-use super::info::window_process_path;
 use crate::stackbar::icon_pixel;
 
 /// A square icon: `size * size` premultiplied BGRA pixels, rows top down.
@@ -29,31 +33,96 @@ pub struct IconImage {
     pub pixels: Vec<u8>,
 }
 
-/// The program icon of window `h` at `size` pixels, `None` if it has none.
-pub fn window_icon(h: HWND, size: i32) -> Option<IconImage> {
-    if !(8..=256).contains(&size) {
+/// Icon sizes worth converting.
+const SIZES: std::ops::RangeInclusive<i32> = 8..=256;
+
+/// The icon of the window class of `h` at `size` pixels (no file I/O, no message).
+pub fn class_icon(h: HWND, size: i32) -> Option<IconImage> {
+    if !SIZES.contains(&size) {
         return None;
     }
     let (first, second) = if size <= 20 { (GCLP_HICONSM, GCLP_HICON) } else { (GCLP_HICON, GCLP_HICONSM) };
-    for index in [first, second] {
+    [first, second].into_iter().find_map(|index| {
         // SAFETY: reads a class attribute; no message is sent to the window.
         let raw = unsafe { GetClassLongPtrW(h, index) };
-        if raw != 0 {
-            // The class icon is shared with every window of the class: it is not destroyed.
-            if let Some(image) = icon_image(HICON(raw as *mut c_void), size) {
-                return Some(image);
-            }
-        }
-    }
-    let path = window_process_path(h)?;
-    if path.rsplit(['\\', '/']).next().is_some_and(|exe| exe.eq_ignore_ascii_case("ApplicationFrameHost.exe")) {
-        return None;
-    }
-    executable_icon(&path, size)
+        // The class icon is shared with every window of the class: it is not destroyed.
+        (raw != 0).then(|| icon_image(HICON(raw as *mut c_void), size)).flatten()
+    })
 }
 
-/// The first icon of an executable at `size` pixels.
-fn executable_icon(path: &str, size: i32) -> Option<IconImage> {
+/// The class name of window `h` (no message is sent).
+pub fn class_name(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY: valid buffer; reads window data without sending a message.
+    let len = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..usize::try_from(len).unwrap_or(0).min(buf.len())])
+}
+
+/// Whether the executable icon of `path` would be wrong for its windows (the host of packaged
+/// apps).
+#[must_use]
+pub fn is_shared_host(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().is_some_and(|exe| exe.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
+}
+
+/// The icon of an executable as loaded by an [`IconLoader`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedIcon {
+    /// The executable.
+    pub path: String,
+    /// The requested size in pixels.
+    pub size: i32,
+    /// The icon (`None`: the file has none or cannot be read).
+    pub image: Option<IconImage>,
+}
+
+/// Reads the icons of executables on a background thread and hands each result to a callback
+/// (which wakes the platform thread). The thread starts with the first request and ends when the
+/// loader is dropped.
+pub struct IconLoader {
+    deliver: Option<Box<dyn Fn(LoadedIcon) + Send>>,
+    tx: Option<Sender<(String, i32)>>,
+}
+
+impl std::fmt::Debug for IconLoader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IconLoader").field("running", &self.tx.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl IconLoader {
+    /// A loader that reports every icon to `deliver` (called on the background thread).
+    pub fn new(deliver: impl Fn(LoadedIcon) + Send + 'static) -> Self {
+        Self { deliver: Some(Box::new(deliver)), tx: None }
+    }
+
+    /// Asks for the icon of `path` at `size` pixels. Returns `false` if it cannot be loaded (the
+    /// thread could not be started).
+    pub fn request(&mut self, path: &str, size: i32) -> bool {
+        if self.tx.is_none() {
+            let Some(deliver) = self.deliver.take() else { return false };
+            let (tx, rx) = crossbeam_channel::unbounded::<(String, i32)>();
+            let spawned = std::thread::Builder::new().name("stackbar-icons".into()).spawn(move || {
+                for (path, size) in rx {
+                    let image = executable_icon(&path, size);
+                    deliver(LoadedIcon { path, size, image });
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("cannot start the thread that loads program icons: {e}");
+                return false;
+            }
+            self.tx = Some(tx);
+        }
+        self.tx.as_ref().is_some_and(|tx| tx.send((path.to_owned(), size)).is_ok())
+    }
+}
+
+/// The first icon of an executable at `size` pixels (reads the file).
+pub fn executable_icon(path: &str, size: i32) -> Option<IconImage> {
+    if !SIZES.contains(&size) || path.is_empty() {
+        return None;
+    }
     let mut name = [0u16; 260];
     let wide: Vec<u16> = path.encode_utf16().collect();
     if wide.len() >= name.len() {
@@ -141,8 +210,57 @@ mod tests {
 
     use super::*;
 
+    fn system_exe(name: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        format!(r"{root}\{name}")
+    }
+
+    #[test]
+    fn executable_icons_do_not_leak() {
+        let _gdi = crate::win::gdi_test_lock();
+        let paths = [system_exe("explorer.exe"), system_exe(r"System32\notepad.exe"), system_exe(r"System32\cmd.exe")];
+        for p in &paths {
+            assert!(executable_icon(p, 16).is_some(), "{p}");
+        }
+        let before = crate::win::gui_objects();
+        for i in 0..300usize {
+            let size = [16, 20, 24, 32][i % 4];
+            let image = executable_icon(&paths[i % 3], size).unwrap();
+            assert_eq!(image.pixels.len(), usize::try_from(size * size * 4).unwrap());
+        }
+        assert_eq!(before, crate::win::gui_objects(), "the icons and the DIBs of the conversion are released");
+    }
+
+    #[test]
+    fn missing_files_and_shared_hosts_give_no_icon() {
+        let _gdi = crate::win::gdi_test_lock();
+        assert_eq!(executable_icon(r"C:\does\not\exist\nothing.exe", 16), None);
+        assert_eq!(executable_icon("", 16), None);
+        assert!(is_shared_host(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+        assert!(!is_shared_host(r"C:\Windows\System32\notepad.exe"));
+    }
+
+    #[test]
+    fn the_loader_reads_icons_in_the_background() {
+        let _gdi = crate::win::gdi_test_lock();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut loader = IconLoader::new(move |icon| {
+            let _ = tx.send((icon, std::thread::current().name().map(str::to_owned)));
+        });
+        let path = system_exe(r"System32\notepad.exe");
+        assert!(loader.request(&path, 16));
+        assert!(loader.request(r"C:\does\not\exist.exe", 16));
+        let (first, thread) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((first.path.as_str(), first.size), (path.as_str(), 16));
+        assert!(first.image.is_some());
+        assert_eq!(thread.as_deref(), Some("stackbar-icons"), "not on the calling thread");
+        let (second, _) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(second.image, None);
+    }
+
     #[test]
     fn a_system_icon_becomes_premultiplied_pixels() {
+        let _gdi = crate::win::gdi_test_lock();
         // SAFETY: loads a shared system icon (not destroyed).
         let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap();
         let image = icon_image(icon, 32).expect("the application icon has visible pixels");
@@ -154,7 +272,7 @@ mod tests {
 
     #[test]
     fn sizes_out_of_range_give_no_icon() {
-        assert_eq!(window_icon(HWND::default(), 4), None);
-        assert_eq!(window_icon(HWND::default(), 1000), None);
+        assert_eq!(class_icon(HWND::default(), 4), None);
+        assert_eq!(executable_icon(r"C:\Windows\explorer.exe", 1000), None);
     }
 }
