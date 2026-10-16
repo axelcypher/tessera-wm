@@ -83,7 +83,8 @@ such as `-rc.1`.
   of the built-in shaders under `%LOCALAPPDATA%` is read there, when a GPU device is created). At
   the start only the configuration file is read before the service runs; the wallpapers appear once
   the packages are scanned (the LEDs start at once with a built-in effect or `source = "screen"`; an
-  effect of your own waits for the scan), and `tesserac fx wallpapers`, `fx effects`, `fx wallpaper
+  effect of your own waits for the scan, and a change of the configuration that switches them off or
+  to such an effect takes effect at once), and `tesserac fx wallpapers`, `fx effects`, `fx wallpaper
   <name>` and `fx effect <name>` wait up to 2 s for a scan, so a package installed just before is
   found. The scene editor chooses the file (with a file dialog), the fit, the colour and the
   fallback and previews images in the size of the area they fill (the desktop canvas as the renderer
@@ -537,6 +538,16 @@ such as `-rc.1`.
   failed ("os error 997") or data from the server never arrived: the connection was set up anew
   (a short flicker, Direct mode again), or a changed device list went unnoticed until the next
   connection. The client now always reads without blocking.
+* RGB, waiting for an answer (OpenRGB, the HTTP devices, Corsair and CoolIT coolers, QMK
+  keyboards, HyperX microphones): when the worker thread stood still past the time limit (a
+  fully loaded PC), an answer that had already arrived counted as missing. OpenRGB then assumed
+  protocol 0 for the whole connection, a cooler was asked for its status again. What has arrived
+  is now always read before the time limit is judged.
+* RGB, connecting to `localhost` (an OpenRGB server on this PC, the Razer Chroma SDK): Windows
+  tries `::1` first, and a server that listens on IPv4 only refuses it only after about two
+  seconds, so every connection (and every reconnect) took two seconds longer. The addresses of a
+  name are now tried 250 ms apart while the earlier ones keep trying ("Happy Eyeballs"): such a
+  connection takes about 250 ms; servers on IPv6 only are reached as before.
 * RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.

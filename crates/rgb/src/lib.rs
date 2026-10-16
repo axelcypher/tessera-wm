@@ -128,6 +128,8 @@ mod wled;
 mod worker;
 
 #[cfg(test)]
+mod test_tracing;
+#[cfg(test)]
 mod tests;
 
 use serde::{Deserialize, Serialize};

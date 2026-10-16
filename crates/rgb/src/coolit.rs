@@ -181,14 +181,16 @@ impl Channel {
         self.link.write(&buf)?;
         let deadline = Instant::now() + REPLY_TIMEOUT;
         loop {
+            // Read first, then judge the deadline: a reply that arrived while this thread stood
+            // still past it (a loaded machine) is still taken, with one read of what is waiting.
             let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
             match self.link.read(left)? {
                 Some(report) => {
                     if let Some(reply) = report.get(1..=REPORT_LEN).and_then(|r| <[u8; REPORT_LEN]>::try_from(r).ok()) {
                         return Ok(Some(reply));
+                    }
+                    if left.is_zero() {
+                        return Ok(None);
                     }
                 }
                 None => return Ok(None),

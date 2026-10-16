@@ -53,7 +53,7 @@ Alle Phasen sind bestanden (Schwelle 8.5). Angegeben ist der letzte Versuch.
 | 13 Stapel-Gruppen in Regeln | 9.0 |
 
 Alle Korrekturen nach den ersten Abnahmen sind in Nachtrags-Reviews derselben Phasen geprüft
-(Stand 17.10.2026). Offen sind nur niedrige Befunde; sie stehen unter „Offene Punkte“ in
+(Stand 16.10.2026). Offen sind nur niedrige Befunde; sie stehen unter „Offene Punkte“ in
 `docs/reviews/README.md` (u. a. P1v8-N1 bis N4, P3v6-N1 bis N3, P13v2-N1 bis N3, P5v9-N2,
 P11v4-N1).
 
@@ -92,7 +92,7 @@ P11v4-N1).
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Pull Request `dev` → `main`** (geöffnet am 17.10.2026); der Auftraggeber merged. GitHub
+1. **Pull Request `dev` → `main`** (geöffnet am 16.10.2026); der Auftraggeber merged. GitHub
    Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
 2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.8 (`dist\`,
    Checkliste unten). Befunde daraus beheben.

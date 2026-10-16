@@ -183,6 +183,8 @@ struct Input<'a, R> {
     deadline: Instant,
     /// At least one byte arrived.
     received: bool,
+    /// A read returned after the deadline: the next one is not made.
+    late: bool,
 }
 
 impl<R: Read> Input<'_, R> {
@@ -191,8 +193,12 @@ impl<R: Read> Input<'_, R> {
     }
 
     /// Reads more bytes; `false` at end of stream.
+    ///
+    /// The deadline is judged after a read, not before it: data that arrived while this thread
+    /// stood still past the deadline (a loaded machine) is still taken, and only the read after
+    /// that one is refused.
     fn fill(&mut self) -> Result<bool, ReadError> {
-        if Instant::now() >= self.deadline {
+        if self.late {
             return Err(ReadError::Timeout);
         }
         let mut chunk = [0u8; 4096];
@@ -202,6 +208,7 @@ impl<R: Read> Input<'_, R> {
                 Ok(n) => {
                     self.buf.extend_from_slice(&chunk[..n]);
                     self.received = true;
+                    self.late = Instant::now() >= self.deadline;
                     return Ok(true);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -447,7 +454,7 @@ impl HttpClient {
         let mut buf = std::mem::take(&mut self.response);
         buf.clear();
         let deadline = Instant::now() + 2 * self.io_timeout;
-        let mut input = Input { reader: &mut stream, buf, pos: 0, deadline, received: false };
+        let mut input = Input { reader: &mut stream, buf, pos: 0, deadline, received: false, late: false };
         let result = read_response(&mut input);
         let received = input.received;
         // Keep the buffer for the next request unless an unusually large response grew it.
@@ -509,6 +516,7 @@ mod tests {
             pos: 0,
             deadline: Instant::now() + Duration::from_secs(5),
             received: false,
+            late: false,
         };
         read_response(&mut input)
     }
@@ -654,6 +662,24 @@ mod tests {
     /// test instances) the test server may stand still for many seconds, and a timeout would fail
     /// the request.
     const PATIENT: Duration = Duration::from_secs(60);
+
+    /// P5v10-N3: a response that is waiting is read even if the deadline passed meanwhile (the
+    /// worker thread stood still after its request); only a further read is refused.
+    #[test]
+    fn a_response_that_came_is_read_after_the_deadline() {
+        let mut reader: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let mut input = Input {
+            reader: &mut reader,
+            buf: Vec::new(),
+            pos: 0,
+            deadline: Instant::now(),
+            received: false,
+            late: false,
+        };
+        let (response, _) = read_response(&mut input).unwrap();
+        assert_eq!(response, Response { status: 200, body: b"ok".to_vec() });
+        assert!(matches!(input.fill(), Err(ReadError::Timeout)), "no read after a late one");
+    }
 
     #[test]
     fn client_reuses_connections_and_retries_stale_ones() {

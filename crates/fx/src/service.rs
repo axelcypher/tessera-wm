@@ -1123,7 +1123,9 @@ impl Service {
     /// would show the user's packages as missing, so the desktop keeps its wallpaper. The LEDs
     /// start at once when they need no package of the user: with `source = "screen"` or a
     /// built-in effect (a user package of the same name replaces it when the scan arrives). An
-    /// effect of the user and `source = "wallpaper"` wait for the scan.
+    /// effect of the user and `source = "wallpaper"` wait for the scan. A configuration that
+    /// turns early LEDs off, or to a source that waits, reaches them too: they go off until the
+    /// scan arrives (`rgb` without a canvas, or no `rgb` when RGB is disabled).
     fn emit_before_scan(&mut self, notifications: Vec<Notification>) -> Outputs {
         let mut out = Outputs { notifications, ..Outputs::default() };
         let effect = self.effective_effect();
@@ -1134,21 +1136,28 @@ impl Service {
                 RgbSource::Effect => builtin,
                 RgbSource::Wallpaper | RgbSource::Off => false,
             };
-        if !early {
+        // Nothing was planned yet and nothing may start early: no plan until the scan.
+        if !early && self.emitted.plan.is_none() {
             return out;
         }
         self.local = self.clock.now();
-        let decision = self.pause_decision();
-        let canvas = self.rgb_canvas(&decision, &[]).0;
+        let canvas = if early {
+            let decision = self.pause_decision();
+            self.rgb_canvas(&decision, &[]).0
+        } else {
+            None
+        };
         let audio =
             self.wallpaper.audio && matches!(&canvas, Some(CanvasSource::Effect { program, .. }) if program.audio);
-        let frame = self.rgb_frame(canvas.as_ref());
-        let rgb = RgbPlan { config: Arc::clone(&self.rgb), canvas, fps: self.rgb.fps.max(1), flash: self.flash, frame };
+        let rgb = self.rgb.enabled.then(|| {
+            let frame = self.rgb_frame(canvas.as_ref());
+            RgbPlan { config: Arc::clone(&self.rgb), canvas, fps: self.rgb.fps.max(1), flash: self.flash, frame }
+        });
         let plan = RenderPlan {
             render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
             max_render_height: self.wallpaper.max_render_height,
             surfaces: Vec::new(),
-            rgb: Some(rgb),
+            rgb,
             gpu_epoch: self.gpu_epoch,
         };
         if self.emitted.plan.as_ref() != Some(&plan) {

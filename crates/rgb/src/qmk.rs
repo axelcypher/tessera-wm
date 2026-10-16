@@ -500,14 +500,16 @@ fn tessera_keyboard(
 fn request<T>(link: &mut dyn HidLink, parse: impl Fn(&Report) -> Option<T>) -> Result<Option<T>, String> {
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
+        // Read first, then judge the deadline: a reply that arrived while this thread stood
+        // still past it (a loaded machine) is still taken, with one read of what is waiting.
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
         match receive_report(link, left).map_err(|e| format!("cannot read from it: {e}"))? {
             Some(r) => {
                 if let Some(v) = parse(&r) {
                     return Ok(Some(v));
+                }
+                if left.is_zero() {
+                    return Ok(None);
                 }
             }
             None => return Ok(None),

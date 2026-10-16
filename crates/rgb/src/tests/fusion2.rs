@@ -419,27 +419,38 @@ fn unchanged_colours_are_not_sent_and_updates_are_limited() {
     assert_eq!(c.lock().unwrap().reports[before..], [(0x58, 38 * 3)]);
 
     // Changing colours at 120 fps: at most one update per MIN_INTERVAL, and the last one
-    // arrives although no frame follows it.
-    let applied = c.lock().unwrap().applies.len();
-    let started = Instant::now();
-    for i in 0..40u8 {
-        let level = f32::from(i) / 40.0;
-        m.render(&move |_: f32, _: f32| [level, 0.0, 0.0], 1.0);
-        std::thread::sleep(Duration::from_millis(8));
-    }
-    // About 0.32 s, longer on a loaded machine (or with a coarse system timer).
-    let took = started.elapsed();
-    wait_for("the last colour", T, || {
+    // arrives although no frame follows it. The times are taken in the simulation; when two of
+    // them came late on a loaded machine (`spaced` forgives one), the burst is sent again, up to
+    // three times in all (a limit that lets updates through too soon fails every time).
+    let mut late = Vec::new();
+    for attempt in 1..=3u8 {
+        let blue = f32::from(attempt) / 10.0;
+        let applied = c.lock().unwrap().applies.len();
+        let started = Instant::now();
+        for i in 0..40u8 {
+            let level = f32::from(i) / 40.0;
+            m.render(&move |_: f32, _: f32| [level, 0.0, blue], 1.0);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        // About 0.32 s, longer on a loaded machine (or with a coarse system timer).
+        let took = started.elapsed();
+        let last = [byte(0.975), 0, byte(blue)];
+        wait_for("the last colour", T, || {
+            let c = c.lock().unwrap();
+            (c.shown[0] == Some(last) && c.strip(0, GRB)[0] == last).then_some(())
+        });
         let c = c.lock().unwrap();
-        (c.shown[0] == Some([byte(0.975), 0, 0]) && c.strip(0, GRB)[0] == [byte(0.975), 0, 0]).then_some(())
-    });
-    let c = c.lock().unwrap();
-    let times: Vec<Instant> = c.applies[applied..].iter().map(|a| a.0).collect();
-    assert_spaced(&times, MIN_INTERVAL, Duration::from_millis(5));
-    // One update per interval while the frames came, and the last one after them.
-    let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
-    assert!(times.len() <= most, "{} updates for 40 frames in {took:?}", times.len());
-    assert!(c.violations.is_empty(), "{:?}", c.violations);
+        let times: Vec<Instant> = c.applies[applied..].iter().map(|a| a.0).collect();
+        // One update per interval while the frames came, and the last one after them.
+        let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
+        assert!(times.len() <= most, "{} updates for 40 frames in {took:?}", times.len());
+        assert!(c.violations.is_empty(), "{:?}", c.violations);
+        match spaced(&times, MIN_INTERVAL, Duration::from_millis(5)) {
+            Ok(()) => break,
+            Err(e) => late.push(e),
+        }
+        assert!(late.len() < 3, "{late:?}");
+    }
 }
 
 #[test]

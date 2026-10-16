@@ -462,15 +462,19 @@ impl UdpMock {
     }
 
     /// The next datagram within `timeout`.
+    /// (Read first, then judge the deadline, so that a datagram that arrived while the test
+    /// stood still past it is still taken.)
     pub(crate) fn recv(&self, timeout: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + timeout;
         let mut buf = [0u8; 65536];
-        while Instant::now() < deadline {
+        loop {
             if let Ok(n) = self.socket.recv(&mut buf) {
                 return Some(buf[..n].to_vec());
             }
+            if Instant::now() >= deadline {
+                return None;
+            }
         }
-        None
     }
 
     /// Discards everything received so far.
@@ -772,28 +776,31 @@ pub(crate) fn hid_manager(bus: SimBus, backend: &str, extra: serde_json::Value) 
     DeviceManager::with_timing(&cfg, timing)
 }
 
-/// Asserts that the updates recorded at `times` came at most once per `min` (less `slack`).
+/// Whether the updates recorded at `times` came at most once per `min` (less `slack`); the
+/// error names the gaps. A test that fails on it measures again: two late times in one series
+/// can happen on a loaded machine, a broken limit fails every measurement.
 ///
 /// A time is taken when a simulated device or a mock sees the update, so a thread that stood
 /// still for a moment between the update and its record (a loaded machine) takes it late: the gap
-/// before it grows and the gap after it shrinks by the same amount. A short gap therefore also
-/// counts if it and the gap before it add up to two intervals. Updates that really came too soon
-/// (a broken limit sends with every frame) make both gaps short and still fail.
-pub(crate) fn assert_spaced(times: &[Instant], min: Duration, slack: Duration) {
-    if let Err(e) = spaced(times, min, slack) {
-        panic!("{e}");
-    }
-}
-
-/// The check of [`assert_spaced`], for a test that judges several measurements.
+/// before it grows and the gap after it shrinks by the same amount. One short gap in the series
+/// therefore also counts if it and the gap before it add up to two intervals. Updates that came
+/// too soon fail: a limit that sends with every frame makes both gaps short, and one that lets
+/// bursts of two through (a token bucket of two) makes many such pairs.
 pub(crate) fn spaced(times: &[Instant], min: Duration, slack: Duration) -> Result<(), String> {
     let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut compensated = None;
     for (i, gap) in gaps.iter().enumerate() {
-        let alone = *gap + slack >= min;
+        if *gap + slack >= min {
+            continue;
+        }
         let with_previous = i > 0 && gaps[i - 1] + *gap + slack >= min * 2;
-        if !alone && !with_previous {
+        if !with_previous {
             return Err(format!("{gaps:?}: gap {i} came sooner than {min:?} after the previous update"));
         }
+        if let Some(first) = compensated {
+            return Err(format!("{gaps:?}: gaps {first} and {i} came sooner than {min:?} (a burst?)"));
+        }
+        compensated = Some(i);
     }
     Ok(())
 }
