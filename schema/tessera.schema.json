@@ -313,6 +313,7 @@
           "type": "integer",
           "format": "uint32",
           "default": 160,
+          "maximum": 2000,
           "minimum": 0
         },
         "easing": {
@@ -330,7 +331,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 60,
-          "minimum": 0
+          "maximum": 240,
+          "minimum": 1
         }
       },
       "additionalProperties": false
@@ -427,7 +429,9 @@
           "description": "Border width in logical pixels (0 = no border).",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 20.0,
+          "minimum": 0.0
         },
         "center": {
           "description": "Widgets in the centre, by name.",
@@ -443,7 +447,9 @@
           "description": "Corner radius in logical pixels.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "critical_color": {
           "description": "Colour of values above a widget's critical threshold.",
@@ -464,7 +470,9 @@
           "description": "Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).",
           "type": "number",
           "format": "float",
-          "default": 13.0
+          "default": 13.0,
+          "maximum": 72.0,
+          "minimum": 4.0
         },
         "foreground": {
           "description": "Default text colour.",
@@ -476,7 +484,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 32,
-          "minimum": 0
+          "maximum": 200,
+          "minimum": 16
         },
         "hide_on_fullscreen": {
           "description": "Hide the bar while a fullscreen application runs on its monitor.",
@@ -531,7 +540,9 @@
           "description": "Horizontal padding inside the bar.",
           "type": "number",
           "format": "float",
-          "default": 8.0
+          "default": 8.0,
+          "maximum": 200.0,
+          "minimum": 0.0
         },
         "position": {
           "description": "Monitor edge the bar is attached to.",
@@ -596,13 +607,17 @@
           "description": "Horizontal padding of each widget.",
           "type": "number",
           "format": "float",
-          "default": 8.0
+          "default": 8.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "widget_spacing": {
           "description": "Space between widgets in logical pixels.",
           "type": "number",
           "format": "float",
-          "default": 6.0
+          "default": 6.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "widgets": {
           "description": "Widget instances (`[bar.widgets.<name>]`).",
@@ -687,7 +702,8 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "maximum": 200,
+          "minimum": 16
         },
         "left": {
           "description": "Widgets on the left side.",
@@ -721,7 +737,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 0.0
         },
         "position": {
           "description": "Monitor edge.",
@@ -851,7 +869,9 @@
           "description": "Distance between the window and the overlay border (negative values overlap the window).",
           "type": "integer",
           "format": "int32",
-          "default": 0
+          "default": 0,
+          "maximum": 50,
+          "minimum": -50
         },
         "style": {
           "description": "Corner style of overlay borders.",
@@ -862,7 +882,9 @@
           "description": "Width of overlay borders in logical pixels.",
           "type": "integer",
           "format": "int32",
-          "default": 3
+          "default": 3,
+          "maximum": 50,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -988,7 +1010,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 24,
-          "minimum": 0
+          "maximum": 720,
+          "minimum": 1
         },
         "url": {
           "description": "HTTPS address of the community `applications.json`.",
@@ -1085,7 +1108,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 7,
-          "minimum": 0
+          "maximum": 365,
+          "minimum": 1
         },
         "notify_errors": {
           "description": "Show desktop notifications for configuration errors.",
@@ -1344,13 +1368,16 @@
           "description": "Pixels a `resize-edge` command moves an edge.",
           "type": "integer",
           "format": "int32",
-          "default": 50
+          "default": 50,
+          "maximum": 2000,
+          "minimum": 1
         },
         "slow_start_delay_ms": {
           "description": "Delay before re-checking windows of applications with the `slow-start` option.",
           "type": "integer",
           "format": "uint64",
           "default": 400,
+          "maximum": 10000,
           "minimum": 0
         },
         "unmanaged_window_operation": {
@@ -1564,7 +1591,9 @@
           "description": "Inset applied to every container (the gap between two windows is twice this value).",
           "type": "integer",
           "format": "int32",
-          "default": 8
+          "default": 8,
+          "maximum": 500,
+          "minimum": 0
         },
         "cycle": {
           "description": "Layouts used by `cycle-layout`.",
@@ -1599,7 +1628,8 @@
           "type": "integer",
           "format": "uint",
           "default": 2,
-          "minimum": 0
+          "maximum": 8,
+          "minimum": 1
         },
         "smart_gaps": {
           "description": "No padding when a workspace shows a single container.",
@@ -1610,7 +1640,9 @@
           "description": "Inset applied to the work area.",
           "type": "integer",
           "format": "int32",
-          "default": 8
+          "default": 8,
+          "maximum": 500,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -1818,6 +1850,7 @@
             "null"
           ],
           "format": "uint",
+          "maximum": 31,
           "minimum": 0
         },
         "name": {
@@ -2257,7 +2290,9 @@
           "description": "Global brightness (0.0–1.0).",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         "devices": {
           "description": "Explicitly configured devices.",
@@ -2290,7 +2325,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 30,
-          "minimum": 0
+          "maximum": 120,
+          "minimum": 1
         },
         "off_when_idle": {
           "description": "Turn LEDs off while the session is locked or the displays sleep.",
@@ -2342,7 +2378,9 @@
           "description": "Per-device brightness multiplier.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         "columns": {
           "description": "`layout = \"matrix\"`: LEDs per row (default: as many as make the matrix about square).",
@@ -2351,7 +2389,8 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "maximum": 10000,
+          "minimum": 1
         },
         "enabled": {
           "description": "Drive this device.",
@@ -2370,13 +2409,17 @@
           "description": "Gamma correction exponent.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 5.0,
+          "minimum": 0.1
         },
         "height": {
           "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.10000000149011612
+          "default": 0.10000000149011612,
+          "maximum": 4.0,
+          "minimum": 0.0
         },
         "host": {
           "description": "Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server.",
@@ -2404,7 +2447,8 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "maximum": 10000,
+          "minimum": 1
         },
         "leds": {
           "description": "`layout = \"custom\"`: the position of every LED in LED order, `[x, y]` relative to the\nrectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the\nlist sample the centre of the rectangle.",
@@ -2472,7 +2516,9 @@
         "rotation": {
           "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With\n`position` the whole device turns.",
           "type": "number",
-          "format": "float"
+          "format": "float",
+          "maximum": 360.0,
+          "minimum": -360.0
         },
         "size": {
           "description": "With `position`: the size `[width, height]` of the device rectangle in desktop pixels,\nbefore `rotation`.",
@@ -2503,19 +2549,25 @@
           "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 4.0,
+          "minimum": 0.0
         },
         "x": {
           "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": -1.0
         },
         "y": {
           "description": "Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": -1.0
         },
         "zone": {
           "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
@@ -2878,13 +2930,17 @@
           "description": "Font size of the tab titles.",
           "type": "number",
           "format": "float",
-          "default": 12.0
+          "default": 12.0,
+          "maximum": 72.0,
+          "minimum": 4.0
         },
         "height": {
           "description": "Height in logical pixels.",
           "type": "integer",
           "format": "int32",
-          "default": 28
+          "default": 28,
+          "maximum": 200,
+          "minimum": 8
         },
         "mode": {
           "description": "When the stackbar is shown (default `on-stack`).",
@@ -2895,7 +2951,9 @@
           "description": "Width of each tab in logical pixels.",
           "type": "integer",
           "format": "int32",
-          "default": 180
+          "default": 180,
+          "maximum": 2000,
+          "minimum": 20
         },
         "unfocused_background": {
           "description": "Background colour of the other tabs.",
@@ -3022,7 +3080,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 30,
-          "minimum": 0
+          "maximum": 240,
+          "minimum": 1
         },
         "max_render_height": {
           "description": "Upper limit of the internal render height in pixels (0 = no limit). Larger monitors\nrender at a lower internal resolution and are scaled up (a 4K monitor renders at 1080p\nwith the default), which keeps the GPU load of soft, shader-generated wallpapers\nindependent of the monitor resolution.",
@@ -3074,7 +3133,9 @@
           "description": "Internal render resolution relative to the monitor (0.1–1.0).",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.1
         },
         "scenes": {
           "description": "Composed wallpapers: a background with image layers that follow the mouse.",
@@ -3560,7 +3621,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 20.0,
+          "minimum": 0.0
         },
         "command": {
           "description": "Command line of `custom` widgets (its first output line is shown).",
@@ -3575,7 +3638,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "critical": {
           "description": "Critical threshold (percent) for cpu/memory/disk/battery.",
@@ -3583,7 +3648,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "empty_format": {
           "description": "Workspaces widget: format of empty workspaces (default: `format`).",
@@ -3605,7 +3672,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 4.0
         },
         "font_weight": {
           "description": "Text weight of this widget (default: normal).",
@@ -3700,7 +3769,9 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "maximum": 90.0,
+          "minimum": -90.0
         },
         "location": {
           "description": "Weather widget: a place name, looked up once (instead of latitude and longitude).",
@@ -3715,7 +3786,9 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "maximum": 180.0,
+          "minimum": -180.0
         },
         "margin": {
           "description": "Extra space on both sides of the widget, outside its background.",
@@ -3723,7 +3796,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "max_length": {
           "description": "Truncate the text after this many characters.",
@@ -3812,7 +3887,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "path": {
           "description": "Disk widget: drive or mount path (default `C:\\`).",
@@ -3873,7 +3950,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "week_numbers": {
           "description": "Clock: show ISO week numbers in the calendar popup.",
@@ -4056,7 +4135,9 @@
             "integer",
             "null"
           ],
-          "format": "int32"
+          "format": "int32",
+          "maximum": 500,
+          "minimum": 0
         },
         "flip": {
           "description": "Mirroring applied to the layout.",
@@ -4100,7 +4181,9 @@
             "integer",
             "null"
           ],
-          "format": "int32"
+          "format": "int32",
+          "maximum": 500,
+          "minimum": 0
         }
       },
       "additionalProperties": false

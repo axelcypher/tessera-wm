@@ -263,12 +263,14 @@ pub struct BarOverride {
     pub position: Option<BarPosition>,
     /// Height in logical pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = 200))]
     pub height: Option<u32>,
     /// Space around the bar.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin: Option<Sides>,
     /// Horizontal padding inside the bar.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 200.0))]
     pub padding: Option<f32>,
     /// Widgets on the left side.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -912,9 +914,11 @@ pub struct WidgetConfig {
     pub on_scroll_down: Option<WidgetActions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub warning: Option<f32>,
     /// Critical threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub critical: Option<f32>,
     /// Workspaces widget: hide empty, unfocused workspaces.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -947,21 +951,26 @@ pub struct WidgetConfig {
     pub font_family: Option<String>,
     /// Text and icon size of this widget in device independent pixels (default: `bar.font_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: Option<f32>,
     /// Text weight of this widget (default: normal).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<FontWeight>,
     /// Horizontal padding inside the widget's cells (default: `bar.widget_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub padding: Option<f32>,
     /// Extra space on both sides of the widget, outside its background.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub margin: Option<f32>,
     /// Corner radius of the widget's background (default: `bar.widget_corner_radius`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub corner_radius: Option<f32>,
     /// Width of a border around the widget's background (default: none).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 20.0))]
     pub border_width: Option<f32>,
     /// Colour of the widget's border (default: `bar.border_color`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -983,9 +992,11 @@ pub struct WidgetConfig {
     pub menu: Option<Vec<PowerMenuItem>>,
     /// Weather widget: latitude of the place in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = -90.0, max = 90.0))]
     pub latitude: Option<f64>,
     /// Weather widget: longitude of the place in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = -180.0, max = 180.0))]
     pub longitude: Option<f64>,
     /// Weather widget: a place name, looked up once (instead of latitude and longitude).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1044,6 +1055,7 @@ pub struct BarConfig {
     /// Monitor edge the bar is attached to.
     pub position: BarPosition,
     /// Height in logical pixels.
+    #[schemars(range(min = 16, max = 200))]
     pub height: u32,
     /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices, names and
     /// `"primary"`.
@@ -1051,10 +1063,13 @@ pub struct BarConfig {
     /// Space around the bar (a non-zero margin gives a floating look).
     pub margin: Sides,
     /// Horizontal padding inside the bar.
+    #[schemars(range(min = 0.0, max = 200.0))]
     pub padding: f32,
     /// Corner radius in logical pixels.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub corner_radius: f32,
     /// Border width in logical pixels (0 = no border).
+    #[schemars(range(min = 0.0, max = 20.0))]
     pub border_width: f32,
     /// Border colour.
     pub border_color: Color,
@@ -1075,6 +1090,7 @@ pub struct BarConfig {
     /// Text font family.
     pub font_family: String,
     /// Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,
@@ -1083,8 +1099,10 @@ pub struct BarConfig {
     /// Hide the bar while a fullscreen application runs on its monitor.
     pub hide_on_fullscreen: bool,
     /// Space between widgets in logical pixels.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub widget_spacing: f32,
     /// Horizontal padding of each widget.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub widget_padding: f32,
     /// Background of widget "pills" (none = transparent).
     #[serde(skip_serializing_if = "Option::is_none")]

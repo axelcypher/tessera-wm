@@ -175,6 +175,51 @@ impl KeyPath {
         self.starts_with(other) || other.starts_with(self)
     }
 
+    /// The textual form with every array index written as `[]` (`rgb.devices[].led_count`): the
+    /// form in which labels and option sources are registered for every element of a list.
+    #[must_use]
+    pub fn pattern(&self) -> String {
+        let mut out = String::new();
+        for seg in &self.0 {
+            match seg {
+                Seg::Index(_) => out.push_str("[]"),
+                Seg::Key(k) => {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    out.push_str(&Self(vec![Seg::Key(k.clone())]).to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the path fits `pattern`: keys as written (`*` stands for any one key, e.g. the
+    /// name of a scene) and `[]` for any index, e.g. `wallpaper.scenes.*.layers[].image`.
+    #[must_use]
+    pub fn fits(&self, pattern: &str) -> bool {
+        let mut want: Vec<Option<&str>> = Vec::new();
+        for part in pattern.split('.') {
+            let mut name = part;
+            let mut indices = 0;
+            while let Some(rest) = name.strip_suffix("[]") {
+                name = rest;
+                indices += 1;
+            }
+            if !name.is_empty() {
+                want.push(Some(name));
+            }
+            want.extend(std::iter::repeat_n(None, indices));
+        }
+        want.len() == self.0.len()
+            && want.iter().zip(&self.0).all(|(w, seg)| match (w, seg) {
+                (None, Seg::Index(_)) => true,
+                (Some("*"), Seg::Key(_)) => true,
+                (Some(name), Seg::Key(k)) => name == k,
+                _ => false,
+            })
+    }
+
     /// The same path with every array index removed (used to look up schema nodes and labels).
     #[must_use]
     pub fn without_indices(&self) -> Vec<&str> {
@@ -275,5 +320,19 @@ mod tests {
         assert_eq!(KeyPath::parse("rules[3].exe").without_indices(), vec!["rules", "exe"]);
         assert_eq!(KeyPath::from_keys(&["a", "b"]).key("c").index(1).to_string(), "a.b.c[1]");
         assert_eq!(p.section(), Some("bar"));
+    }
+
+    #[test]
+    fn patterns() {
+        let p = KeyPath::parse("rgb.devices[3].led_count");
+        assert_eq!(p.pattern(), "rgb.devices[].led_count");
+        assert_eq!(KeyPath::parse("a[1][2].\"b c\"").pattern(), "a[][].\"b c\"");
+        assert!(p.fits("rgb.devices[].led_count"));
+        assert!(!p.fits("rgb.devices.led_count") && !p.fits("rgb.devices[]") && !p.fits("rgb.*[].zone"));
+        assert!(p.fits("rgb.*[].led_count"), "* is any key");
+        assert!(KeyPath::parse("wallpaper.scenes.lake.layers[0].image").fits("wallpaper.scenes.*.layers[].image"));
+        assert!(KeyPath::parse("bar.monitors[1]").fits("bar.monitors[]"));
+        assert!(!KeyPath::parse("bar.monitors").fits("bar.monitors[]"));
+        assert!(KeyPath::parse("x[0][1]").fits("x[][]") && !KeyPath::parse("x[0]").fits("x[][]"));
     }
 }

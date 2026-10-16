@@ -115,6 +115,7 @@ pub struct GeneralSettings {
     /// Float windows that cannot be resized (dialog-like windows).
     pub float_non_resizable: bool,
     /// Pixels a `resize-edge` command moves an edge.
+    #[schemars(range(min = 1, max = 2000))]
     pub resize_delta: i32,
     /// Focusing the already focused workspace switches to the previous one.
     pub workspace_back_and_forth: bool,
@@ -123,6 +124,7 @@ pub struct GeneralSettings {
     /// Offset applied to the work area of every monitor.
     pub global_work_area_offset: Sides,
     /// Delay before re-checking windows of applications with the `slow-start` option.
+    #[schemars(range(min = 0, max = 10_000))]
     pub slow_start_delay_ms: u64,
     /// Behaviour of window commands while an unmanaged window (dialog, popup) has the focus.
     pub unmanaged_window_operation: UnmanagedWindowOperation,
@@ -158,14 +160,17 @@ pub struct LayoutSettings {
     /// Layout of workspaces that do not set one.
     pub default: Layout,
     /// Inset applied to every container (the gap between two windows is twice this value).
+    #[schemars(range(min = 0, max = 500))]
     pub container_padding: i32,
     /// Inset applied to the work area.
+    #[schemars(range(min = 0, max = 500))]
     pub workspace_padding: i32,
     /// No padding when a workspace shows a single container.
     pub smart_gaps: bool,
     /// Scale paddings with the monitor's DPI (values are then logical pixels).
     pub scale_with_dpi: bool,
     /// Visible columns of the scrolling layout.
+    #[schemars(range(min = 1, max = 8))]
     pub scrolling_columns: usize,
     /// Layouts used by `cycle-layout`.
     pub cycle: Vec<Layout>,
@@ -247,8 +252,10 @@ pub struct BorderSettings {
     /// How borders are drawn (default `system`).
     pub implementation: BorderImplementation,
     /// Width of overlay borders in logical pixels.
+    #[schemars(range(min = 0, max = 50))]
     pub width: i32,
     /// Distance between the window and the overlay border (negative values overlap the window).
+    #[schemars(range(min = -50, max = 50))]
     pub offset: i32,
     /// Corner style of overlay borders.
     pub style: BorderStyle,
@@ -334,8 +341,10 @@ pub struct AnimationSettings {
     /// Animate window movements (default `false`).
     pub enabled: bool,
     /// Duration of one animation in milliseconds (default 160).
+    #[schemars(range(min = 0, max = 2000))]
     pub duration_ms: u32,
     /// Frames per second of animations (default 60).
+    #[schemars(range(min = 1, max = 240))]
     pub fps: u32,
     /// Easing curve (default `ease-out-cubic`).
     pub easing: Easing,
@@ -367,12 +376,15 @@ pub struct StackbarSettings {
     /// When the stackbar is shown (default `on-stack`).
     pub mode: StackbarMode,
     /// Height in logical pixels.
+    #[schemars(range(min = 8, max = 200))]
     pub height: i32,
     /// Width of each tab in logical pixels.
+    #[schemars(range(min = 20, max = 2000))]
     pub tab_width: i32,
     /// Font family of the tab titles.
     pub font_family: String,
     /// Font size of the tab titles.
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
     /// Background colour of the focused window's tab.
     pub focused_background: Color,
@@ -424,9 +436,11 @@ pub struct WorkspaceSettings {
     pub layout_rules: Vec<LayoutRule>,
     /// Container padding in logical pixels (`None` uses `layout.container_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 500))]
     pub container_padding: Option<i32>,
     /// Workspace padding in logical pixels (`None` uses `layout.workspace_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 500))]
     pub workspace_padding: Option<i32>,
     /// Whether windows on this workspace are tiled (default true).
     pub tiling: bool,
@@ -462,6 +476,7 @@ impl WorkspaceSettings {
 pub struct MonitorMatch {
     /// Position index (monitors sorted left to right, then top to bottom).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 31))]
     pub index: Option<usize>,
     /// Substring of the device id / instance path (stable across reboots).
     #[serde(skip_serializing_if = "Option::is_none")]

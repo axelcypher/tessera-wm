@@ -14,6 +14,7 @@
 //! | [`keypath`] | Paths like `monitors[0].workspaces[2].layout` (the format of diagnostics and policy locks). |
 //! | [`value`] | Access, diff and conversion of TOML value trees. |
 //! | [`schema`] | Field descriptors from the JSON schema; structural check with exact paths. |
+//! | [`choices`] | The values a field offers (option sources: packages, monitors, workspaces, RGB controllers) and the fields of a table that apply to it (an RGB device's backend). |
 //! | [`document`] | The model: user layer, machine defaults, policy locks, effective values, validation, undo. |
 //! | [`patch`] | Applies the edits to the original `toml_edit` document (format preserving, verified). |
 //! | [`line_endings`] | Keeps the line endings of the file (outside of string values). |
@@ -44,6 +45,7 @@
 
 pub mod autostart;
 pub mod backend;
+pub mod choices;
 pub mod cli;
 pub mod community;
 pub mod device_layout;

@@ -739,8 +739,10 @@ impl Document {
             self.problems = Problems::new(items);
             return;
         }
-        let structural = self.schema.check(&self.edited);
-        if structural.is_empty() {
+        // Numbers outside their range do not stop the validation (it reports them as well, and
+        // its other findings stay visible); other structural problems do.
+        let found = self.schema.check_parts(&self.edited);
+        if found.structure.is_empty() {
             if let Some(msg) = adapter::structure_error(&self.edited) {
                 items.push(Problem::error(KeyPath::root(), msg));
             } else {
@@ -749,7 +751,8 @@ impl Document {
         }
         // Findings of the user layer use the file's spelling of key combinations; the pages
         // show the effective configuration.
-        items.extend(structural.into_iter().map(|p| Problem { path: self.effective_path(&p.path), ..p }));
+        let structural = found.structure.into_iter().chain(found.ranges);
+        items.extend(structural.map(|p| Problem { path: self.effective_path(&p.path), ..p }));
         self.problems = Problems::new(items);
     }
 

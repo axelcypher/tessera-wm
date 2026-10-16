@@ -332,6 +332,23 @@ One table per device. Keys that only apply to some backends are marked.
 | `gamma`        | float 0.1–5.0   | `1.0`        | Gamma exponent applied after brightness and white point. |
 | `white_point`  | colour          | `"#ffffff"`  | What pure white is scaled to, per channel (`"#ffd0a0"` warms the device up). |
 
+The keys each backend reads besides `name`, `backend`, `enabled`, the placement, the LED layout
+and the calibration; `tesserac check` warns about the others, and the settings app shows only
+these:
+
+| backend            | keys |
+|--------------------|------|
+| `openrgb`          | `host`, `port`, `match`, `zone` |
+| `wled`             | `host`, `port`, `led_count` |
+| `razer`            | `razer_device` |
+| `nanoleaf`         | `host`, `port`, `token` |
+| `govee`            | `host`, `port`, `led_count` |
+| `qmk`              | `match`, `layout_file` |
+| `roccat`           | `match` |
+| `corsair-hydro`    | `match` |
+| `hyperx-mic`       | `match` |
+| `gigabyte-fusion2` | `match`, `zone`, `led_count` |
+
 Rules per backend:
 
 * **OpenRGB.** A device binds to the first controller, in the server's order, whose name

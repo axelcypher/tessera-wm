@@ -863,20 +863,7 @@ fn fx(c: &mut Checker, cfg: &Config) {
                  POST http://<host>:16021/api/v1/new; see docs/rgb.md)",
             );
         }
-        if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
-            c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
-        }
-        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro | RgbBackend::HyperxMic)
-        {
-            let name = backend_name(d.backend);
-            let unused = [("host", d.host.is_some()), ("port", d.port.is_some()), ("led_count", d.led_count.is_some())];
-            for (key, _) in unused.iter().filter(|(_, set)| *set) {
-                c.warn(
-                    format!("{base}.{key}"),
-                    format!("{key} is not used by {name} devices (USB; the LED count comes from the device)"),
-                );
-            }
-        }
+        unused_backend_keys(c, &base, d);
         if d.backend == RgbBackend::GigabyteFusion2 {
             fusion2_device(c, &base, d);
         }
@@ -964,28 +951,40 @@ fn rgb_device_place(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
 }
 
 const fn backend_name(backend: RgbBackend) -> &'static str {
-    match backend {
-        RgbBackend::Openrgb => "OpenRGB",
-        RgbBackend::Wled => "WLED",
-        RgbBackend::Razer => "Razer",
-        RgbBackend::Nanoleaf => "Nanoleaf",
-        RgbBackend::Govee => "Govee",
-        RgbBackend::Qmk => "QMK",
-        RgbBackend::Roccat => "Roccat",
-        RgbBackend::CorsairHydro => "Corsair Hydro",
-        RgbBackend::HyperxMic => "HyperX microphone",
-        RgbBackend::GigabyteFusion2 => "Gigabyte Fusion 2",
+    backend.label()
+}
+
+/// The keys of an RGB device that its backend does not read ([`RgbBackend::fields`]).
+fn unused_backend_keys(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    let set = [
+        ("host", d.host.is_some()),
+        ("port", d.port.is_some()),
+        ("token", d.token.is_some()),
+        ("layout_file", d.layout_file.is_some()),
+        ("match", d.matcher.is_some()),
+        ("zone", d.zone.is_some()),
+        ("led_count", d.led_count.is_some()),
+        ("razer_device", d.razer_device.is_some()),
+    ];
+    debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::fx::RGB_BACKEND_KEYS), "every backend key is checked");
+    let name = backend_name(d.backend);
+    for (key, _) in set.iter().filter(|(key, set)| *set && !d.backend.uses(key)) {
+        let message = match *key {
+            "layout_file" => "layout_file is only used by QMK keyboards".to_owned(),
+            "led_count" if d.backend.is_usb() => {
+                format!("led_count is not used by {name} devices (USB; the LED count comes from the device)")
+            }
+            "led_count" => format!("led_count is not used by {name} devices (the LED count comes from the device)"),
+            "host" | "port" if d.backend.is_usb() => format!("{key} is not used by {name} devices (USB)"),
+            _ => format!("{key} is not used by {name} devices"),
+        };
+        c.warn(format!("{base}.{key}"), message);
     }
 }
 
 /// `zone` and `led_count` of a Gigabyte RGB Fusion 2 device.
 fn fusion2_device(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
     use crate::fx::{FUSION2_MAX_LEDS, Fusion2Zone};
-    for (key, set) in [("host", d.host.is_some()), ("port", d.port.is_some())] {
-        if set {
-            c.warn(format!("{base}.{key}"), format!("{key} is not used by Gigabyte Fusion 2 devices (USB)"));
-        }
-    }
     let zone = d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty());
     match zone.map(|z| (z, Fusion2Zone::parse(z))) {
         Some((z, None)) => c.error(
@@ -1570,6 +1569,23 @@ mod tests {
         assert!(w[0].contains("only used by QMK"), "{w:?}");
         let unknown = parse_str("[[rgb.devices]]\nname = \"m\"\nbackend = \"roccat-kone\"\n", "test");
         assert!(unknown.is_err(), "unknown backends are refused");
+    }
+
+    /// Every key a backend does not read is reported, for every backend ([`RgbBackend::fields`]).
+    #[test]
+    fn keys_other_backends_read() {
+        let all = "host = \"10.0.0.2\"\nport = 1\ntoken = \"abc\"\nlayout_file = \"k.json\"\nmatch = \"x\"\n\
+                   zone = \"D_LED1\"\nled_count = 12\nrazer_device = \"mouse\"\n";
+        for backend in RgbBackend::ALL {
+            let name = serde_json::to_value(backend).unwrap().as_str().unwrap().to_owned();
+            let w = warnings(&format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{name}\"\n{all}"));
+            for key in crate::fx::RGB_BACKEND_KEYS {
+                let warned = w.iter().any(|m| m.contains(&format!("rgb.devices[0].{key}:")) && m.contains("used by"));
+                assert_eq!(warned, !backend.uses(key), "{name}.{key}: {w:?}");
+            }
+        }
+        let w = warnings("[[rgb.devices]]\nname = \"ram\"\nbackend = \"openrgb\"\nled_count = 8\n");
+        assert!(w[0].contains("led_count is not used by OpenRGB devices"), "{w:?}");
     }
 
     #[test]
