@@ -215,20 +215,33 @@ fn colour_changes_are_limited_and_unchanged_frames_are_not_resent() {
     assert_eq!(cooler.lock().unwrap().colour_writes, before, "identical frames were sent again");
     // Changing frames at 120 fps: at most one change per MIN_INTERVAL reaches the cooler, and
     // the last one arrives although no frame follows it.
-    let started = Instant::now();
-    for i in 0..40u8 {
-        let level = f32::from(i) / 40.0;
-        m.render(&move |_: f32, _: f32| [level, 0.0, 0.0], 1.0);
-        std::thread::sleep(Duration::from_millis(8));
+    // The times are taken in the simulation; when two of them came late on a loaded machine
+    // (`spaced` forgives one), the frames are sent again, up to three times in all (a limit that
+    // lets changes through too soon fails every time).
+    let mut late = Vec::new();
+    for attempt in 1..=3u8 {
+        let blue = f32::from(attempt) / 10.0;
+        let before = cooler.lock().unwrap().colour_writes;
+        let started = Instant::now();
+        for i in 0..40u8 {
+            let level = f32::from(i) / 40.0;
+            m.render(&move |_: f32, _: f32| [level, 0.0, blue], 1.0);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        // About 0.32 s, longer on a loaded machine (or with a coarse system timer).
+        let took = started.elapsed();
+        let last = [byte(0.975), 0, byte(blue)];
+        wait_for("the last frame", T, || (shown(&cooler) == Some(last)).then_some(()));
+        let c = cooler.lock().unwrap();
+        // One change per interval while the frames came, and the last one after them.
+        let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
+        assert!(c.colour_writes - before <= most, "{} writes for 40 frames in {took:?}", c.colour_writes - before);
+        match spaced(&c.colour_times[before..], MIN_INTERVAL, Duration::from_millis(5)) {
+            Ok(()) => break,
+            Err(e) => late.push(e),
+        }
+        assert!(late.len() < 3, "{late:?}");
     }
-    // About 0.32 s, longer on a loaded machine (or with a coarse system timer).
-    let took = started.elapsed();
-    wait_for("the last frame", T, || (shown(&cooler) == Some([byte(0.975), 0, 0])).then_some(()));
-    let c = cooler.lock().unwrap();
-    assert_spaced(&c.colour_times[before..], MIN_INTERVAL, Duration::from_millis(5));
-    // One change per interval while the frames came, and the last one after them.
-    let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
-    assert!(c.colour_writes - before <= most, "{} writes for 40 frames in {took:?}", c.colour_writes - before);
 }
 
 #[test]

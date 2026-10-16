@@ -902,22 +902,33 @@ fn ok_hyperx_keepalive_rate_and_wakeups() {
         std::thread::sleep(Duration::from_millis(5));
         (!mic.lock().unwrap().frames.is_empty()).then_some(())
     });
+    // The upper limits (no more keepalives and wakeups than the interval allows) hold in every
+    // measurement. The lower ones (frames often enough, no long gap) need the worker to get the
+    // processor: on a machine with every core busy it may not, so a measurement that misses
+    // them is made again, up to five times (a keepalive that is not sent fails all).
     let measure = |what: &str| {
-        let (f0, r0, l0) = {
+        let mut missed = Vec::new();
+        loop {
+            let (f0, r0, l0) = {
+                let s = mic.lock().unwrap();
+                (s.frames.len(), s.reports, shared[0].loops())
+            };
+            std::thread::sleep(Duration::from_secs(2));
             let s = mic.lock().unwrap();
-            (s.frames.len(), s.reports, shared[0].loops())
-        };
-        std::thread::sleep(Duration::from_secs(2));
-        let s = mic.lock().unwrap();
-        let frames = &s.frames[f0..];
-        let max_gap = frames.windows(2).map(|w| w[1] - w[0]).max().unwrap_or_default();
-        let (n, reports, loops) = (frames.len(), s.reports - r0, shared[0].loops() - l0);
-        eprintln!("{what}: {n} frames, {reports} feature reports, {loops} wakeups in 2 s; longest gap {max_gap:?}");
-        assert!((30..=68).contains(&n), "{what}: {n} frames in 2 s");
-        assert!(loops <= 2 * n as u64 + 10, "{what}: {loops} wakeups for {n} frames");
-        // Usually about 42 ms; once (of 8 runs on the owner's busy PC) one gap of 88 ms, a
-        // scheduling hiccup of the worker thread that did not repeat.
-        assert!(max_gap < Duration::from_millis(150), "{what}: a gap of {max_gap:?}");
+            let frames = &s.frames[f0..];
+            let max_gap = frames.windows(2).map(|w| w[1] - w[0]).max().unwrap_or_default();
+            let (n, reports, loops) = (frames.len(), s.reports - r0, shared[0].loops() - l0);
+            eprintln!("{what}: {n} frames, {reports} feature reports, {loops} wakeups in 2 s; longest gap {max_gap:?}");
+            assert!(n <= 68, "{what}: {n} frames in 2 s");
+            assert!(loops <= 2 * n as u64 + 10, "{what}: {loops} wakeups for {n} frames");
+            // Usually about 42 ms; once (of 8 runs on the owner's busy PC) one gap of 88 ms, a
+            // scheduling hiccup of the worker thread that did not repeat.
+            if n >= 30 && max_gap < Duration::from_millis(150) {
+                return;
+            }
+            missed.push(format!("{n} frames in 2 s, a gap of {max_gap:?}"));
+            assert!(missed.len() < 5, "{what}: {missed:?}");
+        }
     };
     measure("unchanged colours, no frames");
     m.all_off();

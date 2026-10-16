@@ -440,15 +440,14 @@ fn exchange(link: &mut dyn HidLink, report: &[u8]) -> io::Result<bool> {
     link.write(report)?;
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
+        // Read first, then judge the deadline: a reply that arrived while this thread stood
+        // still past it (a loaded machine) is still taken, with one read of what is waiting.
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(false);
-        }
         match link.read(left)? {
             Some(reply) if echoes(&reply, report) => return Ok(true),
             // Another input report of the collection (a button, say).
-            Some(_) => {}
-            None => return Ok(false),
+            Some(_) if !left.is_zero() => {}
+            Some(_) | None => return Ok(false),
         }
     }
 }

@@ -555,12 +555,15 @@ impl Conn {
                 if stop.load(Ordering::Acquire) {
                     return Err(WorkerError::Stopped);
                 }
+                // Read first, then judge the deadline: an answer that arrived while this thread
+                // stood still past it (a loaded machine) is still taken.
+                if conn.read_into_buffer()? {
+                    continue;
+                }
                 if Instant::now() >= deadline {
                     return Ok(None);
                 }
-                if !conn.read_into_buffer()? {
-                    std::thread::sleep(RECV_PAUSE);
-                }
+                std::thread::sleep(RECV_PAUSE);
             }
         })
     }
@@ -1406,5 +1409,18 @@ mod tests {
             assert_eq!(received, sent, "{empty} waits without data");
             assert!(empty > 0, "the waits did end without data");
         }
+    }
+
+    /// P5v10-N3: an answer that is waiting is taken even if the deadline passed meanwhile (the
+    /// worker thread stood still after its request).
+    #[test]
+    fn an_answer_that_came_is_taken_after_the_deadline() {
+        let (mut conn, mut server) = pair();
+        server.write_all(&protocol::testing::packet(3, 9999, &[1])).unwrap();
+        // Until the packet is there (a blocking peek on a clone of the client's socket).
+        conn.stream.try_clone().unwrap().peek(&mut [0u8; 1]).unwrap();
+        let never = AtomicBool::new(false);
+        let p = conn.recv(Instant::now(), &never).unwrap().unwrap();
+        assert_eq!((p.header.dev_idx, p.header.id, p.body), (3, 9999, vec![1]));
     }
 }

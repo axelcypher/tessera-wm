@@ -141,8 +141,10 @@ fn zone_devices_update_only_their_zones() {
         m.render(&sample, 1.0);
         (server.zone_updates(0, 2).last() == Some(&vec![[0, 0, 0]])).then_some(())
     });
-    // Shutdown turns the remaining zone off with a zone update as well.
+    // Shutdown turns the remaining zone off with a zone update as well. (On a loaded machine the
+    // mock may read it only after the client gave up waiting for it, `LINGER`.)
     drop(m);
+    wait_for("the end of the connection", T, || (server.events().last() == Some(&Event::Disconnected)).then_some(()));
     assert_eq!(server.zone_updates(0, 1).last(), Some(&vec![[0, 0, 0]; 4]));
     assert!(server.updates(0).is_empty());
 }

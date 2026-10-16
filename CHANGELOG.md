@@ -518,6 +518,11 @@ such as `-rc.1`.
   failed ("os error 997") or data from the server never arrived: the connection was set up anew
   (a short flicker, Direct mode again), or a changed device list went unnoticed until the next
   connection. The client now always reads without blocking.
+* RGB, waiting for an answer (OpenRGB, the HTTP devices, Corsair and CoolIT coolers, QMK
+  keyboards, HyperX microphones): when the worker thread stood still past the time limit (a
+  fully loaded PC), an answer that had already arrived counted as missing. OpenRGB then assumed
+  protocol 0 for the whole connection, a cooler was asked for its status again. What has arrived
+  is now always read before the time limit is judged.
 * RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.
