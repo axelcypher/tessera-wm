@@ -46,6 +46,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v7-N1/N2) | 8 | 9.1 | **bestanden** | [phase-5-attempt-8.md](phase-5-attempt-8.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: Härtung der Mock-Tests) | 9 | 9.0 | **bestanden** | [phase-5-attempt-9.md](phase-5-attempt-9.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v9-N1/N2, OpenRGB-Client) | 10 | 9.1 | **bestanden** | [phase-5-attempt-10.md](phase-5-attempt-10.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v10-N1 bis N4, gestaffelte Verbindungen) | 11 | 9.1 | **bestanden** | [phase-5-attempt-11.md](phase-5-attempt-11.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -56,6 +57,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachprüfung: P6v7-N1) | 8 | 9.2 | **bestanden** | [phase-6-attempt-8.md](phase-6-attempt-8.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Politur der gesamten Oberfläche) | 9 | 8.7 | **bestanden** | [phase-6-attempt-9.md](phase-6-attempt-9.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: N1–N10, Gestaltung wie Scry, kompakt) | 10 | 8.7 | **bestanden** | [phase-6-attempt-10.md](phase-6-attempt-10.md) |
+| 6 – Einstellungsanwendung (Nachprüfung: P6v10-N1 bis N8, Längen mit Einheit) | 11 | 8.8 | **bestanden** | [phase-6-attempt-11.md](phase-6-attempt-11.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -84,6 +86,7 @@ abgelegt und begründet die vergebene Note.
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v2-M1, N1–N3, Controller ohne Dateisystem-Wartezeit) | 3 | 9.1 | **bestanden** | [phase-11-attempt-3.md](phase-11-attempt-3.md) |
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v3-N1 bis N3) | 4 | 9.2 | **bestanden** | [phase-11-attempt-4.md](phase-11-attempt-4.md) |
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v4-N1) | 5 | 9.2 | **bestanden** | [phase-11-attempt-5.md](phase-11-attempt-5.md) |
+| 11 – Wallpaper-Canvas (Nachprüfung: P11v5-N1) | 6 | 9.3 | **bestanden** | [phase-11-attempt-6.md](phase-11-attempt-6.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
@@ -180,6 +183,13 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
+- **Dritte Nachprüfung Einstellungen, RGB, Wallpaper am 16.10.2026 (Versuche 6/11, 5/11,
+  11/6):** bestanden (8.8, 9.1, 9.3). P6v10-N1 bis N8 (u. a. Schrift-Absturz, Hilfezeilen 41–47 px),
+  P5v10-N1 bis N4, Happy Eyeballs (`localhost` auf IPv4-Server 250 ms statt 2 s) und P11v5-N1
+  bestätigt. Offen (in Arbeit): P6v11-N1 (Mittel: Prozentwerte über `f32`, `"33.3%"` erscheint
+  als `33.29999…`, Umschalten rundet), P6v11-N2 (`inf`/`NaN`/zu große Werte), P6v11-N3 (Warnung
+  „did you mean percent“ nicht abstellbar), P5v11-N1 (Regression: ein Strom fremder Pakete
+  verlängert die Frist in `Conn::recv` unbegrenzt).
 - **Zweite Nachprüfung fx und RGB am 16.10.2026 (Versuche 5/10, 11/5):** `cdc3511` und `44af23c`
   bestanden (9.1, 9.2). P5v9-N2 behoben (OpenRGB-Client ohne `SO_RCVTIMEO`, nichts verloren bei
   110 000 Paketen), P11v4-N1 behoben (LEDs warten nicht auf den Paket-Scan). Die 60-s-Stillstände
