@@ -334,17 +334,17 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             v.scale = (v.scale * 1.25).min(layout::MAX_SCALE);
         }
         ui.separator();
-        ui.checkbox(&mut ed.snap_grid, "Snap to grid");
+        widgets::checkbox(ui, &mut ed.snap_grid, "Snap to grid");
         widgets::combo("device-layout-grid").width(70.0).selected_text(format!("{} px", ed.grid)).show_ui(ui, |ui| {
             for g in GRIDS {
                 ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
             }
         });
-        ui.checkbox(&mut ed.snap_edges, "Snap to edges").on_hover_text(
+        widgets::checkbox(ui, &mut ed.snap_edges, "Snap to edges").on_hover_text(
             "Edges and centres snap to the edges of monitors and other devices. Hold Alt to place freely.",
         );
         ui.separator();
-        ui.checkbox(&mut ed.live_colors, "Live colours").on_hover_text(
+        widgets::checkbox(ui, &mut ed.live_colors, "Live colours").on_hover_text(
             "Show each LED in the colour the running FX service gives it (asked for once a second while this \
              window has the focus).",
         );
@@ -1157,7 +1157,7 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
                     [("flip_x", "left ↔ right", item.device.flip_x), ("flip_y", "top ↕ bottom", item.device.flip_y)]
                 {
                     let mut v = current;
-                    if widgets::toggle_labeled(ui, &mut v, label).changed() {
+                    if widgets::checkbox(ui, &mut v, label).changed() {
                         let k = path.key(key);
                         if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
                     }

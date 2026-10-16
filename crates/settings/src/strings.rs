@@ -111,6 +111,11 @@ pub const NOT_SET: &str = "not set";
 /// The entry of a choice that lets another value be typed.
 pub const OTHER_VALUE: &str = "Other value…";
 pub const OTHER_VALUE_HINT: &str = "Type a value that is not in the list";
+/// Leaves the text field of "Other value…".
+pub const BACK_TO_LIST: &str = "Back to list";
+pub const BACK_TO_LIST_HINT: &str = "Choose from the list again";
+/// The entry of a choice that is not set, followed by the value Tessera uses: "Default (bsp)".
+pub const DEFAULT_LABEL: &str = "Default";
 /// Added to a value of a choice that is not one of the listed ones.
 pub const NOT_LISTED: &str = "not in the list";
 /// The group of fields that are set but do not apply (e.g. keys of another RGB backend).

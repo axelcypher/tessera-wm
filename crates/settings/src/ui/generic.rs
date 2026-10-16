@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 use toml::Value;
 
 use crate::choices::{self, Choice};
+use crate::document::Source;
 use crate::keypath::{KeyPath, Seg};
 use crate::schema::{Kind, Node};
 use crate::strings::{self as s, humanize};
@@ -86,7 +87,13 @@ fn unused_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, unused: &[&choi
     if unused.is_empty() {
         return;
     }
-    ui.label(RichText::new(s::NOT_USED).color(widgets::warning()));
+    // A box with a dashed edge and a bold title (Scry's `.unused`).
+    widgets::dashed_box(ui, |ui| unused_list(ui, ctx, path, unused));
+}
+
+/// The rows of [`unused_fields`].
+fn unused_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, unused: &[&choices::Unused]) {
+    ui.label(RichText::new(s::NOT_USED).strong().color(widgets::warning()));
     widgets::grid(ui, (path, "unused"), |ui| {
         for u in unused {
             let p = path.key(u.key);
@@ -463,9 +470,20 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     let typing = ctx.state.custom_values.contains(path);
     // A value in another spelling that Tessera reads the same (`d_led1`) is that choice.
     let selected = current.and_then(|v| items.iter().position(|c| spelling.same(&c.value, v)));
+    // Not set in the file: "Default (x)" with the value Tessera uses (the built-in or machine
+    // default), where there is one (Scry); a value of the policy is shown as it is.
+    let source = ctx.doc.source(path);
+    let by_default = matches!(source, Source::Builtin | Source::Machine | Source::Unset);
+    let default = match (by_default, current, selected) {
+        (true, Some(_), Some(i)) => Some(format!("{} ({})", s::DEFAULT_LABEL, items[i].label)),
+        _ => default_label(ctx, path, spec.node, &items),
+    };
+    let unset = default.clone().unwrap_or_else(|| s::NOT_SET.to_owned());
+    let offers_default = spec.optional || default.is_some();
     let shown = match (current, selected) {
         _ if typing => s::OTHER_VALUE.to_owned(),
-        (None, _) if spec.optional => s::NOT_SET.to_owned(),
+        _ if by_default && default.is_some() => unset.clone(),
+        (None, _) if spec.optional => unset.clone(),
         (None, _) => s::DEFAULT_SUFFIX.to_owned(),
         (Some(_), Some(i)) => items[i].label.clone(),
         // Another value of an open list (a command, an angle) is edited in the text field.
@@ -475,11 +493,12 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     let mut chosen: Option<Option<Value>> = None;
     let mut other = false;
     widgets::combo((path, "choice")).selected_text(shown).width(220.0).show_ui(ui, |ui| {
-        if spec.optional && ui.selectable_label(current.is_none() && !typing, s::NOT_SET).clicked() {
+        // The first entry removes the value from the file: "Default (x)", or "not set".
+        if offers_default && ui.selectable_label((by_default || current.is_none()) && !typing, &unset).clicked() {
             chosen = Some(None);
         }
         for (i, item) in items.iter().enumerate() {
-            let resp = ui.selectable_label(selected == Some(i) && !typing, &item.label);
+            let resp = ui.selectable_label(selected == Some(i) && !typing && !by_default, &item.label);
             let resp = match &item.hint {
                 Some(h) => resp.on_hover_text(h),
                 None => resp,
@@ -499,8 +518,9 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
         Some(choice) => {
             ctx.state.custom_values.remove(path);
             match choice {
-                Some(v) if current.is_none_or(|c| !spelling.same(&v, c)) => ctx.set(path, v),
-                None if current.is_some() => ctx.reset(path),
+                // Choosing the default's value writes it (it then stays when the default changes).
+                Some(v) if by_default || current.is_none_or(|c| !spelling.same(&v, c)) => ctx.set(path, v),
+                None if current.is_some() && !by_default => ctx.reset(path),
                 _ => {}
             }
         }
@@ -512,8 +532,28 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     let unlisted = current.is_some() && selected.is_none();
     if spec.other.is_some() && (ctx.state.custom_values.contains(path) || unlisted) {
         other_editor(ui, ctx, path, spec, current);
+        // Back to the list after "Other value…" (a value that is not listed keeps its field).
+        if ctx.state.custom_values.contains(path)
+            && ui.small_button(s::BACK_TO_LIST).on_hover_text(s::BACK_TO_LIST_HINT).clicked()
+        {
+            ctx.state.custom_values.remove(path);
+        }
     }
     widgets::note_icon(ui, note.as_deref());
+}
+
+/// "Default (x)" for a choice that is not set, with the value Tessera uses (the machine
+/// default or the schema's), as the list names it; `None` when there is none.
+fn default_label(ctx: &Ctx<'_>, path: &KeyPath, node: Node<'_>, items: &[Choice]) -> Option<String> {
+    let shown = match ctx.doc.inherited_value(path) {
+        Some(v) => value::display_short(v),
+        None => {
+            let d = node.default().filter(|d| !d.is_null())?;
+            d.as_str().map_or_else(|| d.to_string(), str::to_owned)
+        }
+    };
+    let label = items.iter().find(|i| value::display_short(&i.value) == shown).map_or(shown, |i| i.label.clone());
+    Some(format!("{} ({label})", s::DEFAULT_LABEL))
 }
 
 /// The text field of a choice for a value that is not listed.
@@ -737,15 +777,19 @@ fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
         Kind::Object { .. } => {
             let open = ctx.highlight_inside(path).then_some(true);
             let header = egui::CollapsingHeader::new(header).id_salt(path).default_open(path.len() <= 2).open(open);
-            let resp = header.show(ui, |ui| {
-                if let Some(d) = help.or(description.as_deref()) {
-                    widgets::hint(ui, d);
-                }
-                ui.horizontal(|ui| {
-                    widgets::status(ui, ctx, path);
-                });
-                section(ui, ctx, path, &[]);
-            });
+            // A nested table is a group with its title as legend (Scry's `fieldset.nested`).
+            let resp = widgets::group(ui, |ui| {
+                header.show(ui, |ui| {
+                    if let Some(d) = help.or(description.as_deref()) {
+                        widgets::hint(ui, d);
+                    }
+                    ui.horizontal(|ui| {
+                        widgets::status(ui, ctx, path);
+                    });
+                    section(ui, ctx, path, &[]);
+                })
+            })
+            .inner;
             ctx.take_highlight(path, &resp.header_response);
         }
         _ => {
@@ -793,7 +837,9 @@ pub(crate) fn collapsing_with_menu<R: Default>(
             let resp = ui.add(egui::Label::new(title.strong()).sense(egui::Sense::click()));
             title_clicked = resp.clicked();
             ctx.take_highlight(path, &resp);
-            chosen = Some(menu(ui, ctx));
+            // The actions at the right end of the header (Scry's card head).
+            let actions = egui::Layout::right_to_left(egui::Align::Center);
+            chosen = Some(ui.with_layout(actions, |ui| menu(ui, ctx)).inner);
         });
         // A click on the title opens and closes the section, like the triangle.
         if title_clicked {
@@ -984,8 +1030,23 @@ mod tests {
     use crate::backend::config::schema_json;
     use crate::document::Document;
     use crate::schema::Schema;
-    use crate::ui::test_support::{doc, show};
+    use crate::ui::test_support::{doc, render, show, shows};
     use crate::ui::widgets::{Live, UiState};
+
+    /// A choice that is not set shows "Default (x)" with the value Tessera uses (Scry), and the
+    /// set value once it is set.
+    #[test]
+    fn unset_choices_show_the_default() {
+        let live = Live::default();
+        let mut state = UiState::default();
+        let bar = KeyPath::parse("bar");
+        let mut d = doc("");
+        let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &bar, &["position"]));
+        assert!(shows(&texts, "Default (top)"), "{texts:?}");
+        let mut d = doc("[bar]\nposition = \"bottom\"\n");
+        let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &bar, &["position"]));
+        assert!(shows(&texts, "bottom") && !texts.iter().any(|t| t.starts_with(s::DEFAULT_LABEL)), "{texts:?}");
+    }
 
     #[test]
     fn index_or_name_fields() {

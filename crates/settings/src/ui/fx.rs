@@ -199,7 +199,7 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
         }
         ParamType::Bool => {
             let mut b = current.as_ref().and_then(Value::as_bool).unwrap_or(false);
-            if widgets::toggle(ui, &mut b).changed() {
+            if widgets::checkbox(ui, &mut b, "").changed() {
                 ctx.set(path, Value::Boolean(b));
             }
         }

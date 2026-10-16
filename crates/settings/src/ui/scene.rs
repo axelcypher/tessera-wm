@@ -503,9 +503,9 @@ fn slider(
     }
 }
 
-fn toggle(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool, text: &str) {
+fn checkbox(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool, text: &str) {
     let mut v = current;
-    if widgets::toggle_labeled(ui, &mut v, text).changed() {
+    if widgets::checkbox(ui, &mut v, text).changed() {
         ctx.set(path, Value::Boolean(v));
     }
 }
@@ -1083,12 +1083,12 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             });
             let p = pp.key("invert");
             widgets::row(ui, ctx, &p, "Direction", Some("Normally the layers move away from the mouse, as if you looked past them; inverted, they move towards it."), |ui, ctx| {
-                toggle(ui, ctx, &p, parallax.invert, "move towards the mouse");
+                checkbox(ui, ctx, &p, parallax.invert, "move towards the mouse");
             });
             widgets::row(ui, ctx, &pp.key("x"), "Follow", None, |ui, ctx| {
                 ui.horizontal(|ui| {
-                    toggle(ui, ctx, &pp.key("x"), parallax.x, "horizontally");
-                    toggle(ui, ctx, &pp.key("y"), parallax.y, "vertically");
+                    checkbox(ui, ctx, &pp.key("x"), parallax.x, "horizontally");
+                    checkbox(ui, ctx, &pp.key("y"), parallax.y, "vertically");
                 });
             });
         });

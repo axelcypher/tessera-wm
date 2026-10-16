@@ -1,6 +1,6 @@
 //! The look of the settings app in the light and the dark theme, in one place: colours, the
 //! font, corner radii, spacing and the form elements (text fields, combo boxes, buttons,
-//! switches).
+//! check boxes).
 //!
 //! The look follows Scry's settings window (its design tokens `ui/src/styles/base.css` and
 //! `ui/src/settings/settings.css`): the same colours, accent (`#7c5cff`), font (Segoe UI Variable
@@ -14,7 +14,7 @@
 //! a Scry colour misses that, a darker or lighter shade of it is used (see [`DARK`], [`LIGHT`]).
 //!
 //! Combo boxes, text fields ([`super::widgets::field`]), drag values, sliders, buttons and
-//! switches have the same height ([`INPUT_HEIGHT`]).
+//! check boxes have the same height ([`INPUT_HEIGHT`]).
 //!
 //! The colours depend on the theme, so they are read through [`palette`], which follows the
 //! theme of the frame being drawn ([`follow`], called at the start of every frame; egui draws on
@@ -43,7 +43,7 @@ pub(crate) struct Palette {
     /// The background of the open page in the navigation and of selected entries
     /// (`--selected`: the accent at 22 % in the dark and 16 % in the light theme).
     pub selected: Color32,
-    /// The accent as a fill: a switched-on switch (`--accent`).
+    /// The accent as a fill: a ticked check box (`--accent`).
     pub accent: Color32,
     /// The accent as text and lines: links, the focus outline, the text of a selected entry. The
     /// accent itself has too little contrast for text (3.5:1 on a dark text field, 4.3:1 on a
@@ -61,8 +61,10 @@ pub(crate) struct Palette {
     /// The text of buttons and combo boxes.
     pub widget_text: Color32,
     /// Weak text: hints, ⓘ, "not set", placeholders of text fields, the other entries of the
-    /// navigation (`--text-dim`). Scry's fainter `--text-faint` (placeholders) has only 3.1:1
-    /// (dark) and 2.8:1 (light) on a text field and is not used.
+    /// navigation (`--text-dim`, 62 % of the text). Scry's fainter colour of placeholders
+    /// (`--text-faint`, 40 % / 42 %) has only 3.1:1 (dark) and 2.8:1 (light) on a text field; it
+    /// would need 57 % / 63 % for 4.5:1, practically this colour, and egui has one weak colour,
+    /// so placeholders use this one.
     pub weak: Color32,
     /// Errors (`--error`).
     pub error: Color32,
@@ -70,6 +72,8 @@ pub(crate) struct Palette {
     pub warning: Color32,
     /// Success (`--ok`).
     pub ok: Color32,
+    /// Information (`--info`).
+    pub info: Color32,
     /// Links.
     pub link: Color32,
     /// The shadow of dialogs (`--shadow`).
@@ -94,16 +98,18 @@ pub(crate) const DARK: Palette = Palette {
     error: Color32::from_rgb(0xf8, 0x71, 0x71),
     warning: Color32::from_rgb(0xfb, 0xbf, 0x24),
     ok: Color32::from_rgb(0x4a, 0xde, 0x80),
+    info: Color32::from_rgb(0x60, 0xa5, 0xfa),
     link: Color32::from_rgb(0xa9, 0x96, 0xff),
     shadow: Color32::from_black_alpha(115),
 };
 
-/// The light theme. Scry's success colour `#16a34a` has 3.2:1 on the page; `#15803d` is the
-/// next darker shade of the same green. Cards are white instead of Scry's 4 % black
-/// (`#f0f0f2`), on which errors (4.2:1) and weak text (4.5:1, rounded) were too faint.
+/// The light theme. On a card (Scry's 4 % black, `#f0f0f2`) some of Scry's colours have less
+/// than 4.5:1, so they are darkened just enough: success `#16a34a` (2.9:1) to `#117e39`, error
+/// `#dc2626` (4.2:1) to `#d42525`, warning `#b45309` (4.4:1) to `#b15209` and weak text
+/// `#6e6e70` (4.49:1) to `#6d6d6f`.
 pub(crate) const LIGHT: Palette = Palette {
     bg: Color32::from_rgb(0xfa, 0xfa, 0xfc),
-    surface: Color32::WHITE,
+    surface: Color32::from_rgb(0xf0, 0xf0, 0xf2),
     surface_hover: Color32::from_rgb(0xeb, 0xeb, 0xed),
     border: Color32::from_rgb(0xe4, 0xe4, 0xe5),
     selected: Color32::from_rgb(0xe6, 0xe1, 0xfc),
@@ -114,10 +120,11 @@ pub(crate) const LIGHT: Palette = Palette {
     on_accent: Color32::WHITE,
     text: Color32::from_rgb(0x18, 0x18, 0x1b),
     widget_text: Color32::from_rgb(0x18, 0x18, 0x1b),
-    weak: Color32::from_rgb(0x6e, 0x6e, 0x70),
-    error: Color32::from_rgb(0xdc, 0x26, 0x26),
-    warning: Color32::from_rgb(0xb4, 0x53, 0x09),
-    ok: Color32::from_rgb(0x15, 0x80, 0x3d),
+    weak: Color32::from_rgb(0x6d, 0x6d, 0x6f),
+    error: Color32::from_rgb(0xd4, 0x25, 0x25),
+    warning: Color32::from_rgb(0xb1, 0x52, 0x09),
+    ok: Color32::from_rgb(0x11, 0x7e, 0x39),
+    info: Color32::from_rgb(0x25, 0x63, 0xeb),
     link: Color32::from_rgb(0x5b, 0x3a, 0xe0),
     shadow: Color32::from_black_alpha(46),
 };
@@ -126,9 +133,8 @@ pub(crate) const LIGHT: Palette = Palette {
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(0x7c, 0x5c, 0xff);
 
 // ---------------------------------------------------------------------------------------------
-// Form elements. Scry is still revising its `--field*` and `--chevron` tokens; everything about
-// text fields, combo boxes, buttons and switches is here, so that the final values only change
-// this block.
+// Form elements: everything about text fields, combo boxes, buttons and check boxes is here
+// (Scry's `--field*` and `--chevron`).
 // ---------------------------------------------------------------------------------------------
 
 /// The colours of the form elements of one theme.
@@ -147,8 +153,6 @@ pub(crate) struct Form {
     pub border_hover: Color32,
     /// The arrow of a combo box (the stroke of `--chevron`).
     pub chevron: Color32,
-    /// The track of a switched-off switch.
-    pub toggle_off: Color32,
 }
 
 /// The form elements in the dark theme.
@@ -159,7 +163,6 @@ pub(crate) const DARK_FORM: Form = Form {
     border: Color32::from_rgb(0x44, 0x44, 0x49),
     border_hover: Color32::from_rgb(0x5e, 0x5e, 0x62),
     chevron: Color32::from_rgb(0xc8, 0xc8, 0xd0),
-    toggle_off: Color32::from_rgb(0x44, 0x44, 0x49),
 };
 
 /// The form elements in the light theme.
@@ -170,18 +173,25 @@ pub(crate) const LIGHT_FORM: Form = Form {
     border: Color32::from_rgb(0xd6, 0xd6, 0xd6),
     border_hover: Color32::from_rgb(0xb2, 0xb2, 0xb2),
     chevron: Color32::from_rgb(0x52, 0x52, 0x5b),
-    toggle_off: Color32::from_rgb(0xd6, 0xd6, 0xd6),
 };
 
 /// The height of every input widget: combo boxes, text fields, drag values, sliders, buttons,
-/// switches (Scry: 32 px).
+/// check boxes (Scry: 32 px; compact 26–28 px).
 pub(crate) const INPUT_HEIGHT: f32 = 26.0;
 
-/// The space between the text of a button or combo box and its edge (Scry: 6 × 12 px).
-pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(8.0, 3.0);
+/// The space between the text of a button or combo box and its edge (Scry: 4 × 10 px; 3 px
+/// above and below keep a button with Segoe UI at [`INPUT_HEIGHT`]).
+pub(crate) const BUTTON_PADDING: Vec2 = Vec2::new(10.0, 3.0);
 
-/// The size of the track of a switch (Scry: an 18 px check box drawn as a switch).
-pub(crate) const TOGGLE_SIZE: Vec2 = Vec2::new(30.0, 16.0);
+/// The space between the text of a text field and its edge (Scry: 0 × 10 px; egui's text field
+/// needs 2 px above and below, the field is centred in [`INPUT_HEIGHT`]).
+pub(crate) const FIELD_MARGIN: Margin = Margin::symmetric(10, 2);
+
+/// The size of the box of a check box (Scry: a native 18 px check box in the accent colour).
+pub(crate) const CHECKBOX_SIZE: f32 = 18.0;
+
+/// The corner radius of the box of a check box (as Windows draws one).
+pub(crate) const CHECKBOX_RADIUS: u8 = 4;
 
 /// The width of the arrow of a combo box (Scry: 12 px).
 pub(crate) const CHEVRON_WIDTH: f32 = 9.0;
@@ -199,29 +209,44 @@ pub(crate) const RADIUS_LARGE: u8 = 12;
 /// The space between widgets (Scry: `--gap`, 8 px).
 pub(crate) const ITEM_SPACING: Vec2 = Vec2::new(6.0, 4.0);
 
-/// The vertical space between the rows of a grid of fields: with [`INPUT_HEIGHT`] a row is
-/// 32 px (Scry: 8 px above and below each row, 52 px).
+/// The vertical space between the rows of a grid of fields, with the line between them in the
+/// middle: 3 px above and below the line, so that with [`INPUT_HEIGHT`] a row is 32 px (Scry:
+/// 8 px above and below, 52 px).
 pub(crate) const ROW_GAP: f32 = 6.0;
 
 /// The space between the label column and the editor column of a grid (Scry: 16 px).
 pub(crate) const COLUMN_GAP: f32 = 12.0;
 
+/// The width of the label column of a grid of fields (Scry: 240 px).
+pub(crate) const LABEL_WIDTH: f32 = 200.0;
+
+/// The space above a section title (Scry: 24 px between groups).
+pub(crate) const GROUP_GAP: f32 = 12.0;
+
+/// The space between the page and the edge of the content area (Scry: 18 × 28 px).
+pub(crate) const CONTENT_MARGIN: Margin = Margin::symmetric(14, 10);
+
 /// The indentation of nested content (Scry: the 14 px padding of a nested group).
 pub(crate) const INDENT: f32 = 14.0;
 
-/// The space inside a card (Scry: 10–16 px).
+/// The space inside a card and a group (Scry: 10–16 px).
 pub(crate) const CARD_MARGIN: Margin = Margin::symmetric(8, 5);
 
-/// The height of a navigation entry (Scry: 8 px above and below the text, about 35 px).
-pub(crate) const NAV_HEIGHT: f32 = 26.0;
+/// The width of the sidebar (Scry: 220 px).
+pub(crate) const SIDEBAR_WIDTH: f32 = 200.0;
 
-/// The space left of the text of a navigation entry (Scry: 12 px).
+/// The height of a navigation entry: 5 px above and below the text (Scry: 8 px, about 35 px).
+pub(crate) const NAV_HEIGHT: f32 = 28.0;
+
+/// The space left and right of the text of a navigation entry (Scry: 12 px).
 pub(crate) const NAV_PADDING: f32 = 10.0;
 
-/// Text sizes: body text and buttons (Scry: 14 px), small text (Scry: 0.82 em), monospace, the
-/// page title (Scry: 1.3 em) and section titles (Scry: 1.05 em).
+/// Text sizes: body text and buttons (Scry: 14 px), help lines and small text (Scry: 0.82 em),
+/// badges (Scry: 0.75 em), monospace, the page title (Scry: 1.3 em) and section titles (Scry:
+/// 1.05 em).
 pub(crate) const BODY_SIZE: f32 = 14.0;
 pub(crate) const SMALL_SIZE: f32 = 11.5;
+pub(crate) const BADGE_SIZE: f32 = 10.5;
 pub(crate) const MONOSPACE_SIZE: f32 = 13.0;
 pub(crate) const HEADING_SIZE: f32 = 18.0;
 pub(crate) const SECTION_SIZE: f32 = 15.0;
@@ -294,6 +319,36 @@ pub(crate) const fn theme_of(visuals: &egui::Visuals) -> Theme {
     if visuals.dark_mode { Theme::Dark } else { Theme::Light }
 }
 
+/// The relative luminance of an opaque colour (WCAG 2).
+fn luminance(c: Color32) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// `c` (premultiplied, possibly translucent) drawn over the opaque `bg`.
+fn over(c: Color32, bg: Color32) -> Color32 {
+    let a = f32::from(c.a()) / 255.0;
+    let mix = |c: u8, b: u8| (f32::from(c) + f32::from(b) * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(mix(c.r(), bg.r()), mix(c.g(), bg.g()), mix(c.b(), bg.b()))
+}
+
+/// The contrast ratio (WCAG 2) of `fg` drawn over the opaque `bg`.
+pub(crate) fn contrast(fg: Color32, bg: Color32) -> f64 {
+    let (a, b) = (luminance(over(fg, bg)), luminance(bg));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The text colour with the better contrast on `fill`: almost black or white (Scry's
+/// `contrastText`, which picks by luminance and gives white 2.8:1 on the dark theme's error
+/// colour).
+pub(crate) fn text_on(fill: Color32) -> Color32 {
+    let dark = Color32::from_rgb(0x11, 0x11, 0x11);
+    if contrast(dark, fill) > contrast(Color32::WHITE, fill) { dark } else { Color32::WHITE }
+}
+
 /// The look of an input widget in one state.
 fn widget(fill: Color32, border: Color32, text: Color32, width: f32) -> egui::style::WidgetVisuals {
     egui::style::WidgetVisuals {
@@ -326,13 +381,15 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     v.code_bg_color = p.surface_hover;
     v.window_corner_radius = CornerRadius::same(RADIUS_LARGE);
     v.menu_corner_radius = CornerRadius::same(RADIUS);
-    // Scry: `0 18px 48px`; menus and lists of combo boxes a smaller one.
-    v.window_shadow = Shadow { offset: [0, 18], blur: 48, spread: 0, color: p.shadow };
+    // Only floating windows have a shadow (Scry: `0 18px 48px`), weaker in egui: dialogs, and
+    // a smaller one for menus and the lists of combo boxes.
+    v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: p.shadow };
     v.popup_shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: p.shadow };
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    // The accent marks selected entries and the focus (Scry: a 2 px accent outline).
+    // The accent marks selected entries and the focus (Scry: a 2 px accent outline; egui draws
+    // it on the edge of a text field, without Scry's 1 px gap).
     v.selection.bg_fill = p.selected;
-    v.selection.stroke = Stroke::new(1.5_f32, p.accent_fg);
+    v.selection.stroke = Stroke::new(2.0_f32, p.accent_fg);
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent_fg);
     let w = &mut v.widgets;
     // Lines, frames of groups, separators and labels.
@@ -349,8 +406,9 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     w.active = widget(f.fill_active, p.accent_fg, p.widget_text, 2.0);
     // An open combo box or menu has the focus outline.
     w.open = widget(f.fill, p.accent_fg, p.widget_text, 1.0);
-    // Check boxes and the rail of sliders use `bg_fill`: the edge colour keeps them visible.
-    w.inactive.bg_fill = f.toggle_off;
+    // The rail of sliders and egui's own check boxes use `bg_fill`: the edge colour keeps them
+    // visible.
+    w.inactive.bg_fill = f.border;
     w.hovered.bg_fill = f.border_hover;
     let s = &mut style.spacing;
     s.item_spacing = ITEM_SPACING;
@@ -375,11 +433,13 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     style
 }
 
-/// Sets the styles of both themes (the window follows the Windows setting).
+/// Sets the styles of both themes (the window follows the Windows setting) and the built-in
+/// fonts with the family of titles ([`install_fonts`] replaces them with the Windows fonts).
 pub(crate) fn install(ctx: &egui::Context) {
     for theme in [Theme::Dark, Theme::Light] {
         ctx.style_mut_of(theme, |style| *style = styled(style.clone(), theme));
     }
+    ctx.set_fonts(font_definitions(UiFonts::default()));
     follow(ctx);
 }
 
@@ -407,24 +467,68 @@ pub(crate) fn paint_chevron(ui: &egui::Ui, rect: egui::Rect, _visuals: &egui::st
 // Font.
 // ---------------------------------------------------------------------------------------------
 
-/// The font files of the interface, tried in this order in the Windows font folder: Segoe UI
-/// Variable (its default instance is the "Text" optical size at regular weight, Scry's
-/// `Segoe UI Variable Text`), then Segoe UI. They are read at run time and never shipped with
-/// Tessera (licence).
+/// The font files of text, tried in this order in the Windows font folder: Segoe UI Variable
+/// (its default instance is the "Text" optical size at regular weight, Scry's
+/// `Segoe UI Variable Text`), then Segoe UI. The fonts are read at run time and never shipped
+/// with Tessera (licence).
 pub(crate) const UI_FONT_FILES: [&str; 2] = ["SegUIVar.ttf", "segoeui.ttf"];
+
+/// The font file of monospace text (the TOML editor, commands, keys): Cascadia Mono (Scry's
+/// `--font-mono`; regular weight is its default instance).
+pub(crate) const MONOSPACE_FONT_FILES: [&str; 1] = ["CascadiaMono.ttf"];
+
+/// The font file of page and section titles: Segoe UI Semibold (Scry: weight 600). egui draws
+/// only the default instance of a variable font, so labels stay at regular weight (Scry: 500).
+pub(crate) const SEMIBOLD_FONT_FILES: [&str; 1] = ["seguisb.ttf"];
+
+/// The family of titles: [`SEMIBOLD_FONT_FILES`], else the font of text.
+pub(crate) fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+/// The family of titles where it is defined ([`install`]), else that of proportional text: egui
+/// stops at a family it does not know.
+pub(crate) fn title_family(ui: &egui::Ui) -> FontFamily {
+    let family = semibold();
+    if ui.fonts(|f| f.definitions().families.contains_key(&family)) { family } else { FontFamily::Proportional }
+}
 
 /// The font folder of Windows (`%WINDIR%\Fonts`).
 pub(crate) fn windows_font_dir() -> PathBuf {
     std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from).join("Fonts")
 }
 
-/// The first of [`UI_FONT_FILES`] in `dir` that is a TrueType font, with its name and content;
-/// `None` when there is none (the built-in font is used then).
-pub(crate) fn read_ui_font(dir: &Path) -> Option<(&'static str, Vec<u8>)> {
-    UI_FONT_FILES.iter().find_map(|name| {
+/// The first of `files` in `dir` that is a TrueType font, with its name and content; `None` when
+/// there is none (the built-in font is used then).
+pub(crate) fn read_font(dir: &Path, files: &[&'static str]) -> Option<(&'static str, Vec<u8>)> {
+    files.iter().find_map(|name| {
         let bytes = std::fs::read(dir.join(name)).ok()?;
         is_font(&bytes).then_some((*name, bytes))
     })
+}
+
+/// The first of [`UI_FONT_FILES`] in `dir` ([`read_font`]).
+pub(crate) fn read_ui_font(dir: &Path) -> Option<(&'static str, Vec<u8>)> {
+    read_font(dir, &UI_FONT_FILES)
+}
+
+/// The Windows fonts found: name and content of each.
+#[derive(Debug, Default)]
+pub(crate) struct UiFonts {
+    pub text: Option<(&'static str, Vec<u8>)>,
+    pub monospace: Option<(&'static str, Vec<u8>)>,
+    pub semibold: Option<(&'static str, Vec<u8>)>,
+}
+
+impl UiFonts {
+    /// Reads the fonts from `dir`.
+    pub(crate) fn read(dir: &Path) -> Self {
+        Self {
+            text: read_ui_font(dir),
+            monospace: read_font(dir, &MONOSPACE_FONT_FILES),
+            semibold: read_font(dir, &SEMIBOLD_FONT_FILES),
+        }
+    }
 }
 
 /// Whether `bytes` look like a TrueType or OpenType font with the tables text needs: egui stops
@@ -456,27 +560,39 @@ fn is_font(bytes: &[u8]) -> bool {
     found == 3
 }
 
-/// egui's fonts with `ui_font` (name and content) as the first font of proportional text; the
-/// built-in fonts stay behind it for the symbols it lacks (⛔, ⏺, emoji).
-pub(crate) fn font_definitions(ui_font: Option<(&str, Vec<u8>)>) -> FontDefinitions {
+/// egui's fonts with the fonts found as the first font of their family; the built-in fonts stay
+/// behind them for the symbols they lack (⛔, ⏺, emoji). The family of titles
+/// ([`semibold`]) is always there: the semibold font, then the fonts of text.
+pub(crate) fn font_definitions(found: UiFonts) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    if let Some((name, bytes)) = ui_font {
+    let mut first = |family: FontFamily, font: Option<(&str, Vec<u8>)>| {
+        if let Some((name, bytes)) = font {
+            fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_owned(bytes)));
+            fonts.families.entry(family).or_default().insert(0, name.to_owned());
+        }
+    };
+    first(FontFamily::Proportional, found.text);
+    first(FontFamily::Monospace, found.monospace);
+    let text = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.families.insert(semibold(), text);
+    if let Some((name, bytes)) = found.semibold {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_owned(bytes)));
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(0, name.to_owned());
+        fonts.families.entry(semibold()).or_default().insert(0, name.to_owned());
     }
     fonts
 }
 
-/// Reads the font of the interface from `dir` (once, at the start) and gives it to egui; without
-/// it the built-in font stays. Returns whether it was found.
+/// Reads the fonts of the interface from `dir` (once, at the start) and gives them to egui;
+/// without them the built-in fonts stay. Returns whether the font of text was found.
 pub(crate) fn install_fonts(ctx: &egui::Context, dir: &Path) -> bool {
-    let font = read_ui_font(dir);
-    match &font {
-        Some((name, _)) => tracing::debug!(font = name, "the settings use the Windows font"),
+    let fonts = UiFonts::read(dir);
+    let names = [&fonts.text, &fonts.monospace, &fonts.semibold].map(|f| f.as_ref().map(|(name, _)| *name));
+    match names[0] {
+        Some(_) => tracing::debug!(fonts = ?names, "the settings use the Windows fonts"),
         None => tracing::info!(dir = %dir.display(), "no Segoe UI font found; the settings use the built-in font"),
     }
-    let found = font.is_some();
-    ctx.set_fonts(font_definitions(font));
+    let found = fonts.text.is_some();
+    ctx.set_fonts(font_definitions(fonts));
     found
 }
 
@@ -488,27 +604,6 @@ mod tests {
 
     use super::super::widgets;
     use super::*;
-
-    /// The relative luminance of an opaque colour (WCAG 2).
-    fn luminance(c: Color32) -> f64 {
-        let lin = |v: u8| {
-            let v = f64::from(v) / 255.0;
-            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    }
-
-    /// `c` (premultiplied, possibly translucent) drawn over the opaque `bg`.
-    fn over(c: Color32, bg: Color32) -> Color32 {
-        let a = f32::from(c.a()) / 255.0;
-        let mix = |c: u8, b: u8| (f32::from(c) + f32::from(b) * (1.0 - a)).round().min(255.0) as u8;
-        Color32::from_rgb(mix(c.r(), bg.r()), mix(c.g(), bg.g()), mix(c.b(), bg.b()))
-    }
-
-    fn contrast(fg: Color32, bg: Color32) -> f64 {
-        let (a, b) = (luminance(over(fg, bg)), luminance(bg));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     fn style_of(theme: Theme) -> Style {
         let visuals = if theme == Theme::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -559,10 +654,30 @@ mod tests {
                 let c = contrast(p.on_accent, fill);
                 assert!(c >= 4.5, "{theme:?}: the text of the {what}: {c:.2}:1");
             }
-            // A switched-on switch and the focus outline stand out from the page (3:1, WCAG 1.4.11).
-            for (what, fg) in [("switch", p.accent), ("focus outline", v.selection.stroke.color)] {
-                let c = contrast(fg, page);
-                assert!(c >= 3.0, "{theme:?}: the {what} on the page: {c:.2}:1");
+            // A ticked check box, the edge of an empty one and the focus outline stand out from
+            // the page, a text field and a card (3:1, WCAG 1.4.11).
+            let marks =
+                [("ticked check box", p.accent), ("empty check box", p.weak), ("focus", v.selection.stroke.color)];
+            for (what, fg) in marks {
+                for (on, bg) in [("page", page), ("text field", field), ("card", p.surface)] {
+                    let c = contrast(fg, bg);
+                    assert!(c >= 3.0, "{theme:?}: the {what} on the {on}: {c:.2}:1");
+                }
+            }
+            let c = contrast(p.on_accent, p.accent);
+            assert!(c >= 3.0, "{theme:?}: the tick of a check box: {c:.2}:1");
+            // The pills of the navigation (counts of findings).
+            for (what, fill) in [("errors", p.error), ("warnings", p.warning)] {
+                let c = contrast(text_on(fill), fill);
+                assert!(c >= 4.5, "{theme:?}: the count of {what} in the navigation: {c:.2}:1");
+            }
+            // Danger buttons: the colour of errors on the fill of a field (also under the pointer).
+            let c = contrast(p.error, form_of(theme).fill);
+            assert!(c >= 4.5, "{theme:?}: the text of a danger button: {c:.2}:1");
+            // Information (notices are drawn on the fill of popups).
+            for (on, bg) in [("page", page), ("card", p.surface), ("notice", popup)] {
+                let c = contrast(p.info, bg);
+                assert!(c >= 4.5, "{theme:?}: information on the {on}: {c:.2}:1");
             }
             let x = syntax(theme == Theme::Dark);
             for (what, fg) in [
@@ -580,7 +695,7 @@ mod tests {
         }
     }
 
-    /// Combo boxes, text fields, drag values, sliders, buttons and switches are as high as each
+    /// Combo boxes, text fields, drag values, sliders, buttons and check boxes are as high as each
     /// other.
     #[test]
     fn input_widgets_have_the_same_height() {
@@ -604,7 +719,7 @@ mod tests {
                         heights.push(("drag value", ui.add(egui::DragValue::new(&mut n)).rect.height()));
                         heights.push(("slider", ui.add(Slider::new(&mut n, 0.0..=2.0)).rect.height()));
                         heights.push(("button", ui.button("Remove").rect.height()));
-                        heights.push(("switch", widgets::toggle(ui, &mut on).rect.height()));
+                        heights.push(("check box", widgets::checkbox(ui, &mut on, "On").rect.height()));
                         let combo = widgets::combo("c").selected_text("not set").show_ui(ui, |ui| {
                             ui.selectable_value(&mut sel, 0, "a");
                         });
@@ -675,15 +790,19 @@ mod tests {
             return;
         }
         let ctx = egui::Context::default();
-        assert!(install_fonts(&ctx, &dir));
         install(&ctx);
+        assert!(install_fonts(&ctx, &dir));
         let mut heights = Vec::new();
         for _ in 0..2 {
             heights.clear();
             let _ = ctx.run(egui::RawInput::default(), |c| {
                 egui::CentralPanel::default().show(c, |ui| {
+                    widgets::page_title(ui, "General", Some("Semibold title"));
                     let mut text = "Tessera".to_owned();
+                    let mut code = "focus left".to_owned();
                     heights.push(ui.add(widgets::field(&mut text)).rect.height());
+                    let mono = widgets::field(&mut code).font(egui::TextStyle::Monospace);
+                    heights.push(ui.add(mono).rect.height());
                     heights.push(ui.button("Save").rect.height());
                     heights
                         .push(widgets::combo("c").selected_text("not set").show_ui(ui, |_| {}).response.rect.height());
@@ -704,15 +823,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let default = FontDefinitions::default();
 
-        // No file.
+        // No file: egui's fonts, and titles in the font of text.
         assert!(read_ui_font(&dir).is_none());
-        let fonts = font_definitions(read_ui_font(&dir));
-        assert_eq!(fonts.families, default.families);
+        let found = UiFonts::read(&dir);
+        assert!(found.text.is_none() && found.monospace.is_none() && found.semibold.is_none());
+        let fonts = font_definitions(found);
+        assert_eq!(fonts.families[&FontFamily::Proportional], default.families[&FontFamily::Proportional]);
+        assert_eq!(fonts.families[&FontFamily::Monospace], default.families[&FontFamily::Monospace]);
+        assert_eq!(fonts.families[&semibold()], default.families[&FontFamily::Proportional]);
         assert_eq!(fonts.font_data.keys().collect::<Vec<_>>(), default.font_data.keys().collect::<Vec<_>>());
         let ctx = egui::Context::default();
+        install(&ctx);
         assert!(!install_fonts(&ctx, &dir));
         let _ = ctx.run(egui::RawInput::default(), |c| {
-            egui::CentralPanel::default().show(c, |ui| ui.label("text"));
+            egui::CentralPanel::default().show(c, |ui| {
+                widgets::page_title(ui, "General", None);
+                ui.label(egui::RichText::new("code").monospace());
+            });
         });
 
         // A file that is no font.
@@ -720,19 +847,29 @@ mod tests {
         assert!(read_ui_font(&dir).is_none());
 
         // A font file (only the table directory): the second name is used when the first is
-        // damaged, and it comes first in proportional text.
+        // damaged, and it comes first in proportional text and in titles; monospace text keeps
+        // egui's font without Cascadia Mono.
         let mut font = vec![0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0];
         for tag in [b"cmap", b"head", b"hhea"] {
             font.extend_from_slice(tag);
             font.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
         }
         std::fs::write(dir.join(UI_FONT_FILES[1]), &font).unwrap();
-        let found = read_ui_font(&dir);
-        assert_eq!(found.as_ref().map(|(name, _)| *name), Some(UI_FONT_FILES[1]));
+        std::fs::write(dir.join(SEMIBOLD_FONT_FILES[0]), &font).unwrap();
+        let found = UiFonts::read(&dir);
+        assert_eq!(found.text.as_ref().map(|(name, _)| *name), Some(UI_FONT_FILES[1]));
+        assert!(found.monospace.is_none());
         let fonts = font_definitions(found);
         assert_eq!(fonts.families[&FontFamily::Proportional][0], UI_FONT_FILES[1]);
         assert_eq!(fonts.families[&FontFamily::Proportional][1..], default.families[&FontFamily::Proportional][..]);
         assert_eq!(fonts.families[&FontFamily::Monospace], default.families[&FontFamily::Monospace]);
+        assert_eq!(fonts.families[&semibold()][..2], [SEMIBOLD_FONT_FILES[0], UI_FONT_FILES[1]]);
+
+        // Cascadia Mono comes first in monospace text.
+        std::fs::write(dir.join(MONOSPACE_FONT_FILES[0]), &font).unwrap();
+        let fonts = font_definitions(UiFonts::read(&dir));
+        assert_eq!(fonts.families[&FontFamily::Monospace][0], MONOSPACE_FONT_FILES[0]);
+        assert_eq!(fonts.families[&FontFamily::Monospace][1..], default.families[&FontFamily::Monospace][..]);
 
         // A table that points past the end of the file.
         font[12 + 12 + 3] = 200;

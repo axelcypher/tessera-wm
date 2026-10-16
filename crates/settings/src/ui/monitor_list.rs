@@ -200,7 +200,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
     ui.horizontal_wrapped(|ui| {
         for c in &offered.items {
             let mut on = list.iter().any(|v| same_monitor(v, &c.value));
-            let resp = ui.checkbox(&mut on, &c.label);
+            let resp = widgets::checkbox(ui, &mut on, &c.label);
             let resp = match &c.hint {
                 Some(h) => resp.on_hover_text(h),
                 None => resp,

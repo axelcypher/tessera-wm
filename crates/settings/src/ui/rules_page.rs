@@ -451,10 +451,14 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         });
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.enforce_always, "Move it back whenever it shows up elsewhere (enforce = \"always\")");
+        widgets::checkbox(
+            ui,
+            &mut draft.enforce_always,
+            "Move it back whenever it shows up elsewhere (enforce = \"always\")",
+        );
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.follow, "Switch to the workspace when the window opens (follow)");
+        widgets::checkbox(ui, &mut draft.follow, "Switch to the workspace when the window opens (follow)");
         ui.end_row();
         ui.label("Name (optional)");
         ui.text_edit_singleline(&mut draft.name);

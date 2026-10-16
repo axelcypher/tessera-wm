@@ -378,7 +378,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                     ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
                         ui.label("Other applications:");
                         let mut pass = default.is_none();
-                        if widgets::toggle_labeled(ui, &mut pass, "receive the key").changed() {
+                        if widgets::checkbox(ui, &mut pass, "receive the key").changed() {
                             if pass {
                                 ctx.reset(&default_path);
                             } else {
@@ -401,7 +401,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                         ui.add_enabled_ui(!ctx.locked(&ap), |ui| {
                             ui.label(RichText::new(exe).monospace());
                             let mut pass = *entry == AppEntry::Pass;
-                            if widgets::toggle_labeled(ui, &mut pass, "receives the key").changed() {
+                            if widgets::checkbox(ui, &mut pass, "receives the key").changed() {
                                 ctx.set(
                                     &ap,
                                     if pass { Value::String("pass".into()) } else { Value::String("retile".into()) },
@@ -684,7 +684,7 @@ pub(crate) fn capture_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
         .show(egui_ctx, |ui| {
             ui.label("Press the key combination now (with Ctrl, Alt and Shift as needed).");
             let mut win = capture.win;
-            if ui.checkbox(&mut win, "Add the Windows key").changed()
+            if widgets::checkbox(ui, &mut win, "Add the Windows key").changed()
                 && let Some(c) = ctx.state.capture.as_mut()
             {
                 c.win = win;

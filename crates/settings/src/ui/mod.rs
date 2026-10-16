@@ -210,10 +210,11 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         let autostart = crate::autostart::Autostart::for_file(&startup.path);
-        // Segoe UI Variable (or Segoe UI) from the Windows font folder, read once; the built-in
-        // font without it.
-        theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let app = Self::create(&cc.egui_ctx, startup, autostart);
+        // Segoe UI Variable (or Segoe UI), Segoe UI Semibold and Cascadia Mono from the Windows
+        // font folder, read once (after `create`, which sets the built-in fonts); the built-in
+        // fonts without them.
+        theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         crate::session_end::watch(&app.session_end);
         app
     }
@@ -792,23 +793,6 @@ impl App {
             let typed = self.raw.has_unapplied();
             let dirty = self.doc.is_dirty();
             let errors = self.doc.problems().has_errors();
-            // Typed text of the TOML editor is checked when saving (it may also fix the errors).
-            let can_save = !self.saving
-                && self.load_error.is_none()
-                && (typed || (!errors && (dirty || self.doc.origin() != Origin::Disk)));
-            let save = widgets::primary_button(ui, can_save, s::SAVE);
-            let save =
-                if errors { save.on_disabled_hover_text(s::SAVE_BLOCKED) } else { save.on_hover_text(s::SAVE_HINT) };
-            if save.clicked() {
-                let ctx = ui.ctx().clone();
-                self.save(&ctx, PendingText::Include);
-            }
-            if self.saving {
-                ui.spinner();
-            }
-            if ui.add_enabled(dirty || typed, egui::Button::new(s::DISCARD)).on_hover_text(s::DISCARD_HINT).clicked() {
-                self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
-            }
             let (undo, redo) = self.doc.history();
             if ui.add_enabled(undo, egui::Button::new(s::UNDO)).on_hover_text(s::UNDO_HINT).clicked() {
                 self.doc.undo();
@@ -840,6 +824,31 @@ impl App {
                     self.worker.send(Job::StartDaemon { config: self.config_arg.clone() });
                 }
                 status_badge(ui, &self.live);
+                // Save (primary) and Discard (ghost) at the right, only when there is something
+                // to save or discard (Scry); Ctrl+S, Undo and closing behave as before.
+                let pending = typed || dirty || self.doc.origin() != Origin::Disk;
+                if !(pending || self.saving) {
+                    return;
+                }
+                ui.separator();
+                // Typed text of the TOML editor is checked when saving (it may also fix the errors).
+                let can_save = !self.saving && self.load_error.is_none() && (typed || (!errors && pending));
+                let save = widgets::primary_button(ui, can_save, s::SAVE);
+                let save = if errors {
+                    save.on_disabled_hover_text(s::SAVE_BLOCKED)
+                } else {
+                    save.on_hover_text(s::SAVE_HINT)
+                };
+                if save.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.save(&ctx, PendingText::Include);
+                }
+                if self.saving {
+                    ui.spinner();
+                }
+                if (dirty || typed) && widgets::ghost_button(ui, s::DISCARD).on_hover_text(s::DISCARD_HINT).clicked() {
+                    self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
+                }
             });
         });
     }
@@ -880,18 +889,16 @@ impl App {
                 }
                 let (errors, warnings) = self.page_counts(page);
                 let raw = page == Page::Advanced && self.raw.has_unapplied();
-                let mut badge = match (errors, warnings) {
-                    (0, 0) => String::new(),
-                    (0, w) => format!("⚠{w}"),
-                    (e, _) => format!("⛔{e}"),
+                // The number of findings as a pill: red for errors, else amber for warnings.
+                let count = match (errors, warnings) {
+                    (0, 0) => None,
+                    (0, w) => Some((w.to_string(), widgets::warning())),
+                    (e, _) => Some((e.to_string(), widgets::error())),
                 };
-                if raw {
-                    badge.push_str(if badge.is_empty() { "⏺" } else { " ⏺" });
-                }
-                let color = if errors > 0 { widgets::error() } else { widgets::warning() };
-                let badge = (!badge.is_empty()).then_some((badge.as_str(), color));
+                let pill = count.as_ref().map(|(n, c)| (n.as_str(), *c));
+                let mark = raw.then(|| ("⏺", widgets::warning()));
                 let text_color = (errors > 0).then(widgets::error);
-                let resp = widgets::nav_item(ui, self.page == page, page.title(), text_color, badge);
+                let resp = widgets::nav_item(ui, self.page == page, page.title(), text_color, pill, mark);
                 let resp = if raw { resp.on_hover_text(s::RAW_UNAPPLIED) } else { resp };
                 if resp.clicked() {
                     self.jump(page, None);
@@ -950,7 +957,7 @@ impl App {
                 ui.set_max_width(width);
                 for (i, n) in self.notices.iter().enumerate() {
                     let (icon, color) = match n.kind {
-                        NoticeKind::Info => ("ℹ", ui.visuals().text_color()),
+                        NoticeKind::Info => ("ℹ", theme::palette().info),
                         NoticeKind::Success => ("✔", widgets::ok()),
                         NoticeKind::Warning => ("⚠", widgets::warning()),
                         NoticeKind::Error => ("⛔", widgets::error()),
@@ -1149,7 +1156,7 @@ impl App {
                             keep = false;
                             self.save(ctx, PendingText::Include);
                         }
-                        if ui.button(s::CLOSE_WITHOUT_SAVING).clicked() {
+                        if widgets::danger_button(ui, s::CLOSE_WITHOUT_SAVING).clicked() {
                             self.allow_close = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             keep = false;
@@ -1165,7 +1172,7 @@ impl App {
                         ui.label(line);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(s::RELOAD_CONFIRM).clicked() {
+                        if widgets::danger_button(ui, s::RELOAD_CONFIRM).clicked() {
                             self.reload_from_disk();
                             keep = false;
                         }
@@ -1345,8 +1352,12 @@ impl eframe::App for App {
             ui.add_space(2.0);
         });
         egui::TopBottomPanel::bottom("problems").resizable(false).show(ctx, |ui| self.problems_panel(ui));
-        egui::SidePanel::left("pages").resizable(false).exact_width(210.0).show(ctx, |ui| self.sidebar(ui, has_other));
-        let page = egui::CentralPanel::default().show(ctx, |ui| self.central(ui)).response.rect;
+        egui::SidePanel::left("pages")
+            .resizable(false)
+            .exact_width(theme::SIDEBAR_WIDTH)
+            .show(ctx, |ui| self.sidebar(ui, has_other));
+        let content = egui::Frame::central_panel(&ctx.style()).inner_margin(theme::CONTENT_MARGIN);
+        let page = egui::CentralPanel::default().frame(content).show(ctx, |ui| self.central(ui)).response.rect;
         self.toasts(ctx, page);
         // A field to scroll to that the page did not show (e.g. in a closed section) is dropped
         // after a few frames, so that it does not scroll later by surprise.
