@@ -7,7 +7,7 @@ commands, and able to migrate a komorebi setup in one step.
 ## Features
 
 * **Tiling:** BSP, columns, rows, vertical/horizontal stacks, ultrawide, grid, scrolling
-  (PaperWM style) and custom column layouts; stacks with tab bars, monocle, floating windows,
+  (PaperWM style) and custom layouts of columns or rows; stacks with tab bars, monocle, floating windows,
   sticky windows, a scratchpad, workspaces per monitor, layout rules by window count.
 * **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
 * **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,

@@ -1073,6 +1073,78 @@ fn monocle_and_layout_changes() {
     h.assert_consistent();
 }
 
+/// Custom layouts of rows (a monitor in portrait orientation): placement, focus and move up and
+/// down, resizing the row heights, monocle and stacks.
+#[test]
+fn custom_rows_layout() {
+    let mut s = settings();
+    s.layouts.insert("tall".into(), tall_layout());
+    s.layout.default = Layout::Custom("tall".into());
+    let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 1600)]);
+    let a = h.spawn(1, "a.exe");
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 1600));
+    let b = h.spawn(2, "b.exe");
+    let c = h.spawn(3, "c.exe");
+    let d = h.spawn(4, "d.exe");
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 800), "primary row on top");
+    assert_eq!(h.rect(b), Rect::new(0, 800, 500, 400), "secondary row: side by side");
+    assert_eq!(h.rect(c), Rect::new(500, 800, 500, 400));
+    assert_eq!(h.rect(d), Rect::new(0, 1200, 1000, 400), "tertiary row at the bottom");
+
+    // Focus and move up, down, left and right.
+    h.click(c);
+    h.cmd("focus up").unwrap();
+    assert_eq!(h.focused(), Some(a));
+    h.click(b);
+    h.cmd("focus right").unwrap();
+    assert_eq!(h.focused(), Some(c));
+    h.cmd("focus down").unwrap();
+    assert_eq!(h.focused(), Some(d));
+    h.click(b);
+    h.cmd("move right").unwrap();
+    assert_eq!(h.rect(b), Rect::new(500, 800, 500, 400));
+    assert_eq!(h.rect(c), Rect::new(0, 800, 500, 400));
+    h.click(c);
+    h.cmd("move up").unwrap();
+    assert_eq!(h.rect(c), Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.rect(a), Rect::new(0, 800, 500, 400));
+
+    // Resizing changes the heights of the rows and the widths inside a row.
+    h.cmd("resize-edge down increase").unwrap();
+    assert_eq!(h.rect(c), Rect::new(0, 0, 1000, 850));
+    assert_eq!(h.rect(a), Rect::new(0, 850, 500, 350));
+    assert_eq!(h.rect(d), Rect::new(0, 1200, 1000, 400), "the third row keeps its height");
+    h.cmd("resize-axis vertical decrease").unwrap();
+    assert_eq!(h.rect(c).height, 825, "the top edge of the work area does not move");
+    h.click(a);
+    h.cmd("resize-edge right increase").unwrap();
+    assert_eq!(h.rect(a).width, 550);
+    assert_eq!(h.rect(b), Rect::new(550, 825, 450, 375));
+    h.cmd("balance").unwrap();
+    assert_eq!(h.rect(c), Rect::new(0, 0, 1000, 800));
+    assert_eq!(h.rect(a), Rect::new(0, 800, 500, 400));
+
+    // Monocle and stacks.
+    h.cmd("toggle-monocle").unwrap();
+    assert_eq!(h.rect(a), Rect::new(0, 0, 1000, 1600));
+    assert!(!h.os_visible(c) && !h.os_visible(d));
+    h.cmd("toggle-monocle").unwrap();
+    assert!(h.os_visible(c) && h.os_visible(d));
+    assert_eq!(h.rect(a), Rect::new(0, 800, 500, 400));
+    h.click(d);
+    h.cmd("stack up").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 3);
+    h.cmd("unstack").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 4);
+    h.cmd("stack-all").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 1);
+    let shown = h.focused().unwrap();
+    assert_eq!(h.rect(shown), Rect::new(0, 28, 1000, 1572), "one stack fills the monitor");
+    h.cmd("unstack-all").unwrap();
+    assert_eq!(h.wm.monitors()[0].workspaces[0].containers().len(), 4);
+    h.assert_consistent();
+}
+
 #[test]
 fn resize_commands_and_balance() {
     let mut h = Harness::single();
@@ -1715,6 +1787,9 @@ const COMMANDS: &[&str] = &[
     "clear-all-workspace-rules",
     "global-work-area-offset 0 20 0 0",
     "monitor-work-area-offset 0 0 0 0 30",
+    "change-layout custom:tall",
+    "resize-edge down increase",
+    "resize-edge up decrease",
 ];
 
 fn op() -> impl Strategy<Value = Op> {
@@ -1738,22 +1813,35 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn property_settings(hiding: HidingBehaviour) -> WmSettings {
+/// A custom layout of columns: secondary (25 %), primary (50 %), tertiary.
+fn wide_layout() -> crate::layout::CustomLayout {
     use crate::layout::{ColumnKind, ColumnSplit, CustomColumn, CustomLayout};
+    let col = |kind, width| CustomColumn { kind, width, capacity: Some(1), split: ColumnSplit::Horizontal };
+    CustomLayout::with_columns(vec![
+        col(ColumnKind::Secondary, Some(25.0)),
+        col(ColumnKind::Primary, Some(50.0)),
+        col(ColumnKind::Tertiary, None),
+    ])
+}
+
+/// A custom layout of rows (the example of the documentation): primary (50 %), a secondary row
+/// of two containers side by side (25 %), tertiary.
+fn tall_layout() -> crate::layout::CustomLayout {
+    use crate::layout::{ColumnKind, ColumnSplit, CustomLayout, CustomRow};
+    let row = |kind, height, capacity| CustomRow { kind, height, capacity, split: ColumnSplit::Vertical };
+    CustomLayout::with_rows(vec![
+        row(ColumnKind::Primary, Some(50.0), None),
+        row(ColumnKind::Secondary, Some(25.0), Some(2)),
+        row(ColumnKind::Tertiary, None, None),
+    ])
+}
+
+fn property_settings(hiding: HidingBehaviour) -> WmSettings {
     let mut s = settings();
     s.general.window_hiding = hiding;
     s.general.default_workspaces = vec!["1".into(), "2".into(), "3".into()];
-    let col = |kind, width| CustomColumn { kind, width, capacity: Some(1), split: ColumnSplit::Horizontal };
-    s.layouts.insert(
-        "wide".into(),
-        CustomLayout {
-            columns: vec![
-                col(ColumnKind::Secondary, Some(25.0)),
-                col(ColumnKind::Primary, Some(50.0)),
-                col(ColumnKind::Tertiary, None),
-            ],
-        },
-    );
+    s.layouts.insert("wide".into(), wide_layout());
+    s.layouts.insert("tall".into(), tall_layout());
     s.rules = vec![
         Rule {
             exe: Some(Matcher::Equals("app7.exe".into())),
@@ -2286,7 +2374,7 @@ fn review_invalid_custom_layout_is_rejected() {
     let mut s = settings();
     let col = |kind| CustomColumn { kind, width: None, capacity: Some(1), split: ColumnSplit::Horizontal };
     s.layouts
-        .insert("x".into(), CustomLayout { columns: vec![col(ColumnKind::Secondary), col(ColumnKind::Secondary)] });
+        .insert("x".into(), CustomLayout::with_columns(vec![col(ColumnKind::Secondary), col(ColumnKind::Secondary)]));
     assert!(matches!(WindowManager::new(s.clone()), Err(SettingsError::CustomLayout { .. })));
     let mut wm = WindowManager::new(settings()).unwrap();
     assert!(wm.update_settings(s, 0).is_err());

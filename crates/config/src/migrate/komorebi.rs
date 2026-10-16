@@ -114,7 +114,7 @@ pub(super) fn convert_custom_layout(text: &str) -> Result<CustomLayout, String> 
             split,
         });
     }
-    let layout = CustomLayout { columns };
+    let layout = CustomLayout::with_columns(columns);
     layout.validate().map_err(|e| e.to_string())?;
     Ok(layout)
 }

@@ -938,7 +938,14 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
                 RichText::new(key).strong(),
                 false,
                 |ui, ctx| ui.add_enabled_ui(!locked, |ui| remove_menu(ui, ctx, &p, key)).inner,
-                |ui, ctx| section(ui, ctx, &p, &[]),
+                |ui, ctx| {
+                    // A custom layout starts with the choice of columns or rows.
+                    if super::custom_layout::is_layout(&p) {
+                        super::custom_layout::body(ui, ctx, &p);
+                    } else {
+                        section(ui, ctx, &p, &[]);
+                    }
+                },
             );
             if remove {
                 ctx.reset(&p);

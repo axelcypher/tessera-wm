@@ -16,6 +16,10 @@ such as `-rc.1`.
 
 ### Configuration
 
+* `[layouts.<name>]` takes `rows` instead of `columns`: rows from top to bottom (for a monitor in
+  portrait orientation) with `height` instead of `width`, the same `kind`, `capacity` and `split`;
+  inside a row the containers are side by side by default (`split = "vertical"`). A layout has
+  either `columns` or `rows`. Existing column layouts are unchanged.
 * Lengths (a rule's `geometry`, `[scratchpad] width` and `height`) written as `"NNpx"` mean the
   same pixels as a bare number, but are now kept in that spelling and count as explicitly meant:
   `tesserac check` does not suggest percent for them.
@@ -63,6 +67,12 @@ such as `-rc.1`.
 
 ### Added
 
+* Custom layouts of rows (`rows` in `[layouts.<name>]`), the counterpart of the column layouts
+  for monitors in portrait orientation. The settings show a choice of *Columns* or *Rows* for
+  each custom layout.
+* Custom layouts can be resized: the resize commands and dragging an edge change the width of a
+  column or the height of a row, and inside a column or row the border between two containers.
+  `balance` restores the sizes of the definition.
 * Stackbars are drawn with per-pixel transparency (Direct2D and DirectWrite in a layered
   window, as smooth as the bar): translucent tabs, alpha `00` for invisible surfaces (clicks on
   them reach the window behind), antialiased text with an ellipsis for long titles, rounded upper

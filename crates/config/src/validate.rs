@@ -1411,6 +1411,26 @@ mod tests {
         assert!(errors(ok).is_empty());
         let bad = "[layouts.bad]\ncolumns = [{ kind = \"secondary\" }]";
         assert!(errors(bad)[0].contains("primary"));
+        // Rows: the example of docs/configuration.md, and the same rules with the axes swapped.
+        let tall = "[layouts.tall]\nrows = [\n  { kind = \"primary\", height = 50 },\n  \
+                    { kind = \"secondary\", height = 25, capacity = 2, split = \"vertical\" },\n  \
+                    { kind = \"tertiary\" },\n]\n[layout]\ndefault = \"custom:tall\"";
+        assert!(errors(tall).is_empty(), "{:?}", errors(tall));
+        let e = errors("[layouts.bad]\nrows = [{ kind = \"secondary\" }]");
+        assert!(e[0].contains("exactly one primary row"), "{e:?}");
+        let e =
+            errors("[layouts.bad]\nrows = [{ kind = \"primary\", height = 80 }, { kind = \"tertiary\", height = 30 }]");
+        assert!(e[0].contains("row heights add up to more than 100 percent"), "{e:?}");
+        let e = errors("[layouts.bad]\nrows = [{ kind = \"primary\", height = 0 }]");
+        assert!(e[0].contains("row 0 has an invalid height"), "{e:?}");
+        let both = "[layouts.both]\ncolumns = [{ kind = \"primary\" }]\nrows = [{ kind = \"primary\" }]";
+        assert!(errors(both)[0].contains("either columns or rows"), "{:?}", errors(both));
+        let e = errors("[layouts.empty]");
+        assert!(e[0].contains("at least one column or row"), "{e:?}");
+        assert!(
+            parse_str("[layouts.bad]\nrows = [{ kind = \"primary\", width = 50 }]", "test").is_err(),
+            "width is a column key"
+        );
     }
 
     #[test]

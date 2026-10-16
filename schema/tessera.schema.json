@@ -186,7 +186,7 @@
       }
     },
     "layouts": {
-      "description": "Custom column layouts, referenced as `custom:<name>`.",
+      "description": "Custom layouts of columns or rows, referenced as `custom:<name>`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/CustomLayout"
@@ -952,27 +952,27 @@
       ]
     },
     "ColumnKind": {
-      "description": "The role of a column in a custom layout.",
+      "description": "The role of a column or row in a custom layout.",
       "oneOf": [
         {
-          "description": "The column that receives the first container (exactly one per layout).",
+          "description": "The column or row that receives the first container (exactly one per layout).",
           "type": "string",
           "const": "primary"
         },
         {
-          "description": "A column that receives a fixed number of containers (its capacity).",
+          "description": "A column or row that receives a fixed number of containers (its capacity).",
           "type": "string",
           "const": "secondary"
         },
         {
-          "description": "The column that receives all remaining containers (at most one per layout).",
+          "description": "The column or row that receives all remaining containers (at most one per layout).",
           "type": "string",
           "const": "tertiary"
         }
       ]
     },
     "ColumnSplit": {
-      "description": "How the containers inside a column are arranged.",
+      "description": "How the containers inside a column or row are arranged.",
       "oneOf": [
         {
           "description": "Containers are stacked on top of each other (horizontal dividers).",
@@ -1062,7 +1062,7 @@
           "$ref": "#/$defs/ColumnKind"
         },
         "split": {
-          "description": "How the containers inside the column are arranged.",
+          "description": "How the containers inside the column are arranged (default: on top of each other).",
           "$ref": "#/$defs/ColumnSplit",
           "default": "horizontal"
         },
@@ -1081,20 +1081,60 @@
       ]
     },
     "CustomLayout": {
-      "description": "A user defined column layout.",
+      "description": "A user defined layout of columns or rows.",
       "type": "object",
       "properties": {
         "columns": {
-          "description": "The columns, left to right.",
+          "description": "The columns, left to right. A layout has either `columns` or `rows`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/CustomColumn"
           }
+        },
+        "rows": {
+          "description": "The rows, top to bottom (for a monitor in portrait orientation). A layout has either\n`columns` or `rows`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomRow"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CustomRow": {
+      "description": "One row of a custom layout.",
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "description": "Number of containers a secondary row holds (default 1). Ignored for other kinds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "height": {
+          "description": "Height in percent of the work area. Rows without a height share the remaining space.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "kind": {
+          "description": "Role of the row.",
+          "$ref": "#/$defs/ColumnKind"
+        },
+        "split": {
+          "description": "How the containers inside the row are arranged (default: side by side).",
+          "$ref": "#/$defs/ColumnSplit",
+          "default": "vertical"
         }
       },
       "additionalProperties": false,
       "required": [
-        "columns"
+        "kind"
       ]
     },
     "DaemonSettings": {
