@@ -43,6 +43,7 @@ abgelegt und begründet die vergebene Note.
 | 5 – Animierte Wallpaper und RGB (Nachtrag: P5v6-N1..N3, Robustheit der Tests) | 7 | 9.0 | **bestanden** | [phase-5-attempt-7.md](phase-5-attempt-7.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v7-N1/N2) | 8 | 9.1 | **bestanden** | [phase-5-attempt-8.md](phase-5-attempt-8.md) |
 | 5 – Animierte Wallpaper und RGB (Nachprüfung: Härtung der Mock-Tests) | 9 | 9.0 | **bestanden** | [phase-5-attempt-9.md](phase-5-attempt-9.md) |
+| 5 – Animierte Wallpaper und RGB (Nachprüfung: P5v9-N1/N2, OpenRGB-Client) | 10 | 9.1 | **bestanden** | [phase-5-attempt-10.md](phase-5-attempt-10.md) |
 | 6 – Einstellungsanwendung | 1 | 7.4 | nicht bestanden | [phase-6-attempt-1.md](phase-6-attempt-1.md) |
 | 6 – Einstellungsanwendung | 2 | 8.2 | nicht bestanden | [phase-6-attempt-2.md](phase-6-attempt-2.md) |
 | 6 – Einstellungsanwendung | 3 | 8.6 | **bestanden** | [phase-6-attempt-3.md](phase-6-attempt-3.md) |
@@ -80,6 +81,7 @@ abgelegt und begründet die vergebene Note.
 | 11 – Wallpaper-Canvas (Nachtrag: N1–N7) | 2 | 8.9 | **bestanden** | [phase-11-attempt-2.md](phase-11-attempt-2.md) |
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v2-M1, N1–N3, Controller ohne Dateisystem-Wartezeit) | 3 | 9.1 | **bestanden** | [phase-11-attempt-3.md](phase-11-attempt-3.md) |
 | 11 – Wallpaper-Canvas (Nachprüfung: P11v3-N1 bis N3) | 4 | 9.2 | **bestanden** | [phase-11-attempt-4.md](phase-11-attempt-4.md) |
+| 11 – Wallpaper-Canvas (Nachprüfung: P11v4-N1) | 5 | 9.2 | **bestanden** | [phase-11-attempt-5.md](phase-11-attempt-5.md) |
 | 12 – RGB-Canvas (räumliche Anordnung der Geräte) | 1 | 8.5 | **bestanden** | [phase-12-attempt-1.md](phase-12-attempt-1.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12-M1, M2, N1–N5) | 2 | 8.9 | **bestanden** | [phase-12-attempt-2.md](phase-12-attempt-2.md) |
 | 12 – RGB-Canvas (Nachtrag: P12v2-N1..N3) | 3 | 9.1 | **bestanden** | [phase-12-attempt-3.md](phase-12-attempt-3.md) |
@@ -166,6 +168,14 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
+- **Zweite Nachprüfung fx und RGB am 17.10.2026 (Versuche 5/10, 11/5):** `cdc3511` und `44af23c`
+  bestanden (9.1, 9.2). P5v9-N2 behoben (OpenRGB-Client ohne `SO_RCVTIMEO`, nichts verloren bei
+  110 000 Paketen), P11v4-N1 behoben (LEDs warten nicht auf den Paket-Scan). Die 60-s-Stillstände
+  auf Loopback unter Extremlast kommen vom System. Offen, alle niedrig (in Arbeit): P5v10-N1
+  (drei Tests unter Last), P5v10-N2 (zwei Lockerungen schwächen die Prüfkraft), P5v10-N3
+  (Produktcode: Frist vor dem letzten Lesen geprüft, eine angekommene Antwort kann als
+  ausgeblieben gelten), P5v10-N4 (Wettlauf in `tracing-core` in zwei Warnungstests), P11v5-N1
+  (Neuladen vor dem ersten Scan erreicht die frühen LEDs nicht).
 - **Nachprüfung fx und RGB am 17.10.2026 (Versuche 11/4, 12/5, 5/9):** `b7e1ab3`, `eca2219` und
   `75c8699` bestanden (9.2, 9.1, 9.0); P11v3-N1 bis N3 und P12v4-N1 behoben. Offen, alle niedrig:
   - P11v4-N1: Vor dem ersten Scan gibt es keine Ausgabe; liegt ein Paketverzeichnis auf einem
