@@ -114,6 +114,10 @@ pub const OTHER_VALUE_HINT: &str = "Type a value that is not in the list";
 /// The units of a length (a bare number in the file is pixels, `"NN%"` percent).
 pub const LENGTH_PX_HINT: &str = "Pixels (written as a bare number, e.g. 800)";
 pub const LENGTH_PERCENT_HINT: &str = "Percent of the monitor's work area: of its width for x and width, of its height for y and height (written as \"50%\")";
+/// Next to a length that a switch to pixels rounded: "rounded from 12.5".
+pub const LENGTH_ROUNDED: &str = "rounded from";
+pub const LENGTH_ROUNDED_HINT: &str =
+    "Pixels are whole numbers. Switch back to % (or press Ctrl+Z) for the number before.";
 /// Leaves the text field of "Other value…".
 pub const BACK_TO_LIST: &str = "Back to list";
 pub const BACK_TO_LIST_HINT: &str = "Choose from the list again";

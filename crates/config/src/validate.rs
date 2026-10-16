@@ -258,12 +258,14 @@ fn rules(c: &mut Checker, cfg: &Config) {
 
 /// A rule geometry in pixels so small that percent was probably meant: every value at most
 /// 100 px and the window under 150 × 150 px (`width = 99, height = 99` is a window of 99 × 99
-/// pixels; percent is written `"99%"`). The hint names the values in percent.
+/// pixels; percent is written `"99%"`). The hint names the values in percent. Pixels written
+/// with their unit (`"99px"`, [`tessera_core::rules::Length::ExplicitPx`]) are meant so: no
+/// warning.
 fn percent_meant(g: &tessera_core::rules::Geometry) -> Option<String> {
     use tessera_core::rules::Length;
     let px = |l: Length| match l {
         Length::Px(v) => Some(v),
-        Length::Percent(_) => None,
+        Length::ExplicitPx(_) | Length::Percent(_) => None,
     };
     let (width, height) = (px(g.width)?, px(g.height)?);
     let mut values = vec![("width", width), ("height", height)];
@@ -277,7 +279,8 @@ fn percent_meant(g: &tessera_core::rules::Geometry) -> Option<String> {
         let as_percent: Vec<String> = values.iter().map(|(name, v)| format!("{name} = \"{v}%\"")).collect();
         format!(
             "the window would be {width} × {height} pixels: numbers are pixels; did you mean percent of the \
-             work area ({})?",
+             work area ({})? If the small window is meant, write the pixels with their unit \
+             (width = \"{width}px\").",
             as_percent.join(", ")
         )
     })
@@ -1462,6 +1465,7 @@ mod tests {
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(w[0].contains("rules[0].geometry") && w[0].contains("99 × 99 pixels"), "{w:?}");
         assert!(w[0].contains(r#"width = "99%", height = "99%", x = "1%", y = "1%""#), "{w:?}");
+        assert!(w[0].contains(r#"width = "99px""#), "the warning names the way out: {w:?}");
         assert_eq!(warnings(&rule("width = 50, height = 80")).len(), 1);
         for fine in [
             r#"width = "99%", height = "99%", x = "1%", y = "1%""#,
@@ -1469,6 +1473,9 @@ mod tests {
             "width = 120, height = 400",
             "width = 99, height = 99, x = 1500, y = 10",
             r#"width = 99, height = "50%""#,
+            // P6v11-N3: pixels written with their unit are meant so.
+            r#"width = "99px", height = "99px", x = 1, y = 1"#,
+            r#"width = "100px", height = "56px""#,
         ] {
             assert!(warnings(&rule(fine)).is_empty(), "{fine}: {:?}", warnings(&rule(fine)));
         }

@@ -710,9 +710,11 @@ configuration, and your own commands (`move-to-workspace`, `unstack`, ...).
 | `y` | pixels or `"NN%"` |  | Vertical offset from the top edge of the work area (`None` centres the window). |
 
 A bare number is pixels, a percentage is written as a string: `width = 99` is a window 99 pixels
-wide, `width = "99%"` almost as wide as the work area. `tesserac check` warns about a geometry
-that is so small that percent was probably meant (every value at most 100 and the window smaller
-than 150 × 150 pixels). The settings show the unit (px or %) next to each number.
+wide, `width = "99%"` almost as wide as the work area. Pixels can also be written with their
+unit, `width = "99px"`. `tesserac check` warns about a geometry that is so small that percent was
+probably meant (every value a bare number of at most 100 and the window smaller than 150 × 150
+pixels); a small window that is meant so is written with `px` (`width = "100px", height =
+"56px"`) and does not warn. The settings show the unit (px or %) next to each number.
 
 `sticky = true` keeps a floating window visible on every workspace of its monitor.
 
