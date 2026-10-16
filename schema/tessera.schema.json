@@ -243,15 +243,18 @@
       "description": "`[stackbar]`: tab bars of stacked containers.",
       "$ref": "#/$defs/StackbarSettings",
       "default": {
-        "focused_background": "#89b4fa",
-        "focused_text": "#1e1e2e",
+        "corner_radius": 6.0,
+        "focused_background": "#6a4bf0",
+        "focused_text": "#ffffff",
         "font_family": "Segoe UI Variable Text",
-        "font_size": 12.0,
+        "font_size": 10.0,
+        "gap": 4,
         "height": 28,
         "mode": "on-stack",
+        "show_icons": true,
         "tab_width": 180,
-        "unfocused_background": "#313244",
-        "unfocused_text": "#cdd6f4"
+        "unfocused_background": "#1c1c20cc",
+        "unfocused_text": "#f2f2f5"
       }
     },
     "transparency": {
@@ -2908,18 +2911,26 @@
       ]
     },
     "StackbarSettings": {
-      "description": "Stackbar appearance.",
+      "description": "Stackbar appearance.\n\nThe tabs are drawn with per-pixel alpha: the alpha channel of every colour counts\n(`\"#1c1c20cc\"` is a translucent tab; alpha `00` makes a surface invisible, and clicks on it\nreach the window below). The defaults follow the dark palette of the settings app.",
       "type": "object",
       "properties": {
+        "corner_radius": {
+          "description": "Radius of the upper corners of the tabs in logical pixels (default 6; 0 = square).",
+          "type": "number",
+          "format": "float",
+          "default": 6.0,
+          "maximum": 100.0,
+          "minimum": 0.0
+        },
         "focused_background": {
           "description": "Background colour of the focused window's tab.",
           "$ref": "#/$defs/Color",
-          "default": "#89b4fa"
+          "default": "#6a4bf0"
         },
         "focused_text": {
           "description": "Text colour of the focused window's tab.",
           "$ref": "#/$defs/Color",
-          "default": "#1e1e2e"
+          "default": "#ffffff"
         },
         "font_family": {
           "description": "Font family of the tab titles.",
@@ -2927,12 +2938,20 @@
           "default": "Segoe UI Variable Text"
         },
         "font_size": {
-          "description": "Font size of the tab titles.",
+          "description": "Font size of the tab titles in points (default 10, about the size of the bar's text).",
           "type": "number",
           "format": "float",
-          "default": 12.0,
+          "default": 10.0,
           "maximum": 72.0,
           "minimum": 4.0
+        },
+        "gap": {
+          "description": "Space between two tabs in logical pixels (default 4).",
+          "type": "integer",
+          "format": "int32",
+          "default": 4,
+          "maximum": 100,
+          "minimum": 0
         },
         "height": {
           "description": "Height in logical pixels.",
@@ -2947,8 +2966,13 @@
           "$ref": "#/$defs/StackbarMode",
           "default": "on-stack"
         },
+        "show_icons": {
+          "description": "Show the program icon at the left of each tab (default `true`).",
+          "type": "boolean",
+          "default": true
+        },
         "tab_width": {
-          "description": "Width of each tab in logical pixels.",
+          "description": "Maximum width of each tab in logical pixels (tabs get narrower when they do not fit).",
           "type": "integer",
           "format": "int32",
           "default": 180,
@@ -2958,12 +2982,12 @@
         "unfocused_background": {
           "description": "Background colour of the other tabs.",
           "$ref": "#/$defs/Color",
-          "default": "#313244"
+          "default": "#1c1c20cc"
         },
         "unfocused_text": {
           "description": "Text colour of the other tabs.",
           "$ref": "#/$defs/Color",
-          "default": "#cdd6f4"
+          "default": "#f2f2f5"
         }
       },
       "additionalProperties": false

@@ -50,8 +50,20 @@ such as `-rc.1`.
 * `tesserac check` warns about every option of `[bar.widgets.<name>]` that the widget's type does
   not read, e.g. `interval_ms` of a clock or `path` of a cpu widget (before, only `menu`).
   docs/bar.md lists the options of each type.
+* New keys of `[stackbar]`: `corner_radius` (6), `gap` (4) and `show_icons` (`true`). The default
+  colours and font size changed to match the settings app (dark palette: tabs `#1c1c20cc` with
+  text `#f2f2f5`, the focused tab `#6a4bf0` with white text, 10 pt text instead of 12 pt).
+  Colours that a configuration file sets stay as they are; their alpha channel now counts.
 
 ### Added
+
+* Stackbars are drawn with per-pixel transparency (Direct2D and DirectWrite in a layered
+  window, as smooth as the bar): translucent tabs, alpha `00` for invisible surfaces (clicks on
+  them reach the window behind), antialiased text with an ellipsis for long titles, rounded upper
+  corners, a gap between the tabs and the program icon in each tab. A bar is only redrawn when
+  its titles, focus, size or settings change. Tabs that do not fit end exactly at the right edge
+  of the container, and the overlay focus border of a stack encloses its stackbar instead of
+  covering the lower edge of the tabs.
 
 * Window rules: **stack groups** (`stack = "chat"` in `[[rules]]`). A tiled window of a group
   that Tessera places on a workspace (when it starts managing it, or when an

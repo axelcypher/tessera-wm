@@ -83,6 +83,25 @@ pub struct Border {
     shape: Option<(i32, i32, i32, i32)>,
     shown: bool,
     rounded_corners: bool,
+    /// The stackbars by the visible window of their stack: the border of such a window encloses
+    /// its stackbar too.
+    stackbars: Vec<(HWND, Rect)>,
+}
+
+/// The frame the border goes around: the window, and its stackbar when the window sits right
+/// below it (within 2 pixels; not during a drag or an animation, when the window has left the
+/// place below its bar).
+fn framed(frame: Rect, bar: Option<Rect>) -> Rect {
+    match bar {
+        Some(b)
+            if (b.y + b.height - frame.y).abs() <= 2
+                && (b.x - frame.x).abs() <= 2
+                && (b.width - frame.width).abs() <= 2 =>
+        {
+            Rect::new(frame.x, b.y, frame.width, frame.y + frame.height - b.y)
+        }
+        _ => frame,
+    }
 }
 
 impl Border {
@@ -118,7 +137,26 @@ impl Border {
             SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA)?;
             h
         };
-        Ok(Self { window, target: None, color: Color::BLACK, settings, shape: None, shown: false, rounded_corners })
+        Ok(Self {
+            window,
+            target: None,
+            color: Color::BLACK,
+            settings,
+            shape: None,
+            shown: false,
+            rounded_corners,
+            stackbars: Vec::new(),
+        })
+    }
+
+    /// The stackbars now shown, so that the border of a stack encloses its tabs.
+    pub fn set_stackbars(&mut self, bars: &[tessera_core::Stackbar]) {
+        let bars: Vec<(HWND, Rect)> =
+            bars.iter().filter_map(|b| b.tabs.get(b.focused).map(|t| (hwnd(t.window), b.rect))).collect();
+        if bars != self.stackbars {
+            self.stackbars = bars;
+            self.update();
+        }
     }
 
     /// The border window itself (ignored by focus follows mouse).
@@ -203,6 +241,8 @@ impl Border {
             self.hide();
             return;
         };
+        let bar = self.stackbars.iter().find(|(h, _)| *h == target).map(|(_, r)| *r);
+        let frame = framed(frame, bar);
         // The DPI of the monitor the window is on (GetDpiForWindow reports 96 for windows that
         // are not DPI aware, although they are scaled by the system).
         let dpi = monitor_dpi(target) as i32;
@@ -269,5 +309,29 @@ impl Drop for Border {
         unsafe {
             let _ = DestroyWindow(self.window);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_border_of_a_stack_encloses_its_stackbar() {
+        let bar = Rect::new(100, 50, 800, 28);
+        let window = Rect::new(100, 78, 800, 500);
+        assert_eq!(framed(window, Some(bar)), Rect::new(100, 50, 800, 528), "no gap, no overlap, same width");
+        // A pixel of rounding (the visible frame of some windows) still counts as below the bar.
+        assert_eq!(framed(Rect::new(101, 79, 799, 499), Some(bar)), Rect::new(101, 50, 799, 528));
+    }
+
+    #[test]
+    fn a_window_away_from_its_bar_gets_a_border_of_its_own() {
+        let bar = Rect::new(100, 50, 800, 28);
+        let dragged = Rect::new(300, 200, 800, 500);
+        assert_eq!(framed(dragged, Some(bar)), dragged);
+        let resized = Rect::new(100, 78, 600, 500);
+        assert_eq!(framed(resized, Some(bar)), resized);
+        assert_eq!(framed(dragged, None), dragged);
     }
 }

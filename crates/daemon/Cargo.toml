@@ -27,9 +27,16 @@ tokio.workspace = true
 clap.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# `Vector2` (the origin of Direct2D text in the stackbars) is not re-exported by `windows`.
+windows-numerics = "0.3"
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",

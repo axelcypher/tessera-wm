@@ -803,13 +803,16 @@ fn process_commands(window: HWND) {
             UiCmd::BorderShow { window: target, color } => with_border(|b| b.show(target, color)),
             UiCmd::BorderHide { window: target } => with_border(|b| b.hide_for(target)),
             UiCmd::BorderSettings(settings) => with_border(|b| b.set_settings(settings)),
-            UiCmd::Stackbars(bars) => STACKBARS.with(|cell| {
-                if let Ok(mut s) = cell.try_borrow_mut()
-                    && let Some(s) = s.as_mut()
-                {
-                    s.set(bars);
-                }
-            }),
+            UiCmd::Stackbars(bars) => {
+                with_border(|b| b.set_stackbars(&bars));
+                STACKBARS.with(|cell| {
+                    if let Ok(mut s) = cell.try_borrow_mut()
+                        && let Some(s) = s.as_mut()
+                    {
+                        s.set(bars);
+                    }
+                });
+            }
             UiCmd::StackbarSettings(settings) => STACKBARS.with(|cell| {
                 if let Ok(mut s) = cell.try_borrow_mut()
                     && let Some(s) = s.as_mut()
