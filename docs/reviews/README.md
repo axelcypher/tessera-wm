@@ -52,6 +52,7 @@ abgelegt und begründet die vergebene Note.
 | 6 – Einstellungsanwendung (Nachtrag: P6v6-N1/N2) | 7 | 9.1 | **bestanden** | [phase-6-attempt-7.md](phase-6-attempt-7.md) |
 | 6 – Einstellungsanwendung (Nachprüfung: P6v7-N1) | 8 | 9.2 | **bestanden** | [phase-6-attempt-8.md](phase-6-attempt-8.md) |
 | 6 – Einstellungsanwendung (Nachtrag: Politur der gesamten Oberfläche) | 9 | 8.7 | **bestanden** | [phase-6-attempt-9.md](phase-6-attempt-9.md) |
+| 6 – Einstellungsanwendung (Nachprüfung: N1–N10, Gestaltung wie Scry, kompakt) | 10 | 8.7 | **bestanden** | [phase-6-attempt-10.md](phase-6-attempt-10.md) |
 | 7 – Doku, CI, Release und Paketierung | 1 | 7.8 | nicht bestanden | [phase-7-attempt-1.md](phase-7-attempt-1.md) |
 | 7 – Doku, CI, Release und Paketierung | 2 | 8.7 | **bestanden** | [phase-7-attempt-2.md](phase-7-attempt-2.md) |
 | 7 – Doku, CI, Release und Paketierung (Nachtrag: Upgrade mit laufendem Tessera, Versionsressourcen, CI für `main`) | 3 | 8.9 | **bestanden** | [phase-7-attempt-3.md](phase-7-attempt-3.md) |
@@ -132,11 +133,16 @@ abgelegt und begründet die vergebene Note.
   und Feldfiltern, `86d0a2a` FX/RGB-Seiten, `e5c515e` Fenster-Manager-Seiten). Feste und bekannte
   Wertemengen sind Auswahlfelder, RGB-Geräte und Bar-Widgets zeigen nur ihre Felder, Werte werden
   beim Anzeigen nicht mehr geklemmt. Versuch 9 mit 8.7 bestanden, alle 52 Audit-Befunde behoben.
-  Offen (in Arbeit): P6v9-N1 (Mittel: ein nicht gesetztes `rotation` erscheint als −360°), N2
-  (`d_led1` „not in the list“), N3 (Migration schreibt `interval_ms` für `clock`/`volume`), N4
-  (drei Editoren und zwei Parser für Monitorlisten), N5 (Wechsel des Monitor-Modus verwirft die
-  Liste), N6 (Label-Suche ~26 ms pro Frame bei 40 Geräten), N7 (Doppelungen), N8 (Leerzeichen in
-  einem Text), N9 (`wallpaper.schedule` ohne Feldfilter), N10 (Doku zur USB-Aufzählung).
+  P6v9-N1 bis N10 sind in `59ca8a0` behoben (u. a. ein Editor für alle Monitorlisten, Label-Index:
+  Frame mit 40 Geräten 32 → 12 ms, eine Palette in `ui/theme.rs` mit Kontrast-Test 4.5:1).
+  Danach auf Wunsch des Auftraggebers an das Design seiner Anwendung Scry angeglichen, aber
+  kompakter (`958cb13`, `b768f37`; Tabelle in `docs/settings.md`, Abschnitt „Look“). Versuch 10
+  mit 8.7 bestanden, N1–N10 bestätigt. Offen (in Arbeit): P6v10-N1 (Mittel: eine beschädigte
+  Windows-Schrift lässt die Einstellungen bei jedem Start abstürzen), P6v10-N2 (Mittel:
+  umbrechende Hilfezeilen machen Zeilen 66–81 px hoch, gegen „nicht zu luftig“), N3 (kein
+  Tastaturfokus an Save und Navigation), N4 (leeres Radio 1,75:1), N5 (Autostart-Kästchen nicht im
+  Stil), N6 (4,31:1 bei Fehlerseite unter dem Mauszeiger, hell), N7 („Default (1080 px
+  (default))“), N8 (Maß-Literale außerhalb von `theme.rs`).
 - **Nachprüfung Kern, Daemon, Stapel-Gruppen am 17.10.2026 (Versuche 13/2, 1/8, 3/6, 8/7, 2/7,
   4/6):** bestanden (9.0, 8.7, 8.8, 9.0, 9.0, 8.9); P13-M1, P13-N1 bis N4, D-4, P3v5-N1, P8v6-N1,
   P2v6-N1 und P4v5-N1 behoben. Die beiden offenen Property-Fälle sind geklärt: (a) ist echt
