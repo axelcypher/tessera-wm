@@ -4521,3 +4521,6 @@ include!("tests_float.rs");
 
 // Review of phase 13, attempt 4: focus tests with a second window (P13v4-N1).
 include!("tests_p13v4.rs");
+
+// VS Code drag image and short-lived windows (user report of 2026-10-17).
+include!("tests_drag.rs");

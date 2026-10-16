@@ -337,12 +337,19 @@ such as `-rc.1`.
   also when the rule sets a `geometry`, `monitor` or `workspace`. To float a window the
   heuristics leave alone (a picture-in-picture window that is a popup, for example), use
   `action = "manage"` with a `geometry` or `sticky = true`; `manage` alone tiles it as before.
-  Whether a window is managed in any case follows from all matching rules: a `manage` or `tile`
-  rule, also one of the community rules, in whatever order, keeps a window managed that another
+  Whether a window is managed in any case follows from all matching rules: a `manage` rule,
+  also one of the community rules, in whatever order, keeps a window managed that another
   rule makes float or places (`float`, `geometry`, `sticky`); it then floats. The
   picture-in-picture example in docs/configuration.md now works with Chrome, Edge and Firefox
   (Chromium's title "Picture in picture", and Firefox's class, which the community rules
   ignore).
+* **Behaviour of existing configurations:** `action = "tile"` no longer forces management. Like
+  `float`, it decides *how* a window that the heuristics manage is managed (tiled, also a dialog
+  they would float); only `action = "manage"` and the `manage` command take windows the
+  heuristics ignore (tool windows, popups, windows without a title). A rule that relied on
+  `tile` for such a window needs `action = "manage"`. Windows that let clicks through
+  (`WS_EX_TRANSPARENT`), drag images (class `SysDragImage`) and windows smaller than 8 pixels
+  are never managed, also not by `manage`.
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now
@@ -408,6 +415,13 @@ such as `-rc.1`.
 
 ### Fixed
 
+* Dragging a tab in VS Code (or another Electron or Chromium application) made its stack
+  flicker under a rule such as `exe = "Code.exe"`, `action = "tile"`, `stack = "Code"`: the rule
+  forced management, so the window that shows the dragged tab was tiled into the stack and taken
+  out again many times per second. It is no longer managed (see the change of `tile` above). A
+  window that goes away within 1.5 seconds after Tessera started managing it also gives the
+  front of its stack and the focus of its workspace back, so a short-lived helper window no
+  longer changes which window a stack shows.
 * Settings application: a damaged Windows font file (Segoe UI, Segoe UI Semibold or Cascadia
   Mono) no longer stops the window at every start; the file is checked with the parser egui
   reads it with and tried on a separate drawing context, and the built-in fonts are used

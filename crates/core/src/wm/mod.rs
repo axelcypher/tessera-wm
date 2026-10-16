@@ -86,6 +86,9 @@ const PENDING_TTL_MS: u64 = 2_500;
 /// request is applied asynchronously, but within milliseconds unless the application hangs; a
 /// user who maximizes the window again right afterwards must not be ignored for long.
 const UNMAXIMIZE_GUARD_MS: u64 = 400;
+/// A window that goes away within this time after Tessera started managing it gives the focus of
+/// its stack and workspace back (see `detach`).
+const SHORT_LIVED_MS: u64 = 1_500;
 /// Size of the most-recently-used focus history.
 const FOCUS_HISTORY: usize = 64;
 /// Extra time after which a slow-start window is managed even if its recheck was lost.
@@ -302,6 +305,8 @@ pub struct WindowManager {
     /// Parked windows that held the native maximization marker of their workspace when they were
     /// parked (see `park`, `unpark`).
     parked_maximized: BTreeSet<WindowId>,
+    /// When Tessera started managing each window (see `detach`: short-lived windows).
+    managed_at: BTreeMap<WindowId, u64>,
     /// Windows reported maximized on screen while the guard of `restore_native` is on (see
     /// `update_info`, `apply_positions`).
     maximized_in_guard: BTreeSet<WindowId>,
@@ -376,6 +381,7 @@ impl WindowManager {
             titlebar_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
+            managed_at: BTreeMap::new(),
             maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
@@ -884,8 +890,38 @@ impl WindowManager {
     /// [`Self::detach_for_move`]).
     fn detach(&mut self, w: WindowId) -> Option<Location> {
         let loc = self.locate(w)?;
+        // A window that goes away right after Tessera started managing it (a helper window of an
+        // application, shown for a moment) gives the focus of its stack and of its workspace back
+        // to the window that had it: appearing and going away must not reorder what is shown.
+        let short_lived = self.managed_at.get(&w).is_some_and(|at| self.now_ms.saturating_sub(*at) < SHORT_LIVED_MS);
+        let history = if short_lived { self.focus_history.clone() } else { Vec::new() };
         match loc {
-            Location::Tiled { monitor, workspace, .. } | Location::Floating { monitor, workspace, .. } => {
+            Location::Tiled { monitor, workspace, .. } => {
+                if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    let before = ws.container_index_of(w).map(|ci| {
+                        let front = ws.containers().get(ci).is_some_and(|c| c.focused_window() == w);
+                        (ci, front, ws.focused_index() == ci)
+                    });
+                    let previous = history.iter().copied().find(|x| *x != w && ws.container_index_of(*x).is_some());
+                    let same_stack =
+                        previous.is_some_and(|p| before.is_some_and(|(ci, ..)| ws.container_index_of(p) == Some(ci)));
+                    ws.remove_window(w);
+                    if let (Some(p), Some((_, front, focused))) = (previous, before)
+                        && let Some(pi) = ws.container_index_of(p)
+                    {
+                        if front
+                            && same_stack
+                            && let Some(c) = ws.container_mut(pi)
+                        {
+                            c.focus_window(p);
+                        }
+                        if focused {
+                            ws.set_focused(pi);
+                        }
+                    }
+                }
+            }
+            Location::Floating { monitor, workspace, .. } => {
                 if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
                     ws.remove_window(w);
                 }
@@ -1081,6 +1117,7 @@ impl WindowManager {
         self.app_hidden.remove(&w);
         self.parked_maximized.remove(&w);
         self.maximized_in_guard.remove(&w);
+        self.managed_at.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1290,6 +1327,7 @@ impl WindowManager {
             ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None, parked: None },
         );
         self.known_visible.insert(w, visible);
+        self.managed_at.insert(w, self.now_ms);
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
