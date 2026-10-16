@@ -70,10 +70,14 @@ pub(crate) fn orientation_of(entry: Option<&Value>) -> Orientation {
 
 /// The layout `entry` turned into `to`: its columns become rows (or the other way round), every
 /// `width` a `height` (or the other way round), and an explicit `split` is mirrored, so that the
-/// result is the same layout with the axes swapped. Other keys stay as they are.
+/// result is the same layout with the axes swapped. Other keys stay as they are. An entry that
+/// already has a list of `to` is returned unchanged: existing columns or rows are never replaced.
 pub(crate) fn converted(entry: &Value, to: Orientation) -> Value {
     let from = to.other();
     let mut table = entry.as_table().cloned().unwrap_or_default();
+    if table.contains_key(to.key()) {
+        return entry.clone();
+    }
     let tracks = table.remove(from.key()).unwrap_or_else(|| Value::Array(Vec::new()));
     let tracks: Vec<Value> = tracks
         .as_array()
@@ -105,6 +109,9 @@ pub(crate) fn converted(entry: &Value, to: Orientation) -> Value {
 pub(crate) fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
     let current = ctx.value(path);
     let orientation = orientation_of(current.as_ref());
+    // A (faulty) layout with both lists cannot be switched: that would replace one of them. Both
+    // are shown below with the error, so that the user removes one.
+    let both = has_both(current.as_ref());
     let mut chosen = None;
     widgets::grid(ui, (path, "orientation"), |ui| {
         let description = "Columns follow each other from left to right, rows from top to bottom. Switching \
@@ -112,7 +119,7 @@ pub(crate) fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
                            the arrangement inside each one is mirrored.";
         widgets::label(ui, ctx, path, "Arrangement", Some(description));
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!ctx.locked(path), |ui| {
+            let resp = ui.add_enabled_ui(!ctx.locked(path) && !both, |ui| {
                 widgets::combo((path, "orientation")).selected_text(orientation.label()).width(120.0).show_ui(
                     ui,
                     |ui| {
@@ -126,6 +133,9 @@ pub(crate) fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
                     },
                 );
             });
+            if both {
+                resp.response.on_disabled_hover_text(BOTH_HINT);
+            }
             widgets::status_icons(ui, ctx, path);
         });
         ui.end_row();
@@ -138,15 +148,23 @@ pub(crate) fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
     let current = ctx.value(path);
     let orientation = orientation_of(current.as_ref());
     let other = orientation.other().key();
-    let has_other = current.as_ref().and_then(Value::as_table).is_some_and(|t| t.contains_key(other));
     let skip = [other];
-    generic::section(ui, ctx, path, if has_other { &[] } else { &skip });
+    generic::section(ui, ctx, path, if has_both(current.as_ref()) { &[] } else { &skip });
 }
 
-/// Turns the layout at `path` into columns or rows ([`converted`]), as one undo step.
+/// Why the choice is disabled for a layout with both lists.
+const BOTH_HINT: &str = "The layout has both columns and rows. Remove one of the two lists below.";
+
+/// Whether the layout `entry` has both columns and rows (an error).
+fn has_both(entry: Option<&Value>) -> bool {
+    entry.and_then(Value::as_table).is_some_and(|t| t.contains_key("columns") && t.contains_key("rows"))
+}
+
+/// Turns the layout at `path` into columns or rows ([`converted`]), as one undo step. A layout
+/// with both lists stays as it is ([`converted`] never replaces existing data).
 pub(crate) fn switch(ctx: &mut Ctx<'_>, path: &KeyPath, to: Orientation) {
     let current = ctx.value(path).unwrap_or_else(|| Value::Table(Table::new()));
-    if orientation_of(Some(&current)) == to {
+    if orientation_of(Some(&current)) == to || has_both(Some(&current)) {
         return;
     }
     ctx.doc.end_edit();
@@ -190,7 +208,7 @@ mod tests {
         assert!(tall.validate().is_ok());
         assert_eq!(tall.orientation(), tessera_core::layout::Orientation::Rows);
         let transpose = |r: tessera_core::Rect| tessera_core::Rect::new(r.y, r.x, r.height, r.width);
-        let params = tessera_core::layout::LayoutParams::default();
+        let params = tessera_core::layout::CustomParams::default();
         let columns = wide.arrange(tessera_core::Rect::new(0, 0, 1600, 900), 5, &params);
         let rows = tall.arrange(tessera_core::Rect::new(0, 0, 900, 1600), 5, &params);
         assert_eq!(rows, columns.into_iter().map(transpose).collect::<Vec<_>>());
@@ -247,5 +265,54 @@ rows = [{ kind = \"primary\", height = 50 }, { kind = \"tertiary\" }]
         let texts = render(&mut d, &mut state, &live, crate::ui::pages::layout);
         assert!(shows(&texts, "Arrangement") && shows(&texts, "Rows") && shows(&texts, "Height"), "{texts:?}");
         assert!(!d.is_dirty());
+    }
+
+    // Adopted from the review of phase 1, attempt 12 (`review-tests/phase-1-attempt-12-settings.rs`).
+
+    /// Switching is one undo step: undo brings back the columns (with the comment), redo the rows,
+    /// and switching back and forth keeps capacity, split and unknown keys.
+    #[test]
+    fn p1v12_switch_is_one_undo_step_and_loses_nothing() {
+        let text = "[layouts.wide]\n# my layout\ncolumns = [{ kind = \"secondary\", width = 25, capacity = 2, split = \"vertical\" }, { kind = \"primary\" }, { kind = \"tertiary\" }]\n";
+        let mut d = doc(text);
+        let path = KeyPath::parse("layouts.wide");
+        let live = Live::default();
+        let _ = render(&mut d, &mut UiState::default(), &live, |_, ctx| switch(ctx, &path, Orientation::Rows));
+        let rows = d.render().unwrap();
+        assert!(
+            rows.contains("height = 25") && rows.contains("capacity = 2") && rows.contains("\"horizontal\""),
+            "{rows}"
+        );
+        assert!(d.undo());
+        assert_eq!(d.render().unwrap(), text, "undo restores the file exactly");
+        assert!(!d.is_dirty());
+        assert!(d.redo());
+        assert_eq!(d.render().unwrap(), rows);
+        let _ = render(&mut d, &mut UiState::default(), &live, |_, ctx| switch(ctx, &path, Orientation::Columns));
+        let back = d.render().unwrap();
+        assert!(
+            back.contains("width = 25") && back.contains("capacity = 2") && back.contains("\"vertical\""),
+            "{back}"
+        );
+    }
+
+    /// P1v12-N3: in a (faulty) layout with both lists, choosing Rows keeps the existing rows (and
+    /// the columns): nothing is overwritten, both lists stay visible with the error.
+    #[test]
+    fn p1v12_switch_with_both_lists_keeps_the_rows() {
+        let text = "[layouts.wide]\ncolumns = [{ kind = \"primary\", width = 60 }]\nrows = [{ kind = \"primary\", height = 33 }, { kind = \"tertiary\" }]\n";
+        let mut d = doc(text);
+        let path = KeyPath::parse("layouts.wide");
+        let live = Live::default();
+        let _ = render(&mut d, &mut UiState::default(), &live, |_, ctx| switch(ctx, &path, Orientation::Rows));
+        assert_eq!(d.render().unwrap(), text, "the file is unchanged");
+        assert!(!d.is_dirty());
+        let entry = d.effective_value(&path).cloned().unwrap();
+        assert_eq!(converted(&entry, Orientation::Rows), entry, "existing rows are never replaced");
+        assert_eq!(converted(&entry, Orientation::Columns), entry, "existing columns are never replaced");
+        let texts = render(&mut d, &mut UiState::default(), &live, |ui, ctx| body(ui, ctx, &path));
+        assert!(shows(&texts, "Columns") && shows(&texts, "Rows"), "{texts:?}");
+        d.refresh();
+        assert!(d.problems().at(&path).any(|p| p.message.contains("either columns or rows")));
     }
 }
