@@ -8,6 +8,7 @@ pub mod info;
 mod mover;
 pub mod platform;
 mod stackbar;
+mod stackbar_paint;
 mod tray;
 pub mod ui;
 mod worker;
