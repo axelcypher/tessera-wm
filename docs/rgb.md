@@ -349,6 +349,10 @@ these:
 | `hyperx-mic`       | `match` |
 | `gigabyte-fusion2` | `match`, `zone`, `led_count` |
 
+A `gigabyte-fusion2` device uses `led_count` only with a `D_LED` zone (an LED strip header): the
+fixed zones `LED1`–`LED8`, and a device without `zone` (the board's fixed zones), have one colour
+each. `tesserac check` warns about it there, and the settings app does not show it.
+
 Rules per backend:
 
 * **OpenRGB.** A device binds to the first controller, in the server's order, whose name
@@ -1012,7 +1016,9 @@ simulated controllers only. Not verified yet:
 `tesserac fx usb-devices` lists the HID interfaces and USB devices of the PC – vendor:product
 id, HID usage page and usage, USB interface, report sizes, driver and name – and names the RGB
 devices among them that Tessera recognises. It works without a running Tessera (Windows only);
-`--json` prints the same as JSON. Use the ids for `match`, and send the text output when a
+`--json` prints the same as JSON. Use the ids for `match` (the settings app offers the recognised
+devices of a device's backend for its `match`: it lists them the same way, only reading, when
+the RGB page is opened), and send the text output when a
 device is not recognised or not found (the JSON output also contains the device paths and
 instance ids, which include serial numbers). For example:
 

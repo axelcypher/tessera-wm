@@ -79,6 +79,8 @@ pub(crate) struct Live {
     pub rgb_seq: u64,
     /// The recognised USB devices for the `match` of USB RGB devices (`None` until listed).
     pub usb_devices: Option<Vec<crate::choices::UsbChoice>>,
+    /// The USB devices are being listed.
+    pub usb_pending: bool,
 }
 
 impl Live {

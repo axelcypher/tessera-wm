@@ -481,11 +481,21 @@ fn rounded(v: f32, decimals: i32) -> Value {
     Value::Float((f64::from(v) * k).round() / k)
 }
 
-/// A slider that stores its value at `path` (one undo step per drag).
-fn slider(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: f32, range: std::ops::RangeInclusive<f32>) {
+/// A slider that stores its value at `path` (one undo step per drag). The range is the one the
+/// configuration allows (`logarithmic` for ranges over orders of magnitude); a value outside it
+/// is shown as it is and only changed when the slider is used (the problems list reports it).
+fn slider(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    current: f32,
+    range: std::ops::RangeInclusive<f32>,
+    logarithmic: bool,
+) {
     let mut v = current;
-    let resp = ui.add(egui::Slider::new(&mut v, range).max_decimals(2));
-    if resp.changed() {
+    let slider = egui::Slider::new(&mut v, range).clamping(egui::SliderClamping::Edits).logarithmic(logarithmic);
+    let resp = ui.add(slider.max_decimals(2));
+    if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, rounded(v, 2));
     }
     if resp.drag_stopped() || resp.lost_focus() {
@@ -506,8 +516,17 @@ fn layer_table(image: &str) -> Value {
     Value::Table(t)
 }
 
+/// The file kinds a layer image can be (the preview and the renderer read PNG and JPEG).
+const LAYER_IMAGES: &[&str] = &["png", "jpg", "jpeg"];
+
 /// The editor of one layer.
-fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &WallpaperLayer) {
+fn layer_editor(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    picking: &mut Option<(KeyPath, PickedFile)>,
+    path: &KeyPath,
+    layer: &WallpaperLayer,
+) {
     widgets::grid(ui, (path, "layer"), |ui| {
         let image = path.key("image");
         widgets::row(
@@ -526,6 +545,10 @@ fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &Wallpape
                     &layer.image.to_string_lossy(),
                     "C:\\Users\\me\\Pictures\\foreground.png",
                 );
+                if ui.add_enabled(picking.is_none(), egui::Button::new("Browse…")).clicked() {
+                    let dialog = crate::platform::pick_file("Choose the image of the layer", "Images", LAYER_IMAGES);
+                    *picking = Some((image.clone(), dialog));
+                }
             },
         );
         let p = path.key("depth");
@@ -538,11 +561,11 @@ fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &Wallpape
                 "How strongly the layer follows the mouse: 1 = the parallax strength, 0 = not at all, negative = the other way round. Layers with different depths look three-dimensional.",
             ),
             |ui, ctx| {
-                slider(ui, ctx, &p, layer.depth, parallax::DEPTH_RANGE.0..=parallax::DEPTH_RANGE.1);
+                slider(ui, ctx, &p, layer.depth, parallax::DEPTH_RANGE.0..=parallax::DEPTH_RANGE.1, false);
             },
         );
         let p = path.key("opacity");
-        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, layer.opacity, 0.0..=1.0));
+        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, layer.opacity, 0.0..=1.0, false));
         let p = path.key("scale");
         widgets::row(
             ui,
@@ -553,7 +576,7 @@ fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &Wallpape
                 "1 covers the whole screen (plus a margin for the parallax shift); smaller values leave the background visible around the image.",
             ),
             |ui, ctx| {
-                slider(ui, ctx, &p, layer.scale, parallax::SCALE_RANGE.0..=3.0);
+                slider(ui, ctx, &p, layer.scale, parallax::SCALE_RANGE.0..=parallax::SCALE_RANGE.1, true);
             },
         );
         let p = path.key("offset");
@@ -571,14 +594,17 @@ fn layer_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, layer: &Wallpape
                 let mut stopped = false;
                 ui.horizontal(|ui| {
                     for (v, axis) in offset.iter_mut().zip(["x", "y"]) {
+                        let before = *v;
+                        // A value outside the range stays as it is until it is edited.
                         let resp = ui.add(
                             egui::DragValue::new(v)
                                 .range(-1.0..=1.0)
+                                .clamp_existing_to_range(false)
                                 .speed(0.005)
                                 .max_decimals(3)
                                 .prefix(format!("{axis} ")),
                         );
-                        changed |= resp.changed();
+                        changed |= resp.changed() && v.to_bits() != before.to_bits();
                         stopped |= resp.drag_stopped() || resp.lost_focus();
                     }
                 });
@@ -1041,9 +1067,14 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         widgets::grid(ui, "scene-parallax", |ui| {
             let p = pp.key("strength");
             widgets::row(ui, ctx, &p, "Strength", Some("How far a layer at depth 1 moves at most, in percent of the screen size."), |ui, ctx| {
-                let mut pct = parallax.strength * 100.0;
-                let resp = ui.add(egui::Slider::new(&mut pct, 0.0..=parallax::MAX_STRENGTH * 100.0).suffix(" %").max_decimals(1));
-                if resp.changed() {
+                let before = parallax.strength * 100.0;
+                let mut pct = before;
+                let slider = egui::Slider::new(&mut pct, 0.0..=parallax::MAX_STRENGTH * 100.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .suffix(" %")
+                    .max_decimals(1);
+                let resp = ui.add(slider);
+                if resp.changed() && pct.to_bits() != before.to_bits() {
                     ctx.set(&p, rounded(pct / 100.0, 3));
                 }
                 if resp.drag_stopped() || resp.lost_focus() {
@@ -1052,7 +1083,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             });
             let p = pp.key("smoothing");
             widgets::row(ui, ctx, &p, "Smoothing", Some("Seconds the layers take to catch up with the mouse (about two thirds of the way); 0 follows immediately."), |ui, ctx| {
-                slider(ui, ctx, &p, parallax.smoothing, 0.0..=2.0);
+                slider(ui, ctx, &p, parallax.smoothing, 0.0..=parallax::MAX_SMOOTHING, false);
                 ui.label(RichText::new("s").weak());
             });
             let p = pp.key("invert");
@@ -1081,7 +1112,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
                     widgets::apply_element_op(ctx, &list, i, op);
                 }
             });
-            ui.indent((&p, "layer"), |ui| layer_editor(ui, ctx, &p, layer));
+            ui.indent((&p, "layer"), |ui| layer_editor(ui, ctx, &mut editor.picking, &p, layer));
         }
         if len < MAX_SCENE_LAYERS {
             new_layer_row(ui, ctx, editor, &list, len, &base);
@@ -1093,7 +1124,45 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+    use crate::ui::test_support::{doc, render, shows};
+    use crate::ui::widgets::{Live, UiState};
+
+    /// C6/C12: the sliders cover the whole range of their value and no slider or number field
+    /// clamps a value by showing it: a size of 5 (allowed, beyond the old slider end of 3), and
+    /// values outside the ranges stay as they are.
+    #[test]
+    fn scene_values_are_kept_by_showing_them() {
+        let text = "[wallpaper.scenes.lake]\nbackground = \"aurora\"\nparallax = { strength = 0.6, smoothing = 4.0 }\n\
+                    [[wallpaper.scenes.lake.layers]]\nimage = \"a.png\"\nscale = 5.0\noffset = [3.0, -2.0]\ndepth = 7.0\n\
+                    [[wallpaper.scenes.lake.layers]]\nimage = \"b.png\"\nscale = 20.0\nopacity = 2.0\n";
+        let mut d = doc(text);
+        let mut state = UiState::default();
+        let texts = render(&mut d, &mut state, &Live::default(), |ui, ctx| editor(ui, ctx, &[]));
+        assert!(shows(&texts, "Size") && shows(&texts, "Position"), "{texts:?}");
+        assert!(!d.is_dirty(), "the values stay as they are");
+        let scale = KeyPath::parse("wallpaper.scenes.lake.layers[0].scale");
+        assert_eq!(d.user_value(&scale).and_then(value::as_f64), Some(5.0));
+    }
+
+    /// C11: a layer image has Browse…; the chosen file becomes the image of that layer.
+    #[test]
+    fn a_layer_image_can_be_chosen() {
+        let mut d =
+            doc("[wallpaper.scenes.lake]\nbackground = \"aurora\"\n[[wallpaper.scenes.lake.layers]]\nimage = \"\"\n");
+        let image = KeyPath::parse("wallpaper.scenes.lake.layers[0].image");
+        let mut state = UiState::default();
+        let texts = render(&mut d, &mut state, &Live::default(), |ui, ctx| editor(ui, ctx, &[]));
+        assert_eq!(texts.iter().filter(|t| *t == "Browse…").count(), 1, "the layer's image: {texts:?}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(Some(PathBuf::from("C:\\pictures\\hills.png")))).unwrap();
+        state.scene.picking = Some((image.clone(), rx));
+        render(&mut d, &mut state, &Live::default(), |ui, ctx| editor(ui, ctx, &[]));
+        assert_eq!(d.user_value(&image).and_then(Value::as_str), Some("C:\\pictures\\hills.png"));
+        assert!(state.scene.picking.is_none());
+    }
 
     #[test]
     fn scene_tables_are_read_with_defaults() {

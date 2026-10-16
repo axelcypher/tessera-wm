@@ -875,6 +875,19 @@ pub fn new_device(name: &str, backend: RgbBackend, rect: &DesktopRect, items: &[
     placed_table(&t, rect, 0.0)
 }
 
+/// A device added on the Lighting tab ("Add device"): `name` (the backend's name when it is
+/// empty, with a number if a device already has it) and `backend`; its other fields keep their
+/// defaults until they are set, and it is not on the desktop canvas yet.
+#[must_use]
+pub fn configured_device(name: &str, backend: RgbBackend, items: &[Item]) -> Table {
+    let name = name.trim();
+    let name = if name.is_empty() { backend.label() } else { name };
+    let mut t = Table::new();
+    t.insert("name".into(), Value::String(unique_name(name, items)));
+    t.insert("backend".into(), Value::String(backend.name().to_owned()));
+    t
+}
+
 /// A copy of a device for another zone of the same controller (or, with OpenRGB, another
 /// identical controller): a new name, placed a little lower if it is on the desktop. An OpenRGB
 /// device keeps matching the same controller (its old name becomes its `match`, which defaults
@@ -1334,5 +1347,20 @@ mod tests {
         // The edited configuration is valid for Tessera.
         let cfg = tessera_config::parse_str(&d.render().unwrap(), "test").unwrap();
         assert!(tessera_config::validate(&cfg).is_empty(), "{:?}", tessera_config::validate(&cfg));
+    }
+
+    /// C16: "Add device" names the device after its backend (with a number when the name is
+    /// taken) and writes only the name and the backend; the device is valid as it is.
+    #[test]
+    fn added_devices_are_named_after_their_backend() {
+        let list = table("[[d]]\nname = \"WLED\"\nbackend = \"wled\"\n[[d]]\nname = \"Desk\"\nbackend = \"wled\"\n");
+        let items = items(list.get("d").and_then(Value::as_array).unwrap());
+        let t = configured_device("  ", RgbBackend::Wled, &items);
+        assert_eq!(toml::to_string(&t).unwrap(), "name = \"WLED 2\"\nbackend = \"wled\"\n");
+        let t = configured_device(" Cooler ", RgbBackend::CorsairHydro, &items);
+        assert_eq!(toml::to_string(&t).unwrap(), "name = \"Cooler\"\nbackend = \"corsair-hydro\"\n");
+        assert!(Item::new(0, &Value::Table(t)).is_some(), "a valid device");
+        let board = configured_device("", RgbBackend::GigabyteFusion2, &[]);
+        assert_eq!(board.get("name").and_then(Value::as_str), Some("Gigabyte Fusion 2"));
     }
 }

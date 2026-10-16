@@ -106,7 +106,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, skip: &[&s
         .collect();
     render_fields(ui, ctx, path, &nodes);
     let set: Vec<&choices::Unused> =
-        unused.iter().filter(|u| names.contains(&u.key) && ctx.value(&path.key(u.key)).is_some()).collect();
+        unused.iter().filter(|u| names.contains(&u.key) && is_set(ctx, &path.key(u.key))).collect();
     unused_fields(ui, ctx, path, &set);
     if let Some(extra) = extra {
         map_entries(ui, ctx, path, extra, &names);
@@ -232,6 +232,9 @@ pub(crate) enum Editor<'a> {
     Actions,
     /// A window condition of a rule.
     Matcher,
+    /// A parameter of a wallpaper or effect package: the editor its manifest declares
+    /// ([`super::fx::param_value_editor`]).
+    Param,
     Bool,
     /// An optional true/false: not set, yes, no.
     Tristate,
@@ -291,6 +294,7 @@ pub(crate) fn editor_for<'a>(node: Node<'a>, path: &KeyPath) -> Editor<'a> {
         Some("Command") => Editor::Command,
         Some("Actions" | "Binding") => Editor::Actions,
         Some("Matcher") => Editor::Matcher,
+        Some("ParamValue") => Editor::Param,
         _ => shape_editor(node, path),
     }
 }
@@ -409,6 +413,7 @@ fn render(
             render(ui, ctx, path, node, &shape, current);
         }
         Editor::Matcher => super::rules_page::matcher_editor(ui, ctx, path, current),
+        Editor::Param => super::fx::param_value_editor(ui, ctx, path, current),
         Editor::Bool => widgets::edit_bool(ui, ctx, path, current.and_then(Value::as_bool).unwrap_or(false)),
         Editor::Tristate => widgets::edit_tristate(ui, ctx, path, current.and_then(Value::as_bool)),
         Editor::Integer { min, max } => {
@@ -895,6 +900,22 @@ fn remove_menu(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath, key: &str) -> bool {
     widgets::menu(ui, &[widgets::MenuItem::new((), label)]).is_some()
 }
 
+/// The fields of the table at `path` that are set although they do not apply to it
+/// ([`choices::unused_fields`]), with the reason and **Remove**, for pages with their own layout
+/// (the inspector of the RGB device layout).
+pub(crate) fn unused_set_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
+    let unused = choices::unused_fields(path, ctx.doc.effective_value(path));
+    let set: Vec<&choices::Unused> = unused.iter().filter(|u| is_set(ctx, &path.key(u.key))).collect();
+    unused_fields(ui, ctx, path, &set);
+}
+
+/// Whether a value is set by a file (the user's, the machine defaults or the policy), not only
+/// Tessera's built-in default: a default of a field that does not apply (`[rgb] effect` with
+/// another source) is not listed as set.
+fn is_set(ctx: &Ctx<'_>, path: &KeyPath) -> bool {
+    ctx.value(path).is_some() && ctx.doc.source(path) != crate::document::Source::Builtin
+}
+
 /// Every top level section of the configuration (the "All settings" page).
 pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
     for name in sections {
@@ -1054,6 +1075,8 @@ mod tests {
                         || matches!(spec.node.non_null().kind(), Kind::Union(alts) if alts.iter().any(|a| has_fixed_values(*a)))
                 }
                 Editor::Bool | Editor::Tristate => true,
+                // The package's manifest says what the parameter is (a number, a colour, …).
+                Editor::Param => kp.to_string().contains("params"),
                 _ => false,
             };
             assert!(ok, "{path}: {editor:?}");
@@ -1119,6 +1142,10 @@ mod tests {
         assert_eq!(at("scratchpad.width"), "Length");
         assert_eq!(at("general.focus_follows_mouse"), "Bool");
         assert_eq!(at("rules[0].follow"), "Tristate");
+        assert_eq!(at("rgb.effect_params.x"), "Param", "the package's declaration");
+        assert_eq!(at("wallpaper.scenes.x.params.x"), "Param");
+        assert_eq!(at("wallpaper.max_render_height"), "choice integer Some(RenderHeights)");
+        assert_eq!(at("wallpaper.schedule[0].from"), "choice text optional Some(TimesOfDay)");
     }
 
     fn doc(text: &str) -> Document {
@@ -1243,6 +1270,8 @@ mod tests {
         let label = |p: &str| label_of(&schema, &KeyPath::parse(p));
         assert_eq!(label("rgb.devices[2].led_count"), "LED count");
         assert_eq!(label("general.float_non_resizable"), "Float windows of fixed size");
+        assert_eq!(label("rgb.devices[0].flip_x"), "Mirror left ↔ right");
+        assert_eq!(label("rgb.devices[3].white_point"), "White balance");
         assert_eq!(map_pattern(&schema, &KeyPath::parse("bar.widgets.clock.format")), "bar.widgets.<name>.format");
         assert_eq!(
             map_pattern(&schema, &KeyPath::parse("wallpaper.scenes.lake.layers[1].image")),
