@@ -234,7 +234,9 @@ pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui,
         Some((ctx, &layouts)),
         "Custom layouts",
-        Some("Column layouts referenced as custom:<name> (komorebi compatible). Add one by name below."),
+        Some(
+            "Layouts of columns or rows, referenced as custom:<name> (columns as in komorebi). Add one by name below.",
+        ),
     );
     generic::section(ui, ctx, &layouts, &[]);
     let scratchpad = KeyPath::parse("scratchpad");

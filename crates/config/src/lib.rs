@@ -140,7 +140,7 @@ pub struct Config {
     pub general: GeneralSettings,
     /// `[layout]`: default layout, gaps and layout cycling.
     pub layout: LayoutSettings,
-    /// Custom column layouts, referenced as `custom:<name>`.
+    /// Custom layouts of columns or rows, referenced as `custom:<name>`.
     pub layouts: BTreeMap<String, CustomLayout>,
     /// `[border]`: focus borders.
     pub border: BorderSettings,

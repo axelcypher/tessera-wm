@@ -8,6 +8,7 @@
 
 mod advanced;
 mod bar;
+mod custom_layout;
 mod desktop_icons;
 mod device_layout;
 mod fx;

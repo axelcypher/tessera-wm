@@ -17,7 +17,9 @@ use std::str::FromStr;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub use custom::{ColumnKind, ColumnSplit, CustomColumn, CustomLayout, CustomLayoutError};
+pub use custom::{
+    ColumnKind, ColumnSplit, CustomColumn, CustomLayout, CustomLayoutError, CustomRow, Orientation, Percent,
+};
 pub use resize::resize;
 
 use crate::geometry::{Axis, Rect, sanitize_ratio};
@@ -82,7 +84,7 @@ impl Layout {
     /// Whether resize commands have an effect on this layout.
     #[must_use]
     pub const fn supports_resize(&self) -> bool {
-        !matches!(self, Self::Grid | Self::Scrolling | Self::Custom(_))
+        !matches!(self, Self::Grid | Self::Scrolling)
     }
 }
 
@@ -253,6 +255,12 @@ pub struct LayoutParams {
     pub stack: Vec<f32>,
     /// Relative widths of the three ultrawide columns `[secondary, primary, stack]`.
     pub ultrawide: Vec<f32>,
+    /// Resize factors of the columns or rows of a custom layout (index = column or row of the
+    /// definition; 1.0 when unset).
+    pub custom_tracks: Vec<f32>,
+    /// Relative sizes of the containers inside a column or row of a custom layout (index =
+    /// container; 1.0 when unset).
+    pub custom_cells: Vec<f32>,
     /// First visible container of the scrolling layout.
     pub scroll_offset: usize,
 }
@@ -266,6 +274,8 @@ impl Default for LayoutParams {
             rows: Vec::new(),
             stack: Vec::new(),
             ultrawide: Vec::new(),
+            custom_tracks: Vec::new(),
+            custom_cells: Vec::new(),
             scroll_offset: 0,
         }
     }
@@ -363,7 +373,7 @@ pub fn arrange(ctx: &LayoutContext<'_>) -> Vec<Option<Rect>> {
         Layout::UltrawideVerticalStack => ultrawide(area, n, ctx.params).into_iter().map(Some).collect(),
         Layout::Grid => grid(area, n).into_iter().map(Some).collect(),
         Layout::Scrolling => scrolling(area, n, ctx.params, ctx.scrolling_columns),
-        Layout::Custom(_) => match ctx.custom.map(|c| c.arrange(area, n)) {
+        Layout::Custom(_) => match ctx.custom.map(|c| c.arrange(area, n, ctx.params)) {
             // A custom layout must produce exactly one rectangle per container; anything else
             // (an invalid definition) falls back to BSP instead of hiding windows.
             Some(rects) if rects.len() == n => rects.into_iter().map(Some).collect(),

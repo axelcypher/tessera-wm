@@ -391,7 +391,9 @@ accepted too.
 
 ## [layouts]
 
-Custom column layouts (komorebi's custom layout model), referenced as `custom:<name>`:
+Custom layouts, referenced as `custom:<name>`. A layout is a list of columns from left to right
+(komorebi's custom layout model) or a list of rows from top to bottom, for example for a monitor
+in portrait orientation:
 
 ```toml
 [layouts.wide]
@@ -401,21 +403,51 @@ columns = [
   { kind = "tertiary", split = "horizontal" },
 ]
 
+# A monitor in portrait orientation: the main window on top, two windows side by side below it,
+# all others in the bottom row.
+[layouts.tall]
+rows = [
+  { kind = "primary", height = 50 },
+  { kind = "secondary", height = 25, capacity = 2, split = "vertical" },
+  { kind = "tertiary" },
+]
+
 [layout]
 default = "custom:wide"
+
+[[monitors]]
+match = { name = "DELL U2720Q" }
+workspaces = [{ name = "1", layout = "custom:tall" }]
 ```
 
-Each `[layouts.<name>]` has one key, `columns`, a list of columns from left to right:
+Each `[layouts.<name>]` has one key, either `columns` (left to right) or `rows` (top to bottom).
+A column:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `capacity` | integer |  | Number of containers a secondary column holds (default 1). Ignored for other kinds. |
 | `kind` | `"primary"` \| `"secondary"` \| `"tertiary"` |  | Role of the column. |
-| `split` | `"horizontal"` \| `"vertical"` | `"horizontal"` | How the containers inside the column are arranged. |
+| `split` | `"horizontal"` \| `"vertical"` | `"horizontal"` | How the containers inside the column are arranged: `"horizontal"` on top of each other, `"vertical"` side by side. |
 | `width` | number |  | Width in percent of the work area. Columns without a width share the remaining space. |
 
-A layout needs exactly one `primary` column and at most one `tertiary` column, which takes all
-remaining containers. Widths are between 1 and 100 percent and add up to at most 100.
+A row has the same keys with the axes swapped:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `capacity` | integer |  | Number of containers a secondary row holds (default 1). Ignored for other kinds. |
+| `height` | number |  | Height in percent of the work area. Rows without a height share the remaining space. |
+| `kind` | `"primary"` \| `"secondary"` \| `"tertiary"` |  | Role of the row. |
+| `split` | `"horizontal"` \| `"vertical"` | `"vertical"` | How the containers inside the row are arranged: `"vertical"` side by side, `"horizontal"` on top of each other. |
+
+A layout needs exactly one `primary` column or row and at most one `tertiary` one, which takes all
+remaining containers. Widths and heights are between 1 and 100 percent and add up to at most 100.
+The primary column or row receives the first container, the secondary ones the next containers
+in their order (as many as their `capacity`), the tertiary one all others; columns and rows
+without a container give their space to the others.
+
+The resize commands (and dragging an edge with the mouse) change the width of a column or the
+height of a row, and inside a column or row the border between two of its containers. `balance`
+restores the sizes of the definition.
 
 ## [border]
 
