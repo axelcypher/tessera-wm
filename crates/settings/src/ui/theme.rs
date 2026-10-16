@@ -237,6 +237,10 @@ pub(crate) const GAP_S: f32 = 4.0;
 pub(crate) const GAP_M: f32 = 6.0;
 pub(crate) const GAP_L: f32 = 8.0;
 
+/// The number field and the unit choice (px / %) of a length.
+pub(crate) const LENGTH_WIDTH: f32 = 64.0;
+pub(crate) const LENGTH_UNIT_WIDTH: f32 = 44.0;
+
 /// The narrowest a "⋯" menu or a list of suggestions gets.
 pub(crate) const MENU_MIN_WIDTH: f32 = 160.0;
 

@@ -154,6 +154,8 @@ pub(crate) struct UiState {
     pub new_keys: HashMap<KeyPath, String>,
     /// Choice fields for which "Other value…" was picked: they show their text field.
     pub custom_values: HashSet<KeyPath>,
+    /// The unit chosen for a length that is not set yet (it applies to the number typed next).
+    pub length_units: HashMap<KeyPath, LengthUnit>,
     /// The lists of monitors left for "every" or "the primary monitor": they come back with "these
     /// monitors" (`monitor_list`).
     pub monitor_lists: HashMap<KeyPath, Vec<Value>>,
@@ -937,17 +939,103 @@ pub(crate) fn edit_color(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current
     });
 }
 
-/// Pixels or a percentage (`400`, `"60%"`).
+/// The unit of a length (`tessera_core::rules::Length`): a bare number is pixels, `"NN%"` percent
+/// of the work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LengthUnit {
+    Px,
+    Percent,
+}
+
+impl LengthUnit {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Percent => "%",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Px => s::LENGTH_PX_HINT,
+            Self::Percent => s::LENGTH_PERCENT_HINT,
+        }
+    }
+}
+
+/// The number and unit of a length value: `400` and `"400px"` are 400 px, `"60%"` is 60 %.
+pub(crate) fn split_length(v: &Value) -> Option<(f64, LengthUnit)> {
+    use tessera_core::rules::Length;
+    match v {
+        Value::Integer(i) => Some((*i as f64, LengthUnit::Px)),
+        Value::String(t) => match t.parse::<Length>().ok()? {
+            Length::Px(px) => Some((f64::from(px), LengthUnit::Px)),
+            Length::Percent(p) => Some((f64::from(p), LengthUnit::Percent)),
+        },
+        _ => None,
+    }
+}
+
+/// `number` in `unit` as it is written in the file: `99` (pixels, whole) or `"99%"`.
+pub(crate) fn length_value(number: f64, unit: LengthUnit) -> Value {
+    match unit {
+        LengthUnit::Px => Value::Integer(number.round() as i64),
+        LengthUnit::Percent => Value::String(format!("{}%", number_text(number))),
+    }
+}
+
+/// A number without a needless fraction: `99`, `33.5`.
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 { format!("{number:.0}") } else { format!("{number}") }
+}
+
+/// A length (P6, user report: `width = 99` was meant as 99 %): the number, and the unit chosen
+/// next to it (Scry's duration pattern). Switching the unit keeps the number and changes how it
+/// is written (`99` ↔ `"99%"`); it does not convert. A number typed with its unit (`"99%"`,
+/// `"400px"`) takes that unit.
 pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
-    let display = current.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
-    buffered_text(ui, ctx, path, display, 100.0, |t| {
-        let length: tessera_core::rules::Length = t.parse().map_err(|e: String| e)?;
-        Ok(match length {
-            tessera_core::rules::Length::Px(px) => Value::Integer(i64::from(px)),
-            tessera_core::rules::Length::Percent(_) => Value::String(t.trim().to_owned()),
-        })
+    let parsed = current.and_then(split_length);
+    let unit = parsed.map(|(_, u)| u).or_else(|| ctx.state.length_units.get(path).copied()).unwrap_or(LengthUnit::Px);
+    let display = match (parsed, current) {
+        (Some((n, _)), _) => number_text(n),
+        (None, Some(v)) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+        (None, None) => String::new(),
+    };
+    ui.scope(|ui| {
+        // The number and its unit belong together.
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        buffered_text(ui, ctx, path, display, theme::LENGTH_WIDTH, move |t| {
+            let t = t.trim();
+            if t.ends_with('%') || t.ends_with("px") {
+                let typed = Value::String(t.to_owned());
+                let (n, u) =
+                    split_length(&typed).ok_or_else(|| format!("expected a number, e.g. 50{}", unit.label()))?;
+                return Ok(length_value(n, u));
+            }
+            let n: f64 = t.parse().map_err(|_| format!("expected a number, e.g. 50 ({})", unit.hint()))?;
+            if unit == LengthUnit::Px && n.fract() != 0.0 {
+                return Err("pixels are whole numbers".to_owned());
+            }
+            Ok(length_value(n, unit))
+        });
+        let mut chosen = unit;
+        let combo = combo((path, "unit")).selected_text(unit.label()).width(theme::LENGTH_UNIT_WIDTH);
+        combo
+            .show_ui(ui, |ui| {
+                for u in [LengthUnit::Px, LengthUnit::Percent] {
+                    ui.selectable_value(&mut chosen, u, u.label()).on_hover_text(u.hint());
+                }
+            })
+            .response
+            .on_hover_text(unit.hint());
+        if chosen != unit {
+            ctx.state.length_units.insert(path.clone(), chosen);
+            ctx.state.buffers.remove(path);
+            if let Some((n, _)) = parsed {
+                ctx.set(path, length_value(n, chosen));
+            }
+        }
     });
-    ui.label(RichText::new("px or %").weak());
 }
 
 /// A text field whose content is only stored when it parses. While it has the focus the typed
@@ -1258,5 +1346,73 @@ mod tests {
             let on = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
             assert_eq!(on.fill, p.accent, "{theme:?}: ticked is the accent");
         }
+    }
+
+    /// Lengths are a number and a unit: a bare number is pixels, `"NN%"` percent (`"400px"` is
+    /// pixels too); the value is written back in the same notation.
+    #[test]
+    fn lengths_are_a_number_and_a_unit() {
+        let s = |t: &str| Value::String(t.to_owned());
+        assert_eq!(split_length(&Value::Integer(99)), Some((99.0, LengthUnit::Px)));
+        assert_eq!(split_length(&s("99%")), Some((99.0, LengthUnit::Percent)));
+        assert_eq!(split_length(&s("33.5%")), Some((33.5, LengthUnit::Percent)));
+        assert_eq!(split_length(&s("400px")), Some((400.0, LengthUnit::Px)));
+        assert_eq!(split_length(&s("wide")), None);
+        assert_eq!(length_value(99.0, LengthUnit::Px), Value::Integer(99));
+        assert_eq!(length_value(99.0, LengthUnit::Percent), s("99%"));
+        assert_eq!(length_value(33.5, LengthUnit::Percent), s("33.5%"));
+    }
+
+    /// Draws [`edit_length`] for `path` with `events` as input; the texts with their centres.
+    fn draw_length(
+        egui_ctx: &egui::Context,
+        doc: &mut Document,
+        state: &mut UiState,
+        path: &KeyPath,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let live = Live::default();
+        let out = t::frame(egui_ctx, events, |ui| {
+            let current = doc.effective_value(path).cloned();
+            let mut ctx = Ctx { doc: &mut *doc, state: &mut *state, live: &live };
+            ui.horizontal(|ui| edit_length(ui, &mut ctx, path, current.as_ref()));
+        });
+        t::shapes(&out)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() / 2.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// User report: `geometry = { width = 99, … }` was meant as 99 % but is 99 pixels. The field
+    /// shows the number with its unit next to it; switching the unit to % keeps the number and
+    /// writes `"99%"` (and back to px writes `99`).
+    #[test]
+    fn a_length_shows_its_unit_and_switches_the_notation() {
+        let mut doc = t::doc("[[rules]]\nexe = \"chrome.exe\"\ngeometry = { width = 99, height = 99 }\n");
+        let mut state = UiState::default();
+        let path = KeyPath::parse("rules[0].geometry.width");
+        let egui_ctx = t::themed(Theme::Dark);
+        let at = |texts: &[(String, egui::Pos2)], text: &str| {
+            texts.iter().rev().find(|(t, _)| t == text).map(|(_, p)| *p).unwrap_or_else(|| panic!("{text}: {texts:?}"))
+        };
+        let switch = |doc: &mut Document, state: &mut UiState, from: &str, to: &str| {
+            let _ = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            let texts = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            assert!(texts.iter().any(|(t, _)| t == "99"), "{texts:?}");
+            let [press, release] = t::click(at(&texts, from));
+            let _ = draw_length(&egui_ctx, doc, state, &path, press);
+            let _ = draw_length(&egui_ctx, doc, state, &path, release);
+            let texts = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            let [press, release] = t::click(at(&texts, to));
+            let _ = draw_length(&egui_ctx, doc, state, &path, press);
+            let _ = draw_length(&egui_ctx, doc, state, &path, release);
+        };
+        switch(&mut doc, &mut state, "px", "%");
+        assert_eq!(doc.effective_value(&path), Some(&Value::String("99%".into())));
+        switch(&mut doc, &mut state, "%", "px");
+        assert_eq!(doc.effective_value(&path), Some(&Value::Integer(99)));
     }
 }

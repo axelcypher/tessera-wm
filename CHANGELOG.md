@@ -204,6 +204,11 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: lengths (a rule's `geometry`, the scratchpad size) are a number with a
+  unit choice **px** / **%** next to it instead of one text field; switching the unit keeps the
+  number and changes how it is written (`99` ↔ `"99%"`). `tesserac check` and the settings warn
+  about a rule geometry so small that percent was probably meant (every value at most 100 and the
+  window under 150 × 150 pixels, such as `width = 99, height = 99`).
 * Settings application: the look of Scry's settings, but more compact (see
   [docs/settings.md](docs/settings.md#look)): Scry's colours and accent `#7c5cff` in the light and
   the dark theme (some shades adjusted to keep 4.5:1), Segoe UI Variable Text with Segoe UI

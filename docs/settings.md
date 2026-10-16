@@ -129,6 +129,13 @@ them too). A value in another spelling that Tessera reads the same (the zone `d_
 Gigabyte board is `D_LED1`) is shown as that choice and kept as it is written. A number that is
 not set shows the value Tessera uses for it (an unset rotation is 0°).
 
+A length (the size and position of a rule's `geometry`, the size of the scratchpad) is a number
+with its unit next to it: **px** (pixels, written as a bare number such as `800`) or **%**
+(percent of the work area, written as `"50%"`). Switching the unit keeps the number and changes
+how it is written (`99` becomes `"99%"`); it does not convert. A number typed with its unit
+(`50%`, `400px`) takes that unit. A rule geometry so small that percent was probably meant (for
+example `width = 99, height = 99`) gets a warning that suggests the percentages.
+
 Every list of monitors (which monitors show the bar, the monitors of a bar override and of a
 wallpaper widget, also on **All settings**) is the same editor: *every monitor*, *the primary
 monitor*, or *these:* with a check box per monitor Tessera knows (the `[[monitors]]` names and the

@@ -111,6 +111,9 @@ pub const NOT_SET: &str = "not set";
 /// The entry of a choice that lets another value be typed.
 pub const OTHER_VALUE: &str = "Other value…";
 pub const OTHER_VALUE_HINT: &str = "Type a value that is not in the list";
+/// The units of a length (a bare number in the file is pixels, `"NN%"` percent).
+pub const LENGTH_PX_HINT: &str = "Pixels (written as a bare number, e.g. 800)";
+pub const LENGTH_PERCENT_HINT: &str = "Percent of the monitor's work area: of its width for x and width, of its height for y and height (written as \"50%\")";
 /// Leaves the text field of "Other value…".
 pub const BACK_TO_LIST: &str = "Back to list";
 pub const BACK_TO_LIST_HINT: &str = "Choose from the list again";
@@ -378,6 +381,20 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "rules[].geometry",
         "Fixed position and size",
         "For floating windows; sets action = \"float\" when no action is given.",
+    ),
+    ("scratchpad.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
+    ("scratchpad.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
+    ("rules[].geometry.width", "Width", "In pixels or percent of the work area's width (px / % next to it)."),
+    ("rules[].geometry.height", "Height", "In pixels or percent of the work area's height (px / % next to it)."),
+    (
+        "rules[].geometry.x",
+        "Left",
+        "From the left edge of the work area, in pixels or percent of its width; not set centres the window.",
+    ),
+    (
+        "rules[].geometry.y",
+        "Top",
+        "From the top edge of the work area, in pixels or percent of its height; not set centres the window.",
     ),
     // Monitors & workspaces.
     ("monitors[].name", "Name", "The name rules and the bar use for this monitor, e.g. monitor = \"left\"."),
