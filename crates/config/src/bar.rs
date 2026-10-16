@@ -464,6 +464,44 @@ impl BarAction {
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|a| a.name() == name.trim())
     }
+
+    /// What the action does, in a few words (the settings app shows it as a tooltip).
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::ToggleAlt => "Switch between format and alt_format",
+            Self::Popup => "Open or close the widget's popup (calendar, slider or power menu)",
+            Self::ToggleMute => "Mute or unmute",
+            Self::Increase => "Raise the level by step",
+            Self::Decrease => "Lower the level by step",
+            Self::PlayPause => "Play or pause the media session",
+            Self::NextTrack => "Skip to the next track",
+            Self::PreviousTrack => "Go back to the previous track",
+            Self::Refresh => "Sample the polled sources now (custom commands, weather)",
+        }
+    }
+
+    /// Whether the action does something on a widget of `kind`: a popup only on the widgets
+    /// that have one, muting on volume and microphone, the level on those and brightness. The
+    /// alternative format, the media session and refreshing work from every widget.
+    #[must_use]
+    pub const fn applies_to(self, kind: WidgetKind) -> bool {
+        match self {
+            Self::Popup => matches!(
+                kind,
+                WidgetKind::Clock
+                    | WidgetKind::Power
+                    | WidgetKind::Volume
+                    | WidgetKind::Microphone
+                    | WidgetKind::Brightness
+            ),
+            Self::ToggleMute => matches!(kind, WidgetKind::Volume | WidgetKind::Microphone),
+            Self::Increase | Self::Decrease => {
+                matches!(kind, WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Brightness)
+            }
+            Self::ToggleAlt | Self::PlayPause | Self::NextTrack | Self::PreviousTrack | Self::Refresh => true,
+        }
+    }
 }
 
 /// One action of an `on_*` option: a built-in bar action or a Tessera command.
@@ -856,7 +894,81 @@ impl WidgetKind {
             _ => 100,
         }
     }
+
+    /// The keys of [`WIDGET_KIND_KEYS`] a widget of this kind reads, as written in the file. What
+    /// `tessera-bar` takes from the widget's table (its widget model, its sources and its
+    /// popups); the validation warns about the other ones, the settings app shows only these.
+    ///
+    /// * `interval_ms`: the polled widgets (not `clock`, which ticks with the time, nor `volume`
+    ///   and `microphone`, which follow events).
+    /// * `tooltip`: every widget except `workspaces` (its buttons have no tooltip).
+    /// * `warning`, `critical`: `cpu`, `memory`, `disk`, `battery`, `gpu`.
+    /// * `workspaces`: `hide_empty`, the three state formats, `icons`, `offline_label`;
+    ///   `layout`: `icons`, `offline_label`; `title`: `offline_label`.
+    /// * `clock`: `week_start`, `week_numbers` (the calendar); `power`: `menu`; `volume`,
+    ///   `microphone`, `brightness`: `step`.
+    /// * `disk`: `path`; `network`: `interface`; `custom`: `command`; `text`, `separator`:
+    ///   `label`; `weather`: `location`, `latitude`, `longitude`, `units`.
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Workspaces => {
+                &["hide_empty", "active_format", "populated_format", "empty_format", "icons", "offline_label"]
+            }
+            Self::Layout => &["tooltip", "icons", "offline_label"],
+            Self::Title => &["tooltip", "offline_label"],
+            Self::Clock => &["tooltip", "week_start", "week_numbers"],
+            Self::Cpu | Self::Memory | Self::Battery | Self::Gpu => &["interval_ms", "tooltip", "warning", "critical"],
+            Self::Disk => &["interval_ms", "tooltip", "warning", "critical", "path"],
+            Self::Network => &["interval_ms", "tooltip", "interface"],
+            Self::Volume | Self::Microphone => &["tooltip", "step"],
+            Self::Brightness => &["interval_ms", "tooltip", "step"],
+            Self::Media | Self::KeyboardLayout | Self::Uptime | Self::Wifi | Self::Bluetooth => {
+                &["interval_ms", "tooltip"]
+            }
+            Self::Custom => &["interval_ms", "tooltip", "command"],
+            Self::Text | Self::Separator => &["tooltip", "label"],
+            Self::Power => &["tooltip", "menu"],
+            Self::Tray => &["tooltip"],
+            Self::Weather => &["interval_ms", "tooltip", "location", "latitude", "longitude", "units"],
+        }
+    }
+
+    /// Whether a widget of this kind reads the key `key` of its table (every key that is not one
+    /// of [`WIDGET_KIND_KEYS`] applies to every widget).
+    #[must_use]
+    pub fn uses(self, key: &str) -> bool {
+        !WIDGET_KIND_KEYS.contains(&key) || self.fields().contains(&key)
+    }
 }
+
+/// The keys of `[bar.widgets.<name>]` that only some widget kinds read (see
+/// [`WidgetKind::fields`]); the other keys (`type`, `format`, `alt_format`, `icon`, `max_length`,
+/// the colours, the font and the spacing, and the `on_*` actions) apply to every widget.
+pub const WIDGET_KIND_KEYS: [&str; 22] = [
+    "interval_ms",
+    "tooltip",
+    "label",
+    "command",
+    "warning",
+    "critical",
+    "hide_empty",
+    "path",
+    "interface",
+    "active_format",
+    "populated_format",
+    "empty_format",
+    "icons",
+    "offline_label",
+    "week_start",
+    "week_numbers",
+    "step",
+    "menu",
+    "latitude",
+    "longitude",
+    "location",
+    "units",
+];
 
 /// Configuration of one widget instance (`[bar.widgets.<name>]`).
 ///
@@ -1355,6 +1467,44 @@ mod tests {
         let text = cfg.to_minimal_toml().unwrap();
         assert!(text.contains("[[bar.overrides]]"), "{text}");
         assert_eq!(crate::parse_str(&text, "test").unwrap(), cfg, "{text}");
+    }
+
+    /// The keys of every widget kind are keys of `[bar.widgets.<name>]`, each one is read by some
+    /// kind, and docs/bar.md lists the same keys per kind. (`tessera-bar` checks them against
+    /// the widgets: `widget::tests::widget_kind_fields_match_the_widgets`.)
+    #[test]
+    fn widget_kind_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(WidgetConfig)).unwrap();
+        let keys: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        for key in WIDGET_KIND_KEYS {
+            assert!(keys.contains(&key), "{key} is a key of [bar.widgets.<name>]");
+            assert!(WidgetKind::ALL.iter().any(|k| k.fields().contains(&key)), "{key} is read by some widget");
+        }
+        let variants = schema["$defs"]["WidgetKind"]["oneOf"].as_array().map_or(0, Vec::len);
+        assert_eq!(variants, WidgetKind::ALL.len(), "ALL lists every kind");
+        for kind in WidgetKind::ALL {
+            assert!(kind.fields().iter().all(|f| WIDGET_KIND_KEYS.contains(f)), "{kind:?}");
+            assert!(kind.uses("format") && kind.uses("foreground") && kind.uses("on_click"), "{kind:?}");
+            assert_eq!(kind.uses("warning"), kind.uses("critical"), "{kind:?}");
+            assert_eq!(kind.uses("latitude"), kind.uses("location"), "{kind:?}");
+            assert_eq!(kind.uses("week_start"), kind.uses("week_numbers"), "{kind:?}");
+        }
+        assert!(WidgetKind::Power.uses("menu") && !WidgetKind::Clock.uses("menu"));
+        assert!(!WidgetKind::Workspaces.uses("tooltip") && !WidgetKind::Clock.uses("interval_ms"));
+        // docs/bar.md lists the same keys per kind.
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/bar.md")).unwrap();
+        for kind in WidgetKind::ALL {
+            let keys: Vec<String> = kind.fields().iter().map(|k| format!("`{k}`")).collect();
+            let row = format!("| `{}` | {} |", kind.name(), keys.join(", "));
+            assert!(doc.contains(&row), "docs/bar.md: {row}");
+        }
+        // The built-in actions that mean something for a kind.
+        assert!(BarAction::Popup.applies_to(WidgetKind::Clock) && !BarAction::Popup.applies_to(WidgetKind::Cpu));
+        assert!(BarAction::ToggleMute.applies_to(WidgetKind::Microphone));
+        assert!(!BarAction::Increase.applies_to(WidgetKind::Media) && BarAction::Refresh.applies_to(WidgetKind::Text));
+        assert!(
+            BarAction::ALL.iter().all(|a| a.description().ends_with(|c: char| c.is_ascii_alphanumeric() || c == ')'))
+        );
     }
 
     #[test]

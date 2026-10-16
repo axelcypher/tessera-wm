@@ -427,31 +427,6 @@ pub fn stack_value(text: &str) -> Option<Value> {
     (!text.trim().is_empty()).then(|| Value::String(text.to_owned()))
 }
 
-/// Monitor references for rules: configured names first, then indices of live monitors.
-#[must_use]
-pub fn monitor_choices(effective: &Table, state: Option<&StateSnapshot>) -> Vec<(Value, String)> {
-    let mut out: Vec<(Value, String)> = Vec::new();
-    for (i, m) in effective.get("monitors").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        if let Some(n) = m.get("name").and_then(Value::as_str) {
-            out.push((Value::String(n.to_owned()), format!("{n} (configured monitor {i})")));
-        }
-    }
-    match state {
-        Some(s) if !s.monitors.is_empty() => {
-            for m in &s.monitors {
-                let label = format!("Monitor {}: {}", m.index, m.alias.as_deref().unwrap_or(&m.name));
-                out.push((Value::Integer(i64::try_from(m.index).unwrap_or(0)), label));
-            }
-        }
-        _ => {
-            for i in 0..3 {
-                out.push((Value::Integer(i), format!("Monitor {i}")));
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,10 +562,18 @@ mod tests {
                 .unwrap();
         let s = state();
         assert_eq!(workspace_names(&effective, Some(&s)), ["music", "1", "2", "code", "web"]);
-        let choices = monitor_choices(&effective, Some(&s));
-        assert_eq!(choices[0].0, Value::String("side".into()));
-        assert_eq!(choices[1], (Value::Integer(0), "Monitor 0: main".into()));
-        assert_eq!(monitor_choices(&Table::new(), None).len(), 3);
+        // The monitors of a rule come from `choices::Source::Monitors` (no made-up monitors).
+        let known = crate::choices::Known { snapshot: Some(&s), ..crate::choices::Known::config(&effective) };
+        let path = crate::keypath::KeyPath::parse("rules[0].monitor");
+        let monitors = crate::choices::choices(crate::choices::Source::Monitors, &path, &known);
+        assert_eq!(monitors.items[0].value, Value::String("side".into()));
+        assert_eq!((monitors.items[1].value.clone(), monitors.items[1].label.as_str()), (Value::Integer(0), "0: main"));
+        let none = crate::choices::choices(
+            crate::choices::Source::Monitors,
+            &path,
+            &crate::choices::Known::config(&Table::new()),
+        );
+        assert!(none.items.is_empty());
     }
 
     #[test]

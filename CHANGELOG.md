@@ -44,6 +44,9 @@ such as `-rc.1`.
 * `tesserac check` warns about every key of `[[rgb.devices]]` that the device's backend does not
   read, e.g. `token` of a Corsair cooler or `led_count` of an OpenRGB device (before, only `host`,
   `port` and `led_count` of USB devices and `layout_file`).
+* `tesserac check` warns about every option of `[bar.widgets.<name>]` that the widget's type does
+  not read, e.g. `interval_ms` of a clock or `path` of a cpu widget (before, only `menu`).
+  docs/bar.md lists the options of each type.
 
 ### Added
 
@@ -214,6 +217,29 @@ such as `-rc.1`.
   the reason and **Remove**.
 * Settings application: numbers have the ranges of the validation (sliders and fields stop at
   them), and labels spell abbreviations as such (*LED count*, *URL*).
+* Settings application, *Bar* page: a widget shows only the options of its type (a clock no
+  longer shows *Path*, *Command* or *Menu*); options that are set anyway are listed as *Set, but
+  not used*. The mouse actions offer the built-in behaviour, *nothing*, the bar actions that do
+  something on the widget's type, or commands (checked, with the command list). **New widget**
+  takes a type (a second clock `clock2` of type `clock`); the widget's **⋯** menu removes its
+  options. The monitors of the bar are *all*, *primary* or a list with a check box per known
+  monitor and the other entries (model names, `"primary"`) with ✖ and **➕ Add**. A new section
+  *Per monitor* edits `[[bar.overrides]]` with the same monitor choice. The `path` of a disk
+  widget offers the drives of the PC, a new entry of `icons` the layouts or workspaces.
+* Settings application, *App rules*: ▾ next to the executable and the class of a condition
+  offers those of the open windows; several conditions on one property are edited as rows of
+  their own (TOML only for deeper nesting); the stack group is a choice of the groups in use;
+  a rule's `options` offer only the options not chosen yet; the options of a rule have labels in
+  everyday words.
+* Settings application, *Hotkeys*: ▾ next to a new application entry offers the executables of
+  the open windows; **New mode** adds a mode only with a name and a valid key combination
+  (typed or recorded); the mode's **⋯** menu removes it.
+* Settings application, *Monitors & workspaces*: an entry says which connected monitor it is for
+  (*Now: …*); the layout of a workspace is the generic choice (also the custom layouts), the
+  paddings use the ranges of the schema. *Daemon*: the process settings in groups (logs,
+  session, tray and notifications, companion programs). The import dialog has **Browse…** next
+  to each file. Borders, the bar's appearance, the daemon and the monitors have labels and help
+  lines in everyday words; the name field of a new layout, mode or widget says what it names.
 * Window manager: with `general.new_window = "append"`, a new window on a workspace without
   tiling gets a tile of its own instead of joining the focused stack. Such a workspace draws no
   stackbars, so the window behind it was out of reach.
@@ -296,6 +322,14 @@ such as `-rc.1`.
 * Settings application: a number outside its range (for example `port = 70000` of an RGB
   device) was set to the nearest allowed value as soon as its page was shown, which changed the
   file without an edit. It now stays as it is until it is edited; the problems list reports it.
+* Settings application, *Bar* page: switching a monitor of the list `bar.monitors` dropped every
+  entry that was not an index (monitor names, `"primary"`); without Tessera the page offered three
+  made-up monitors. The other entries are kept now, and only known monitors are offered.
+* Settings application, *App rules*: *Create a rule from an open window* offered the monitors
+  0–2 when Tessera reported none; it now offers the monitors and workspaces Tessera and the
+  configuration know.
+* Settings application, *Hotkeys*: **Add mode** wrote a mode with `enter = ""`, an error right
+  away.
 * Upgrading with the MSI while the settings application is open: a key combination typed into
   a field that still had the focus, or a complete new binding that was not added yet, was
   dropped when the installer closed the window, and a change made while the installer asked

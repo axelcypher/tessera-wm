@@ -124,7 +124,8 @@ pub const EDIT_AS_TOML: &str = "Edit as TOML";
 pub const STACK_GROUP: &str = "Stack group";
 pub const STACK_GROUP_HELP: &str = "Tiled windows of the same group share one stack on a workspace: a new window joins the \
                                     stack of the group instead of getting a tile of its own.";
-pub const STACK_GROUPS_IN_USE: &str = "Groups in use";
+// App rules: conditions.
+pub const ADD_CONDITION_HINT: &str = "Another condition on the same property; all of them must match";
 
 // Problems.
 pub const PROBLEMS: &str = "Problems";
@@ -341,6 +342,112 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "Excluded community entries",
         "Application names (as in the list below) or executables: no community rule applies to their windows, \
          also no class rule another entry shares with them.",
+    ),
+    // App rules: the editor of a rule (every rule of the list).
+    ("rules[].action", "Action", "Float, tile, manage or ignore the window; not set: Tessera decides."),
+    (
+        "rules[].monitor",
+        "Monitor",
+        "The monitor the window is placed on: its index or the name of a [[monitors]] entry.",
+    ),
+    ("rules[].workspace", "Workspace", "The workspace the window is placed on: its name or index on that monitor."),
+    (
+        "rules[].enforce",
+        "Apply the placement",
+        "Only when the window opens (initial), or whenever it shows up elsewhere (always).",
+    ),
+    ("rules[].follow", "Switch to its workspace", "Show the workspace when the window opens there."),
+    ("rules[].slot", "Position in the layout", "The tile the window gets: 0 is the main position."),
+    ("rules[].stack", STACK_GROUP, STACK_GROUP_HELP),
+    ("rules[].sticky", "On every workspace", "The window floats and stays visible on all workspaces of its monitor."),
+    ("rules[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
+    ("rules[].border", "Focus border", "Draw a focus border around this window."),
+    ("rules[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows for it."),
+    ("rules[].options", "Compatibility options", "For applications with unusual windows, e.g. ones that start slowly."),
+    (
+        "rules[].geometry",
+        "Fixed position and size",
+        "For floating windows; sets action = \"float\" when no action is given.",
+    ),
+    // Monitors & workspaces.
+    ("monitors[].name", "Name", "The name rules and the bar use for this monitor, e.g. monitor = \"left\"."),
+    (
+        "monitors[].work_area_offset",
+        "Space kept free on this monitor",
+        "Pixels at the edges of this monitor that tiled windows leave free.",
+    ),
+    ("monitors[].match.index", "Position", "The monitor's number from the left (0 is the leftmost)."),
+    ("monitors[].match.id", "Device id contains", "A part of the device id; it stays the same across restarts."),
+    ("monitors[].match.name", "Model name contains", "A part of the model name, e.g. DELL U2720Q."),
+    ("monitors[].match.serial", "Serial number contains", "A part of the serial number (two monitors of one model)."),
+    // Hotkeys.
+    ("hotkeys.modes.<name>.oneshot", "Leave after one command", "The mode ends when one of its bindings ran."),
+    // Borders & effects.
+    (
+        "border.implementation",
+        "How borders are drawn",
+        "System: the border colour of Windows 11 (no extra window). Overlay: drawn by Tessera, any width, also on \
+         Windows 10.",
+    ),
+    ("border.width", "Border width (px)", "The width of overlay borders; the system border has a fixed width."),
+    (
+        "border.offset",
+        "Distance from the window (px)",
+        "The space between a window and its overlay border; negative values overlap the window.",
+    ),
+    ("border.style", "Corners of overlay borders", "Rounded, square, or as Windows draws them."),
+    ("transparency.alpha", "Opacity of unfocused windows", "0 is invisible, 255 opaque."),
+    ("stackbar.mode", "Show the tabs", "When the tabs above stacked windows are shown."),
+    ("stackbar.tab_width", "Tab width (px)", "The width of each tab above a stack."),
+    // Bar: appearance.
+    (
+        "bar.reserve_space",
+        "Keep windows clear of the bar",
+        "Windows reserves the space of the bar, so tiled and maximized windows do not cover it.",
+    ),
+    (
+        "bar.hide_on_fullscreen",
+        "Hide during fullscreen applications",
+        "The bar disappears while a game or a video runs in fullscreen on its monitor.",
+    ),
+    (
+        "bar.backdrop",
+        "Material behind the bar",
+        "Blur, acrylic or mica behind a translucent background (a background colour with alpha).",
+    ),
+    ("bar.icon_font_family", "Icon font", "The font of the widget icons (Segoe Fluent Icons on Windows 11)."),
+    ("bar.accent", "Accent colour", "The focused workspace and other active elements."),
+    ("bar.muted", "Muted colour", "Empty workspaces, muted volume and separators."),
+    ("bar.widget_background", "Widget background", "The background of each widget; not set: transparent."),
+    ("bar.widget_hover_background", "Widget background under the mouse", "Not set: no hover effect."),
+    // Daemon.
+    (
+        "daemon.log_level",
+        "Log detail",
+        "How much Tessera writes to its log; info is enough unless you report a problem.",
+    ),
+    ("daemon.log_retention_days", "Keep logs for (days)", "One log file per day; older ones are deleted."),
+    (
+        "daemon.restore_session",
+        "Restore the windows after a restart",
+        "Tessera puts the windows back on their workspaces when it starts again.",
+    ),
+    (
+        "daemon.watch_config",
+        "Apply changes of tessera.toml at once",
+        "Tessera reloads the file when it changes, also after saving here.",
+    ),
+    ("daemon.tray_icon", "Tray icon", "An icon with a menu in the notification area."),
+    (
+        "daemon.notify_errors",
+        "Notify about configuration errors",
+        "A desktop notification when tessera.toml has errors.",
+    ),
+    ("daemon.start_bar", "Start the bar", "Tessera starts and watches tessera-bar; only with [bar] enabled = true."),
+    (
+        "daemon.start_fx",
+        "Start the wallpaper and RGB service",
+        "Tessera starts and watches tessera-fx; only while the wallpaper or the RGB lighting is on.",
     ),
 ];
 

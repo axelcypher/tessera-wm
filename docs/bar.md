@@ -145,6 +145,41 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `latitude`, `longitude` | `weather`: the place in degrees instead of `location` (e.g. `52.52` and `13.41`). |
 | `units` | `weather`: `"metric"` (°C, km/h, the default) or `"imperial"` (°F, mph). |
 
+`type`, `format`, `alt_format`, `icon`, `max_length`, the colours, the styling options below
+and the `on_*` actions apply to every widget. The other options are read only by some types,
+as listed here; `tesserac check` warns about an option that the widget's type does not read,
+and the settings application shows only the options of the selected widget's type:
+
+| Type | Options of this type |
+|------|----------------------|
+| `workspaces` | `hide_empty`, `active_format`, `populated_format`, `empty_format`, `icons`, `offline_label` |
+| `layout` | `tooltip`, `icons`, `offline_label` |
+| `title` | `tooltip`, `offline_label` |
+| `clock` | `tooltip`, `week_start`, `week_numbers` |
+| `cpu` | `interval_ms`, `tooltip`, `warning`, `critical` |
+| `memory` | `interval_ms`, `tooltip`, `warning`, `critical` |
+| `disk` | `interval_ms`, `tooltip`, `warning`, `critical`, `path` |
+| `network` | `interval_ms`, `tooltip`, `interface` |
+| `battery` | `interval_ms`, `tooltip`, `warning`, `critical` |
+| `volume` | `tooltip`, `step` |
+| `media` | `interval_ms`, `tooltip` |
+| `keyboard-layout` | `interval_ms`, `tooltip` |
+| `uptime` | `interval_ms`, `tooltip` |
+| `custom` | `interval_ms`, `tooltip`, `command` |
+| `text` | `tooltip`, `label` |
+| `separator` | `tooltip`, `label` |
+| `power` | `tooltip`, `menu` |
+| `microphone` | `tooltip`, `step` |
+| `wifi` | `interval_ms`, `tooltip` |
+| `bluetooth` | `interval_ms`, `tooltip` |
+| `brightness` | `interval_ms`, `tooltip`, `step` |
+| `gpu` | `interval_ms`, `tooltip`, `warning`, `critical` |
+| `weather` | `interval_ms`, `tooltip`, `location`, `latitude`, `longitude`, `units` |
+| `tray` | `tooltip` |
+
+The workspace buttons have no tooltip; `clock`, `volume` and `microphone` are not polled
+(`interval_ms` has no effect on them).
+
 Styling options of every widget (each one falls back to the bar's setting):
 
 | Option | Description |

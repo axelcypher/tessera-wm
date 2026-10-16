@@ -1721,4 +1721,145 @@ mod tests {
         assert_eq!(volume_icon(100, false), icons::VOLUME[3]);
         assert_eq!(volume_icon(100, true), icons::MUTE);
     }
+
+    /// Every kind's widget with data for all of its placeholders (the values at 50 %).
+    fn full_values() -> SystemValues {
+        let berlin = WeatherQuery { place: weather::WeatherPlace::Name("Berlin".into()), imperial: false };
+        let weather = weather::WeatherInfo {
+            temperature: 21.0,
+            temp_min: Some(15.0),
+            temp_max: Some(24.0),
+            code: 1,
+            humidity: Some(50.0),
+            wind: Some(10.0),
+            is_day: true,
+            imperial: false,
+            place: Some("Berlin".into()),
+        };
+        SystemValues {
+            cpu: Some(50.0),
+            memory: Some(MemoryInfo { total: 100, available: 50 }),
+            disks: [(sources::DEFAULT_DISK_PATH.to_owned(), DiskInfo { total: 100, free: 50 })].into_iter().collect(),
+            networks: [(None, NetRates { up: 1000.0, down: 2000.0 })].into_iter().collect(),
+            battery: Some(BatteryInfo { percent: Some(50), state: BatteryState::Discharging, seconds_left: None }),
+            volume: Some(VolumeInfo { percent: 50, muted: false }),
+            microphone: Some(VolumeInfo { percent: 50, muted: false }),
+            wifi: Some(metrics::WifiInfo { state: WifiState::Connected, ssid: Some("home".into()), signal: Some(50) }),
+            bluetooth: Some(metrics::BluetoothInfo { on: true, connected: 1, devices: vec!["Buds".into()] }),
+            brightness: Some(50),
+            gpu: Some(metrics::GpuInfo { percent: 50.0, memory: Some(1 << 30) }),
+            weather: [(berlin, weather)].into_iter().collect(),
+            media: Some(MediaInfo {
+                title: "Song".into(),
+                artist: "Band".into(),
+                album: "Album".into(),
+                state: PlaybackState::Playing,
+            }),
+            keyboard: Some(metrics::KeyboardInfo::from_locale_name("en-US")),
+            uptime: Some(Duration::from_secs(90_000)),
+            custom: [("custom".to_owned(), "output".to_owned())].into_iter().collect(),
+        }
+    }
+
+    /// `WidgetKind::fields` (the options the settings show for a widget type and the validation
+    /// accepts for it) lists exactly the options each kind reads: setting one of them changes
+    /// what the widget shows, does or makes the bar poll; setting any other changes nothing. The
+    /// options of the popups are read by the Windows layer, with the popup of the kind.
+    #[test]
+    fn widget_kind_fields_match_the_widgets() {
+        use tessera_config::bar::{BarConfig, WIDGET_KIND_KEYS, WeatherUnits};
+        let s = state();
+        let values = full_values();
+        // What the widget shows (online and offline), what its gestures do and what it polls.
+        let observe = |kind: WidgetKind, cfg: &WidgetConfig| -> String {
+            let mut w = Widget::new(kind.name(), kind, cfg.clone(), Section::Left);
+            let online = ctx(&values, Some(&s), "MON-A");
+            w.refresh(&online);
+            let mut out = format!("{:?}", w.view());
+            for g in [Gesture::Left, Gesture::Right, Gesture::Middle, Gesture::ScrollUp, Gesture::ScrollDown] {
+                out.push_str(&format!("{:?}", w.action(g, Some(0), &online)));
+            }
+            w.refresh(&Context { offline: true, ..ctx(&values, None, "MON-A") });
+            out.push_str(&format!("{:?}", w.view()));
+            let bar = BarConfig {
+                left: vec![kind.name().to_owned()],
+                center: Vec::new(),
+                right: Vec::new(),
+                widgets: [(kind.name().to_owned(), cfg.clone())].into_iter().collect(),
+                ..BarConfig::default()
+            };
+            out.push_str(&format!("{:?}", sources::plan(&bar)));
+            out
+        };
+        // The same widget table on both sides; a probe sets its keys on one side only.
+        let base = || WidgetConfig {
+            label: Some("L".into()),
+            command: Some("echo a".into()),
+            location: Some("Berlin".into()),
+            ..WidgetConfig::default()
+        };
+        type Probe = (&'static [&'static str], fn(&mut WidgetConfig, bool));
+        let probes: [Probe; 19] = [
+            (&["interval_ms"], |c, on| c.interval_ms = on.then_some(654_321)),
+            (&["tooltip"], |c, on| c.tooltip = on.then(|| "probe".into())),
+            (&["label"], |c, on| c.label = Some(if on { "PROBE" } else { "L" }.into())),
+            (&["command"], |c, on| c.command = Some(if on { "echo b" } else { "echo a" }.into())),
+            (&["warning"], |c, on| c.warning = on.then_some(50.0)),
+            (&["critical"], |c, on| c.critical = on.then_some(50.0)),
+            (&["hide_empty"], |c, on| c.hide_empty = on.then_some(true)),
+            (&["path"], |c, on| c.path = on.then(|| "D:\\".into())),
+            (&["interface"], |c, on| c.interface = on.then(|| "Ethernet".into())),
+            (&["active_format"], |c, on| c.active_format = on.then(|| "A".into())),
+            (&["populated_format"], |c, on| c.populated_format = on.then(|| "P".into())),
+            (&["empty_format"], |c, on| c.empty_format = on.then(|| "E".into())),
+            // `{icon}` in the format, so that the icon shows.
+            (&["icons"], |c, on| {
+                c.format = Some("{icon}".into());
+                c.icons = on.then(|| ["1", "web", "bsp"].into_iter().map(|k| (k.to_owned(), "I".to_owned())).collect());
+            }),
+            (&["offline_label"], |c, on| c.offline_label = on.then(|| "OFF".into())),
+            (&["step"], |c, on| c.step = on.then_some(37)),
+            (&["location"], |c, on| c.location = Some(if on { "Paris" } else { "Berlin" }.into())),
+            (&["latitude", "longitude"], |c, on| {
+                c.latitude = on.then_some(1.0);
+                c.longitude = on.then_some(2.0);
+            }),
+            (&["units"], |c, on| c.units = on.then_some(WeatherUnits::Imperial)),
+            (&["week_start", "week_numbers"], |_, _| {}),
+        ];
+        let mut covered: Vec<&str> = probes.iter().flat_map(|(keys, _)| keys.iter().copied()).collect();
+        covered.push("menu");
+        for key in WIDGET_KIND_KEYS {
+            assert!(covered.contains(&key), "{key} has no probe");
+        }
+        for kind in WidgetKind::ALL {
+            for (keys, set) in &probes {
+                let (mut without, mut with) = (base(), base());
+                set(&mut without, false);
+                set(&mut with, true);
+                let uses = kind.uses(keys[0]);
+                assert!(keys.iter().all(|k| kind.uses(k) == uses), "{kind:?} {keys:?}");
+                if keys[0] == "week_start" {
+                    // The calendar popup reads them.
+                    assert_eq!(uses, PopupKind::of(kind) == Some(PopupKind::Calendar), "{kind:?} {keys:?}");
+                    continue;
+                }
+                let changed = observe(kind, &without) != observe(kind, &with);
+                assert_eq!(changed, uses, "{kind:?} {keys:?}: fields() says {uses}, the widget says {changed}");
+            }
+            // The power menu reads `menu`.
+            assert_eq!(kind.uses("menu"), PopupKind::of(kind) == Some(PopupKind::PowerMenu), "{kind:?}");
+            // The built-in actions that do something on this kind.
+            for action in BarAction::ALL {
+                let cfg = WidgetConfig {
+                    alt_format: Some("alt".into()),
+                    on_click: Some(action.into()),
+                    ..WidgetConfig::default()
+                };
+                let w = widget(kind, cfg);
+                let does = w.action(Gesture::Left, None, &ctx(&values, Some(&s), "MON-A")) != Action::None;
+                assert_eq!(does, action.applies_to(kind), "{kind:?} {action:?}");
+            }
+        }
+    }
 }

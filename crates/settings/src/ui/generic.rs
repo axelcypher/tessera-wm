@@ -607,12 +607,53 @@ fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) 
                 }
             });
         }
-        if ui.small_button(s::ADD).clicked() {
-            let v = items.default_value().unwrap_or_else(|| Value::String(String::new()));
-            ctx.insert(path, len, v);
+        match unchosen_values(ctx, path, items) {
+            // A list of fixed values offers the ones it does not contain yet.
+            Some(free) => {
+                if !free.is_empty() {
+                    let mut picked = None;
+                    egui::ComboBox::from_id_salt((path, "add")).selected_text(s::ADD).width(150.0).show_ui(ui, |ui| {
+                        for c in &free {
+                            let resp = ui.selectable_label(false, &c.label);
+                            let resp = match &c.hint {
+                                Some(h) => resp.on_hover_text(h),
+                                None => resp,
+                            };
+                            if resp.clicked() {
+                                picked = Some(c.value.clone());
+                            }
+                        }
+                    });
+                    if let Some(v) = picked {
+                        ctx.insert(path, len, v);
+                    }
+                }
+            }
+            None => {
+                if ui.small_button(s::ADD).clicked() {
+                    let v = items.default_value().unwrap_or_else(|| Value::String(String::new()));
+                    ctx.insert(path, len, v);
+                }
+            }
         }
         widgets::appended_note(ui, ctx, path, value::display_short);
     });
+}
+
+/// For a list of fixed values (a closed enumeration, e.g. the `options` of a rule): the values
+/// that it does not contain yet. `None` for other lists.
+pub(crate) fn unchosen_values(ctx: &Ctx<'_>, path: &KeyPath, items: Node<'_>) -> Option<Vec<Choice>> {
+    let Kind::Enum { options, open: None } = items.non_null().kind() else { return None };
+    if options.is_empty() {
+        return None;
+    }
+    let present = ctx.value(path).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    Some(
+        fixed_values(ctx, items)
+            .into_iter()
+            .filter(|c| !present.iter().any(|v| choices::same_value(v, &c.value)))
+            .collect(),
+    )
 }
 
 /// Commands of a binding or click action: one command field per command. With `add_inline`, a
@@ -865,7 +906,7 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
     let suggested = choices::key_source_for(path).map(|source| choices::choices(source, path, &ctx.known()));
     ui.horizontal(|ui| {
         let name = ctx.state.new_keys.entry(path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text("new entry name").desired_width(180.0));
+        ui.add(egui::TextEdit::singleline(name).hint_text(new_entry_hint(path)).desired_width(180.0));
         if let Some(found) = &suggested
             && let Some(Value::String(picked)) = widgets::suggestions(ui, (path, "keys"), found)
         {
@@ -880,6 +921,24 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
             ctx.state.new_keys.remove(path);
         }
     });
+}
+
+/// What the name field of a new entry of the map at `path` asks for (key patterns as in
+/// [`choices::SOURCES`]).
+const NEW_ENTRY_HINTS: &[(&str, &str)] = &[
+    ("layouts", "layout name, e.g. wide"),
+    ("bar.widgets", "widget name, e.g. clock2"),
+    ("wallpaper.scenes", "scene name, e.g. lake"),
+    ("wallpaper.params", "package name"),
+    ("hotkeys.modes", "mode name, e.g. resize"),
+    ("hotkeys.bindings.*.apps", "application.exe"),
+    ("hotkeys.modes.*.bindings.*.apps", "application.exe"),
+    ("bar.widgets.*.icons", "state, e.g. bsp"),
+];
+
+/// The hint of the name field of a new entry of the map at `path`.
+pub(crate) fn new_entry_hint(path: &KeyPath) -> &'static str {
+    NEW_ENTRY_HINTS.iter().find(|(pattern, _)| path.fits(pattern)).map_or("new entry name", |(_, hint)| *hint)
 }
 
 /// The "⋯" menu of a map entry the user file contains: removing it (entries of the machine
@@ -1233,6 +1292,38 @@ mod tests {
         show(&mut d, &mut state, &live, super::super::pages::all);
         assert!(!d.is_dirty(), "the values stay as they are");
         assert_eq!(d.user_value(&KeyPath::parse("transparency.alpha")).and_then(Value::as_integer), Some(300));
+    }
+
+    /// B22, B23: the name field of a new map entry says what it names; a list of fixed values
+    /// (the options of a rule) offers only the values it does not contain yet.
+    #[test]
+    fn new_entries_and_lists_of_fixed_values() {
+        assert_eq!(new_entry_hint(&KeyPath::parse("layouts")), "layout name, e.g. wide");
+        assert_eq!(new_entry_hint(&KeyPath::parse("hotkeys.bindings.\"alt+p\".apps")), "application.exe");
+        assert_eq!(new_entry_hint(&KeyPath::parse("wallpaper.scenes.lake.params")), "new entry name");
+        let mut d = doc("[[rules]]\nexe = \"a.exe\"\noptions = [\"slow-start\"]\n[[rules]]\nexe = \"b.exe\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let schema = d.schema_arc();
+        let items = schema.node_at(&KeyPath::parse("rules[0].options[0]"), None).unwrap();
+        let free = |d: &mut Document, state: &mut UiState, i: usize| -> Vec<Value> {
+            let ctx = Ctx { doc: d, state, live: &live };
+            unchosen_values(&ctx, &KeyPath::parse(&format!("rules[{i}].options")), items)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.value)
+                .collect()
+        };
+        let all = free(&mut d, &mut state, 1);
+        assert!(all.contains(&Value::String("slow-start".into())) && all.len() > 1, "{all:?}");
+        let rest = free(&mut d, &mut state, 0);
+        assert_eq!(rest.len(), all.len() - 1);
+        assert!(!rest.contains(&Value::String("slow-start".into())), "chosen already");
+        let cycle = schema.node_at(&KeyPath::parse("layout.cycle[0]"), None).unwrap();
+        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        assert!(unchosen_values(&ctx, &KeyPath::parse("layout.cycle"), cycle).is_none(), "open: custom layouts");
+        show(&mut d, &mut state, &live, |ui, ctx| section(ui, ctx, &KeyPath::parse("rules[0]"), &[]));
+        assert!(!d.is_dirty());
     }
 
     /// Labels registered for the elements of a list apply to every element; keys with

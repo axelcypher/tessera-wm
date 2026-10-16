@@ -13,7 +13,7 @@
 //!   ([`tessera_config::fx::RgbBackend::fields`]). The generic editor hides such fields, and shows
 //!   the ones that are set anyway as "not used" with a way to remove them.
 
-use tessera_config::bar::WidgetKind;
+use tessera_config::bar::{WIDGET_KIND_KEYS, WidgetKind};
 use tessera_config::fx::{Fusion2Zone, LedLayout, RGB_BACKEND_KEYS, RgbBackend};
 use tessera_core::StateSnapshot;
 use toml::{Table, Value};
@@ -133,13 +133,24 @@ pub struct Known<'a> {
     pub windows: &'a [OpenWindow],
     /// The cached community rules (`None` until they were read).
     pub community: Option<&'a CommunityList>,
+    /// The drives of this PC (`C:\`, …; `None` until they were listed).
+    pub drives: Option<&'a [String]>,
 }
 
 impl<'a> Known<'a> {
     /// Only the configuration is known.
     #[must_use]
     pub const fn config(config: &'a Table) -> Self {
-        Self { config, snapshot: None, packages: None, rgb: None, usb: None, windows: &[], community: None }
+        Self {
+            config,
+            snapshot: None,
+            packages: None,
+            rgb: None,
+            usb: None,
+            windows: &[],
+            community: None,
+            drives: None,
+        }
     }
 
     /// The value at `path` of the effective configuration.
@@ -186,6 +197,11 @@ pub enum Source {
     CommunityEntries,
     /// Fonts that come with Windows (any installed font can be typed).
     Fonts,
+    /// The drives of this PC (the `path` of a disk widget; any folder can be typed).
+    Drives,
+    /// The states a bar widget's `icons` table names: the layouts of a `layout` widget, the
+    /// workspaces of a `workspaces` widget.
+    BarIconKeys,
 }
 
 /// Fonts that come with Windows 10 and 11, with what they are for.
@@ -240,6 +256,7 @@ pub const SOURCES: &[(&str, Source)] = &[
     ("bar.icon_font_family", Source::Fonts),
     ("bar.widgets.*.font_family", Source::Fonts),
     ("stackbar.font_family", Source::Fonts),
+    ("bar.widgets.*.path", Source::Drives),
 ];
 
 /// The maps whose new entries are named after values a source knows (the "new entry name"
@@ -248,6 +265,7 @@ pub const KEY_SOURCES: &[(&str, Source)] = &[
     ("wallpaper.params", Source::WallpaperPackages),
     ("hotkeys.bindings.*.apps", Source::OpenExes),
     ("hotkeys.modes.*.bindings.*.apps", Source::OpenExes),
+    ("bar.widgets.*.icons", Source::BarIconKeys),
 ];
 
 /// The source registered for the keys of the map at `path`.
@@ -308,6 +326,53 @@ pub fn choices(source: Source, path: &KeyPath, known: &Known<'_>) -> Choices {
             Choices::new(items, true)
                 .with_note("Fonts that come with Windows; type the name of any other installed font.")
         }
+        Source::Drives => match known.drives {
+            Some(drives) if !drives.is_empty() => Choices::new(drives.iter().map(|d| Choice::text(d)).collect(), true)
+                .with_note("The drives of this PC; a folder or a network share can be typed as well."),
+            _ => Choices::missing("Type a drive or a folder, e.g. D:\\ (default C:\\)."),
+        },
+        Source::BarIconKeys => bar_icon_keys(path, known),
+    }
+}
+
+/// The kind of the bar widget `name` whose table is `widget`: its `type`, or the built-in kind
+/// of its name.
+#[must_use]
+pub fn bar_widget_kind(name: &str, widget: Option<&Table>) -> Option<WidgetKind> {
+    match widget.and_then(|w| w.get("type")) {
+        Some(t) => t.as_str().and_then(WidgetKind::from_name),
+        None => WidgetKind::from_name(name),
+    }
+}
+
+/// The names an `icons` table (at `path`, `bar.widgets.<name>.icons`) has entries for.
+fn bar_icon_keys(path: &KeyPath, known: &Known<'_>) -> Choices {
+    let widget = path.parent().unwrap_or_default();
+    let table = known.value(&widget).and_then(Value::as_table);
+    match widget.last_key().and_then(|name| bar_widget_kind(name, table)) {
+        Some(WidgetKind::Layout) => {
+            let mut items: Vec<Choice> =
+                tessera_core::Layout::BUILTIN.iter().map(|l| Choice::text(&l.name()).hint("A layout")).collect();
+            for (name, hint) in [
+                ("monocle", "The workspace is in monocle mode"),
+                ("floating", "Tiling is off on the workspace"),
+                ("paused", "Tessera is paused"),
+                ("custom", "Every custom layout without an entry of its own"),
+            ] {
+                items.push(Choice::text(name).hint(hint));
+            }
+            let layouts = known.config.get("layouts").and_then(Value::as_table);
+            for name in layouts.into_iter().flatten().map(|(k, _)| k) {
+                items.push(Choice::text(&format!("custom:{name}")).hint("A custom layout of [layouts]"));
+            }
+            Choices::new(items, true)
+        }
+        Some(WidgetKind::Workspaces) => {
+            let names = crate::rules::workspace_names(known.config, known.snapshot);
+            Choices::new(names.iter().map(|n| Choice::text(n)).collect(), true)
+                .with_note("The workspaces of the configuration and of the running Tessera.")
+        }
+        _ => Choices::missing("Only the layout and workspaces widgets show icons by state."),
     }
 }
 
@@ -537,11 +602,36 @@ pub type FieldFilter = fn(&Table) -> Vec<Unused>;
 /// The tables whose fields depend on their value (key patterns as in [`SOURCES`]).
 pub const FIELD_FILTERS: &[(&str, FieldFilter)] = &[("rgb.devices[]", rgb_device_fields)];
 
+/// Which fields of an entry of a map apply to it: a function of the entry's name and its value
+/// (an empty table when the file has no entry, e.g. a built-in bar widget used by its name).
+pub type NamedFieldFilter = fn(&str, &Table) -> Vec<Unused>;
+
+/// The entries of maps whose fields depend on their name and value (`*`: the entry).
+pub const NAMED_FIELD_FILTERS: &[(&str, NamedFieldFilter)] = &[("bar.widgets.*", bar_widget_fields)];
+
 /// The fields of the table at `path` that do not apply to it (empty without a filter).
 #[must_use]
 pub fn unused_fields(path: &KeyPath, table: Option<&Value>) -> Vec<Unused> {
+    if let Some(name) = path.last_key()
+        && let Some((_, f)) = NAMED_FIELD_FILTERS.iter().find(|(pattern, _)| path.fits(pattern))
+    {
+        let empty = Table::new();
+        return f(name, table.and_then(Value::as_table).unwrap_or(&empty));
+    }
     let Some(table) = table.and_then(Value::as_table) else { return Vec::new() };
     FIELD_FILTERS.iter().find(|(pattern, _)| path.fits(pattern)).map(|(_, f)| f(table)).unwrap_or_default()
+}
+
+/// The options a bar widget does not read ([`WidgetKind::fields`]; the kind is its `type` or
+/// the built-in kind of its name). Nothing for a widget of an unknown kind.
+#[must_use]
+pub fn bar_widget_fields(name: &str, widget: &Table) -> Vec<Unused> {
+    let Some(kind) = bar_widget_kind(name, Some(widget)) else { return Vec::new() };
+    WIDGET_KIND_KEYS
+        .into_iter()
+        .filter(|k| !kind.uses(k))
+        .map(|key| Unused { key, reason: format!("Not used by {} widgets", kind.name()) })
+        .collect()
 }
 
 /// The fields an RGB device does not use: the keys of other backends, the LED layout's options of
@@ -618,10 +708,64 @@ mod tests {
             let node = schema.node_at(&KeyPath::parse(&concrete), None);
             assert!(node.is_some_and(|n| n.is_map()), "{pattern} is a map");
         }
-        for (pattern, _) in FIELD_FILTERS {
+        let filters = FIELD_FILTERS.iter().map(|(p, _)| *p).chain(NAMED_FIELD_FILTERS.iter().map(|(p, _)| *p));
+        for pattern in filters {
             let concrete = pattern.replace("[]", "[0]").replace('*', "x");
             assert!(schema.node_at(&KeyPath::parse(&concrete), None).is_some(), "{pattern} is a key of the schema");
         }
+    }
+
+    /// A bar widget shows the options of its kind: from `type`, or from its name for a built-in
+    /// widget without a table (B2).
+    #[test]
+    fn bar_widget_fields_per_kind() {
+        let unused = |name: &str, text: &str| -> Vec<&'static str> {
+            bar_widget_fields(name, &table(text)).into_iter().map(|u| u.key).collect()
+        };
+        let clock = unused("clock", "");
+        assert!(clock.contains(&"menu") && clock.contains(&"interval_ms") && clock.contains(&"path"), "{clock:?}");
+        assert!(!clock.contains(&"week_start") && !clock.contains(&"tooltip") && !clock.contains(&"format"));
+        let disk = unused("data", "type = \"disk\"\n");
+        assert!(!disk.contains(&"path") && !disk.contains(&"warning") && disk.contains(&"command"), "{disk:?}");
+        assert!(unused("clock", "type = \"cpu\"\n").contains(&"week_start"), "the type wins over the name");
+        assert!(unused("mystery", "").is_empty() && unused("x", "type = \"nope\"\n").is_empty(), "unknown kinds");
+        for kind in WidgetKind::ALL {
+            let keys = unused(kind.name(), "");
+            for key in WIDGET_KIND_KEYS {
+                assert_eq!(keys.contains(&key), !kind.uses(key), "{kind:?} {key}");
+            }
+        }
+        assert_eq!(bar_widget_fields("power", &Table::new())[0].reason, "Not used by power widgets");
+        // Through the filter table, also without a table in the file.
+        let path = KeyPath::parse("bar.widgets.weather");
+        assert!(unused_fields(&path, None).iter().any(|u| u.key == "menu"));
+        assert!(!unused_fields(&path, None).iter().any(|u| u.key == "location"));
+        let config = table("[bar.widgets.mine]\ntype = \"cpu\"\n");
+        let at = KeyPath::parse("bar.widgets.mine");
+        assert!(unused_fields(&at, Known::config(&config).value(&at)).iter().any(|u| u.key == "label"));
+    }
+
+    /// The drives of a disk widget, the states of an `icons` table (B7, B8).
+    #[test]
+    fn drives_and_icon_states() {
+        let config = table("[layouts.wide]\ncolumns = [{ width = 50 }]\n[bar.widgets.ws2]\ntype = \"workspaces\"\n");
+        let known = Known::config(&config);
+        let path = KeyPath::parse("bar.widgets.disk.path");
+        assert_eq!(source_for(&path), Some(Source::Drives));
+        assert!(!choices(Source::Drives, &path, &known).available, "not listed yet: a text field");
+        let drives = ["C:\\".to_owned(), "D:\\".to_owned()];
+        let listed = choices(Source::Drives, &path, &Known { drives: Some(&drives), ..known });
+        assert_eq!(values(&listed), [s("C:\\"), s("D:\\")]);
+        assert!(listed.open, "folders can be typed");
+        let icons = KeyPath::parse("bar.widgets.layout.icons");
+        assert_eq!(key_source_for(&icons), Some(Source::BarIconKeys));
+        let layout = values(&choices(Source::BarIconKeys, &icons, &known));
+        for name in ["bsp", "scrolling", "monocle", "floating", "paused", "custom", "custom:wide"] {
+            assert!(layout.contains(&s(name)), "{name}: {layout:?}");
+        }
+        let ws = choices(Source::BarIconKeys, &KeyPath::parse("bar.widgets.ws2.icons"), &known);
+        assert!(ws.available && ws.items.is_empty() && ws.open, "no workspace names configured");
+        assert!(!choices(Source::BarIconKeys, &KeyPath::parse("bar.widgets.cpu.icons"), &known).available);
     }
 
     /// Without the package lists, the built-in packages are offered (and said so); the scenes of

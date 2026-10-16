@@ -502,15 +502,49 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 ),
             }
         }
-        if w.menu.is_some() && kind != WidgetKind::Power {
-            c.warn(format!("{base}.menu"), "only the power widget has a menu; this option is ignored");
-        }
+        unused_widget_keys(c, &base, kind, w);
         if w.font_family.as_deref().is_some_and(|f| f.trim().is_empty()) {
             c.error(format!("{base}.font_family"), "must not be empty (remove it to use bar.font_family)");
         }
         if !b.referenced_widgets().any(|r| r == name) {
             c.warn(base, "widget is defined but not placed in bar.left, bar.center, bar.right or an override");
         }
+    }
+}
+
+/// The keys of a bar widget that its kind does not read ([`WidgetKind::fields`]).
+fn unused_widget_keys(c: &mut Checker, base: &str, kind: WidgetKind, w: &crate::bar::WidgetConfig) {
+    let set = [
+        ("interval_ms", w.interval_ms.is_some()),
+        ("tooltip", w.tooltip.is_some()),
+        ("label", w.label.is_some()),
+        ("command", w.command.is_some()),
+        ("warning", w.warning.is_some()),
+        ("critical", w.critical.is_some()),
+        ("hide_empty", w.hide_empty.is_some()),
+        ("path", w.path.is_some()),
+        ("interface", w.interface.is_some()),
+        ("active_format", w.active_format.is_some()),
+        ("populated_format", w.populated_format.is_some()),
+        ("empty_format", w.empty_format.is_some()),
+        ("icons", w.icons.is_some()),
+        ("offline_label", w.offline_label.is_some()),
+        ("week_start", w.week_start.is_some()),
+        ("week_numbers", w.week_numbers.is_some()),
+        ("step", w.step.is_some()),
+        ("menu", w.menu.is_some()),
+        ("latitude", w.latitude.is_some()),
+        ("longitude", w.longitude.is_some()),
+        ("location", w.location.is_some()),
+        ("units", w.units.is_some()),
+    ];
+    debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::bar::WIDGET_KIND_KEYS), "every kind key is checked");
+    for (key, _) in set.iter().filter(|(key, set)| *set && !kind.uses(key)) {
+        let message = match *key {
+            "menu" => "only the power widget has a menu; this option is ignored".to_owned(),
+            _ => format!("{key} is not used by {} widgets; this option is ignored", kind.name()),
+        };
+        c.warn(format!("{base}.{key}"), message);
     }
 }
 
@@ -1461,6 +1495,15 @@ mod tests {
         // Style options have ranges.
         let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
         assert_eq!(e.len(), 4, "{e:?}");
+        // Options the widget's kind does not read (the kind from `type` or the name).
+        let w = warnings(
+            "[bar.widgets.clock]\nmenu = [\"lock\"]\ninterval_ms = 500\nweek_numbers = true\n\
+             [bar.widgets.cpu2]\ntype = \"cpu\"\npath = \"D:\\\\\"\nwarning = 80.0\n[bar]\nleft = [\"cpu2\"]",
+        );
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].contains("bar.widgets.clock.interval_ms") && w[0].contains("not used by clock widgets"), "{w:?}");
+        assert!(w[1].contains("bar.widgets.clock.menu") && w[1].contains("only the power widget"), "{w:?}");
+        assert!(w[2].contains("bar.widgets.cpu2.path") && w[2].contains("not used by cpu widgets"), "{w:?}");
     }
 
     /// V2-N5: a weather or custom widget placed by its kind's name without a table can never

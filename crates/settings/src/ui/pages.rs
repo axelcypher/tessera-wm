@@ -256,6 +256,22 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     }
 }
 
+/// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
+/// programs it starts. Keys of `[daemon]` that no group lists are shown below.
+pub(crate) const DAEMON_GROUPS: [Group; 4] = [
+    Group { title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },
+    Group { title: "Session", intro: None, keys: &["restore_session", "watch_config"] },
+    Group { title: "Tray and notifications", intro: None, keys: &["tray_icon", "notify_errors"] },
+    Group {
+        title: "Companion programs",
+        intro: Some(
+            "Tessera starts these programs and restarts them when they stop. The bar runs only with [bar] \
+             enabled, the wallpaper and RGB service only while the wallpaper or the RGB lighting is on.",
+        ),
+        keys: &["start_bar", "start_fx"],
+    },
+];
+
 pub(crate) fn daemon(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -283,8 +299,17 @@ pub(crate) fn daemon(
         });
     });
     super::startup::section(ui, ctx, autostart);
-    widgets::section_title(ui, "Process settings", None);
-    generic::section(ui, ctx, &KeyPath::parse("daemon"), &[]);
+    let daemon = KeyPath::parse("daemon");
+    for group in &DAEMON_GROUPS {
+        widgets::section_title(ui, group.title, group.intro);
+        generic::fields(ui, ctx, &daemon, group.keys);
+    }
+    // Settings newer than this page.
+    let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+    if !generic::section_keys(ctx, &daemon, &listed).is_empty() {
+        widgets::section_title(ui, s::MORE_OPTIONS, None);
+        generic::section(ui, ctx, &daemon, &listed);
+    }
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
         widgets::section_title(ui, "Machine configuration", None);
@@ -324,6 +349,22 @@ pub(crate) fn all(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B20: every key of `[daemon]` is in one group of the Daemon page.
+    #[test]
+    fn daemon_groups_cover_the_section() {
+        let schema = crate::schema::Schema::new(crate::backend::config::schema_json());
+        let Some(crate::schema::Kind::Object { fields, .. }) =
+            schema.node_at(&KeyPath::parse("daemon"), None).map(|n| n.non_null().kind())
+        else {
+            panic!("[daemon] is a table");
+        };
+        let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+        for (name, _) in &fields {
+            assert_eq!(listed.iter().filter(|k| *k == name).count(), 1, "daemon.{name}");
+        }
+        assert_eq!(listed.len(), fields.len(), "{listed:?}");
+    }
 
     #[test]
     fn page_names_and_paths() {
