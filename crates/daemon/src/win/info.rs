@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
     WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
@@ -133,6 +133,7 @@ impl InfoCache {
                 app_window: ex & WS_EX_APPWINDOW.0 != 0,
                 no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
                 layered: ex & WS_EX_LAYERED.0 != 0,
+                transparent: ex & WS_EX_TRANSPARENT.0 != 0,
                 topmost: ex & WS_EX_TOPMOST.0 != 0,
                 dialog_frame: ex & WS_EX_DLGMODALFRAME.0 != 0,
                 owned,

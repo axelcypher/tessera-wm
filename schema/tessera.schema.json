@@ -2789,7 +2789,7 @@
           "const": "manage"
         },
         {
-          "description": "Manage the window as a tiled window, even if the default heuristics would not.",
+          "description": "Tile the window if the default heuristics manage it (`manage` takes windows the\nheuristics ignore).",
           "type": "string",
           "const": "tile"
         },

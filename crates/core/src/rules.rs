@@ -64,7 +64,8 @@ pub enum RuleAction {
     /// Manage the window even if the default heuristics would not (empty title, tool window,
     /// popup, ...): tiled, or floating with a `geometry` or `sticky = true`.
     Manage,
-    /// Manage the window as a tiled window, even if the default heuristics would not.
+    /// Tile the window if the default heuristics manage it (`manage` takes windows the
+    /// heuristics ignore).
     Tile,
     /// Manage the window as a floating window if the default heuristics manage it: popups, menus,
     /// tool and no-activate windows of the application stay unmanaged (`manage` with a
@@ -1155,9 +1156,9 @@ impl RuleLayer {
 pub struct RuleOutcome {
     /// How the window is managed (`None` uses the default heuristics).
     pub action: Option<RuleAction>,
-    /// A matching rule of any layer says `action = "manage"` or `"tile"`: the window is managed
-    /// even if the heuristics would not, unless the action is `ignore`. Whether it floats or is
-    /// tiled follows [`Self::action`] (see [`classify`]).
+    /// A matching rule of any layer says `action = "manage"`: the window is managed even if the
+    /// heuristics would not, unless the action is `ignore`. Whether it floats or is tiled follows
+    /// [`Self::action`] (see [`classify`]).
     pub forced: bool,
     /// Workspace the window is placed on.
     pub workspace: Option<WorkspaceRef>,
@@ -1362,7 +1363,7 @@ impl RuleSet {
             }
             let rule = &r.rule;
             out.matched.push(i);
-            if matches!(rule.action, Some(RuleAction::Manage | RuleAction::Tile)) {
+            if rule.action == Some(RuleAction::Manage) {
                 out.forced = true;
             }
             if rule.workspace.is_some() {
@@ -1641,6 +1642,15 @@ pub struct ClassifyOptions {
     pub forced: bool,
 }
 
+/// Window classes of drag images, never managed: the shell's drag-image manager
+/// (`CLSID_DragDropHelper`, `IDragSourceHelper`) shows the image of an OLE drag in a layered window
+/// of this class. Chromium and Electron set their drag images through it
+/// (`ui::OSExchangeDataProviderWin::SetDragImage`), VS Code's tab drags among them.
+const DRAG_IMAGE_CLASSES: [&str; 1] = ["SysDragImage"];
+
+/// Windows narrower or lower than this (pixels) are not managed: nothing to arrange.
+const MIN_WINDOW_SIZE: i32 = 8;
+
 /// Decides whether and how a window is managed, combining rule results and heuristics.
 #[must_use]
 pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) -> Eligibility {
@@ -1666,12 +1676,26 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         // Managed once it is restored (a restore event re-evaluates it).
         return Eligibility::Ignore("minimized");
     }
-    // `float` decides how a window is managed, not whether: popups, menus and notifications of
-    // an application with an `exe`-wide float rule stay with the heuristics (ignored). Only a
-    // matching `manage` or `tile` rule (of any layer, wherever it comes) and the `manage` command
-    // take a window the heuristics would ignore; how it is managed follows the action, like
-    // komorebi's `manage_rules` with `floating_applications`.
-    let forced = outcome.forced || opts.forced || matches!(outcome.action, Some(RuleAction::Tile | RuleAction::Manage));
+    // Never managed, also not by `manage`: windows clicks go through (overlays, drag images),
+    // the drag image of the shell, and windows too small to arrange. Tessera must not move them
+    // or put them into a stack (an application's drag image appears and goes away many times
+    // during a drag).
+    if w.flags.transparent {
+        return Eligibility::Ignore("click-through window (WS_EX_TRANSPARENT)");
+    }
+    if DRAG_IMAGE_CLASSES.iter().any(|c| w.class.eq_ignore_ascii_case(c)) {
+        return Eligibility::Ignore("drag image");
+    }
+    if w.rect != crate::geometry::Rect::default() && (w.rect.width < MIN_WINDOW_SIZE || w.rect.height < MIN_WINDOW_SIZE)
+    {
+        return Eligibility::Ignore("too small");
+    }
+    // `float` and `tile` decide how a window is managed, not whether: popups, menus, drag images
+    // and notifications of an application with an `exe`-wide rule stay with the heuristics
+    // (ignored). Only a matching `manage` rule (of any layer, wherever it comes) and the `manage`
+    // command take a window the heuristics would ignore; how it is managed follows the action,
+    // like komorebi's `manage_rules` with `floating_applications`.
+    let forced = outcome.forced || opts.forced || outcome.action == Some(RuleAction::Manage);
     // `manage` with a geometry, or sticky: managed in any case, as a floating window.
     let floating = match outcome.action {
         Some(RuleAction::Float) => true,
@@ -1697,10 +1721,12 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         if w.flags.layered && !outcome.has_option(RuleOption::Layered) {
             return Eligibility::Ignore("layered window");
         }
-        if w.flags.dialog_frame || w.class == "#32770" {
+        // `tile` tiles what the heuristics would float (dialogs, non-resizable windows).
+        let tile = outcome.action == Some(RuleAction::Tile);
+        if !tile && (w.flags.dialog_frame || w.class == "#32770") {
             return Eligibility::Float;
         }
-        if opts.float_non_resizable && !w.flags.resizable {
+        if !tile && opts.float_non_resizable && !w.flags.resizable {
             return Eligibility::Float;
         }
     }
@@ -1911,6 +1937,21 @@ mod tests {
         assert_eq!(classify(&win("a", "b", "c"), &o, fo), Eligibility::Float);
         let tile_rule = RuleOutcome { action: Some(RuleAction::Tile), ..RuleOutcome::default() };
         assert_eq!(classify(&win("a", "b", "c"), &tile_rule, fo), Eligibility::Tile);
+        // `tile` tiles a dialog the heuristics float, but takes no window they ignore.
+        assert_eq!(classify(&dialog, &tile_rule, opts), Eligibility::Tile);
+        assert!(matches!(classify(&tool, &tile_rule, opts), Eligibility::Ignore(_)));
+        // Never managed, also not when forced: click-through windows, drag images, tiny windows.
+        let forced = ClassifyOptions { forced: true, ..opts };
+        let mut overlay = win("a.exe", "App", "Overlay");
+        overlay.flags.transparent = true;
+        let image = win("a.exe", "SysDragImage", "");
+        let mut tiny = win("a.exe", "App", "Tiny");
+        tiny.rect = crate::geometry::Rect::new(0, 0, 7, 300);
+        for w in [&overlay, &image, &tiny] {
+            assert!(matches!(classify(w, &manage, forced), Eligibility::Ignore(_)), "{w:?}");
+        }
+        tiny.rect = crate::geometry::Rect::new(0, 0, 8, 8);
+        assert_eq!(classify(&tiny, &o, opts), Eligibility::Tile, "8 x 8 pixels are enough");
 
         let sys = win("explorer.exe", "Shell_TrayWnd", "");
         assert!(matches!(classify(&sys, &manage, opts), Eligibility::Ignore(_)));

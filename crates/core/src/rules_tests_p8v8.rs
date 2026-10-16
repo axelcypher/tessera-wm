@@ -128,7 +128,10 @@ fn p8v8_an_ignore_wins_over_manage() {
     let rs = RuleSet::compile(&[exe_rule("x.exe", Some(RuleAction::Manage)), exe_rule("x.exe", Some(RuleAction::Ignore))])
         .unwrap();
     assert!(matches!(p8v8_classify(&rs, &w), Eligibility::Ignore(_)));
-    // `tile` forces it too, tiled.
+    // `tile` does not force it (since the report of 2026-10-17 on VS Code's drag image): it only
+    // says how a window the heuristics take is managed; with a `manage` of the community it tiles.
     let rs = RuleSet::compile(&[exe_rule("x.exe", Some(RuleAction::Tile))]).unwrap();
+    assert!(matches!(p8v8_classify(&rs, &w), Eligibility::Ignore(_)));
+    let rs = RuleSet::compile_layered(&base, &[exe_rule("x.exe", Some(RuleAction::Tile))]).unwrap();
     assert_eq!(p8v8_classify(&rs, &w), Eligibility::Tile);
 }

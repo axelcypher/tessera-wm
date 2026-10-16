@@ -51,6 +51,8 @@ pub struct WindowFlags {
     pub no_activate: bool,
     /// Has `WS_EX_LAYERED`.
     pub layered: bool,
+    /// Has `WS_EX_TRANSPARENT`: clicks go through it (overlays, drag images). Never managed.
+    pub transparent: bool,
     /// Has `WS_EX_TOPMOST`.
     pub topmost: bool,
     /// Has `WS_EX_DLGMODALFRAME`.

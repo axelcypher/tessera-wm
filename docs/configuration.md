@@ -626,19 +626,26 @@ Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-i
 |---|---|
 | `"ignore"` | Never manage the window. Wins over every other rule. |
 | `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, popup, ...) and tile it; with a `geometry` (or `sticky = true`) it floats. |
-| `"tile"` | Like `manage`, always tiled. |
+| `"tile"` | Tile the window if the heuristics manage it, also where they would let it float (a dialog). Like `float`, it does not take windows the heuristics ignore: an application's popups, menus and drag images stay unmanaged. |
 | `"float"` | Float the window if the heuristics manage it. Popups, menus, notifications, tool windows and other windows the heuristics ignore stay unmanaged and untouched, also with a `geometry`, `workspace` or `monitor` in the rule. |
 | (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |
 
-`float` decides *how* a window is managed, not *whether* (like komorebi's
-`floating_applications`): a rule such as `exe = "chrome.exe"`, `action = "float"` with a
-`geometry` floats Chrome's windows, but leaves its download bubble, menus and other popups where
-Chrome puts them. To take a window the heuristics ignore and let it float, use
+`float` and `tile` decide *how* a window is managed, not *whether* (like komorebi's
+`floating_applications`); only `manage` (and the `manage` command) takes a window the heuristics
+ignore. A rule such as `exe = "Code.exe"`, `action = "tile"`, `stack = "Code"` tiles VS Code's
+windows into their stack, but not the window that shows a tab while you drag it. Likewise a rule
+such as `exe = "chrome.exe"`, `action = "float"` with a `geometry` floats Chrome's windows, but
+leaves its download bubble, menus and other popups where Chrome puts them. To take a window the heuristics ignore and let it float, use
 `action = "manage"` with a `geometry` (or `sticky = true`), narrowed down to that window, for
 example by its `class` or `title`.
 
+Some windows are never managed, also not by `manage` or the `manage` command: windows that let
+clicks through (`WS_EX_TRANSPARENT`, such as overlays), drag images (class `SysDragImage`, the
+window in which Windows shows what is dragged, also for Chromium and Electron applications), and
+windows narrower or lower than 8 pixels. Tessera does not move them or put them into a stack.
+
 Whether a window is managed in any case follows from *all* matching rules: one with
-`action = "manage"` or `"tile"` is enough, in whatever order, also one of the community rules
+`action = "manage"` is enough, in whatever order, also one of the community rules
 (they manage some windows the heuristics would ignore, such as Everything or console windows).
 How it is managed follows the action that applies: a later `float`, `geometry` or
 `sticky = true` lets it float, as komorebi does for a window in both `manage_rules` and
