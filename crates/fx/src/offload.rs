@@ -151,11 +151,24 @@ pub fn scan_packages(search: &SearchFn, directories: &[PathBuf]) -> PackageScan 
     watch.dedup();
     let wallpapers = Registry::scan(PackageKind::Wallpaper, &wallpaper_dirs);
     let effects = Registry::scan(PackageKind::Effect, &effect_dirs);
-    let programs = [&wallpapers, &effects]
-        .into_iter()
-        .flat_map(|r| r.entries().map(move |e| ((r.kind(), e.package.name.clone()), Arc::new(e.package.program()))))
-        .collect();
+    let programs = programs_of(&[&wallpapers, &effects]);
     PackageScan { wallpapers, effects, programs, watch, generation: 0 }
+}
+
+/// The program of every package of `registries`.
+fn programs_of(registries: &[&Registry]) -> HashMap<(PackageKind, String), Arc<Program>> {
+    registries
+        .iter()
+        .flat_map(|r| r.entries().map(move |e| ((r.kind(), e.package.name.clone()), Arc::new(e.package.program()))))
+        .collect()
+}
+
+/// The programs of the built-in packages (they read no file), known before the first scan.
+#[must_use]
+pub fn builtin_programs() -> HashMap<(PackageKind, String), Arc<Program>> {
+    let (wallpapers, effects) =
+        (Registry::builtin_only(PackageKind::Wallpaper), Registry::builtin_only(PackageKind::Effect));
+    programs_of(&[&wallpapers, &effects])
 }
 
 /// Scans the packages on a helper thread and watches their directories for hot reload.

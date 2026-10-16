@@ -80,11 +80,12 @@ such as `-rc.1`.
   renderer or by the thread that answers `tesserac fx …` and pauses the wallpapers (only the cache
   of the built-in shaders under `%LOCALAPPDATA%` is read there, when a GPU device is created). At
   the start only the configuration file is read before the service runs; the wallpapers appear once
-  the packages are scanned, and `tesserac fx wallpapers`, `fx wallpaper <name>` and `fx effect
-  <name>` wait up to 2 s for a scan, so a package installed just before is found. The scene editor
-  chooses the file (with a file dialog), the fit, the colour and the fallback and previews images in
-  the size of the area they fill (the desktop canvas as the renderer builds it, also from
-  per-monitor `span` entries).
+  the packages are scanned (the LEDs start at once with a built-in effect or `source = "screen"`; an
+  effect of your own waits for the scan), and `tesserac fx wallpapers`, `fx effects`, `fx wallpaper
+  <name>` and `fx effect <name>` wait up to 2 s for a scan, so a package installed just before is
+  found. The scene editor chooses the file (with a file dialog), the fit, the colour and the
+  fallback and previews images in the size of the area they fill (the desktop canvas as the renderer
+  builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only its
   own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in the

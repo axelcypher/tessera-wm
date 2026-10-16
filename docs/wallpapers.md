@@ -891,7 +891,11 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   read by the renderer, when it creates its GPU device). This includes the start: only the
   configuration file itself is read before the service runs (the configuration check of the
   start does not look for image and video files), and the wallpapers appear once the package
-  directories are scanned. A replaced file is noticed by a helper thread the next time the plan
+  directories are scanned (with a directory on a drive that is away, about 20 seconds later;
+  the LEDs do not wait with a built-in effect or `source = "screen"`, an effect of your own or
+  `source = "wallpaper"` does). `tesserac fx wallpapers`, `fx effects`, `fx wallpaper <name>`
+  and `fx effect <name>` wait up to 2 seconds for a scan, so a package installed just before
+  is found. A replaced file is noticed by a helper thread the next time the plan
   is decided (a workspace switch, a pause) and then loaded again.
 * **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
   `color`) is shown instead. The configuration check warns about missing files and unknown file
