@@ -1,0 +1,77 @@
+diff --git a/crates/daemon/src/manager/sim.rs b/crates/daemon/src/manager/sim.rs
+index a2a265e..ab98f4b 100644
+--- a/crates/daemon/src/manager/sim.rs
++++ b/crates/daemon/src/manager/sim.rs
+@@ -407,6 +407,10 @@ enum StyleOp {
+     Titlebar(bool),
+     RestoreTitlebar,
+     Forget,
++    /// Review: `StyleCmd::RestoreToNormal` on the style worker (waits while the window hangs).
++    ReviewRestoreToNormal,
++    /// Review: `StyleCmd::ShowNoActivate` on the style worker (posted when the worker runs it).
++    ReviewShowNoActivate,
+ }
+ 
+ /// Mirror of the daemon's effect executor (`win::platform::WinPlatform`), its mover thread
+@@ -1218,7 +1222,11 @@ impl Sim {
+             && (self.exec.deferred_restore.contains(&w) || (hidden_by == Some(HidingBehaviour::Minimize) && shown));
+         if behind_placement {
+             self.exec.deferred_restore.remove(&w);
+-            self.post(w, Req::ShowNoActivate, Why::Layout);
++            if std::env::var_os("REVIEW_STYLE_SHOW").is_some() {
++                self.submit_style(w, StyleOp::ReviewShowNoActivate);
++            } else {
++                self.post(w, Req::ShowNoActivate, Why::Layout);
++            }
+             self.exec.restoring.insert(w);
+             return;
+         }
+@@ -1270,7 +1278,11 @@ impl Sim {
+         if self.exec.hidden.get(&w) == Some(&HidingBehaviour::Minimize) && f.minimized {
+             // Minimized by Tessera: the placement changes now; still marked (`unmaximize_now`
+             // at the show if the change has not run by then).
+-            self.post(w, Req::RestoreToNormal, Why::Layout);
++            if std::env::var_os("REVIEW_STYLE_SHOW").is_some() {
++                self.submit_style(w, StyleOp::ReviewRestoreToNormal);
++            } else {
++                self.post(w, Req::RestoreToNormal, Why::Layout);
++            }
+             self.exec.deferred_unmaximize.insert(w);
+             self.exec.placement_pending.insert(w);
+         } else if self.exec.hidden.contains_key(&w) || !f.visible {
+@@ -1367,6 +1379,26 @@ impl Sim {
+     /// but does not respond (`win::worker`: `set_alpha`, `reset_alpha`, `set_caption`).
+     fn style_execute(&mut self, w: WindowId, op: StyleOp) -> bool {
+         self.touch(w);
++        match op {
++            StyleOp::ReviewShowNoActivate => {
++                if self.windows.contains_key(&w) {
++                    self.post(w, Req::ShowNoActivate, Why::Layout);
++                }
++                return true;
++            }
++            StyleOp::ReviewRestoreToNormal => {
++                let Some(o) = self.windows.get_mut(&w) else { return true };
++                if !o.info.flags.minimized || !o.restore_maximized {
++                    return true;
++                }
++                if o.hung {
++                    return false;
++                }
++                o.restore_maximized = false;
++                return true;
++            }
++            _ => {}
++        }
+         let exec = &mut self.exec;
+         let mut confirm = false;
+         match (self.windows.get_mut(&w), op) {
+@@ -1378,7 +1410,7 @@ impl Sim {
+                 exec.layered.remove(&w);
+             }
+             (None, StyleOp::Titlebar(true) | StyleOp::RestoreTitlebar) => confirm = true,
+-            (None, _) => {}
++            (None, _) | (Some(_), StyleOp::ReviewRestoreToNormal | StyleOp::ReviewShowNoActivate) => {}
+             (Some(o), StyleOp::Alpha(Some(a))) => {
+                 if !exec.layered.contains(&w) {
+                     if o.layered {
