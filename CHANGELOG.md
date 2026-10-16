@@ -72,7 +72,7 @@ such as `-rc.1`.
   each custom layout.
 * Custom layouts can be resized: the resize commands and dragging an edge change the width of a
   column or the height of a row, and inside a column or row the border between two containers.
-  `balance` restores the sizes of the definition.
+  `balance` restores the sizes of the definition. Every custom layout keeps its own sizes.
 * Stackbars are drawn with per-pixel transparency (Direct2D and DirectWrite in a layered
   window, as smooth as the bar): translucent tabs, alpha `00` for invisible surfaces (clicks on
   them reach the window behind), antialiased text with an ellipsis for long titles, rounded upper

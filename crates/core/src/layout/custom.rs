@@ -17,8 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Axis, Rect};
 
-use super::LayoutParams;
-
 /// The role of a column or row in a custom layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -90,6 +88,18 @@ pub struct CustomRow {
     /// How the containers inside the row are arranged (default: side by side).
     #[serde(default = "row_split")]
     pub split: ColumnSplit,
+}
+
+/// The resize state of one custom layout. Empty lists mean "as configured".
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CustomParams {
+    /// Resize factors of the columns or rows (index = column or row of the definition; 1.0 when
+    /// unset).
+    pub tracks: Vec<f32>,
+    /// Relative sizes of the containers inside a column or row (index = container; 1.0 when
+    /// unset).
+    pub cells: Vec<f32>,
 }
 
 /// A user defined layout of columns or rows.
@@ -235,17 +245,17 @@ fn factor(v: &[f32], i: usize) -> f32 {
 
 impl Plan {
     /// Effective weights of the used tracks: the base weight times the resize factor.
-    pub fn track_weights(&self, params: &LayoutParams) -> Vec<f32> {
-        self.used.iter().zip(&self.base).map(|(t, b)| b * factor(&params.custom_tracks, *t)).collect()
+    pub fn track_weights(&self, params: &CustomParams) -> Vec<f32> {
+        self.used.iter().zip(&self.base).map(|(t, b)| b * factor(&params.tracks, *t)).collect()
     }
 
     /// Weights of the containers inside track `t`.
-    pub fn cell_weights(&self, t: usize, params: &LayoutParams) -> Vec<f32> {
-        self.cells[t].iter().map(|c| factor(&params.custom_cells, *c)).collect()
+    pub fn cell_weights(&self, t: usize, params: &CustomParams) -> Vec<f32> {
+        self.cells[t].iter().map(|c| factor(&params.cells, *c)).collect()
     }
 
     /// The rectangle of every used track (same order as `used`).
-    pub fn track_rects(&self, area: Rect, params: &LayoutParams) -> Vec<Rect> {
+    pub fn track_rects(&self, area: Rect, params: &CustomParams) -> Vec<Rect> {
         area.split_weighted(self.axis, &self.track_weights(params))
     }
 }
@@ -379,7 +389,7 @@ impl CustomLayout {
     /// Arranges `n` containers with the resize factors of `params`. The result is in container
     /// order (primary first, then the secondary tracks in their order, then the tertiary one).
     #[must_use]
-    pub fn arrange(&self, area: Rect, n: usize, params: &LayoutParams) -> Vec<Rect> {
+    pub fn arrange(&self, area: Rect, n: usize, params: &CustomParams) -> Vec<Rect> {
         if n == 0 {
             return Vec::new();
         }
@@ -430,7 +440,7 @@ mod tests {
     }
 
     fn arrange(layout: &CustomLayout, area: Rect, n: usize) -> Vec<Rect> {
-        layout.arrange(area, n, &LayoutParams::default())
+        layout.arrange(area, n, &CustomParams::default())
     }
 
     #[test]
@@ -595,11 +605,7 @@ mod tests {
 
     #[test]
     fn resize_factors_scale_tracks_and_cells() {
-        let params = LayoutParams {
-            custom_tracks: vec![1.0, 1.0, 2.0],
-            custom_cells: vec![1.0, 1.0, 3.0, 1.0],
-            ..LayoutParams::default()
-        };
+        let params = CustomParams { tracks: vec![1.0, 1.0, 2.0], cells: vec![1.0, 1.0, 3.0, 1.0] };
         let r = sample_rows().arrange(Rect::new(0, 0, 400, 1000), 4, &params);
         // Base 25 / 50 / 25, the tertiary row doubled: 20 % / 40 % / 40 %.
         assert_eq!(r[1].height, 200);
@@ -680,7 +686,7 @@ mod tests {
                                     tracks in proptest::collection::vec(0.05f32..20.0, 0..7),
                                     cells in proptest::collection::vec(0.05f32..20.0, 0..16)) {
             prop_assert!(layout.validate().is_ok(), "{layout:?}");
-            let params = LayoutParams { custom_tracks: tracks, custom_cells: cells, ..LayoutParams::default() };
+            let params = CustomParams { tracks, cells };
             let area = Rect::new(-1080, 40, w, h);
             let rects = layout.arrange(area, n, &params);
             prop_assert_eq!(rects.len(), n);
@@ -698,4 +704,6 @@ mod tests {
             prop_assert_eq!(plan.tracks[plan.owner[0].0].kind, ColumnKind::Primary);
         }
     }
+
+    include!("tests_p1v12.rs");
 }

@@ -447,7 +447,9 @@ without a container give their space to the others.
 
 The resize commands (and dragging an edge with the mouse) change the width of a column or the
 height of a row, and inside a column or row the border between two of its containers. `balance`
-restores the sizes of the definition.
+restores the sizes of the definition. A column or row never shrinks below 1 percent. Every
+custom layout of a workspace keeps its own sizes, also when the workspace switches to another
+layout and back.
 
 ## [border]
 

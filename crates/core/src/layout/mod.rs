@@ -11,6 +11,7 @@ mod custom;
 mod resize;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -18,7 +19,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use custom::{
-    ColumnKind, ColumnSplit, CustomColumn, CustomLayout, CustomLayoutError, CustomRow, Orientation, Percent,
+    ColumnKind, ColumnSplit, CustomColumn, CustomLayout, CustomLayoutError, CustomParams, CustomRow, Orientation,
+    Percent,
 };
 pub use resize::resize;
 
@@ -236,8 +238,9 @@ impl FromStr for FlipAxis {
 }
 
 /// Adjustable proportions of a workspace layout. Every field has a sensible default, so an empty
-/// value means "evenly balanced". Each layout family has its own field so that switching layouts
-/// does not distort the proportions of another layout.
+/// value means "evenly balanced". Each layout family has its own field, and every custom layout
+/// its own entry (by name), so that switching layouts does not distort the proportions of
+/// another layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LayoutParams {
@@ -255,12 +258,9 @@ pub struct LayoutParams {
     pub stack: Vec<f32>,
     /// Relative widths of the three ultrawide columns `[secondary, primary, stack]`.
     pub ultrawide: Vec<f32>,
-    /// Resize factors of the columns or rows of a custom layout (index = column or row of the
-    /// definition; 1.0 when unset).
-    pub custom_tracks: Vec<f32>,
-    /// Relative sizes of the containers inside a column or row of a custom layout (index =
-    /// container; 1.0 when unset).
-    pub custom_cells: Vec<f32>,
+    /// The resize state of the custom layouts, by layout name (a layout without an entry is
+    /// arranged as configured).
+    pub custom: BTreeMap<String, CustomParams>,
     /// First visible container of the scrolling layout.
     pub scroll_offset: usize,
 }
@@ -274,14 +274,19 @@ impl Default for LayoutParams {
             rows: Vec::new(),
             stack: Vec::new(),
             ultrawide: Vec::new(),
-            custom_tracks: Vec::new(),
-            custom_cells: Vec::new(),
+            custom: BTreeMap::new(),
             scroll_offset: 0,
         }
     }
 }
 
 impl LayoutParams {
+    /// The resize state of the custom layout `name` (empty if it was not resized).
+    #[must_use]
+    pub fn custom_params(&self, name: &str) -> Cow<'_, CustomParams> {
+        self.custom.get(name).map_or_else(|| Cow::Owned(CustomParams::default()), Cow::Borrowed)
+    }
+
     /// Ratio of BSP split `i` (0.5 when unset).
     #[must_use]
     pub fn split(&self, i: usize) -> f32 {
@@ -373,7 +378,7 @@ pub fn arrange(ctx: &LayoutContext<'_>) -> Vec<Option<Rect>> {
         Layout::UltrawideVerticalStack => ultrawide(area, n, ctx.params).into_iter().map(Some).collect(),
         Layout::Grid => grid(area, n).into_iter().map(Some).collect(),
         Layout::Scrolling => scrolling(area, n, ctx.params, ctx.scrolling_columns),
-        Layout::Custom(_) => match ctx.custom.map(|c| c.arrange(area, n, ctx.params)) {
+        Layout::Custom(name) => match ctx.custom.map(|c| c.arrange(area, n, &ctx.params.custom_params(name))) {
             // A custom layout must produce exactly one rectangle per container; anything else
             // (an invalid definition) falls back to BSP instead of hiding windows.
             Some(rects) if rects.len() == n => rects.into_iter().map(Some).collect(),
