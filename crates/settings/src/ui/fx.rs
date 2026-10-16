@@ -60,7 +60,7 @@ pub(crate) fn package_combo_with(
         Some(label) if current.is_empty() => label.to_owned(),
         _ => current.clone(),
     };
-    egui::ComboBox::from_id_salt(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+    widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         if let Some(label) = unset {
             if ui.selectable_label(current.is_empty(), label).clicked() && !current.is_empty() {
                 ctx.reset(path);
@@ -199,7 +199,7 @@ fn param_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ParamSpec
         }
         ParamType::Bool => {
             let mut b = current.as_ref().and_then(Value::as_bool).unwrap_or(false);
-            if ui.checkbox(&mut b, "").changed() {
+            if widgets::toggle(ui, &mut b).changed() {
                 ctx.set(path, Value::Boolean(b));
             }
         }
@@ -331,7 +331,7 @@ fn span_combo(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, choices: &[SpanCho
     let current = ctx.value(path);
     let selected = span_choice(choices, current.as_ref());
     let text = selected.and_then(|i| choices.get(i)).map_or("(unknown value)", |c| c.0);
-    egui::ComboBox::from_id_salt((path, "span")).selected_text(text).width(220.0).show_ui(ui, |ui| {
+    widgets::combo((path, "span")).selected_text(text).width(220.0).show_ui(ui, |ui| {
         for (i, choice) in choices.iter().enumerate() {
             if ui.selectable_label(selected == Some(i), choice.0).clicked() && selected != Some(i) {
                 match choice.1 {

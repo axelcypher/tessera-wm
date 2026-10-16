@@ -503,9 +503,9 @@ fn slider(
     }
 }
 
-fn checkbox(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool, text: &str) {
+fn toggle(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool, text: &str) {
     let mut v = current;
-    if ui.checkbox(&mut v, text).changed() {
+    if widgets::toggle_labeled(ui, &mut v, text).changed() {
         ctx.set(path, Value::Boolean(v));
     }
 }
@@ -665,12 +665,10 @@ fn take_dropped_files(ui: &Ui, ctx: &mut Ctx<'_>, scene: &KeyPath, count: usize,
 /// existing image file (also with Enter in the field).
 fn new_layer_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, list: &KeyPath, len: usize, base: &Path) {
     let mut add = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(s::NEW_LAYER);
-            let field = egui::TextEdit::singleline(&mut editor.new_layer)
-                .hint_text(s::NEW_LAYER_PLACEHOLDER)
-                .desired_width(360.0);
+            let field = widgets::field(&mut editor.new_layer).hint_text(s::NEW_LAYER_PLACEHOLDER).desired_width(360.0);
             let field = ui.add(field);
             if field.changed() {
                 editor.new_layer_error = None;
@@ -861,14 +859,11 @@ fn background_editor(
             ),
             |ui, ctx| {
                 let mut chosen = kind;
-                egui::ComboBox::from_id_salt((&bg, "kind")).selected_text(kind.label()).width(150.0).show_ui(
-                    ui,
-                    |ui| {
-                        for k in BackgroundKind::ALL {
-                            ui.selectable_value(&mut chosen, k, k.label());
-                        }
-                    },
-                );
+                widgets::combo((&bg, "kind")).selected_text(kind.label()).width(150.0).show_ui(ui, |ui| {
+                    for k in BackgroundKind::ALL {
+                        ui.selectable_value(&mut chosen, k, k.label());
+                    }
+                });
                 if chosen != kind {
                     let default =
                         ctx.value(&KeyPath::parse("wallpaper.default")).and_then(|v| v.as_str().map(str::to_owned));
@@ -975,7 +970,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     ui.horizontal(|ui| {
         ui.label("Scene");
         let shown = editor.selected.clone().unwrap_or_else(|| "(none yet)".into());
-        egui::ComboBox::from_id_salt("scene-select").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+        widgets::combo("scene-select").selected_text(shown).width(180.0).show_ui(ui, |ui| {
             for name in &names {
                 if ui.selectable_label(editor.selected.as_ref() == Some(name), name).clicked() {
                     editor.selected = Some(name.clone());
@@ -984,7 +979,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         });
         ui.add_enabled_ui(!locked, |ui| {
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut editor.new_name).hint_text("new-scene").desired_width(120.0));
+            ui.add(widgets::field(&mut editor.new_name).hint_text("new-scene").desired_width(120.0));
             let name = editor.new_name.trim().to_owned();
             let ok = valid_name(&name) && !names.contains(&name);
             let resp = ui.add_enabled(ok, egui::Button::new(format!("{} scene", s::ADD)));
@@ -1088,12 +1083,12 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             });
             let p = pp.key("invert");
             widgets::row(ui, ctx, &p, "Direction", Some("Normally the layers move away from the mouse, as if you looked past them; inverted, they move towards it."), |ui, ctx| {
-                checkbox(ui, ctx, &p, parallax.invert, "move towards the mouse");
+                toggle(ui, ctx, &p, parallax.invert, "move towards the mouse");
             });
             widgets::row(ui, ctx, &pp.key("x"), "Follow", None, |ui, ctx| {
                 ui.horizontal(|ui| {
-                    checkbox(ui, ctx, &pp.key("x"), parallax.x, "horizontally");
-                    checkbox(ui, ctx, &pp.key("y"), parallax.y, "vertically");
+                    toggle(ui, ctx, &pp.key("x"), parallax.x, "horizontally");
+                    toggle(ui, ctx, &pp.key("y"), parallax.y, "vertically");
                 });
             });
         });

@@ -474,7 +474,7 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     };
     let mut chosen: Option<Option<Value>> = None;
     let mut other = false;
-    egui::ComboBox::from_id_salt((path, "choice")).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    widgets::combo((path, "choice")).selected_text(shown).width(220.0).show_ui(ui, |ui| {
         if spec.optional && ui.selectable_label(current.is_none() && !typing, s::NOT_SET).clicked() {
             chosen = Some(None);
         }
@@ -521,7 +521,7 @@ fn other_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSpe
     match &spec.other {
         Some(Other::Text) => {
             let mut text = current.and_then(Value::as_str).unwrap_or_default().to_owned();
-            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
+            let resp = ui.add(widgets::field(&mut text).desired_width(200.0));
             if resp.changed() {
                 // An optional value that is emptied is removed (not written as "").
                 if text.is_empty() && spec.optional {
@@ -601,7 +601,7 @@ fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) 
             Some(free) => {
                 if !free.is_empty() {
                     let mut picked = None;
-                    egui::ComboBox::from_id_salt((path, "add")).selected_text(s::ADD).width(150.0).show_ui(ui, |ui| {
+                    widgets::combo((path, "add")).selected_text(s::ADD).width(150.0).show_ui(ui, |ui| {
                         for c in &free {
                             let resp = ui.selectable_label(false, &c.label);
                             let resp = match &c.hint {
@@ -769,8 +769,9 @@ pub(crate) fn element_title(v: &Value, index: usize) -> String {
     }
 }
 
-/// A collapsible section with `menu` (a "⋯" menu, drawn right of the title) in its header;
-/// it opens when the highlight is inside `path`. Returns what `menu` returned.
+/// A collapsible section on a card (a list element) with `menu` (a "⋯" menu, drawn right of the
+/// title) in its header; it opens when the highlight is inside `path`. Returns what `menu`
+/// returned.
 pub(crate) fn collapsing_with_menu<R: Default>(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -785,20 +786,23 @@ pub(crate) fn collapsing_with_menu<R: Default>(
     if ctx.highlight_inside(path) {
         state.set_open(true);
     }
-    let mut chosen = None;
-    let mut title_clicked = false;
-    let mut header = state.show_header(ui, |ui| {
-        let resp = ui.add(egui::Label::new(title).sense(egui::Sense::click()));
-        title_clicked = resp.clicked();
-        ctx.take_highlight(path, &resp);
-        chosen = Some(menu(ui, ctx));
-    });
-    // A click on the title opens and closes the section, like the triangle.
-    if title_clicked {
-        header.toggle();
-    }
-    header.body(|ui| body(ui, ctx));
-    chosen.unwrap_or_default()
+    widgets::card(ui, |ui| {
+        let mut chosen = None;
+        let mut title_clicked = false;
+        let mut header = state.show_header(ui, |ui| {
+            let resp = ui.add(egui::Label::new(title.strong()).sense(egui::Sense::click()));
+            title_clicked = resp.clicked();
+            ctx.take_highlight(path, &resp);
+            chosen = Some(menu(ui, ctx));
+        });
+        // A click on the title opens and closes the section, like the triangle.
+        if title_clicked {
+            header.toggle();
+        }
+        header.body(|ui| body(ui, ctx));
+        chosen.unwrap_or_default()
+    })
+    .inner
 }
 
 /// A list of tables: each element is a collapsible section with a "⋯" menu (move, remove).
@@ -888,7 +892,7 @@ fn map_entries(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, extra: Node<'_>, 
     let suggested = choices::key_source_for(path).map(|source| choices::choices(source, path, &ctx.known()));
     ui.horizontal(|ui| {
         let name = ctx.state.new_keys.entry(path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text(new_entry_hint(path)).desired_width(180.0));
+        ui.add(widgets::field(name).hint_text(new_entry_hint(path)).desired_width(180.0));
         if let Some(found) = &suggested
             && let Some(Value::String(picked)) = widgets::suggestions(ui, (path, "keys"), found)
         {

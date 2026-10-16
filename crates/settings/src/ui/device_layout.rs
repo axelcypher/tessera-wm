@@ -335,14 +335,11 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
         }
         ui.separator();
         ui.checkbox(&mut ed.snap_grid, "Snap to grid");
-        egui::ComboBox::from_id_salt("device-layout-grid")
-            .width(70.0)
-            .selected_text(format!("{} px", ed.grid))
-            .show_ui(ui, |ui| {
-                for g in GRIDS {
-                    ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
-                }
-            });
+        widgets::combo("device-layout-grid").width(70.0).selected_text(format!("{} px", ed.grid)).show_ui(ui, |ui| {
+            for g in GRIDS {
+                ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
+            }
+        });
         ui.checkbox(&mut ed.snap_edges, "Snap to edges").on_hover_text(
             "Edges and centres snap to the edges of monitors and other devices. Hold Alt to place freely.",
         );
@@ -1160,7 +1157,7 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
                     [("flip_x", "left ↔ right", item.device.flip_x), ("flip_y", "top ↕ bottom", item.device.flip_y)]
                 {
                     let mut v = current;
-                    if ui.checkbox(&mut v, label).changed() {
+                    if widgets::toggle_labeled(ui, &mut v, label).changed() {
                         let k = path.key(key);
                         if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
                     }
@@ -1171,7 +1168,7 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
     let p = path.key("layout");
     row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
         let current = item.device.layout;
-        egui::ComboBox::from_id_salt(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
+        widgets::combo(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
             for (shape, name, help) in SHAPES {
                 let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
                 let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));
@@ -1272,7 +1269,7 @@ const JSON_FILES: &[&str] = &["json"];
 fn layout_file_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, picking: &mut Option<(KeyPath, PickedFile)>) {
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let mut text = current.clone();
-    let field = egui::TextEdit::singleline(&mut text)
+    let field = widgets::field(&mut text)
         .hint_text("C:\\Users\\me\\qmk_firmware\\keyboards\\…\\keyboard.json")
         .desired_width(260.0);
     let resp = ui.add(field);
@@ -1390,16 +1387,15 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
             ui.label("New device:");
-            egui::ComboBox::from_id_salt("rgb-new-device-backend")
-                .selected_text(ed.new_backend.label())
-                .width(170.0)
-                .show_ui(ui, |ui| {
+            widgets::combo("rgb-new-device-backend").selected_text(ed.new_backend.label()).width(170.0).show_ui(
+                ui,
+                |ui| {
                     for b in RgbBackend::ALL {
                         ui.selectable_value(&mut ed.new_backend, b, b.label()).on_hover_text(backend_hint(b));
                     }
-                });
-            let field =
-                egui::TextEdit::singleline(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
+                },
+            );
+            let field = widgets::field(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
             ui.add(field).on_hover_text("The device's name (shown in the list and the status)");
             let add = ui
                 .button("Add device")

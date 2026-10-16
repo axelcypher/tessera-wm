@@ -157,7 +157,7 @@ const UNIT: (f32, f32) = (0.0, 1.0);
 /// A combo box of fixed choices stored as text.
 fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
     let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
-    egui::ComboBox::from_id_salt(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+    widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         for (value, label) in options {
             if ui.selectable_label(*value == current, *label).clicked() && *value != current {
                 ctx.set(path, Value::String((*value).to_owned()));
@@ -312,17 +312,14 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
         .filter_map(|c| c.value.as_integer().and_then(|i| usize::try_from(i).ok()).map(|i| (i, c.label.clone())))
         .collect();
     let mut add = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("New widget:");
-            egui::ComboBox::from_id_salt("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(
-                ui,
-                |ui| {
-                    for kind in WidgetKind::ALL {
-                        ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
-                    }
-                },
-            );
+            widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(ui, |ui| {
+                for kind in WidgetKind::ALL {
+                    ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
+                }
+            });
             ui.label("on");
             let shown = match editor.new_monitor {
                 None => "all monitors".to_owned(),
@@ -331,7 +328,7 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, lis
                     .find(|(m, _)| *m == i)
                     .map_or_else(|| format!("monitor {i}"), |(_, label)| format!("monitor {label}")),
             };
-            let combo = egui::ComboBox::from_id_salt("new-widget-monitor").selected_text(shown).width(220.0);
+            let combo = widgets::combo("new-widget-monitor").selected_text(shown).width(220.0);
             let resp = combo.show_ui(ui, |ui| {
                 ui.selectable_value(&mut editor.new_monitor, None, "all monitors");
                 for (i, label) in &monitors {
@@ -579,7 +576,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             |ui, ctx| {
                 let named = w.direction.name();
                 let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                egui::ComboBox::from_id_salt((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
+                widgets::combo((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
                     for name in ["left", "right", "up", "down"] {
                         if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
                             ctx.set(&p, Value::String(name.to_owned()));

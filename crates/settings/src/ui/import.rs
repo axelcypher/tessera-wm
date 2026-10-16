@@ -134,7 +134,7 @@ impl ImportDialog {
                 for (i, label) in LABELS.iter().enumerate() {
                     let hint = placeholder(i, &self.paths);
                     ui.label(*label);
-                    ui.add(egui::TextEdit::singleline(&mut self.paths[i]).desired_width(420.0).hint_text(hint));
+                    ui.add(widgets::field(&mut self.paths[i]).desired_width(420.0).hint_text(hint));
                     let busy = self.picking.is_some();
                     if ui.add_enabled(!busy, egui::Button::new("Browse…")).on_hover_text("Choose the file").clicked() {
                         let (kind, extensions) = FILE_KINDS[i];

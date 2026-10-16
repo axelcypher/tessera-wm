@@ -210,6 +210,9 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         let autostart = crate::autostart::Autostart::for_file(&startup.path);
+        // Segoe UI Variable (or Segoe UI) from the Windows font folder, read once; the built-in
+        // font without it.
+        theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let app = Self::create(&cc.egui_ctx, startup, autostart);
         crate::session_end::watch(&app.session_end);
         app
@@ -793,7 +796,7 @@ impl App {
             let can_save = !self.saving
                 && self.load_error.is_none()
                 && (typed || (!errors && (dirty || self.doc.origin() != Origin::Disk)));
-            let save = ui.add_enabled(can_save, egui::Button::new(RichText::new(s::SAVE).strong()));
+            let save = widgets::primary_button(ui, can_save, s::SAVE);
             let save =
                 if errors { save.on_disabled_hover_text(s::SAVE_BLOCKED) } else { save.on_hover_text(s::SAVE_HINT) };
             if save.clicked() {
@@ -865,31 +868,34 @@ impl App {
         if !self.state.search.trim().is_empty() {
             return;
         }
+        // Navigation entries follow each other closely (Scry: 2 px).
+        ui.spacing_mut().item_spacing.y = 1.0;
         for (group, pages) in Page::GROUPS {
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.label(RichText::new(group.to_uppercase()).small().weak());
+            ui.add_space(2.0);
             for &page in pages {
                 if page == Page::Other && !has_other {
                     continue;
                 }
                 let (errors, warnings) = self.page_counts(page);
-                let mut text = RichText::new(page.title());
-                if errors > 0 {
-                    text = text.color(widgets::error());
+                let raw = page == Page::Advanced && self.raw.has_unapplied();
+                let mut badge = match (errors, warnings) {
+                    (0, 0) => String::new(),
+                    (0, w) => format!("⚠{w}"),
+                    (e, _) => format!("⛔{e}"),
+                };
+                if raw {
+                    badge.push_str(if badge.is_empty() { "⏺" } else { " ⏺" });
                 }
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(self.page == page, text).clicked() {
-                        self.jump(page, None);
-                    }
-                    if errors > 0 {
-                        ui.label(RichText::new(format!("⛔{errors}")).color(widgets::error()).small());
-                    } else if warnings > 0 {
-                        ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::warning()).small());
-                    }
-                    if page == Page::Advanced && self.raw.has_unapplied() {
-                        ui.label(RichText::new("⏺").color(widgets::warning())).on_hover_text(s::RAW_UNAPPLIED);
-                    }
-                });
+                let color = if errors > 0 { widgets::error() } else { widgets::warning() };
+                let badge = (!badge.is_empty()).then_some((badge.as_str(), color));
+                let text_color = (errors > 0).then(widgets::error);
+                let resp = widgets::nav_item(ui, self.page == page, page.title(), text_color, badge);
+                let resp = if raw { resp.on_hover_text(s::RAW_UNAPPLIED) } else { resp };
+                if resp.clicked() {
+                    self.jump(page, None);
+                }
             }
         }
     }

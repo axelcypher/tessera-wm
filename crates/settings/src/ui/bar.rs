@@ -108,7 +108,7 @@ fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                         }
                     });
                 }
-                egui::ComboBox::from_id_salt((&path, "add")).selected_text(s::ADD).show_ui(ui, |ui| {
+                widgets::combo((&path, "add")).selected_text(s::ADD).show_ui(ui, |ui| {
                     for item in &available.items {
                         let resp = ui.selectable_label(false, &item.label);
                         let resp = match &item.hint {
@@ -195,11 +195,11 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
         ui.strong("New widget:");
         let name = ctx.state.new_keys.entry(widgets_path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text("name, e.g. clock2").desired_width(150.0));
+        ui.add(widgets::field(name).hint_text("name, e.g. clock2").desired_width(150.0));
         let name = name.trim().to_owned();
         let chosen = ctx.state.new_keys.get(&new_kind_key()).cloned().unwrap_or_else(|| "custom".to_owned());
         ui.label("of type");
-        egui::ComboBox::from_id_salt("new-widget-type").selected_text(&chosen).width(150.0).show_ui(ui, |ui| {
+        widgets::combo("new-widget-type").selected_text(&chosen).width(150.0).show_ui(ui, |ui| {
             for (kind, description) in &kinds {
                 let resp = ui.selectable_label(*kind == chosen, kind);
                 let resp = match description {
@@ -331,7 +331,7 @@ pub(crate) fn action_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, kind
         ActionForm::Mixed => "Actions and commands".to_owned(),
     };
     let mut chosen: Option<ActionForm> = None;
-    egui::ComboBox::from_id_salt((path, "action")).selected_text(shown).width(170.0).show_ui(ui, |ui| {
+    widgets::combo((path, "action")).selected_text(shown).width(170.0).show_ui(ui, |ui| {
         let entries = [
             (ActionForm::BuiltIn, s::DEFAULT_SUFFIX, "The widget's built-in behaviour (docs/bar.md, Mouse actions)"),
             (ActionForm::Nothing, "nothing", "The button does nothing"),
