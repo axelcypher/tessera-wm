@@ -370,6 +370,10 @@ pub enum StackbarMode {
 }
 
 /// Stackbar appearance.
+///
+/// The tabs are drawn with per-pixel alpha: the alpha channel of every colour counts
+/// (`"#1c1c20cc"` is a translucent tab; alpha `00` makes a surface invisible, and clicks on it
+/// reach the window below). The defaults follow the dark palette of the settings app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct StackbarSettings {
@@ -378,12 +382,20 @@ pub struct StackbarSettings {
     /// Height in logical pixels.
     #[schemars(range(min = 8, max = 200))]
     pub height: i32,
-    /// Width of each tab in logical pixels.
+    /// Maximum width of each tab in logical pixels (tabs get narrower when they do not fit).
     #[schemars(range(min = 20, max = 2000))]
     pub tab_width: i32,
+    /// Space between two tabs in logical pixels (default 4).
+    #[schemars(range(min = 0, max = 100))]
+    pub gap: i32,
+    /// Radius of the upper corners of the tabs in logical pixels (default 6; 0 = square).
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub corner_radius: f32,
+    /// Show the program icon at the left of each tab (default `true`).
+    pub show_icons: bool,
     /// Font family of the tab titles.
     pub font_family: String,
-    /// Font size of the tab titles.
+    /// Font size of the tab titles in points (default 10, about the size of the bar's text).
     #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
     /// Background colour of the focused window's tab.
@@ -402,12 +414,17 @@ impl Default for StackbarSettings {
             mode: StackbarMode::OnStack,
             height: 28,
             tab_width: 180,
+            gap: 4,
+            corner_radius: 6.0,
+            show_icons: true,
             font_family: "Segoe UI Variable Text".into(),
-            font_size: 12.0,
-            focused_background: Color::rgb(0x89, 0xb4, 0xfa),
-            focused_text: Color::rgb(0x1e, 0x1e, 0x2e),
-            unfocused_background: Color::rgb(0x31, 0x32, 0x44),
-            unfocused_text: Color::rgb(0xcd, 0xd6, 0xf4),
+            font_size: 10.0,
+            // The dark palette of the settings app: its primary accent (white text has more than
+            // 4.5:1 on it), and its page colour at 80 % with its text colour.
+            focused_background: Color::rgb(0x6a, 0x4b, 0xf0),
+            focused_text: Color::rgb(0xff, 0xff, 0xff),
+            unfocused_background: Color::rgba(0x1c, 0x1c, 0x20, 0xcc),
+            unfocused_text: Color::rgb(0xf2, 0xf2, 0xf5),
         }
     }
 }

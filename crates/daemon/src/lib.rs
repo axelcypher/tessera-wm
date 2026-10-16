@@ -40,6 +40,7 @@ pub mod motion;
 pub mod msg;
 pub mod platform;
 pub mod recovery;
+pub mod stackbar;
 pub mod store;
 pub mod style_queue;
 pub mod supervisor;

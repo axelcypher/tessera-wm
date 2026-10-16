@@ -321,6 +321,8 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     c.range_i("stackbar.height", i64::from(cfg.stackbar.height), 8, 200);
     c.range_i("stackbar.tab_width", i64::from(cfg.stackbar.tab_width), 20, 2000);
     c.range_f("stackbar.font_size", f64::from(cfg.stackbar.font_size), 4.0, 72.0);
+    c.range_i("stackbar.gap", i64::from(cfg.stackbar.gap), 0, 100);
+    c.range_f("stackbar.corner_radius", f64::from(cfg.stackbar.corner_radius), 0.0, 100.0);
 }
 
 /// Entries of a per-application binding that name the same application (`"Code"` and
