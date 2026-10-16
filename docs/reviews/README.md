@@ -14,22 +14,26 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core | 5 | 8.5 | **bestanden** | [phase-1-attempt-5.md](phase-1-attempt-5.md) |
 | 1 – tessera-core (Nachtrag: RV5-1 bis RV5-3, D-3, T-3) | 6 | 8.7 | **bestanden** | [phase-1-attempt-6.md](phase-1-attempt-6.md) |
 | 1 – tessera-core (Nachprüfung: RV6-1, T-4) | 7 | 8.9 | **bestanden** | [phase-1-attempt-7.md](phase-1-attempt-7.md) |
+| 1 – tessera-core (Nachprüfung: D-4, offene Property-Fälle) | 8 | 8.7 | **bestanden** | [phase-1-attempt-8.md](phase-1-attempt-8.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 4 | 8.7 | **bestanden** | [phase-2-attempt-4.md](phase-2-attempt-4.md) |
 | 2 – Konfiguration, IPC, Common, CLI (Nachtrag: V4-N1 bis N4, IPC-Namespace der Tests) | 5 | 8.9 | **bestanden** | [phase-2-attempt-5.md](phase-2-attempt-5.md) |
 | 2 – Konfiguration, IPC, Common, CLI (Nachprüfung: P2v5-N1) | 6 | 9.0 | **bestanden** | [phase-2-attempt-6.md](phase-2-attempt-6.md) |
+| 2 – Konfiguration, IPC, Common, CLI (Nachprüfung: P2v6-N1) | 7 | 9.0 | **bestanden** | [phase-2-attempt-7.md](phase-2-attempt-7.md) |
 | 3 – Windows-Daemon | 1 | 7.2 | nicht bestanden | [phase-3-attempt-1.md](phase-3-attempt-1.md) |
 | 3 – Windows-Daemon | 2 | 8.4 | nicht bestanden | [phase-3-attempt-2.md](phase-3-attempt-2.md) |
 | 3 – Windows-Daemon | 3 | 8.6 | **bestanden** | [phase-3-attempt-3.md](phase-3-attempt-3.md) |
 | 3 – Windows-Daemon (Nachtrag: R3-1 Teilfall 5, R3-3, R3-5) | 4 | 8.7 | **bestanden** | [phase-3-attempt-4.md](phase-3-attempt-4.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v4-N1, `unmaximize_now`) | 5 | 8.8 | **bestanden** | [phase-3-attempt-5.md](phase-3-attempt-5.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v5-N1) | 6 | 8.8 | **bestanden** | [phase-3-attempt-6.md](phase-3-attempt-6.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
 | 4 – Statusleiste tessera-bar (Nachtrag: V3-N1 bis N5) | 4 | 8.8 | **bestanden** | [phase-4-attempt-4.md](phase-4-attempt-4.md) |
 | 4 – Statusleiste tessera-bar (Nachprüfung: P4v4-N1 bis N4) | 5 | 8.9 | **bestanden** | [phase-4-attempt-5.md](phase-4-attempt-5.md) |
+| 4 – Statusleiste tessera-bar (Nachprüfung: P4v5-N1) | 6 | 8.9 | **bestanden** | [phase-4-attempt-6.md](phase-4-attempt-6.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -58,6 +62,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachprüfung: P8v3-N1 bis N6) | 4 | 8.9 | **bestanden** | [phase-8-attempt-4.md](phase-8-attempt-4.md) |
 | 8 – Community-Regeln (Nachtrag: P8v4-N1 bis N3) | 5 | 9.0 | **bestanden** | [phase-8-attempt-5.md](phase-8-attempt-5.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
+| 8 – Community-Regeln (Nachprüfung: P8v6-N1) | 7 | 9.0 | **bestanden** | [phase-8-attempt-7.md](phase-8-attempt-7.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -79,6 +84,7 @@ abgelegt und begründet die vergebene Note.
 | 12 – RGB-Canvas (Nachprüfung: P12v3-N1/N2) | 4 | 9.1 | **bestanden** | [phase-12-attempt-4.md](phase-12-attempt-4.md) |
 | 12 – RGB-Canvas (Nachprüfung: P12v4-N1) | 5 | 9.1 | **bestanden** | [phase-12-attempt-5.md](phase-12-attempt-5.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (`stack`) | 1 | 8.7 | **bestanden** | [phase-13-attempt-1.md](phase-13-attempt-1.md) |
+| 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 
 ## Offene Punkte (Stand 15.10.2026)
 
@@ -120,6 +126,29 @@ abgelegt und begründet die vergebene Note.
   (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
   P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
   (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
+- **Nachprüfung Kern, Daemon, Stapel-Gruppen am 17.10.2026 (Versuche 13/2, 1/8, 3/6, 8/7, 2/7,
+  4/6):** bestanden (9.0, 8.7, 8.8, 9.0, 9.0, 8.9); P13-M1, P13-N1 bis N4, D-4, P3v5-N1, P8v6-N1,
+  P2v6-N1 und P4v5-N1 behoben. Die beiden offenen Property-Fälle sind geklärt: (a) ist echt
+  (P3v6-N2), (b) ein Artefakt des Testgerüsts (T-5); die weitere Suche fand P1v8-N2/N3. Der
+  Ausschluss in `8144c6c` verdeckt einen echten Kernfehler (P1v8-N1). Offen, alle niedrig:
+  - P13v2-N1: Ein erzwungener Beitritt versteckt das verschobene Fenster, wenn es selbst
+    fokussiert ist (`events.rs:748-751`); danach kein Fokus.
+  - P13v2-N2: Ein Gruppenstapel von vor `toggle-tiling` bleibt ohne Stackbar; die Doku sagt
+    „nothing is stacked“.
+  - P13v2-N3: Der Ausschluss in `tests_stack.rs:842-847` nennt keinen Befund.
+  - P1v8-N1: `app_hidden` überlebt keinen Neustart; ein von der Anwendung verstecktes Fenster
+    gilt danach als von Tessera versteckt (Modus `minimize`).
+  - P1v8-N2: `manage` mit veralteter Vordergrund-Info; ein zuvor maximiertes Fenster bleibt
+    maximiert in Kachelgröße.
+  - P1v8-N3: Beim Parken verliert ein verstecktes, maximiertes Stapelfenster seinen Marker.
+  - P1v8-N4: `update_settings` ohne Zeitstempel; nach über 2,5 s Leerlauf gelten die Echos
+    eines Reloads als Fensterereignisse, eine `enforce`-Regel stapelt um.
+  - T-5: Das Testgerüst maximiert unsichtbare Fenster, der Daemon ignoriert das.
+  - P3v6-N1 (vermutet): `RestoreToNormal` kann ein gerade gezeigtes Fenster wieder minimieren.
+  - P3v6-N2: Nach `toggle-float` verwirft ein veraltetes `LocationChanged` über
+    `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
+    Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
+  - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
 - **Nachprüfung fx und RGB am 17.10.2026 (Versuche 11/4, 12/5, 5/9):** `b7e1ab3`, `eca2219` und
   `75c8699` bestanden (9.2, 9.1, 9.0); P11v3-N1 bis N3 und P12v4-N1 behoben. Offen, alle niedrig:
   - P11v4-N1: Vor dem ersten Scan gibt es keine Ausgabe; liegt ein Paketverzeichnis auf einem
