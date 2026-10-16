@@ -192,6 +192,13 @@ pub struct WinPlatform {
     /// still be queued, so a position is applied at once (queued behind it) instead of being
     /// deferred to a show that already happened.
     restoring: HashSet<WindowId>,
+    /// Windows this executor asked to minimize for the user (`Effect::Minimize`) that have not
+    /// been restored since: the request may still be queued, so the window may look restored
+    /// although it is about to be minimized (see [`Self::unmaximize_now`]).
+    minimizing: HashSet<WindowId>,
+    /// Windows whose maximization must end when they are restored: it was to end while a
+    /// minimize was still queued (see [`Self::unmaximize_now`]).
+    unmaximize_restored: HashSet<WindowId>,
     /// Windows the style worker was asked to change (it only needs to forget those).
     styled: HashSet<WindowId>,
     dwm_border_unsupported: bool,
@@ -228,6 +235,8 @@ impl WinPlatform {
             deferred_unmaximize: HashSet::new(),
             unhiding: HashSet::new(),
             restoring: HashSet::new(),
+            minimizing: HashSet::new(),
+            unmaximize_restored: HashSet::new(),
             styled: HashSet::new(),
             dwm_border_unsupported: false,
             descriptions: Descriptions::spawn(info::file_description),
@@ -320,9 +329,12 @@ impl WinPlatform {
         // Hidden with `SW_HIDE` (by this executor, or by a previous instance if invisible).
         let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !is_visible(h));
         let unmaximize = self.deferred_unmaximize.remove(&w);
+        // Showing a window hidden with `SW_HIDE` (`SW_SHOWNA`) does not undo a minimize for the
+        // user that may still be queued (`minimizing` stays); a restore does.
         let posted = if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
             self.restoring.insert(w);
+            self.minimizing.remove(&w);
             if unmaximize {
                 // Queued behind the restore, which may return the window to the maximized state.
                 self.unmaximize_now(w, h, true);
@@ -334,6 +346,7 @@ impl WinPlatform {
                     let posted = undo_hide_of(h, how, shown);
                     if posted && how == HidingBehaviour::Minimize {
                         self.restoring.insert(w);
+                        self.minimizing.remove(&w);
                     }
                     posted
                 }
@@ -424,6 +437,13 @@ impl WinPlatform {
         if iconic && !restoring {
             // Minimized (by the user): stay minimized, but restore to the normal size later.
             self.restore_to_normal(w, h);
+        } else if !restoring && self.minimizing.contains(&w) {
+            // A minimize this executor posted for the user may still be queued: a restore now
+            // would run after it and undo the user's minimize. The placement is changed once the
+            // window is minimized (if the style worker comes too early, nothing changes), and
+            // the maximization ends at the latest when the window is restored.
+            self.restore_to_normal(w, h);
+            self.unmaximize_restored.insert(w);
         } else if (iconic && restores_maximized(h)) || is_zoomed(h) {
             // Maximized, or being restored to the maximized state (the placement was not changed
             // before, or not yet: a change on the style worker now could come after that restore
@@ -454,6 +474,7 @@ impl WinPlatform {
         } else {
             show_async(h, SW_SHOWNOACTIVATE);
             self.restoring.insert(w);
+            self.minimizing.remove(&w);
             if self.deferred_unmaximize.remove(&w) {
                 // Deferred while the window was invisible; it is shown now.
                 self.unmaximize_now(w, h, true);
@@ -685,8 +706,14 @@ impl Platform for WinPlatform {
             }
             // Both would show an invisible window: its application hid it after the user's
             // request was issued (the notification is still on its way).
-            Effect::Minimize(w) if is_visible(hwnd(w)) => show_async(hwnd(w), SW_MINIMIZE),
-            Effect::Maximize(w) if is_visible(hwnd(w)) => show_async(hwnd(w), SW_MAXIMIZE),
+            Effect::Minimize(w) if is_visible(hwnd(w)) => {
+                show_async(hwnd(w), SW_MINIMIZE);
+                self.minimizing.insert(w);
+            }
+            Effect::Maximize(w) if is_visible(hwnd(w)) => {
+                show_async(hwnd(w), SW_MAXIMIZE);
+                self.minimizing.remove(&w);
+            }
             Effect::Minimize(_) | Effect::Maximize(_) => {}
             Effect::Restore(w) => self.restore(w),
             Effect::Unmaximize(w) => self.unmaximize(w),
@@ -811,6 +838,8 @@ impl Platform for WinPlatform {
         self.release_window(window);
         self.earlier_targets.remove(&window);
         self.offsets.remove(&window);
+        self.minimizing.remove(&window);
+        self.unmaximize_restored.remove(&window);
         if self.styled.remove(&window) {
             self.style.send(StyleCmd::Forget(hwnd(window).0 as isize));
         }
@@ -837,7 +866,9 @@ impl Platform for WinPlatform {
         let h = hwnd(window);
         if self.deferred_unmaximize.remove(&window) && is_visible(h) {
             // Shown without a show of Tessera's (the user restored it, its application showed
-            // it): the maximization the core asked to end while it was hidden ends now.
+            // it): the maximization the core asked to end while it was hidden ends now. Released
+            // because of a minimize for the user that may still be queued, it ends without
+            // undoing that minimize (`unmaximize_now`).
             self.unmaximize_now(window, h, false);
         }
         self.release_window(window);
@@ -845,6 +876,12 @@ impl Platform for WinPlatform {
 
     fn window_restored(&mut self, window: WindowId) {
         let h = hwnd(window);
+        self.minimizing.remove(&window);
+        if self.unmaximize_restored.remove(&window) && !is_iconic(h) && is_zoomed(h) {
+            // Restored to the maximized state that was to end while a minimize was queued.
+            self.unmaximize_now(window, h, false);
+            return;
+        }
         if is_iconic(h) || is_zoomed(h) {
             // Minimized again meanwhile, or restored to the maximized state (not positioned).
             return;
