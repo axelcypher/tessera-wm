@@ -126,7 +126,9 @@ pub enum Effect {
     },
     /// Minimize a window.
     Minimize(WindowId),
-    /// Maximize a window natively.
+    /// Maximize a window natively. The Windows daemon leaves an invisible window (hidden with
+    /// `SW_HIDE`) alone; a minimized one (also one minimize-hiding keeps minimized) is restored
+    /// to the maximized state, which brings it on screen.
     Maximize(WindowId),
     /// Restore a minimized or maximized window (an explicit user request such as `focus-app`).
     /// A hidden window must stay hidden: the restore is applied when the window is shown again.

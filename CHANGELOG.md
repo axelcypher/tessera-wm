@@ -55,9 +55,11 @@ such as `-rc.1`.
   `enforce = "always"` rule brings it there) joins the stack of another window of its group on
   that workspace, the one focused last if there are several; without one it gets a tile of its
   own as before. A new window comes to the front and takes the focus; an enforced move joins
-  behind the window in front, so the focus stays. The group goes before `general.new_window` and
-  `slot`; floating, sticky and ignored windows are not stacked, nor is anything on a workspace
-  without tiling, and `tesserac check` warns about such rules and about empty group names.
+  behind the window in front, so the focus stays (the window you are working in comes to the
+  front of a stack on screen and keeps the focus). The group goes before `general.new_window` and
+  `slot`; floating, sticky and ignored windows are not stacked, nor is anything new on a
+  workspace without tiling (stacks made before tiling was switched off stay, without
+  stackbars), and `tesserac check` warns about such rules and about empty group names.
   Group names ignore surrounding spaces and the case of ASCII letters, like workspace names.
   Stacks the user takes apart stay apart; session restore and reconnected monitors keep the
   stacks. The *App rules* page edits the group with suggestions of the groups in use.
@@ -340,6 +342,30 @@ such as `-rc.1`.
   regular way, as with `tesserac stop`, while the installer waits for the process to exit.
 
 ### Fixed
+
+* Window manager, after a restart: with `window_hiding = "minimize"`, a window that Tessera kept
+  minimized and that its application then hid (closed to the tray) was taken over as one Tessera
+  had hidden; showing its workspace left a gap where the invisible window was. It is now let go
+  when it would come into view, as before the restart. A window Tessera minimized shortly before
+  it was moved to another virtual desktop is no longer taken for one you minimized (and stays
+  managed after a restart).
+* Window manager, maximized windows: `manage` of a window you had maximized yourself put it into
+  a tile while it stayed maximized (Tessera did not know it was maximized); it now keeps its
+  maximization. A maximized window behind another one in a stack that went to another virtual
+  desktop and back, or that came to the front when the window in front was closed to the tray,
+  stayed maximized at the size of its tile when it was shown (`unstack`, for example); it now
+  keeps its maximization there too. A window maximized with `toggle-maximize` no longer stays
+  maximized in a tile when you maximize another window of the workspace right after.
+* Window manager: a reload of the configuration after more than 2.5 seconds without any window
+  event took Tessera's own show and hide notifications for the windows' own, and a rule with
+  `enforce = "always"` could move a window out of its stack.
+* Windows of a workspace without tiling, floating windows and the scratchpad: a late
+  notification of a move Tessera itself had asked for a moment before could make Tessera forget
+  where it was putting the window, so that a window minimized at that moment came back at its
+  old place. A move of your own (`Win+Arrow`) is still noticed.
+* With `window_hiding = "minimize"`, a minimized, maximized window that Tessera shows again is
+  restored after its maximization was ended and no longer appears maximized for a moment; the
+  end of the maximization can no longer minimize a window that was shown at the same time.
 
 * Settings application: a number outside its range (for example `port = 70000` of an RGB
   device) was set to the nearest allowed value as soon as its page was shown, which changed the

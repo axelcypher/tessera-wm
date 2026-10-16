@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+#
+# random_desktop_sessions_hide, found on 2026-10-16 (review phase 3, attempt 6, P3v6-N2): after
+# toggle-float a stale LocationChanged of Tessera's own earlier move dropped the new target.
+cc 5c97fa7f47acdc8ced89cd646e885cb1e3f559d7efc5144b8b5e7637ef476dbe # shrinks to initial = [(0, App)], steps = [Command(242), Deliver(1), Command(54), Run(0), Run(0), Deliver(3), Hotkey(136), Run(0), Wait(0), Spawn { slot: 0, kind: Helper, variant: 1, share: None }, Explode, Command(243), Run(0), Run(0), Run(0), Settle, AppShow(0), Deliver(2), Run(0)]

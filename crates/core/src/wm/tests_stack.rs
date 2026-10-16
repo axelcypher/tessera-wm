@@ -39,7 +39,7 @@ fn containers(h: &Harness, mi: usize, wi: usize) -> Vec<Vec<WindowId>> {
 #[test]
 fn stack_group_windows_share_a_stack() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let editor = h.spawn(1, "editor.exe");
     let discord = h.spawn(2, "Discord.exe");
     assert_eq!(containers(&h, 0, 0), [vec![editor], vec![discord]], "the first window of a group gets a tile");
@@ -65,7 +65,7 @@ fn stack_group_goes_before_new_window_and_slot() {
     s.general.new_window = crate::settings::NewWindowBehaviour::Append;
     s.rules[1].slot = Some(0);
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let editor = h.spawn(1, "editor.exe");
     // No stack of the group yet: a tile of its own, also with new_window = append.
     let discord = h.spawn(2, "Discord.exe");
@@ -85,7 +85,7 @@ fn stack_group_slot_applies_without_a_stack() {
     let mut s = stack_settings();
     s.rules[0].slot = Some(0);
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let editor = h.spawn(1, "editor.exe");
     let discord = h.spawn(2, "Discord.exe");
     assert_eq!(containers(&h, 0, 0), [vec![discord], vec![editor]], "slot 0 places the first window of the group");
@@ -94,7 +94,7 @@ fn stack_group_slot_applies_without_a_stack() {
 #[test]
 fn stack_group_joins_the_most_recently_focused_stack() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     // The user takes Telegram out of the stack: two stacks of the group.
@@ -116,7 +116,7 @@ fn stack_group_joins_the_most_recently_focused_stack() {
 #[test]
 fn stack_groups_apply_per_workspace() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     h.cmd("focus-workspace 1").unwrap();
     let telegram = h.spawn(2, "Telegram.exe");
@@ -131,7 +131,7 @@ fn group_names_ignore_case_and_spaces() {
     // A blank group name is ignored (the validation warns about it).
     s.rules.push(stack_rule("blank.exe", "  "));
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     assert_eq!(containers(&h, 0, 0), [vec![discord, telegram]]);
@@ -149,7 +149,7 @@ fn group_names_ignore_the_case_of_ascii_letters_only() {
     s.rules[1].stack = Some("ÄRZTE".into());
     s.rules.push(stack_rule("other.exe", "Ärzte"));
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     assert_eq!(containers(&h, 0, 0), [vec![discord], vec![telegram]]);
@@ -163,7 +163,7 @@ fn floating_and_sticky_windows_do_not_stack() {
     s.rules.push(Rule { action: Some(RuleAction::Float), ..stack_rule("floaty.exe", "chat") });
     s.rules.push(Rule { sticky: Some(true), ..stack_rule("pinned.exe", "chat") });
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let floaty = h.spawn(1, "floaty.exe");
     assert!(matches!(h.wm.locate(floaty), Some(Location::Floating { .. })));
     let pinned = h.spawn(2, "pinned.exe");
@@ -182,13 +182,13 @@ fn floating_and_sticky_windows_do_not_stack() {
 #[test]
 fn stack_groups_do_not_restack_on_their_own() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     h.cmd("unstack").unwrap();
     let before = containers(&h, 0, 0);
     assert_eq!(before, [vec![discord], vec![telegram]]);
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     h.cmd("retile").unwrap();
     h.cmd("focus-workspace 1").unwrap();
     h.cmd("focus-workspace 0").unwrap();
@@ -205,7 +205,7 @@ fn an_enforced_rule_brings_the_window_into_the_group_stack() {
         ..stack_rule("Telegram.exe", "media")
     });
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     assert_eq!(containers(&h, 0, 0), [vec![discord, telegram]]);
@@ -235,7 +235,7 @@ fn an_enforced_join_into_the_focused_stack_keeps_the_focus() {
         ..stack_rule("Telegram.exe", "chat")
     });
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     assert_eq!(h.workspace_of(telegram), Some((0, 1)));
@@ -264,7 +264,7 @@ fn no_stacking_on_a_workspace_without_tiling() {
     let mut s = stack_settings();
     s.general.new_window = crate::settings::NewWindowBehaviour::Append;
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     h.cmd("toggle-tiling").unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
@@ -292,7 +292,7 @@ fn an_enforced_move_to_a_workspace_without_tiling_creates_a_tile() {
         ..stack_rule("Telegram.exe", "media")
     });
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let telegram = h.spawn(1, "Telegram.exe");
     h.cmd("focus-workspace 1").unwrap();
     let spotify = h.spawn(2, "Spotify.exe");
@@ -314,7 +314,7 @@ fn an_enforced_rule_without_a_group_stack_creates_a_tile() {
         ..stack_rule("Telegram.exe", "chat")
     });
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let telegram = h.spawn(1, "Telegram.exe");
     assert_eq!(containers(&h, 0, 1), [vec![telegram]]);
     // The user moves it away; the next show brings it back (enforce = "always").
@@ -335,7 +335,7 @@ fn an_enforced_rule_without_a_group_stack_creates_a_tile() {
 #[test]
 fn restored_session_keeps_group_stacks() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     let editor = h.spawn(3, "editor.exe");
@@ -363,7 +363,7 @@ fn monitor_round_trip_keeps_group_stacks() {
         ..MonitorSettings::default()
     });
     let mut h = Harness::dual();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     h.cmd("focus-monitor 1").unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
@@ -408,7 +408,7 @@ fn a_placed_window_with_a_group_lifts_a_community_ignore() {
     let mut s = stack_settings();
     s.rules.push(stack_rule("Zoom.exe", "chat"));
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     h.wm.set_community_rules(&[Rule {
         exe: Some(Matcher::Equals("zoom.exe".into())),
         action: Some(RuleAction::Ignore),
@@ -428,7 +428,7 @@ fn a_placed_window_with_a_group_lifts_a_community_ignore() {
 #[test]
 fn stack_group_join_in_monocle_brings_the_stack_into_view() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let editor = h.spawn(2, "editor.exe");
     h.cmd("toggle-monocle").unwrap();
@@ -447,7 +447,7 @@ fn stack_group_join_in_scrolling_scrolls_the_stack_into_view() {
     let mut s = stack_settings();
     s.layout.scrolling_columns = 2;
     let mut h = Harness::single();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     h.cmd("change-layout scrolling").unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let a = h.spawn(2, "a.exe");
@@ -466,7 +466,7 @@ fn stack_group_join_in_scrolling_scrolls_the_stack_into_view() {
 #[test]
 fn stack_group_join_a_stack_whose_front_window_is_maximized() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let editor = h.spawn(2, "editor.exe");
     h.click(discord);
@@ -494,7 +494,7 @@ fn stack_group_join_a_stack_whose_front_window_is_maximized() {
 #[test]
 fn stack_group_join_a_stack_whose_front_window_is_fullscreen() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     h.toggle_fullscreen(discord);
     assert!(h.os[&discord].info.flags.fullscreen);
@@ -516,7 +516,7 @@ fn stack_group_join_on_a_hidden_workspace_of_another_monitor() {
         r.workspace = Some(WorkspaceRef::Name("chat".into()));
     }
     let mut h = Harness::dual();
-    h.wm.update_settings(s).unwrap();
+    h.wm.update_settings(s, h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     assert_eq!(h.workspace_of(discord), Some((1, 1)));
     assert!(!h.os_visible(discord));
@@ -535,7 +535,7 @@ fn stack_group_join_on_a_hidden_workspace_of_another_monitor() {
 #[test]
 fn a_parked_group_window_returns_to_its_own_spot() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let editor = h.spawn(2, "editor.exe");
     h.os.get_mut(&discord).unwrap().info.flags.cloaked = true;
@@ -556,7 +556,7 @@ fn a_parked_group_window_returns_to_its_own_spot() {
 #[test]
 fn a_group_stack_survives_a_virtual_desktop_round_trip() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let editor = h.spawn(2, "editor.exe");
     let telegram = h.spawn(3, "Telegram.exe");
@@ -573,7 +573,7 @@ fn a_group_stack_survives_a_virtual_desktop_round_trip() {
 #[test]
 fn after_a_restart_the_focused_container_decides() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     h.cmd("unstack").unwrap();
@@ -592,7 +592,7 @@ fn after_a_restart_the_focused_container_decides() {
 #[test]
 fn toggle_float_back_does_not_stack() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     h.cmd("unstack").unwrap();
@@ -609,7 +609,7 @@ fn toggle_float_back_does_not_stack() {
 fn an_application_hide_and_show_stacks_again() {
     let mut h = Harness::single();
     assert_eq!(h.hiding, HidingBehaviour::Hide);
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     h.cmd("unstack").unwrap();
@@ -627,7 +627,7 @@ fn an_application_hide_and_show_stacks_again() {
 #[test]
 fn restoring_a_minimized_window_does_not_stack() {
     let mut h = Harness::single();
-    h.wm.update_settings(stack_settings()).unwrap();
+    h.wm.update_settings(stack_settings(), h.now).unwrap();
     let discord = h.spawn(1, "Discord.exe");
     let telegram = h.spawn(2, "Telegram.exe");
     h.cmd("unstack").unwrap();
@@ -727,7 +727,9 @@ fn stack_restart(h: &mut Harness, settings: &WmSettings) {
     let alive: BTreeMap<WindowId, WindowInfo> =
         session.window_ids().into_iter().filter(|id| h.os.contains_key(id)).map(|id| (id, h.info(id))).collect();
     let monitors: Vec<MonitorInfo> = h.wm.monitors().iter().map(|m| m.info.clone()).collect();
-    let tessera_hidden: Vec<WindowId> = h.wm.hidden_windows().collect();
+    // The daemon's recovery list (see `rv3_restart`).
+    let tessera_hidden: Vec<WindowId> = h.exec_hidden.iter().copied().collect();
+    let released: Vec<WindowId> = h.wm.released_minimized().collect();
     let mut wm = WindowManager::new(settings.clone()).unwrap();
     h.tick();
     wm.handle_event(Event::MonitorsChanged(monitors), h.now);
@@ -752,6 +754,7 @@ fn stack_restart(h: &mut Harness, settings: &WmSettings) {
             h.settle();
         }
     }
+    carry_over_released_minimized(h, &released);
     h.flush();
 }
 
@@ -791,8 +794,6 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
         let n = usize::try_from(id.0.checked_sub(1)?).ok()?;
         groups.get(n).copied().flatten().map(group_name)
     };
-    // Whether echoes were delayed at some point of the session.
-    let mut delayed = false;
     for op in ops {
         let before = tiled_by_workspace(&h);
         let pairs_before = stack_pairs(&h);
@@ -805,7 +806,6 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
                     h.flush();
                 }
                 h.immediate = *immediate;
-                delayed |= !*immediate;
             }
             StackOp::Base(Op::TimeJump) => h.now += 3_000,
             StackOp::Base(Op::SpawnBatched(n)) => rv4_spawn_batched(&mut h, *n),
@@ -814,6 +814,7 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
                 placing = false;
                 let id = w(u64::from(*n) + 1);
                 if h.os_visible(id) && !h.os[&id].info.flags.maximized && !h.os[&id].info.flags.fullscreen {
+                    report_state_before_user_change(&mut h, id);
                     let r = h.rect(id);
                     let m = rv3_monitor_rect_of(&h, &r)
                         .or_else(|| h.wm.monitors().first().map(|m| m.info.rect))
@@ -829,6 +830,7 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
                 placing = false;
                 let id = w(u64::from(*n) + 1);
                 if h.os_visible(id) && h.os[&id].info.flags.maximized {
+                    report_state_before_user_change(&mut h, id);
                     h.os.get_mut(&id).unwrap().info.flags.maximized = false;
                     let info = h.info(id);
                     h.event(Event::WindowStateChanged(info));
@@ -837,14 +839,9 @@ fn run_stack_ops(hiding: HidingBehaviour, groups: &[Option<u8>], append: bool, o
             StackOp::Reload => {
                 placing = false;
                 h.tick();
-                h.wm.update_settings(s.clone()).unwrap();
+                h.wm.update_settings(s.clone(), h.now).unwrap();
                 h.settle();
             }
-            // A restart after delayed echoes is left out, as in the other property tests (`rv3_*`
-            // has no delays, `rv4_*` only with RV4_DELAYS): with minimize-hiding, a window the
-            // user restored while Tessera's own echoes were pending and that its application then
-            // hid is on the old instance's recovery list. Groups play no part in that.
-            StackOp::Restart if delayed => {}
             StackOp::Restart => stack_restart(&mut h, &s),
             StackOp::DesktopRoundTrip => {
                 if h.immediate && !h.wm.is_paused() && h.wm.app_hidden.is_empty() {

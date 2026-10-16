@@ -231,8 +231,11 @@ fn locked_default_workspaces_are_kept_by_the_file_and_the_session() {
 
 /// N1: a policy deployed while the user is logged on that cannot be applied (a typo) is enforced
 /// by the hot reload (fail closed), not only after a restart. Runs in a child process:
-/// `TESSERA_MACHINE_HOME` (debug builds) relocates the machine files.
+/// `TESSERA_MACHINE_HOME` (debug builds) relocates the machine files. In a release build the
+/// child would read the machine's real policy instead of the test's (only read, nothing is
+/// written), so the test runs in debug builds only.
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "TESSERA_MACHINE_HOME relocates the machine files in debug builds only")]
 fn a_broken_policy_deployed_at_runtime_is_enforced_by_the_hot_reload() {
     let dir = temp_dir("reload");
     std::fs::create_dir_all(dir.0.join("machine")).unwrap();

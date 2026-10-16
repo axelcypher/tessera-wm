@@ -36,7 +36,7 @@ use super::ui::{UiCmd, UiHandle};
 use super::worker::{StyleCmd, StyleWorker};
 use crate::descriptions::Descriptions;
 use crate::hotkeys::KeyBinding;
-use crate::motion::plan_position;
+use crate::motion::{EarlierTargets, plan_position};
 use crate::msg::Msg;
 use crate::platform::{Companion, Platform, TrayStatus};
 
@@ -174,6 +174,8 @@ pub struct WinPlatform {
     /// The visible frame each window was last asked to take (the cursor follows the focus to
     /// where the window is going, not where it was).
     targets: HashMap<WindowId, Rect>,
+    /// The frames each window was asked to take before its target (see [`EarlierTargets`]).
+    earlier_targets: HashMap<WindowId, EarlierTargets>,
     /// Windows this executor hid, with the hiding behaviour used (it can change at runtime).
     hidden: HashMap<WindowId, HidingBehaviour>,
     /// Positions of minimized windows, applied when they are shown (frame, moved to another
@@ -183,6 +185,10 @@ pub struct WinPlatform {
     deferred_restore: HashSet<WindowId>,
     /// Hidden windows whose native maximization must end when they are shown.
     deferred_unmaximize: HashSet<WindowId>,
+    /// Windows minimized by this executor whose placement the style worker was asked to change
+    /// (restore to the normal state, see [`Self::unmaximize`]): the restore that shows them goes
+    /// through the style worker too, behind that change, so that neither overtakes the other.
+    placement_pending: HashSet<WindowId>,
     /// Windows hidden with `SW_HIDE` that this executor asked to show again (see
     /// [`Self::shown`]).
     unhiding: HashSet<WindowId>,
@@ -219,10 +225,12 @@ impl WinPlatform {
             style: StyleWorker::spawn(msg_tx.clone())?,
             offsets: HashMap::new(),
             targets: HashMap::new(),
+            earlier_targets: HashMap::new(),
             hidden: HashMap::new(),
             deferred: HashMap::new(),
             deferred_restore: HashSet::new(),
             deferred_unmaximize: HashSet::new(),
+            placement_pending: HashSet::new(),
             unhiding: HashSet::new(),
             restoring: HashSet::new(),
             styled: HashSet::new(),
@@ -258,7 +266,12 @@ impl WinPlatform {
         if !exists {
             return;
         }
-        self.targets.insert(w, rect);
+        if let Some(old) = self.targets.insert(w, rect)
+            && old != rect
+        {
+            let now = self.now_ms();
+            self.earlier_targets.entry(w).or_default().replaced(old, now);
+        }
         // Moving a minimized window only moves its icon: the position is applied when the window
         // is shown again. That includes a window this executor is minimizing (the request may
         // still be queued, the move would run after it), but not one it is restoring (the move
@@ -312,6 +325,19 @@ impl WinPlatform {
         // Hidden with `SW_HIDE` (by this executor, or by a previous instance if invisible).
         let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !is_visible(h));
         let unmaximize = self.deferred_unmaximize.remove(&w);
+        // Minimized by this executor, with a change of its placement queued on the style worker:
+        // restored through the style worker, behind that change (it comes back in its normal
+        // state). A position deferred meanwhile is applied when it is restored
+        // (`window_restored`).
+        let behind_placement = self.placement_pending.remove(&w)
+            && is_iconic(h)
+            && (self.deferred_restore.contains(&w) || (hidden_by == Some(HidingBehaviour::Minimize) && shown));
+        if behind_placement {
+            self.deferred_restore.remove(&w);
+            self.style.send(StyleCmd::ShowNoActivate { hwnd: h.0 as isize });
+            self.restoring.insert(w);
+            return;
+        }
         let posted = if self.deferred_restore.remove(&w) {
             show_async(h, SW_SHOWNOACTIVATE);
             self.restoring.insert(w);
@@ -393,6 +419,7 @@ impl WinPlatform {
             // application does not respond), the show ends the maximization (`unmaximize_now`).
             self.restore_to_normal(w, h);
             self.deferred_unmaximize.insert(w);
+            self.placement_pending.insert(w);
         } else if self.hidden.contains_key(&w) || !is_visible(h) {
             // Restoring would show the window; do it when it becomes visible.
             self.deferred_unmaximize.insert(w);
@@ -801,6 +828,7 @@ impl Platform for WinPlatform {
 
     fn forget_window(&mut self, window: WindowId) {
         self.release_window(window);
+        self.earlier_targets.remove(&window);
         self.offsets.remove(&window);
         if self.styled.remove(&window) {
             self.style.send(StyleCmd::Forget(hwnd(window).0 as isize));
@@ -812,10 +840,15 @@ impl Platform for WinPlatform {
         self.deferred.remove(&window);
         self.deferred_restore.remove(&window);
         self.deferred_unmaximize.remove(&window);
+        self.placement_pending.remove(&window);
         self.unhiding.remove(&window);
         self.restoring.remove(&window);
-        // Every window the mover may know was positioned (and has a target).
-        if self.targets.remove(&window).is_some() {
+        // Every window the mover may know was positioned (and has a target). The target stays
+        // known as an earlier one for a moment: the notifications of moves Tessera asked for may
+        // still be on their way when the window is managed again (after an internal error).
+        if let Some(old) = self.targets.remove(&window) {
+            let now = self.now_ms();
+            self.earlier_targets.entry(window).or_default().replaced(old, now);
             self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
         }
     }
@@ -824,8 +857,13 @@ impl Platform for WinPlatform {
         let h = hwnd(window);
         if self.deferred_unmaximize.remove(&window) && is_visible(h) {
             // Shown without a show of Tessera's (the user restored it, its application showed
-            // it): the maximization the core asked to end while it was hidden ends now.
-            self.unmaximize_now(window, h, false);
+            // it): the maximization the core asked to end while it was hidden ends now (behind
+            // the change of its placement, if one is queued: a window restored normal stays so).
+            if self.placement_pending.contains(&window) {
+                self.style.send(StyleCmd::EndMaximization { hwnd: h.0 as isize });
+            } else {
+                self.unmaximize_now(window, h, false);
+            }
         }
         self.release_window(window);
     }
@@ -854,6 +892,7 @@ impl Platform for WinPlatform {
     fn moved_by_user(&mut self, window: WindowId) {
         // Where the user puts the window is where it is; a pending fix-up must not move it back.
         self.targets.remove(&window);
+        self.earlier_targets.remove(&window);
         self.mover.send(MoveCmd::Cancel(hwnd(window).0 as isize));
     }
 
@@ -864,8 +903,13 @@ impl Platform for WinPlatform {
             // Not a frame of its own (minimized, or maximized: its normal frame is kept).
             return;
         }
-        if frame_rect(h).is_some_and(|frame| frame != target) {
+        let Some(frame) = frame_rect(h) else { return };
+        if frame == target {
+            // Tessera's latest move has run: earlier frames are no longer on their way.
+            self.earlier_targets.remove(&window);
+        } else if !self.earlier_targets.get(&window).is_some_and(|e| e.reports_own(frame, self.now_ms())) {
             self.targets.remove(&window);
+            self.earlier_targets.remove(&window);
         }
     }
 }

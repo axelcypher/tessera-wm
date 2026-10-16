@@ -22,6 +22,37 @@ use tessera_core::settings::{AnimationSettings, Easing};
 /// invisible borders are not known yet).
 pub const FIXUP_DELAY: Duration = Duration::from_millis(150);
 
+/// How long a frame Tessera asked a window to take before its current target counts as one of
+/// its own when a location change reports it (see [`EarlierTargets`]).
+pub const STALE_FRAME_MS: u64 = 1_000;
+
+/// The frames Tessera asked a window to take before its current target, the latest few with the
+/// time (milliseconds). A location change that reports one of them shortly after is the late
+/// notification of Tessera's own earlier move, not a move of the user or the application
+/// (`Win+Arrow` lands on a frame Tessera did not ask for).
+#[derive(Debug, Clone, Default)]
+pub struct EarlierTargets(Vec<(Rect, u64)>);
+
+impl EarlierTargets {
+    /// How many earlier frames are kept.
+    const KEPT: usize = 3;
+
+    /// The target `old` was replaced at `now`.
+    pub fn replaced(&mut self, old: Rect, now: u64) {
+        self.0.retain(|(r, _)| *r != old);
+        self.0.push((old, now));
+        if self.0.len() > Self::KEPT {
+            self.0.remove(0);
+        }
+    }
+
+    /// Whether `frame`, reported at `now`, is an earlier target of the last [`STALE_FRAME_MS`].
+    #[must_use]
+    pub fn reports_own(&self, frame: Rect, now: u64) -> bool {
+        self.0.iter().any(|(r, at)| *r == frame && now.saturating_sub(*at) < STALE_FRAME_MS)
+    }
+}
+
 /// Requests for the mover. `K` identifies a window (the raw handle value on Windows).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoveCmd<K> {
