@@ -478,13 +478,24 @@ invisible parts (the gaps between the tabs, the space beside them, a transparent
 window behind the stackbar. The default colours are those of the settings app's dark palette.
 A bar is redrawn only when its titles, focus, size, DPI or settings change.
 
+Only the stack with the focus shows its visible tab in `focused_background` and
+`focused_text`. The visible tab of every other stack has the colours of the other tabs and a
+line in `focused_background` along its lower edge, so the focused stack stands out.
+
 Program icons come from the window class or the executable (Tessera never asks the application,
-so a hung program cannot block it); windows of packaged (Store) apps show no icon.
+so a hung program cannot block it); windows of packaged (Store) apps show no icon. Icons of
+executables are read in the background: a new tab may show its icon a moment later. Icons are
+kept by program, window class and size, also across workspace switches.
+
+Compared with earlier versions, the band beside the tabs and the gaps between them are
+transparent (the whole bar used to be filled with `unfocused_background`), and titles are left
+aligned instead of centred. `gap = 0`, `corner_radius = 0` and `show_icons = false` come close
+to the former look.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `corner_radius` | number | `6.0` | Radius of the upper corners of the tabs in logical pixels (0–100; 0 = square). |
-| `focused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#6a4bf0"` | Background colour of the focused window's tab. |
+| `focused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#6a4bf0"` | Background colour of the focused window's tab (in other stacks: the line below their visible tab). |
 | `focused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | Text colour of the focused window's tab. |
 | `font_family` | string | `"Segoe UI Variable Text"` | Font family of the tab titles (falls back to Segoe UI when it is not installed). |
 | `font_size` | number | `10.0` | Font size of the tab titles in points (10 pt is about the 13 px of the bar's text). |

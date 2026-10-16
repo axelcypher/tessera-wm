@@ -54,6 +54,12 @@ such as `-rc.1`.
   colours and font size changed to match the settings app (dark palette: tabs `#1c1c20cc` with
   text `#f2f2f5`, the focused tab `#6a4bf0` with white text, 10 pt text instead of 12 pt).
   Colours that a configuration file sets stay as they are; their alpha channel now counts.
+  What looks different with an existing file: the band beside the tabs and the gaps between
+  them are transparent (before, the whole bar was filled with `unfocused_background`), titles
+  are left aligned instead of centred, and only the stack with the focus shows its visible tab
+  in `focused_background`; the visible tab of every other stack has the colours of the other
+  tabs with a line in `focused_background` along its lower edge. `gap = 0`,
+  `corner_radius = 0` and `show_icons = false` come close to the former look.
 
 ### Added
 
@@ -63,7 +69,8 @@ such as `-rc.1`.
   corners, a gap between the tabs and the program icon in each tab. A bar is only redrawn when
   its titles, focus, size or settings change. Tabs that do not fit end exactly at the right edge
   of the container, and the overlay focus border of a stack encloses its stackbar instead of
-  covering the lower edge of the tabs.
+  covering the lower edge of the tabs. Icons of executables are read in the background and kept
+  across workspace switches.
 
 * Window rules: **stack groups** (`stack = "chat"` in `[[rules]]`). A tiled window of a group
   that Tessera places on a workspace (when it starts managing it, or when an

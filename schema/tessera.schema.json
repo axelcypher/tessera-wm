@@ -2923,7 +2923,7 @@
           "minimum": 0.0
         },
         "focused_background": {
-          "description": "Background colour of the focused window's tab.",
+          "description": "Background colour of the focused window's tab (in other stacks: the line below their\nvisible tab).",
           "$ref": "#/$defs/Color",
           "default": "#6a4bf0"
         },

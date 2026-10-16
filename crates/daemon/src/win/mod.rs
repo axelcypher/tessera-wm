@@ -294,6 +294,25 @@ pub fn run(opts: StartOptions) -> ExitCode {
     }
 }
 
+/// Serialises the tests that create GDI objects: the leak tests count them for the whole
+/// process.
+#[cfg(test)]
+pub(crate) fn gdi_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The GDI and USER objects of this process.
+#[cfg(test)]
+pub(crate) fn gui_objects() -> (u32, u32) {
+    use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
+    // SAFETY: pseudo handle of the own process.
+    unsafe {
+        let p = GetCurrentProcess();
+        (GetGuiResources(p, GR_GDIOBJECTS), GetGuiResources(p, GR_USEROBJECTS))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

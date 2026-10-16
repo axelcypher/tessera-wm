@@ -38,7 +38,9 @@ use windows::core::{BOOL, PCWSTR, Result};
 use windows_numerics::Vector2;
 
 use super::app_icon::IconImage;
-use crate::stackbar::{TabSpan, corner_radius, display_title, scale, tab_layout, tab_parts};
+use crate::stackbar::{
+    TabLook, TabSpan, accent_line, corner_radius, display_title, scale, tab_layout, tab_look, tab_parts,
+};
 
 /// The fallback when the configured font is not installed (Windows 10 has no Segoe UI Variable).
 const FALLBACK_FAMILY: &str = "Segoe UI";
@@ -134,6 +136,8 @@ pub struct Painter {
     target: Option<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)>,
     canvas: Option<Canvas>,
     font: Option<Font>,
+    /// The missing font family last reported (reported once).
+    reported_font: Option<String>,
 }
 
 impl Painter {
@@ -143,7 +147,7 @@ impl Painter {
         let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
         // SAFETY: plain factory creation.
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
-        Ok(Self { d2d, dwrite, target: None, canvas: None, font: None })
+        Ok(Self { d2d, dwrite, target: None, canvas: None, font: None, reported_font: None })
     }
 
     fn create_target(&self) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
@@ -203,7 +207,11 @@ impl Painter {
         let family = if !configured.is_empty() && self.has_family(configured) {
             configured.to_owned()
         } else {
-            tracing::info!("stackbar font '{configured}' is not installed; using '{FALLBACK_FAMILY}'");
+            // Once per configured family, not with every new size (monitors of different DPI).
+            if self.reported_font.as_deref() != Some(configured) {
+                tracing::info!("stackbar font '{configured}' is not installed; using '{FALLBACK_FAMILY}'");
+                self.reported_font = Some(configured.to_owned());
+            }
             FALLBACK_FAMILY.to_owned()
         };
         let name = wide(&family);
@@ -278,7 +286,8 @@ impl Painter {
             target.BeginDraw();
             target.Clear(Some(&d2d_color(Color::TRANSPARENT)));
             for (i, (tab, span)) in bar.tabs.iter().zip(&tabs).enumerate() {
-                let (background, text) = if i == bar.focused {
+                let look = tab_look(i, bar.focused, bar.active);
+                let (background, text) = if look == TabLook::Focused {
                     (settings.focused_background, settings.focused_text)
                 } else {
                     (settings.unfocused_background, settings.unfocused_text)
@@ -301,6 +310,13 @@ impl Painter {
                     } else {
                         target.FillRectangle(&raw const clip, brush);
                     }
+                }
+                if look == TabLook::Front && settings.focused_background.a > 0 {
+                    // The visible tab of a stack without the focus: a line in the accent colour
+                    // along its lower edge, next to its window.
+                    brush.SetColor(&d2d_color(settings.focused_background));
+                    let line = D2D_RECT_F { top: (height - accent_line(dpi).min(height)) as f32, ..clip };
+                    target.FillRectangle(&raw const line, brush);
                 }
                 let icon = icons.get(i).copied().flatten().filter(|_| settings.show_icons);
                 let parts = tab_parts(*span, height, dpi, icon.is_some());
@@ -433,6 +449,7 @@ mod tests {
 
     #[test]
     fn translucent_tabs_carry_opaque_antialiased_text() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = settings();
         let tabs = p.paint(&bar(&["Editor", "Terminal"], 0), 900, 28, 96, &s, &[]).unwrap();
@@ -453,6 +470,7 @@ mod tests {
 
     #[test]
     fn rounded_corners_are_antialiased_and_the_bottom_is_flush() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = StackbarSettings { corner_radius: 6.0, ..settings() };
         let tabs = p.paint(&bar(&["a", "b"], 0), 900, 28, 96, &s, &[]).unwrap();
@@ -467,6 +485,7 @@ mod tests {
 
     #[test]
     fn alpha_zero_makes_surfaces_invisible() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = StackbarSettings {
             unfocused_background: Color::TRANSPARENT,
@@ -483,6 +502,7 @@ mod tests {
 
     #[test]
     fn icons_are_drawn_with_their_alpha() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = StackbarSettings { show_icons: true, ..settings() };
         let red = premultiply(Color::rgba(255, 0, 0, 0x80));
@@ -499,6 +519,7 @@ mod tests {
 
     #[test]
     fn long_titles_end_in_an_ellipsis_inside_the_tab() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = settings();
         let long = "A very long window title that never fits into a tab of a stackbar at all";
@@ -525,6 +546,7 @@ mod tests {
 
     #[test]
     fn tabs_scale_with_the_monitor() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = settings();
         let at_100 = p.paint(&bar(&["a", "b"], 0), 1200, 28, 96, &s, &[]).unwrap();
@@ -537,6 +559,7 @@ mod tests {
 
     #[test]
     fn repainting_is_fast() {
+        let _gdi = crate::win::gdi_test_lock();
         let mut p = Painter::new().unwrap();
         let s = StackbarSettings { show_icons: true, ..settings() };
         let icon = IconImage { size: 16, pixels: vec![255; 16 * 16 * 4] };
@@ -551,5 +574,142 @@ mod tests {
         let per_paint = start.elapsed() / runs;
         println!("stackbar repaint (1270 x 28 px, 4 tabs with icons): {per_paint:?}");
         assert!(per_paint < std::time::Duration::from_millis(20), "{per_paint:?}");
+    }
+
+    // The tests below come from the review of phase 3, attempt 9 (P3v9-N1, P3v9-N3).
+
+    fn bar_in(titles: &[&str], focused: usize, active: bool) -> Stackbar {
+        Stackbar { active, ..bar(titles, focused) }
+    }
+
+    /// Columns of the text area of `span` that hold ink (alpha above the background's).
+    fn ink_columns(p: &Painter, span: TabSpan, height: i32, background_alpha: u8) -> Vec<i32> {
+        let area = tab_parts(span, height, 96, false).text.unwrap();
+        (area.x..area.x + area.width)
+            .filter(|&x| (0..height).any(|y| p.pixel(x, y).unwrap()[3] > background_alpha.saturating_add(8)))
+            .collect()
+    }
+
+    #[test]
+    fn gdi_and_user_objects_stay_constant_over_many_paints() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings { show_icons: true, ..StackbarSettings::default() };
+        let icon = IconImage { size: 24, pixels: vec![200; 24 * 24 * 4] };
+        let icons = [Some(&icon), None, Some(&icon)];
+        // Warm up: font, target, the largest canvas.
+        p.paint(&bar_in(&["a", "b", "c"], 0, true), 3840, 56, 192, &s, &icons).unwrap();
+        p.paint(&bar_in(&["a", "b", "c"], 0, true), 900, 28, 96, &s, &icons).unwrap();
+        let before = crate::win::gui_objects();
+        for i in 0..1500usize {
+            let dpi = [96, 120, 144, 192][i % 4];
+            let width = 300 + i32::try_from(i * 37 % 3500).unwrap();
+            let height = 28 * i32::try_from(dpi).unwrap() / 96;
+            let title = format!("Song {i} - Artist - Player");
+            let b = bar_in(&[&title, "Browser - Tab", "Terminal"], i % 3, i % 2 == 0);
+            p.paint(&b, width, height, dpi, &s, &icons).unwrap();
+        }
+        assert_eq!(before, crate::win::gui_objects(), "no GDI or USER objects leak while painting");
+    }
+
+    #[test]
+    fn a_growing_canvas_keeps_one_dib() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings { show_icons: false, ..StackbarSettings::default() };
+        p.paint(&bar(&["a"], 0), 100, 20, 96, &s, &[]).unwrap();
+        let before = crate::win::gui_objects();
+        for w in (200..4000).step_by(50) {
+            p.paint(&bar(&["a", "b"], 0), w, 28, 96, &s, &[]).unwrap();
+        }
+        assert_eq!(before, crate::win::gui_objects(), "every grown canvas replaces the old DC and DIB");
+        // Drawing smaller again leaves nothing of the old picture in the used part.
+        p.paint(&bar(&["a", "b"], 0), 300, 28, 96, &s, &[]).unwrap();
+        assert_eq!(p.pixel(299, 14).unwrap()[3], 0xcc, "the second tab ends at the right edge");
+    }
+
+    #[test]
+    fn text_alpha_is_kept() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings {
+            show_icons: false,
+            unfocused_background: Color::TRANSPARENT,
+            unfocused_text: Color::rgba(255, 255, 255, 0x80),
+            ..StackbarSettings::default()
+        };
+        let tabs = p.paint(&bar(&["Editor", "Terminal window"], 0), 900, 28, 96, &s, &[]).unwrap();
+        let area = tab_parts(tabs[1], 28, 96, false).text.unwrap();
+        let pixels: Vec<[u8; 4]> = (area.x..area.x + area.width)
+            .flat_map(|x| (0..28).map(move |y| (x, y)))
+            .map(|(x, y)| p.pixel(x, y).unwrap())
+            .collect();
+        let max = pixels.iter().map(|px| px[3]).max().unwrap();
+        assert!((0x7e..=0x81).contains(&max), "glyph cores carry the text's alpha 0x80, got {max:#x}");
+        assert!(pixels.iter().all(|px| px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]), "premultiplied");
+    }
+
+    #[test]
+    fn both_upper_corners_are_round_and_square_with_radius_zero() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings { show_icons: false, corner_radius: 6.0, ..StackbarSettings::default() };
+        let tabs = p.paint(&bar(&["a", "b"], 0), 900, 28, 96, &s, &[]).unwrap();
+        for t in &tabs {
+            assert_eq!(p.pixel(t.x, 0).unwrap()[3], 0, "upper left corner of {t:?}");
+            assert_eq!(p.pixel(t.right() - 1, 0).unwrap()[3], 0, "upper right corner of {t:?}");
+            assert!(p.pixel(t.x + t.width / 2, 0).unwrap()[3] > 0, "the top edge between the corners");
+            assert!(p.pixel(t.x, 27).unwrap()[3] > 0 && p.pixel(t.right() - 1, 27).unwrap()[3] > 0, "flush bottom");
+        }
+        let square = StackbarSettings { corner_radius: 0.0, ..s };
+        let tabs = p.paint(&bar(&["a", "b"], 0), 900, 28, 96, &square, &[]).unwrap();
+        assert_eq!(p.pixel(tabs[0].x, 0).unwrap()[3], 255);
+        assert_eq!(p.pixel(tabs[1].right() - 1, 0).unwrap(), premultiply(square.unfocused_background));
+    }
+
+    #[test]
+    fn long_titles_are_drawn_up_to_the_ellipsis_short_ones_left_aligned() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings { show_icons: false, ..StackbarSettings::default() };
+        let long = "A very long window title that never fits into a tab of a stackbar at all";
+        let tabs = p.paint(&bar(&["x", long], 0), 400, 28, 96, &s, &[]).unwrap();
+        let area = tab_parts(tabs[1], 28, 96, false).text.unwrap();
+        let ink = ink_columns(&p, tabs[1], 28, 0xcc);
+        let last = *ink.last().unwrap();
+        assert!(last >= area.x + area.width - 12, "the trimmed title (with its ellipsis) reaches the end: {last}");
+        assert!(last < area.x + area.width, "and stays inside the text area");
+        let tabs = p.paint(&bar(&["x", "ab"], 0), 400, 28, 96, &s, &[]).unwrap();
+        let short = ink_columns(&p, tabs[1], 28, 0xcc);
+        assert!(*short.last().unwrap() < area.x + 40, "a short title is left aligned");
+    }
+
+    #[test]
+    fn only_the_focused_stack_shows_the_accent() {
+        let _gdi = crate::win::gdi_test_lock();
+        let mut p = Painter::new().unwrap();
+        let s = StackbarSettings { show_icons: false, ..StackbarSettings::default() };
+        let tabs = p.paint(&bar_in(&["a", "b"], 0, true), 900, 28, 96, &s, &[]).unwrap();
+        let x = tabs[0].x + 3;
+        assert_eq!(p.pixel(x, 20).unwrap(), premultiply(s.focused_background), "the active stack");
+        p.paint(&bar_in(&["a", "b"], 0, false), 900, 28, 96, &s, &[]).unwrap();
+        assert_eq!(p.pixel(x, 20).unwrap(), premultiply(s.unfocused_background), "an inactive stack");
+        let line = accent_line(96);
+        assert_eq!(p.pixel(x, 27).unwrap(), premultiply(s.focused_background), "with the accent line");
+        assert_eq!(p.pixel(x, 27 - line).unwrap(), premultiply(s.unfocused_background), "of {line} pixels");
+        assert_eq!(
+            p.pixel(tabs[1].x + 3, 27).unwrap(),
+            premultiply(s.unfocused_background),
+            "only below its front tab"
+        );
+    }
+
+    #[test]
+    fn the_fallback_font_is_installed_and_missing_fonts_are_found() {
+        let _gdi = crate::win::gdi_test_lock();
+        let p = Painter::new().unwrap();
+        // Segoe UI Variable comes with Windows 11 only; the fallback with every version.
+        assert!(p.has_family(FALLBACK_FAMILY));
+        assert!(!p.has_family("No Such Font Family 1234"));
     }
 }

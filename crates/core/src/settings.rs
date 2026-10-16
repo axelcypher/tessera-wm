@@ -398,7 +398,8 @@ pub struct StackbarSettings {
     /// Font size of the tab titles in points (default 10, about the size of the bar's text).
     #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
-    /// Background colour of the focused window's tab.
+    /// Background colour of the focused window's tab (in other stacks: the line below their
+    /// visible tab).
     pub focused_background: Color,
     /// Text colour of the focused window's tab.
     pub focused_text: Color,
