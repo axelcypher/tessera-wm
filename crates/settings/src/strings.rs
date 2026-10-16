@@ -429,7 +429,10 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("border.style", "Corners of overlay borders", "Rounded, square, or as Windows draws them."),
     ("transparency.alpha", "Opacity of unfocused windows", "0 is invisible, 255 opaque."),
     ("stackbar.mode", "Show the tabs", "When the tabs above stacked windows are shown."),
-    ("stackbar.tab_width", "Tab width (px)", "The width of each tab above a stack."),
+    ("stackbar.tab_width", "Tab width (px)", "The largest width of each tab above a stack; tabs get narrower to fit."),
+    ("stackbar.gap", "Space between tabs (px)", "The gap between two tabs; clicks in it reach the window behind."),
+    ("stackbar.corner_radius", "Corner radius (px)", "Rounds the upper corners of the tabs; 0 is square."),
+    ("stackbar.show_icons", "Show program icons", "The icon of the program at the left of each tab."),
     // Bar: appearance.
     (
         "bar.reserve_space",

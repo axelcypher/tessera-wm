@@ -463,17 +463,38 @@ Rules can exclude windows with `transparency = false`.
 
 Tab bars above stacked containers (click a tab to focus the window).
 
+The tabs sit in the band the layout reserves at the top of the container: the first tab starts
+at the container's left edge, and when the tabs do not fit at `tab_width` they share the width
+so that the last one ends at its right edge. Their upper corners are rounded (`corner_radius`),
+the lower edge is flush with the window below. With `border.implementation = "overlay"` the
+focus border of a stack encloses the stackbar and the window together, so it neither covers the
+tabs nor leaves a gap (while a window is dragged or animated away from its bar, the border
+follows the window alone). Lengths are logical pixels, scaled with the DPI of the bar's monitor.
+
+The tabs are drawn with per-pixel transparency, like the [bar](#bar) (Direct2D and DirectWrite,
+grayscale text smoothing): every colour may have an alpha channel. `"#1c1c20cc"` is a
+translucent tab with opaque text; an alpha of `00` makes a surface invisible, and clicks on
+invisible parts (the gaps between the tabs, the space beside them, a transparent tab) reach the
+window behind the stackbar. The default colours are those of the settings app's dark palette.
+A bar is redrawn only when its titles, focus, size, DPI or settings change.
+
+Program icons come from the window class or the executable (Tessera never asks the application,
+so a hung program cannot block it); windows of packaged (Store) apps show no icon.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `focused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#89b4fa"` | Background colour of the focused window's tab. |
-| `focused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#1e1e2e"` | Text colour of the focused window's tab. |
-| `font_family` | string | `"Segoe UI Variable Text"` | Font family of the tab titles. |
-| `font_size` | number | `12.0` | Font size of the tab titles. |
+| `corner_radius` | number | `6.0` | Radius of the upper corners of the tabs in logical pixels (0–100; 0 = square). |
+| `focused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#6a4bf0"` | Background colour of the focused window's tab. |
+| `focused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#ffffff"` | Text colour of the focused window's tab. |
+| `font_family` | string | `"Segoe UI Variable Text"` | Font family of the tab titles (falls back to Segoe UI when it is not installed). |
+| `font_size` | number | `10.0` | Font size of the tab titles in points (10 pt is about the 13 px of the bar's text). |
+| `gap` | integer | `4` | Space between two tabs in logical pixels (0–100). |
 | `height` | integer | `28` | Height in logical pixels. |
 | `mode` | `"never"` \| `"on-stack"` \| `"always"` | `"on-stack"` | When the stackbar is shown (default `on-stack`). |
-| `tab_width` | integer | `180` | Width of each tab in logical pixels. |
-| `unfocused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#313244"` | Background colour of the other tabs. |
-| `unfocused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#cdd6f4"` | Text colour of the other tabs. |
+| `show_icons` | bool | `true` | Show the program icon at the left of each tab. |
+| `tab_width` | integer | `180` | Maximum width of each tab in logical pixels (tabs get narrower when they do not fit). |
+| `unfocused_background` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#1c1c20cc"` | Background colour of the other tabs. |
+| `unfocused_text` | colour (`"#rrggbb"` / `"#rrggbbaa"`) | `"#f2f2f5"` | Text colour of the other tabs. |
 
 ## [scratchpad]
 
