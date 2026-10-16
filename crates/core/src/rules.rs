@@ -1155,6 +1155,10 @@ impl RuleLayer {
 pub struct RuleOutcome {
     /// How the window is managed (`None` uses the default heuristics).
     pub action: Option<RuleAction>,
+    /// A matching rule of any layer says `action = "manage"` or `"tile"`: the window is managed
+    /// even if the heuristics would not, unless the action is `ignore`. Whether it floats or is
+    /// tiled follows [`Self::action`] (see [`classify`]).
+    pub forced: bool,
     /// Workspace the window is placed on.
     pub workspace: Option<WorkspaceRef>,
     /// Monitor the window is placed on.
@@ -1187,6 +1191,7 @@ impl Default for RuleOutcome {
     fn default() -> Self {
         Self {
             action: None,
+            forced: false,
             workspace: None,
             monitor: None,
             enforce: Enforce::Initial,
@@ -1357,6 +1362,9 @@ impl RuleSet {
             }
             let rule = &r.rule;
             out.matched.push(i);
+            if matches!(rule.action, Some(RuleAction::Manage | RuleAction::Tile)) {
+                out.forced = true;
+            }
             if rule.workspace.is_some() {
                 out.workspace.clone_from(&rule.workspace);
             }
@@ -1659,12 +1667,11 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         return Eligibility::Ignore("minimized");
     }
     // `float` decides how a window is managed, not whether: popups, menus and notifications of
-    // an application with an `exe`-wide float rule stay with the heuristics (ignored). Only
-    // `manage`, `tile` and the `manage` command take a window the heuristics would ignore.
-    let forced = match outcome.action {
-        Some(RuleAction::Tile | RuleAction::Manage) => true,
-        _ => opts.forced,
-    };
+    // an application with an `exe`-wide float rule stay with the heuristics (ignored). Only a
+    // matching `manage` or `tile` rule (of any layer, wherever it comes) and the `manage` command
+    // take a window the heuristics would ignore; how it is managed follows the action, like
+    // komorebi's `manage_rules` with `floating_applications`.
+    let forced = outcome.forced || opts.forced || matches!(outcome.action, Some(RuleAction::Tile | RuleAction::Manage));
     // `manage` with a geometry, or sticky: managed in any case, as a floating window.
     let floating = match outcome.action {
         Some(RuleAction::Float) => true,
@@ -2688,4 +2695,7 @@ mod tests {
         let e = RuleSet::compile_layered(&base, &user).unwrap_err();
         assert!(matches!(e, RuleError::NoCondition { index: 1, .. }), "{e:?}");
     }
+
+    // Review of phase 8, attempt 8 (and phase 1, attempt 10): forced management and `float`.
+    include!("rules_tests_p8v8.rs");
 }

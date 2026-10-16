@@ -318,7 +318,12 @@ such as `-rc.1`.
   also when the rule sets a `geometry`, `monitor` or `workspace`. To float a window the
   heuristics leave alone (a picture-in-picture window that is a popup, for example), use
   `action = "manage"` with a `geometry` or `sticky = true`; `manage` alone tiles it as before.
-  The picture-in-picture example in docs/configuration.md does so.
+  Whether a window is managed in any case follows from all matching rules: a `manage` or `tile`
+  rule, also one of the community rules, in whatever order, keeps a window managed that another
+  rule makes float or places (`float`, `geometry`, `sticky`); it then floats. The
+  picture-in-picture example in docs/configuration.md now works with Chrome, Edge and Firefox
+  (Chromium's title "Picture in picture", and Firefox's class, which the community rules
+  ignore).
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now

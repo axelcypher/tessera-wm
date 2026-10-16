@@ -616,6 +616,13 @@ Chrome puts them. To take a window the heuristics ignore and let it float, use
 `action = "manage"` with a `geometry` (or `sticky = true`), narrowed down to that window, for
 example by its `class` or `title`.
 
+Whether a window is managed in any case follows from *all* matching rules: one with
+`action = "manage"` or `"tile"` is enough, in whatever order, also one of the community rules
+(they manage some windows the heuristics would ignore, such as Everything or console windows).
+How it is managed follows the action that applies: a later `float`, `geometry` or
+`sticky = true` lets it float, as komorebi does for a window in both `manage_rules` and
+`floating_applications`. An `ignore` of yours still wins.
+
 Your actions also win over the community rules, with one exception: a community `ignore` that
 concerns only some windows of an application (for instance its dialogs, by their class) gives
 way only to a rule of yours that looks at the class too. `exe = "idea64.exe"` with
@@ -1386,7 +1393,8 @@ workspace = "media"
 "alt+b" = "exec \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\""
 ```
 
-Two monitors identified by serial number, with a floating picture-in-picture window:
+Two monitors identified by serial number, with a floating picture-in-picture window of Chrome,
+Edge (and other Chromium browsers) and Firefox:
 
 ```toml
 [[monitors]]
@@ -1399,9 +1407,22 @@ name = "right"
 match = { serial = "GSM5B09" }
 workspaces = [{ name = "chat", layout = "rows" }]
 
-[[rules]]
-title = { contains = "Picture-in-Picture" }
+# Chromium browsers call the window "Picture in picture" (English user interface; other
+# languages use their own title).
 # `manage`: also if the browser makes it a popup or tool window; it floats (geometry, sticky).
+[[rules]]
+title = "Picture in picture"
+action = "manage"
+sticky = true
+geometry = { x = "70%", y = "70%", width = "28%", height = "25%" }
+
+# Firefox calls it "Picture-in-Picture". The community rules ignore it by its executable and
+# title and, like all of Firefox's dialogs, by its class: a rule of yours lifts both only if it
+# looks at all three.
+[[rules]]
+exe = "firefox.exe"
+class = "MozillaDialogClass"
+title = "Picture-in-Picture"
 action = "manage"
 sticky = true
 geometry = { x = "70%", y = "70%", width = "28%", height = "25%" }
