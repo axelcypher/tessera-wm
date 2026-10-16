@@ -6,6 +6,7 @@ use crate::keypath::KeyPath;
 use crate::strings as s;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 use crate::worker::Job;
 
@@ -205,7 +206,7 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     skip.extend(GENERAL_ELSEWHERE);
     let rest: Vec<KeyPath> = generic::section_keys(ctx, &general, &skip).into_iter().map(|k| general.key(k)).collect();
     // Folded, below a line (Scry's `details.advanced`; the arrow turns by 90°).
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.separator();
     let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
     eframe::egui::CollapsingHeader::new(RichText::new(s::MORE_OPTIONS).strong().size(widgets::SECTION_SIZE))
@@ -215,7 +216,7 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             widgets::hint(ui, "Rarely changed options.");
             generic::section(ui, ctx, &general, &skip);
         });
-    ui.add_space(10.0);
+    ui.add_space(theme::GROUP_GAP);
     ui.horizontal(|ui| {
         widgets::hint(ui, "The default workspace names are edited on the");
         if ui.link(s::PAGE_MONITORS).clicked() {

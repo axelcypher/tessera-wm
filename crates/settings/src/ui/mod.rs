@@ -18,6 +18,10 @@ mod monitor_list;
 mod monitors;
 mod pages;
 #[cfg(test)]
+mod review_p6a10;
+#[cfg(test)]
+mod review_p6a10_pages;
+#[cfg(test)]
 mod review_p6a9;
 #[cfg(test)]
 mod review_p7a3;
@@ -869,7 +873,7 @@ impl App {
 
     /// The search box, and below it the pages in their groups (or, while searching, the matches).
     fn sidebar(&mut self, ui: &mut Ui, has_other: bool) {
-        ui.add_space(8.0);
+        ui.add_space(theme::GAP_L);
         if let Some(found) = search::sidebar(ui, &mut self.state, &self.search_index) {
             let target = (!found.target.is_root()).then_some(found.target);
             self.jump(found.page, target);
@@ -878,11 +882,11 @@ impl App {
             return;
         }
         // Navigation entries follow each other closely (Scry: 2 px).
-        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.spacing_mut().item_spacing.y = theme::NAV_SPACING;
         for (group, pages) in Page::GROUPS {
-            ui.add_space(8.0);
+            ui.add_space(theme::NAV_GROUP_GAP);
             ui.label(RichText::new(group.to_uppercase()).small().weak());
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_XS);
             for &page in pages {
                 if page == Page::Other && !has_other {
                     continue;
@@ -977,7 +981,7 @@ impl App {
                     if resp.contains_pointer() {
                         hovered.push(i);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(theme::GAP_S);
                 }
                 if let Some(disk) = self.external.clone() {
                     let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::warning()));
@@ -1132,7 +1136,7 @@ impl App {
                 Page::All => pages::all(ui, &mut ctx),
                 Page::Advanced => advanced::page(ui, &mut ctx, &mut self.raw),
             }
-            ui.add_space(24.0);
+            ui.add_space(theme::PAGE_END);
         });
     }
 
@@ -1347,9 +1351,9 @@ impl eframe::App for App {
             !pages::uncovered_sections(&c).is_empty()
         };
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(theme::GAP_S);
             self.top_bar(ui);
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_XS);
         });
         egui::TopBottomPanel::bottom("problems").resizable(false).show(ctx, |ui| self.problems_panel(ui));
         egui::SidePanel::left("pages")

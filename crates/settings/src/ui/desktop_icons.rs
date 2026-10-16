@@ -12,6 +12,7 @@ use crate::keypath::KeyPath;
 use crate::value;
 use crate::worker::{CommandReason, Job};
 
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 
 /// The section edited here.
@@ -190,7 +191,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             },
         );
     });
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     let running = ctx.live.running();
     let status = ctx.live.desktop_icons.clone().filter(|_| running);
     let locked = status.as_ref().is_some_and(|s| s.locked);

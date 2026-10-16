@@ -20,6 +20,7 @@ use crate::strings as s;
 use crate::value;
 
 use super::fx::{package_combo, params};
+use super::theme;
 use super::widgets::{self, Ctx};
 
 /// Largest image file the preview decodes.
@@ -1036,7 +1037,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     let package = packages.iter().find(|p| p.name == background);
     let area = preview_area(ctx);
     let base = config_dir(ctx);
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     preview(ui, editor, &scene, package, ((area[0] / area[1]) as f32, area), &base);
     let layers = layers_of(&scene);
     if !locked {
@@ -1044,7 +1045,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
     }
 
     ui.add_enabled_ui(!locked, |ui| {
-        ui.add_space(6.0);
+        ui.add_space(theme::GAP_M);
         background_editor(ui, ctx, editor, &path, &scene, packages);
         let title = if background.is_empty() {
             "Background parameters (an image or video has none)".to_owned()
@@ -1055,7 +1056,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             params(ui, ctx, &path.key("params"), package);
         });
 
-        ui.add_space(4.0);
+        ui.add_space(theme::GAP_S);
         ui.label(RichText::new("Parallax").strong());
         let parallax = parallax_of(&scene);
         let pp = path.key("parallax");
@@ -1093,7 +1094,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
             });
         });
 
-        ui.add_space(4.0);
+        ui.add_space(theme::GAP_S);
         ui.label(RichText::new("Layers").strong()).on_hover_text("Drawn over the background, the first one at the back.");
         let list = path.key("layers");
         let len = layers.len();

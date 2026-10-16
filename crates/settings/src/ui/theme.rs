@@ -193,6 +193,13 @@ pub(crate) const CHECKBOX_SIZE: f32 = 18.0;
 /// The corner radius of the box of a check box (as Windows draws one).
 pub(crate) const CHECKBOX_RADIUS: u8 = 4;
 
+/// The width of the keyboard focus outline and its distance from the widget (Scry: a 2 px
+/// accent outline with a 1 px offset on `:focus-visible`). Text fields, buttons and combo boxes
+/// draw it on their edge (egui), check boxes, radio buttons, **Save** and navigation entries
+/// around it.
+pub(crate) const FOCUS_WIDTH: f32 = 2.0;
+pub(crate) const FOCUS_GAP: f32 = 1.0;
+
 /// The width of the arrow of a combo box (Scry: 12 px).
 pub(crate) const CHEVRON_WIDTH: f32 = 9.0;
 
@@ -223,6 +230,27 @@ pub(crate) const LABEL_WIDTH: f32 = 200.0;
 /// The space above a section title (Scry: 24 px between groups).
 pub(crate) const GROUP_GAP: f32 = 12.0;
 
+/// Smaller spaces between parts of a page (`ui.add_space`): below a title, between a row of
+/// buttons and a list, before a block.
+pub(crate) const GAP_XS: f32 = 2.0;
+pub(crate) const GAP_S: f32 = 4.0;
+pub(crate) const GAP_M: f32 = 6.0;
+pub(crate) const GAP_L: f32 = 8.0;
+
+/// The number field and the unit choice (px / %) of a length.
+pub(crate) const LENGTH_WIDTH: f32 = 64.0;
+pub(crate) const LENGTH_UNIT_WIDTH: f32 = 44.0;
+
+/// The narrowest a "⋯" menu or a list of suggestions gets.
+pub(crate) const MENU_MIN_WIDTH: f32 = 160.0;
+
+/// The space below the end of a page (scrolled to the bottom).
+pub(crate) const PAGE_END: f32 = 2.0 * GROUP_GAP;
+
+/// The widest a help line below a field gets (one line, longer ones end in "…"; Scry: the rest
+/// of the row).
+pub(crate) const HELP_MAX_WIDTH: f32 = 560.0;
+
 /// The space between the page and the edge of the content area (Scry: 18 × 28 px).
 pub(crate) const CONTENT_MARGIN: Margin = Margin::symmetric(14, 10);
 
@@ -240,6 +268,15 @@ pub(crate) const NAV_HEIGHT: f32 = 28.0;
 
 /// The space left and right of the text of a navigation entry (Scry: 12 px).
 pub(crate) const NAV_PADDING: f32 = 10.0;
+
+/// The space between navigation entries (Scry: 2 px) and above a group of them.
+pub(crate) const NAV_SPACING: f32 = 1.0;
+pub(crate) const NAV_GROUP_GAP: f32 = GAP_L;
+
+/// The space around the count in a pill of the navigation (Scry's `.count`: 1 × 7 px) and
+/// between the pill and a sign before it.
+pub(crate) const PILL_PADDING: Vec2 = Vec2::new(7.0, 1.0);
+pub(crate) const PILL_GAP: f32 = GAP_S;
 
 /// Text sizes: body text and buttons (Scry: 14 px), help lines and small text (Scry: 0.82 em),
 /// badges (Scry: 0.75 em), monospace, the page title (Scry: 1.3 em) and section titles (Scry:
@@ -404,8 +441,11 @@ pub(crate) fn styled(mut style: Style, theme: Theme) -> Style {
     w.inactive = widget(f.fill, f.border, p.widget_text, 1.0);
     w.hovered = widget(f.fill_hover, f.border_hover, p.widget_text, 1.5);
     w.active = widget(f.fill_active, p.accent_fg, p.widget_text, 2.0);
-    // An open combo box or menu has the focus outline.
+    // An open combo box or menu has the focus outline; egui draws a focused button or combo box
+    // as `active`.
     w.open = widget(f.fill, p.accent_fg, p.widget_text, 1.0);
+    w.active.bg_stroke.width = FOCUS_WIDTH;
+    w.open.bg_stroke.width = FOCUS_WIDTH;
     // The rail of sliders and egui's own check boxes use `bg_fill`: the edge colour keeps them
     // visible.
     w.inactive.bg_fill = f.border;
@@ -531,9 +571,22 @@ impl UiFonts {
     }
 }
 
-/// Whether `bytes` look like a TrueType or OpenType font with the tables text needs: egui stops
-/// the program when a font cannot be read, so a damaged file is skipped instead.
+/// Whether egui can read `bytes` as a font: every table lies inside the file, and the parser
+/// egui reads fonts with (ab_glyph, the same version) accepts it, which needs valid `head`,
+/// `hhea` and `maxp` tables. egui stops the program at a font it cannot read, so such a file is
+/// skipped instead.
 fn is_font(bytes: &[u8]) -> bool {
+    use ab_glyph::Font as _;
+    if !tables_inside(bytes) {
+        return false;
+    }
+    ab_glyph::FontRef::try_from_slice_and_index(bytes, 0)
+        .is_ok_and(|f| f.units_per_em().is_some_and(|u| u > 0.0) && f.height_unscaled() > 0.0)
+}
+
+/// Whether `bytes` start like a TrueType or OpenType font whose table directory has the tables
+/// text needs and points inside the file (the parser reads most tables only when it needs them).
+fn tables_inside(bytes: &[u8]) -> bool {
     let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])));
     let u32_at = |at: usize| {
         bytes.get(at..at + 4).and_then(|b| usize::try_from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok())
@@ -553,11 +606,31 @@ fn is_font(bytes: &[u8]) -> bool {
         if offset.checked_add(len).is_none_or(|end| end > bytes.len()) {
             return false;
         }
-        if matches!(tag, b"cmap" | b"head" | b"hhea") {
+        if matches!(tag, b"cmap" | b"head" | b"hhea" | b"maxp") {
             found += 1;
         }
     }
-    found == 3
+    found == 4
+}
+
+/// Whether egui draws text with `fonts` without stopping: a frame of text in every family on a
+/// context of its own (egui reads a font when its family is first used), which is dropped
+/// afterwards. The last line of defence after [`is_font`]: a panic there never reaches the
+/// window's context.
+fn draws(fonts: &FontDefinitions) -> bool {
+    let trial = egui::Context::default();
+    trial.set_fonts(fonts.clone());
+    let families: Vec<FontFamily> = fonts.families.keys().cloned().collect();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = trial.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                for family in &families {
+                    ui.label(egui::RichText::new("Tessera 0123 ⛔").family(family.clone()));
+                }
+            });
+        });
+    }))
+    .is_ok()
 }
 
 /// egui's fonts with the fonts found as the first font of their family; the built-in fonts stay
@@ -592,7 +665,13 @@ pub(crate) fn install_fonts(ctx: &egui::Context, dir: &Path) -> bool {
         None => tracing::info!(dir = %dir.display(), "no Segoe UI font found; the settings use the built-in font"),
     }
     let found = fonts.text.is_some();
-    ctx.set_fonts(font_definitions(fonts));
+    let definitions = font_definitions(fonts);
+    if !draws(&definitions) {
+        tracing::warn!(fonts = ?names, "egui cannot draw with the Windows fonts; the settings use the built-in font");
+        ctx.set_fonts(font_definitions(UiFonts::default()));
+        return false;
+    }
+    ctx.set_fonts(definitions);
     found
 }
 
@@ -846,14 +925,10 @@ mod tests {
         std::fs::write(dir.join(UI_FONT_FILES[0]), b"not a font").unwrap();
         assert!(read_ui_font(&dir).is_none());
 
-        // A font file (only the table directory): the second name is used when the first is
+        // A valid font (egui's own, on every system): the second name is used when the first is
         // damaged, and it comes first in proportional text and in titles; monospace text keeps
-        // egui's font without Cascadia Mono.
-        let mut font = vec![0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0];
-        for tag in [b"cmap", b"head", b"hhea"] {
-            font.extend_from_slice(tag);
-            font.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
-        }
+        // egui's font without Cascadia Mono. egui draws with it.
+        let font = valid_font();
         std::fs::write(dir.join(UI_FONT_FILES[1]), &font).unwrap();
         std::fs::write(dir.join(SEMIBOLD_FONT_FILES[0]), &font).unwrap();
         let found = UiFonts::read(&dir);
@@ -864,17 +939,104 @@ mod tests {
         assert_eq!(fonts.families[&FontFamily::Proportional][1..], default.families[&FontFamily::Proportional][..]);
         assert_eq!(fonts.families[&FontFamily::Monospace], default.families[&FontFamily::Monospace]);
         assert_eq!(fonts.families[&semibold()][..2], [SEMIBOLD_FONT_FILES[0], UI_FONT_FILES[1]]);
+        assert!(draws(&fonts));
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert!(install_fonts(&ctx, &dir));
+        assert!(draw_text(&ctx).is_ok());
 
         // Cascadia Mono comes first in monospace text.
         std::fs::write(dir.join(MONOSPACE_FONT_FILES[0]), &font).unwrap();
         let fonts = font_definitions(UiFonts::read(&dir));
         assert_eq!(fonts.families[&FontFamily::Monospace][0], MONOSPACE_FONT_FILES[0]);
         assert_eq!(fonts.families[&FontFamily::Monospace][1..], default.families[&FontFamily::Monospace][..]);
-
-        // A table that points past the end of the file.
-        font[12 + 12 + 3] = 200;
-        std::fs::write(dir.join(UI_FONT_FILES[1]), &font).unwrap();
-        assert!(read_ui_font(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// egui's own proportional font: a valid TrueType file on every system.
+    fn valid_font() -> Vec<u8> {
+        FontDefinitions::default().font_data["Ubuntu-Light"].font.to_vec()
+    }
+
+    /// The table record `tag` of a TrueType file: the offset of its record, its offset and length.
+    fn table(bytes: &[u8], tag: &[u8; 4]) -> (usize, usize, usize) {
+        let n = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let be = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+        (0..n).map(|i| 12 + 16 * i).find(|r| &bytes[*r..*r + 4] == tag).map(|r| (r, be(r + 8), be(r + 12))).unwrap()
+    }
+
+    /// A frame with text in every family (egui reads fonts when a family is first used); `Err`
+    /// when egui stopped.
+    fn draw_text(ctx: &egui::Context) -> std::thread::Result<()> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    widgets::page_title(ui, "General", Some("Tessera"));
+                    ui.label("Tessera");
+                    ui.label(egui::RichText::new("focus left").monospace());
+                });
+            });
+        }))
+    }
+
+    /// P6v10-N1: a font file with a damaged table (zeros after a bad sector), tables that are
+    /// too short, a table outside the file or a cut file is skipped, so that egui never stops
+    /// at the first frame; the app falls back to egui's fonts.
+    #[test]
+    fn a_damaged_font_is_skipped() {
+        let valid = valid_font();
+        let zeroed = |tag: &[u8; 4]| {
+            let mut bytes = valid.clone();
+            let (_, offset, len) = table(&bytes, tag);
+            bytes[offset..offset + len].fill(0);
+            bytes
+        };
+        let moved = {
+            let mut bytes = valid.clone();
+            let (record, _, _) = table(&bytes, b"head");
+            let past = u32::try_from(bytes.len()).unwrap().to_be_bytes();
+            bytes[record + 8..record + 12].copy_from_slice(&past);
+            bytes
+        };
+        let mut short = vec![0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0];
+        for tag in [b"cmap", b"head", b"hhea", b"maxp"] {
+            short.extend_from_slice(tag);
+            short.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+        }
+        // (what, whether the file is skipped). A zeroed `hhea` is read (the parser takes the
+        // metrics of `OS/2`), and egui draws with it.
+        let cases = [
+            ("head zeroed", zeroed(b"head"), true),
+            ("hhea zeroed", zeroed(b"hhea"), false),
+            ("maxp zeroed", zeroed(b"maxp"), true),
+            ("tables too short", short, true),
+            ("head outside the file", moved, true),
+            ("cut in half", valid[..valid.len() / 2].to_vec(), true),
+        ];
+        let dir = std::env::temp_dir().join(format!("tessera-settings-damaged-fonts-{}", std::process::id()));
+        for (what, bytes, skipped) in cases {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in [UI_FONT_FILES[0], MONOSPACE_FONT_FILES[0], SEMIBOLD_FONT_FILES[0]] {
+                std::fs::write(dir.join(file), &bytes).unwrap();
+            }
+            assert_eq!(read_ui_font(&dir).is_none(), skipped, "{what}");
+            let ctx = egui::Context::default();
+            install(&ctx);
+            assert_eq!(install_fonts(&ctx, &dir), !skipped, "{what}");
+            assert!(draw_text(&ctx).is_ok(), "{what}: egui stopped");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The last line of defence: fonts egui cannot draw with are found on a context of their
+    /// own, without touching the window's.
+    #[test]
+    fn fonts_egui_cannot_draw_with_are_found() {
+        assert!(draws(&FontDefinitions::default()));
+        let mut junk = FontDefinitions::default();
+        junk.font_data.insert("junk".into(), Arc::new(FontData::from_owned(b"junk".to_vec())));
+        junk.families.entry(FontFamily::Proportional).or_default().insert(0, "junk".into());
+        assert!(!draws(&junk));
     }
 }
