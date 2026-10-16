@@ -415,6 +415,10 @@ such as `-rc.1`.
 
 ### Fixed
 
+* A maximized window that Tessera was hiding and about to unmaximize could be restored right
+  after you minimized it with the `minimize` command: Tessera ended the maximization with a
+  restore that ran after your minimize. The window now stays minimized; its maximization ends
+  while it is minimized, or at the latest when you restore it.
 * Dragging a tab in VS Code (or another Electron or Chromium application) made its stack
   flicker under a rule such as `exe = "Code.exe"`, `action = "tile"`, `stack = "Code"`: the rule
   forced management, so the window that shows the dragged tab was tiled into the stack and taken

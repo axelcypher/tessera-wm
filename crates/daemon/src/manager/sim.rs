@@ -447,6 +447,10 @@ struct Executor {
     unhiding: BTreeSet<WindowId>,
     /// Minimized windows the executor asked to restore.
     restoring: BTreeSet<WindowId>,
+    /// `WinPlatform::minimizing`: windows the executor asked to minimize for the user.
+    minimizing: BTreeSet<WindowId>,
+    /// `WinPlatform::unmaximize_restored`.
+    unmaximize_restored: BTreeSet<WindowId>,
 }
 
 /// The simulated operating system plus the daemon's effect executor.
@@ -1160,6 +1164,11 @@ impl Sim {
                     && self.windows.get(&w).is_some_and(|o| self.pending(o.min_note));
                 if self.windows.get(&w).is_some_and(|o| o.info.flags.visible) {
                     let req = if matches!(effect, Effect::Minimize(_)) { Req::Minimize } else { Req::Maximize };
+                    if req == Req::Minimize {
+                        self.exec.minimizing.insert(w);
+                    } else {
+                        self.exec.minimizing.remove(&w);
+                    }
                     self.post(w, req, Why::User);
                     if race && let Some(q) = self.windows.get_mut(&w).and_then(|o| o.queue.back_mut()) {
                         q.tainted = true;
@@ -1174,6 +1183,7 @@ impl Sim {
                 } else {
                     self.post(w, Req::ShowNoActivate, Why::User);
                     self.exec.restoring.insert(w);
+                    self.exec.minimizing.remove(&w);
                     if self.exec.deferred_unmaximize.remove(&w) {
                         self.exec_unmaximize_now(w, true);
                     }
@@ -1208,6 +1218,7 @@ impl Sim {
         let posted = if self.exec.deferred_restore.remove(&w) {
             self.post(w, Req::ShowNoActivate, Why::User);
             self.exec.restoring.insert(w);
+            self.exec.minimizing.remove(&w);
             if unmaximize {
                 self.exec_unmaximize_now(w, true);
             }
@@ -1222,6 +1233,7 @@ impl Sim {
                 self.post(w, req, Why::Layout);
                 if req == Req::ShowNoActivate {
                     self.exec.restoring.insert(w);
+                    self.exec.minimizing.remove(&w);
                 }
             }
             if unmaximize {
@@ -1267,6 +1279,10 @@ impl Sim {
         let restores_maximized = self.windows.get(&w).is_some_and(|o| o.restore_maximized);
         if f.minimized && !restoring {
             self.submit_style(w, StyleOp::RestoreToNormal);
+        } else if !restoring && self.exec.minimizing.contains(&w) {
+            // A minimize for the user may still be queued (see `WinPlatform::unmaximize_now`).
+            self.submit_style(w, StyleOp::RestoreToNormal);
+            self.exec.unmaximize_restored.insert(w);
         } else if (f.minimized && restores_maximized) || f.maximized {
             self.post(w, Req::ShowNoActivate, Why::Layout);
             if let Some(rect) = self.exec.targets.get(&w).copied() {
@@ -1523,6 +1539,8 @@ impl Platform for Sim {
         self.release_window(window);
         self.exec.earlier_targets.remove(&window);
         self.exec.measured.remove(&window);
+        self.exec.minimizing.remove(&window);
+        self.exec.unmaximize_restored.remove(&window);
         self.submit_style(window, StyleOp::Forget);
     }
 
@@ -1551,6 +1569,11 @@ impl Platform for Sim {
 
     fn window_restored(&mut self, window: WindowId) {
         let Some(f) = self.windows.get(&window).map(|o| o.info.flags) else { return };
+        self.exec.minimizing.remove(&window);
+        if self.exec.unmaximize_restored.remove(&window) && !f.minimized && f.maximized {
+            self.exec_unmaximize_now(window, false);
+            return;
+        }
         if f.minimized || f.maximized {
             return;
         }
@@ -2876,6 +2899,25 @@ fn regressions_hide() {
     let sessions: &[Session<'_>] = &[
         // A window hidden while Tessera started is lost by a crash right afterwards.
         (&[(0, Ruled)], &[Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 }]),
+        // A maximized window hidden by Tessera, to be unmaximized, then minimized with the
+        // `minimize` command: the show that makes it visible as a minimized window must not
+        // restore it (`regressions_minimize` has the same session).
+        (
+            &[(3, Tray)],
+            &[
+                Command(110),
+                Run(0),
+                Deliver(1),
+                Stop,
+                Command(212),
+                Command(248),
+                Command(218),
+                Command(3),
+                Command(249),
+                RunAll,
+                RunAll,
+            ],
+        ),
         // Switched to minimize-hiding: the user's minimize was undone at the stop.
         (&[], &[Reload(4), Spawn { slot: 0, kind: App, variant: 0, share: None }, Hotkey(154)]),
         // Switched to minimize-hiding and back while a window was hidden: left minimized.
@@ -3172,12 +3214,77 @@ fn regressions_hide() {
     }
 }
 
+/// The session of `regressions_minimize` (a maximized window hidden by Tessera, to be
+/// unmaximized, then minimized with the `minimize` command), then the user restores the window:
+/// it stays minimized until then and comes back unmaximized (`WinPlatform::unmaximize_restored`).
+#[test]
+fn a_window_minimized_while_its_unmaximize_waits_comes_back_unmaximized() {
+    use Step::*;
+    for hiding in [HidingBehaviour::Minimize, HidingBehaviour::Hide] {
+        let initial = [(3, Kind::Tray)];
+        let steps = [
+            Command(110),
+            Run(0),
+            Deliver(1),
+            Stop,
+            Command(212),
+            Command(248),
+            Command(218),
+            Command(3),
+            Command(249),
+            RunAll,
+            RunAll,
+            Settle,
+        ];
+        let mut world = World::new(hiding, &initial, &steps);
+        let mut all = steps.to_vec();
+        all.extend([Restore(3), Settle]);
+        for (i, step) in all.iter().enumerate() {
+            world.step = i + 1;
+            world.sim().step = i + 1;
+            world.snapshot_files();
+            world.sim().now += 7;
+            world.sim().poll_mover();
+            world.sim().log(format!("step {}: {step:?}", i + 1));
+            if i == steps.len() {
+                let f = world.sim().windows[&handle(3)].info.flags;
+                assert!(f.minimized, "{hiding:?}: the user's minimize was undone: {f:?}");
+            }
+            world.apply(step);
+            world.check_step();
+        }
+        let f = world.sim().windows[&handle(3)].info.flags;
+        assert!(!f.minimized && f.visible, "{hiding:?}: restored by the user: {f:?}");
+        assert!(!f.maximized, "{hiding:?}: still maximized after the user restored it: {f:?}");
+        world.finish();
+    }
+}
+
 #[test]
 fn regressions_minimize() {
     use Kind::*;
     use Step::*;
     let sessions: &[Session<'_>] = &[
         (&[(0, Ruled)], &[Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 }]),
+        // A maximized window hidden by Tessera (minimize still queued), to be unmaximized, then
+        // minimized with the `minimize` command: the unmaximize carried out when the core let
+        // go of the hidden window restored it behind the user's minimize.
+        (
+            &[(3, Tray)],
+            &[
+                Command(110),
+                Run(0),
+                Deliver(1),
+                Stop,
+                Command(212),
+                Command(248),
+                Command(218),
+                Command(3),
+                Command(249),
+                RunAll,
+                RunAll,
+            ],
+        ),
         // The show was applied before the application processed Tessera's minimize.
         (
             &[],
