@@ -6,10 +6,10 @@
 //! * the *file* thread reads and saves the configuration file and the machine files, in the
 //!   order the jobs were sent. A save therefore never waits for the daemon (starting or stopping
 //!   it can take seconds);
-//! * the *daemon* thread does IPC, starts and stops the daemon, lists packages and runs the
-//!   komorebi migration. Every few seconds, also while other jobs keep it busy, it checks
-//!   whether the daemon runs and reports only changes; a request that finds the daemon gone
-//!   reports that at once.
+//! * the *daemon* thread does IPC, starts and stops the daemon, lists packages and the
+//!   recognised USB devices and runs the komorebi migration. Every few seconds, also while
+//!   other jobs keep it busy, it checks whether the daemon runs and reports only changes; a
+//!   request that finds the daemon gone reports that at once.
 //!
 //! Changes of the configuration file are reported by a file watcher (no polling).
 //!
@@ -116,6 +116,9 @@ pub enum Job {
     },
     /// Ask the FX service for the RGB canvas (the device layout and its live colours).
     RgbPreview,
+    /// List the recognised USB devices, for the `match` of USB RGB devices (only reads the
+    /// device lists, see [`crate::backend::usb`]).
+    UsbDevices,
     /// Look for a scheduled task that starts Tessera elevated at sign-in (only reads the Task
     /// Scheduler).
     ElevatedTask,
@@ -181,6 +184,8 @@ pub enum Event {
     CommunityList(Result<Option<Box<crate::community::CommunityList>>, String>),
     /// Result of [`Job::RgbPreview`].
     RgbPreview(Box<crate::device_layout::Fetched>),
+    /// Result of [`Job::UsbDevices`].
+    UsbDevices(Result<Vec<crate::choices::UsbChoice>, String>),
     /// Result of [`Job::ElevatedTask`]: the elevated task and the tasks that cannot be read.
     ElevatedTask(Result<tessera_common::autostart::TaskSearch, String>),
 }
@@ -401,6 +406,9 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]
         }
         Job::RgbPreview => vec![Event::RgbPreview(Box::new(crate::device_layout::Fetched::fetch()))],
+        Job::UsbDevices => {
+            vec![Event::UsbDevices(crate::backend::usb::recognised(&crate::backend::usb::SystemBus))]
+        }
         Job::ElevatedTask => {
             vec![Event::ElevatedTask(tessera_common::autostart::find_elevated_task().map_err(|e| e.to_string()))]
         }

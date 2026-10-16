@@ -449,6 +449,52 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "Start the wallpaper and RGB service",
         "Tessera starts and watches tessera-fx; only while the wallpaper or the RGB lighting is on.",
     ),
+    // RGB lighting.
+    (
+        "rgb.sample_monitor",
+        "Sampled monitor",
+        "The monitor whose wallpaper or picture the devices show; devices with canvas coordinates are placed on it.",
+    ),
+    (
+        "rgb.off_when_idle",
+        "Off while locked or asleep",
+        "Turn the LEDs off while the session is locked or the displays sleep.",
+    ),
+    ("rgb.workspace_colors", "Workspace colours", "A colour flashes when you switch to the workspace of its position."),
+    (
+        "rgb.devices[].match",
+        "Device to drive",
+        "OpenRGB: a part of the controller name (not set: the name). USB devices: vid:pid or a part of the product \
+         name (not set: the first suitable device).",
+    ),
+    (
+        "rgb.devices[].zone",
+        "Zone",
+        "OpenRGB: one zone of the controller (not set: all of it). Gigabyte Fusion 2: an LED strip header or a fixed \
+         zone of the board (not set: the fixed zones).",
+    ),
+    ("rgb.devices[].led_count", "LED count", "The number of LEDs (or, for Govee, the sampled points)."),
+    (
+        "rgb.devices[].layout_file",
+        "QMK layout file",
+        "The keyboard.json of the keyboard in the QMK sources: the key positions for SignalRGB's firmware module.",
+    ),
+    ("rgb.devices[].razer_device", "Razer device", "Which kind of Razer Chroma device this is."),
+    ("rgb.devices[].layout", "LED shape", "How the LEDs are spread over the device's rectangle."),
+    ("rgb.devices[].reverse", "Reverse the LED order", "The last LED first (a strip that runs the other way)."),
+    (
+        "rgb.devices[].flip_x",
+        "Mirror left ↔ right",
+        "Mirror the LED positions inside the rectangle, e.g. for a device seen from behind.",
+    ),
+    ("rgb.devices[].flip_y", "Mirror top ↕ bottom", "Mirror the LED positions inside the rectangle."),
+    ("rgb.devices[].brightness", "Brightness", "Multiplies the global brightness for this device."),
+    ("rgb.devices[].gamma", "Gamma", "Gamma correction: higher values make dim colours darker."),
+    (
+        "rgb.devices[].white_point",
+        "White balance",
+        "The colour the device shows for pure white; use it to correct a bluish or reddish white.",
+    ),
 ];
 
 /// The label and the help line of a setting from [`SETTINGS`] (`key` as in the file, e.g.

@@ -24,6 +24,8 @@ mod rules_page;
 mod scene;
 mod search;
 mod startup;
+#[cfg(test)]
+mod test_support;
 mod widget_editor;
 mod widgets;
 
@@ -384,6 +386,14 @@ impl App {
                     self.live.rgb = Some(*fetched);
                     self.live.rgb_pending = false;
                     self.live.rgb_seq = self.live.rgb_seq.wrapping_add(1);
+                }
+                Event::UsbDevices(result) => {
+                    self.live.usb_pending = false;
+                    match result {
+                        Ok(list) => self.live.usb_devices = Some(list),
+                        // Not on Windows: the `match` fields stay text fields with their hint.
+                        Err(e) => tracing::debug!("{e}"),
+                    }
                 }
                 Event::CommunityStatus(result) => self.community_status(result),
                 Event::DesktopIcons(result) => {
@@ -1054,6 +1064,14 @@ impl App {
             if self.live.community_list.is_none() {
                 self.worker.send(Job::CommunityList { cache: tessera_config::paths::community_rules_cache() });
             }
+        }
+        // The recognised USB devices for the `match` of USB RGB devices: listed again on every visit
+        // of the RGB page (a device may have been plugged in), once for the generic pages.
+        if (self.page == Page::Rgb || (matches!(self.page, Page::All | Page::Other) && self.live.usb_devices.is_none()))
+            && !self.live.usb_pending
+        {
+            self.live.usb_pending = true;
+            self.worker.send(Job::UsbDevices);
         }
         if matches!(self.page, Page::Wallpaper | Page::Rgb | Page::All | Page::Other)
             && !self.live.packages_pending

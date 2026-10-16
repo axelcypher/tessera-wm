@@ -97,8 +97,10 @@ weight by name) and the values Tessera knows:
 | Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
 | `community_rules.exclude` | The entries of the downloaded community rules |
 | `match` of an OpenRGB device | The controllers the FX service added by itself |
-| `match` of a USB RGB device | A text field for `vid:pid` or a part of the product name (`tesserac fx usb-devices` lists the devices) |
-| `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` |
+| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened, and only read: nothing is sent to the devices). *Not set* uses the first suitable device |
+| `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` (*not set*: the board's fixed zones together) |
+| `from` and `to` of a wallpaper schedule | Every half hour from `00:00` to `24:00` (any other time can be typed) |
+| `[wallpaper] max_render_height` | No limit, 720, 1080 (the default), 1440 and 2160 pixels |
 | A new application entry of a hotkey, a new entry of `[wallpaper.params]` | The executables of the open windows, the wallpaper packages (the ▾ button next to the name) |
 | The executable and the window class of a rule's conditions | The executables and classes of the open windows (the ▾ button next to the text) |
 | `path` of a disk widget | The drives of this PC (any folder can be typed) |
@@ -107,10 +109,13 @@ weight by name) and the values Tessera knows:
 Where other values are allowed, **Other value…** shows a text field. A value that is not in the
 list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
 or the FX service does not run) the field is a text field, and ⓘ says how to get the list.
-Numbers stop at the range the configuration allows; a value outside it in the file stays as it
-is until you change it (the problems list reports it). A list of fixed values (for example the
-`options` of a rule) offers under **➕ Add** only the values it does not contain yet. The name
-field of a new entry says what it names (*layout name*, *mode name*, …).
+Numbers and sliders stop at the range the configuration allows (the sliders of the Wallpaper and
+RGB pages cover all of it, sizes and speeds on a logarithmic scale); a value outside it in the
+file stays as it is until you change it (the problems list reports it). The parameter values of
+wallpapers, scenes and effects get the slider, switch or colour their package declares, also on
+**All settings** (inline TOML when the package is not known). A list of fixed values (for
+example the `options` of a rule) offers under **➕ Add** only the values it does not contain
+yet. The name field of a new entry says what it names (*layout name*, *mode name*, …).
 
 Fields that do not apply to an entry are not shown: an RGB device shows the fields of its
 backend, a bar widget the options of its type. Such fields that are set anyway are listed below
@@ -149,8 +154,8 @@ your file.
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown and on which monitors: *all*, *primary*, or *these:* a check box per monitor Tessera knows (the `[[monitors]]` names and the connected monitors; without Tessera only the names), the other entries of the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for the primary monitor, a model name or another value. Switching one monitor keeps all other entries. Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
-| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). **Device layout**: the devices on a canvas of the monitors, see below. |
+| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
+| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
@@ -184,7 +189,8 @@ installed wallpaper package, an image or a video) and up to four images on top o
   `[[wallpaper.monitors]]` entries, without the monitors that keep their own picture), otherwise
   of the first monitor; a video is shown as a stand-in.
 * **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
-  horizontal/vertical) and **Layers** (image path, depth, opacity, size, position; reorder or
+  horizontal/vertical) and **Layers** (image path with **Browse…**, depth, opacity, size,
+  position; reorder or
   remove a layer with its ⋯ menu).
 * **Images**: type the path of a PNG or JPEG file (absolute, or relative to the folder of
   `tessera.toml`) into the **New layer** row and press **Add layer** (or Enter), or drop image
@@ -216,10 +222,14 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
 * **Settings** with sliders and short explanations: name, show, monitors (every monitor, or
-  check single monitors; names and `"primary"` from the file are kept), dot position, direction
+  check single monitors: the names of the `[[monitors]]` entries, the connected monitors (from
+  the window manager, or else the FX service) and `"primary"`; another index or name can be
+  typed and added, entries of the file are kept), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
-  the timeout and what the dot does after it. The explanation of **Reacts to** suggests the
+  the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The
+  monitor of the **New widget** row lists the connected monitors only. The explanation of
+  **Reacts to** suggests the
   loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
 
 ### Desktop icons
@@ -263,9 +273,14 @@ the first LED of a device is ringed, so its direction shows.
   the canvas.
 * **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
   (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
-  its columns, one point, custom), the LED order, and which monitor the device is near. For
-  OpenRGB devices also the controller (`match`), and for devices with zones (OpenRGB, the headers
-  of a Gigabyte board, …) the zone; **Duplicate for another zone** (⋯ menu) copies the device
+  its columns, one point, custom), the LED order, and which monitor the device is near. Below,
+  for every device (also one not placed yet), the fields of its backend and no others, as on the
+  Lighting tab and with the same choices: the controller of an OpenRGB device, the USB device of
+  a QMK, Roccat, Corsair, HyperX or Fusion 2 device (the devices recognised on this PC), the zone
+  (OpenRGB; the headers and fixed zones of a Gigabyte board, also before one is set), the LED
+  count (not for a fixed zone of a board), the address of a network device, the layout file of a
+  QMK keyboard (with **Browse…**); keys of another backend that are set are listed as not used,
+  with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB and Fusion 2) copies the device
   with its own name for the same controller, so the zones of a graphics card or a mainboard and
   two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
   canvas coordinates.

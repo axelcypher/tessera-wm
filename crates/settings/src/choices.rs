@@ -189,6 +189,11 @@ pub enum Source {
     RgbMatch,
     /// The `zone` of an RGB device: the zones of a Gigabyte Fusion 2 board.
     RgbZone,
+    /// A time of day of a wallpaper schedule (`"HH:MM"`): every half hour (any time can be
+    /// typed).
+    TimesOfDay,
+    /// The internal render height of the wallpapers: no limit and the usual heights.
+    RenderHeights,
     /// The executables of the open windows (application specific hotkeys, rules).
     OpenExes,
     /// The window classes of the open windows (rules).
@@ -222,6 +227,15 @@ pub const WINDOWS_FONTS: &[(&str, &str)] = &[
     ("Calibri", "Sans serif"),
 ];
 
+/// The choices of `wallpaper.max_render_height`: (height, label, hint).
+pub const RENDER_HEIGHTS: &[(i64, &str, &str)] = &[
+    (0, "no limit", "Every monitor renders at its own resolution"),
+    (720, "720 px", "Light on the graphics card; soft wallpapers look the same"),
+    (1080, "1080 px (default)", "A 4K monitor renders at 1080p and is scaled up"),
+    (1440, "1440 px", "Sharper on 1440p and 4K monitors"),
+    (2160, "2160 px", "Full 4K"),
+];
+
 /// The key patterns with an option source (`[]`: any index, `*`: any key of a map).
 pub const SOURCES: &[(&str, Source)] = &[
     ("wallpaper.default", Source::Wallpapers),
@@ -230,6 +244,9 @@ pub const SOURCES: &[(&str, Source)] = &[
     ("wallpaper.schedule[].playlist[]", Source::Wallpapers),
     ("wallpaper.scenes.*.background", Source::WallpaperPackages),
     ("wallpaper.scenes.*.background.fallback", Source::WallpaperPackages),
+    ("wallpaper.schedule[].from", Source::TimesOfDay),
+    ("wallpaper.schedule[].to", Source::TimesOfDay),
+    ("wallpaper.max_render_height", Source::RenderHeights),
     ("rgb.effect", Source::Effects),
     ("rules[].monitor", Source::Monitors),
     ("rules[].workspace", Source::Workspaces),
@@ -305,6 +322,19 @@ pub fn choices(source: Source, path: &KeyPath, known: &Known<'_>) -> Choices {
         Source::BarWidgets => bar_widgets(known),
         Source::RgbMatch => rgb_match(path, known),
         Source::RgbZone => rgb_zone(path, known),
+        Source::TimesOfDay => {
+            let mut items: Vec<Choice> =
+                (0..48).map(|half| Choice::text(&format!("{:02}:{:02}", half / 2, (half % 2) * 30))).collect();
+            items.push(Choice::text("24:00").hint("Midnight at the end of the day"));
+            Choices::new(items, true).with_note("Every half hour; type any other time as HH:MM.")
+        }
+        Source::RenderHeights => {
+            let items = RENDER_HEIGHTS
+                .iter()
+                .map(|(height, label, hint)| Choice::new(Value::Integer(*height), *label).hint(*hint))
+                .collect();
+            Choices::new(items, true)
+        }
         Source::OpenExes => open_windows(known, |w| &w.exe),
         Source::OpenClasses => open_windows(known, |w| &w.class),
         Source::CommunityEntries => {
@@ -556,12 +586,20 @@ fn rgb_match(path: &KeyPath, known: &Known<'_>) -> Choices {
                      the devices. Without it, the first suitable device is used.",
                 );
             };
-            let items = usb
+            let items: Vec<Choice> = usb
                 .iter()
                 .filter(|u| u.backend == Some(backend))
                 .map(|u| Choice::new(Value::String(u.id.clone()), format!("{} ({})", u.id, u.name)).hint(&u.name))
                 .collect();
-            Choices::new(items, true)
+            let c = Choices::new(items, true);
+            if c.items.is_empty() {
+                c.with_note(format!(
+                    "No {} device was found on this PC (it may be unplugged); type vid:pid or a part of the product                      name.",
+                    backend.label()
+                ))
+            } else {
+                c.with_note("The devices recognised on this PC; not set: the first suitable device.")
+            }
         }
         _ => Choices::missing("Text matched against the device name."),
     }
@@ -581,7 +619,7 @@ fn rgb_zone(path: &KeyPath, known: &Known<'_>) -> Choices {
                     Choice::text(name).hint(hint)
                 })
                 .collect();
-            Choices::new(items, false)
+            Choices::new(items, false).with_note("Not set: the board's fixed zones LED1–LED8 together.")
         }
         _ => Choices::missing("The zone's name as OpenRGB shows it (e.g. \"Logo\"); empty: the whole controller."),
     }
@@ -600,7 +638,7 @@ pub struct Unused {
 pub type FieldFilter = fn(&Table) -> Vec<Unused>;
 
 /// The tables whose fields depend on their value (key patterns as in [`SOURCES`]).
-pub const FIELD_FILTERS: &[(&str, FieldFilter)] = &[("rgb.devices[]", rgb_device_fields)];
+pub const FIELD_FILTERS: &[(&str, FieldFilter)] = &[("rgb", rgb_fields), ("rgb.devices[]", rgb_device_fields)];
 
 /// Which fields of an entry of a map apply to it: a function of the entry's name and its value
 /// (an empty table when the file has no entry, e.g. a built-in bar widget used by its name).
@@ -634,6 +672,19 @@ pub fn bar_widget_fields(name: &str, widget: &Table) -> Vec<Unused> {
         .collect()
 }
 
+/// The fields of `[rgb]` its source does not use: the effect and its parameters only apply with
+/// `source = "effect"` (the default). `sample_monitor` always applies: devices with canvas
+/// coordinates are placed on it as soon as another device has a `position`, also with an effect.
+#[must_use]
+pub fn rgb_fields(rgb: &Table) -> Vec<Unused> {
+    let source = rgb.get("source").and_then(Value::as_str).unwrap_or("effect");
+    if source == "effect" {
+        return Vec::new();
+    }
+    let reason = format!("Only used with source = \"effect\" (the source is \"{source}\")");
+    ["effect", "effect_params"].into_iter().map(|key| Unused { key, reason: reason.clone() }).collect()
+}
+
 /// The fields an RGB device does not use: the keys of other backends, the LED layout's options of
 /// other layouts, and the canvas coordinates of a device placed on the desktop (or the other way
 /// round).
@@ -643,6 +694,14 @@ pub fn rgb_device_fields(device: &Table) -> Vec<Unused> {
     if let Some(backend) = device.get("backend").and_then(Value::as_str).and_then(RgbBackend::from_name) {
         for key in RGB_BACKEND_KEYS.into_iter().filter(|k| !backend.uses(k)) {
             out.push(Unused { key, reason: format!("Not used by {} devices", backend.label()) });
+        }
+        // Only the addressable headers of a Fusion 2 board have a number of LEDs.
+        let zone = device.get("zone").and_then(Value::as_str).map(Fusion2Zone::parse);
+        if backend == RgbBackend::GigabyteFusion2 && !matches!(zone, Some(None | Some(Fusion2Zone::Strip(_)))) {
+            out.push(Unused {
+                key: "led_count",
+                reason: "Only used by the D_LED zones (LED strips); the fixed zones have one colour each".into(),
+            });
         }
     }
     let layout = device.get("layout").and_then(|v| v.clone().try_into::<LedLayout>().ok()).unwrap_or_default();
@@ -956,17 +1015,76 @@ mod tests {
         assert!(!wled.contains(&"host") && !wled.contains(&"led_count") && !wled.contains(&"columns"));
         assert!(wled.contains(&"match") && wled.contains(&"x") && !wled.contains(&"size"));
         for backend in RgbBackend::ALL {
-            let keys = unused(&format!("name = \"d\"\nbackend = \"{}\"\n", backend.name()));
+            // A Fusion 2 device without a zone drives the fixed zones (no led_count, see below).
+            let keys = unused(&format!("name = \"d\"\nbackend = \"{}\"\nzone = \"D_LED1\"\n", backend.name()));
             for key in RGB_BACKEND_KEYS {
                 assert_eq!(keys.contains(&key), !backend.uses(key), "{backend:?} {key}");
             }
         }
+        let board = |zone: &str| unused(&format!("name = \"b\"\nbackend = \"gigabyte-fusion2\"\n{zone}"));
+        assert!(board("").contains(&"led_count"), "the fixed zones of the board");
+        assert!(board("zone = \"LED3\"\n").contains(&"led_count"), "a fixed zone");
+        assert!(!board("zone = \"d_led2\"\n").contains(&"led_count"), "an LED strip");
+        assert!(!board("zone = \"ARGB\"\n").contains(&"led_count"), "unknown: the problems list reports it");
+        assert!(!board("").contains(&"zone"));
         let reason = rgb_device_fields(&table("name = \"m\"\nbackend = \"hyperx-mic\"\n"));
         assert_eq!(reason[0].reason, "Not used by HyperX microphone devices");
         assert!(unused("name = \"d\"\nbackend = \"nope\"\n").iter().all(|k| !RGB_BACKEND_KEYS.contains(k)));
         let path = KeyPath::parse("rgb.devices[0]");
         let device = Value::Table(table("name = \"d\"\nbackend = \"razer\"\n"));
         assert!(unused_fields(&path, Some(&device)).iter().any(|u| u.key == "host"));
-        assert!(unused_fields(&KeyPath::parse("rgb"), Some(&device)).is_empty(), "no filter");
+        assert!(unused_fields(&KeyPath::parse("rgb.openrgb"), Some(&device)).is_empty(), "no filter");
+    }
+
+    /// C14: the effect and its parameters apply only with `source = "effect"` (the default);
+    /// the sampled monitor always applies.
+    #[test]
+    fn rgb_fields_follow_the_source() {
+        let unused =
+            |text: &str| -> Vec<&'static str> { rgb_fields(&table(text)).into_iter().map(|u| u.key).collect() };
+        assert!(unused("").is_empty() && unused("source = \"effect\"\n").is_empty());
+        for source in ["wallpaper", "screen", "off"] {
+            assert_eq!(unused(&format!("source = \"{source}\"\n")), ["effect", "effect_params"], "{source}");
+        }
+        assert!(!unused("source = \"screen\"\n").contains(&"sample_monitor"));
+        let rgb = Value::Table(table("source = \"wallpaper\"\neffect = \"rainbow\"\n"));
+        assert!(unused_fields(&KeyPath::parse("rgb"), Some(&rgb)).iter().any(|u| u.key == "effect"));
+    }
+
+    /// C10: the times of a schedule every half hour and the usual render heights, both open.
+    #[test]
+    fn times_of_day_and_render_heights() {
+        let config = Table::new();
+        let known = Known::config(&config);
+        let at = |p: &str| source_for(&KeyPath::parse(p));
+        assert_eq!(at("wallpaper.schedule[2].from"), Some(Source::TimesOfDay));
+        assert_eq!(at("wallpaper.schedule[0].to"), Some(Source::TimesOfDay));
+        assert_eq!(at("wallpaper.max_render_height"), Some(Source::RenderHeights));
+        let times = choices(Source::TimesOfDay, &KeyPath::parse("wallpaper.schedule[0].from"), &known);
+        assert_eq!(times.items.len(), 49);
+        assert_eq!((times.items[0].value.clone(), times.items[45].value.clone()), (s("00:00"), s("22:30")));
+        assert_eq!(times.items[48].value, s("24:00"));
+        assert!(times.open && times.available);
+        let heights = choices(Source::RenderHeights, &KeyPath::parse("wallpaper.max_render_height"), &known);
+        assert_eq!(values(&heights), [0, 720, 1080, 1440, 2160].map(Value::Integer));
+        assert_eq!(heights.items[0].label, "no limit");
+        assert!(heights.open, "other heights (240–4320) can be typed");
+    }
+
+    /// C4: the USB devices of a backend, with a note when none of its devices was found; a
+    /// Fusion 2 zone explains "not set".
+    #[test]
+    fn usb_matches_and_fusion2_zones_explain_themselves() {
+        let config = table(
+            "[[rgb.devices]]\nname = \"mic\"\nbackend = \"hyperx-mic\"\n\
+             [[rgb.devices]]\nname = \"b\"\nbackend = \"gigabyte-fusion2\"\n",
+        );
+        let usb = [UsbChoice { id: "1e7d:2e2c".into(), name: "Roccat".into(), backend: Some(RgbBackend::Roccat) }];
+        let known = Known { usb: Some(&usb), ..Known::config(&config) };
+        let m = choices(Source::RgbMatch, &KeyPath::parse("rgb.devices[0].match"), &known);
+        assert!(m.available && m.items.is_empty());
+        assert!(m.note.as_deref().is_some_and(|n| n.contains("No HyperX microphone device was found")), "{m:?}");
+        let zone = choices(Source::RgbZone, &KeyPath::parse("rgb.devices[1].zone"), &known);
+        assert!(zone.note.as_deref().is_some_and(|n| n.contains("fixed zones")));
     }
 }
