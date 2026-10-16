@@ -17,6 +17,8 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachprüfung: D-4, offene Property-Fälle) | 8 | 8.7 | **bestanden** | [phase-1-attempt-8.md](phase-1-attempt-8.md) |
 | 1 – tessera-core (Nachprüfung: P1v8-N1 bis N4, T-5) | 9 | 8.8 | **bestanden** | [phase-1-attempt-9.md](phase-1-attempt-9.md) |
 | 1 – tessera-core (Nachprüfung: P1v9-N1/N2, `float` ohne Zwang) | 10 | 8.9 | **bestanden** | [phase-1-attempt-10.md](phase-1-attempt-10.md) |
+| 1 – tessera-core (Nachprüfung: nur `manage` erzwingt, Drag-Bilder, kurzlebige Fenster) | 11 | 8.8 | **bestanden** | [phase-1-attempt-11.md](phase-1-attempt-11.md) |
+| 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -32,6 +34,8 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v5-N1) | 6 | 8.8 | **bestanden** | [phase-3-attempt-6.md](phase-3-attempt-6.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v6-N1 bis N3) | 7 | 8.8 | **bestanden** | [phase-3-attempt-7.md](phase-3-attempt-7.md) |
 | 3 – Windows-Daemon (Nachprüfung: P3v7-N1) | 8 | 8.9 | **bestanden** | [phase-3-attempt-8.md](phase-3-attempt-8.md) |
+| 3 – Windows-Daemon (Nachtrag: Stackbar neu gestaltet, Alpha pro Pixel) | 9 | 8.8 | **bestanden** | [phase-3-attempt-9.md](phase-3-attempt-9.md) |
+| 3 – Windows-Daemon (Nachprüfung: Stackbar-Fixes, Minimieren hebt wartendes Zeigen auf) | 10 | 8.8 | **bestanden** | [phase-3-attempt-10.md](phase-3-attempt-10.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -73,6 +77,7 @@ abgelegt und begründet die vergebene Note.
 | 8 – Community-Regeln (Nachprüfung: P8v5-N1/N2) | 6 | 8.8 | **bestanden** | [phase-8-attempt-6.md](phase-8-attempt-6.md) |
 | 8 – Community-Regeln (Nachprüfung: P8v6-N1) | 7 | 9.0 | **bestanden** | [phase-8-attempt-7.md](phase-8-attempt-7.md) |
 | 8 – Community-Regeln (Nachprüfung: `float` ohne Zwang) | 8 | 8.9 | **bestanden** | [phase-8-attempt-8.md](phase-8-attempt-8.md) |
+| 8 – Community-Regeln (Nachprüfung: nur `manage` erzwingt) | 9 | 8.9 | **bestanden** | [phase-8-attempt-9.md](phase-8-attempt-9.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 1 | 8.7 | **bestanden** | [phase-9-attempt-1.md](phase-9-attempt-1.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 2 | 9.0 | **bestanden** | [phase-9-attempt-2.md](phase-9-attempt-2.md) |
 | 9 – Wallpaper-Widgets (Audio-Trace) | 3 | 8.7 | **bestanden** | [phase-9-attempt-3.md](phase-9-attempt-3.md) |
@@ -187,6 +192,18 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
+- **Nachträge am 16./17.10.2026 nach Meldungen des Auftraggebers:**
+  - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
+    am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.
+  - Flackern beim Ziehen von Tabs in VS Code: `tile` erzwingt nicht mehr, nur `manage`;
+    Drag-Bilder (`SysDragImage`), `WS_EX_TRANSPARENT` und Fenster unter 8 px werden nie verwaltet;
+    kurzlebige Fenster sortieren Stapel nicht um (`f5be433`). Ein Minimieren hebt ein wartendes
+    Zeigen auf (`086c54a`). Versuche 1/11, 3/10, 8/9 bestanden (8.8, 8.8, 8.9); die niedrigen
+    Befunde P1v11-N1/N2, P3v10-N1 bis N3 und P8v9-N1 sind in `d60de64` direkt behoben.
+  - Eigene Layouts mit Zeilen (`rows`) und Resize eigener Layouts: Phase 1, Versuch 12, kurzes
+    Review (8.9); P1v12-N1 bis N3 in `654cf81` direkt behoben.
+  - Reviews sind auf Wunsch des Auftraggebers seitdem kurz gehalten; niedrige Befunde werden ohne
+    zweite Runde behoben.
 - **Dritte Nachprüfung Kern, Daemon, Regeln am 16.10.2026 (Versuche 1/10, 3/8, 13/4, 8/8):**
   `dbc1382` bestanden (8.9, 8.9, 9.1, 8.9). Nutzermeldung behoben: Eine `float`-Regel zwingt keine
   Popups mehr in die Verwaltung (Chromes Download-Blase), wie bei komorebi; Sammelregeln der
