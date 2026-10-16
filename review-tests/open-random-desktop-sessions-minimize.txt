@@ -1,0 +1,9 @@
+# Open case of random_desktop_sessions_minimize (crates/daemon), found on 2026-10-16 in review
+# phase 3, attempt 10 (P3v10-N3) after 653 successful cases of a run with 10 000. Also red with
+# the core and the simulation of abe3cf7 (before f5be433 and 086c54a): not caused by those
+# commits. Oracle: "0x118 is believed hidden but visible" at the end of the session. To reproduce:
+# copy the cc line below into crates/daemon/proptest-regressions/manager/sim.txt and run the
+# minimize simulation, or include review-tests/phase-3-attempt-10-sim.rs
+# (`p3v10_bug_seed_8a206090_believed_hidden_but_visible`). Not adopted into the regular suite
+# while the finding is open (it would fail every run).
+cc 8a206090d039ce2dafe41cef77d1974145b670f072284b99fef393752ffe0fec # shrinks to initial = [(6, App)], steps = [Hotkey(1), Deliver(1), Command(169), Command(76), AppHide(6), Spawn { slot: 0, kind: App, variant: 0, share: None }, Deliver(1), Settle, AppShow(6), Run(0)]
