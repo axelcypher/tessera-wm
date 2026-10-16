@@ -79,6 +79,34 @@ size* for `general.float_non_resizable`). Hover the label of a setting for its f
 (the same text as in the configuration reference) and its key in the file, e.g.
 `general.resize_delta`.
 
+Values with a fixed set of values are choices, on every page and in every list (also on
+**All settings**): the values the configuration allows (for example `[wallpaper] span` or a font
+weight by name) and the values Tessera knows:
+
+| Field | Values offered |
+|---|---|
+| Wallpaper of `[wallpaper]`, of a monitor, of a schedule or playlist | The scenes of the file and the installed wallpaper packages (only the built-in ones until the package lists are read) |
+| Background and fallback of a scene | The wallpaper packages |
+| `rgb.effect` | The effect packages |
+| `monitor` of a rule, the monitors of the bar and of a wallpaper widget | The names of the `[[monitors]]` entries and the connected monitors (index and name) |
+| `rgb.sample_monitor`, the monitor of `[[wallpaper.monitors]]`, of a schedule, `match.index` | The connected monitors |
+| `match.name` and `match.id` of a `[[monitors]]` entry | The names and device ids of the connected monitors |
+| `workspace` of a rule | The workspaces of the configuration and of the running Tessera |
+| `stack` of a rule | The stack groups the rules use |
+| The widgets of the bar's sections | The built-in widgets and those of `[bar.widgets]` |
+| Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
+| `community_rules.exclude` | The entries of the downloaded community rules |
+| `match` of an OpenRGB device | The controllers the FX service added by itself |
+| `match` of a USB RGB device | A text field for `vid:pid` or a part of the product name (`tesserac fx usb-devices` lists the devices) |
+| `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` |
+| A new application entry of a hotkey, a new entry of `[wallpaper.params]` | The executables of the open windows, the wallpaper packages (the ▾ button next to the name) |
+
+Where other values are allowed, **Other value…** shows a text field. A value that is not in the
+list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
+or the FX service does not run) the field is a text field, and ⓘ says how to get the list.
+Numbers stop at the range the configuration allows; a value outside it in the file stays as it
+is until you change it (the problems list reports it).
+
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
 *Remove …*, *Move to the right section* and so on. Actions that do not apply are greyed out
@@ -113,7 +141,7 @@ your file.
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
 | **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
-| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. **Device layout**: the devices on a canvas of the monitors, see below. |
+| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |

@@ -37,6 +37,13 @@ such as `-rc.1`.
 * `[[rgb.devices]]`: new backend `gigabyte-fusion2`; for it `zone` names a zone of the board
   (`D_LED1`–`D_LED4`, `LED1`–`LED8`) and `led_count` the LEDs on a D_LED header.
 * New key `stack` of `[[rules]]` (stack groups, see below).
+* The configuration schema (`tesserac schema`, `schema/tessera.schema.json`) declares the
+  ranges that the validation checks, for example of `rgb.brightness`, `gamma` and `rotation` of
+  `[[rgb.devices]]`, `bar.height` or `layout.container_padding`, so editors with schema support
+  flag such values like `tesserac check`. Files are read as before.
+* `tesserac check` warns about every key of `[[rgb.devices]]` that the device's backend does not
+  read, e.g. `token` of a Corsair cooler or `led_count` of an OpenRGB device (before, only `host`,
+  `port` and `led_count` of USB devices and `layout_file`).
 
 ### Added
 
@@ -191,6 +198,22 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: every value with a fixed set of values is a choice, also on **All
+  settings** and in lists: the choices of the schema (for example `[wallpaper] span`, a font
+  weight by name, the direction of an audio trace) and values Tessera knows: the installed
+  wallpaper and effect packages and the scenes, the monitors (by index and by the names of the
+  `[[monitors]]` entries), the workspaces, the stack groups of the rules, the bar widgets, the
+  fonts that come with Windows, the community entries to exclude, the OpenRGB controllers, the
+  zones of a Gigabyte Fusion 2 board, and the applications of the open windows for application
+  specific hotkeys. Where other values are allowed, **Other value…**
+  shows a text field; a value that is not listed is shown and kept. Without the data (Tessera or
+  the FX service not running) such a field is a text field with a hint (ⓘ).
+* Settings application: an RGB device shows only the fields of its backend (a Corsair cooler no
+  longer shows *Razer device*, *Token* or *Host*), of its LED layout (*Columns* for a matrix) and
+  of its placement. Such keys that are set anyway are listed below as *Set, but not used* with
+  the reason and **Remove**.
+* Settings application: numbers have the ranges of the validation (sliders and fields stop at
+  them), and labels spell abbreviations as such (*LED count*, *URL*).
 * Window manager: with `general.new_window = "append"`, a new window on a workspace without
   tiling gets a tile of its own instead of joining the focused stack. Such a workspace draws no
   stackbars, so the window behind it was out of reach.
@@ -270,6 +293,9 @@ such as `-rc.1`.
 
 ### Fixed
 
+* Settings application: a number outside its range (for example `port = 70000` of an RGB
+  device) was set to the nearest allowed value as soon as its page was shown, which changed the
+  file without an edit. It now stays as it is until it is edited; the problems list reports it.
 * Upgrading with the MSI while the settings application is open: a key combination typed into
   a field that still had the focus, or a complete new binding that was not added yet, was
   dropped when the installer closed the window, and a change made while the installer asked

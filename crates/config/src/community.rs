@@ -49,6 +49,7 @@ pub struct CommunityRulesConfig {
     /// HTTPS address of the community `applications.json`.
     pub url: String,
     /// Hours between checks for a new version (1 to 720).
+    #[schemars(range(min = 1, max = 720))]
     pub interval_hours: u32,
     /// Community entries that are not applied: application names as listed in the file (e.g.
     /// `"Steam"`) or executables (e.g. `"steam.exe"`). No community rule applies to the windows

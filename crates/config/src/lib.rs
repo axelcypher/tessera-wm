@@ -99,6 +99,7 @@ pub struct DaemonSettings {
     /// Log verbosity (the `TESSERA_LOG` environment variable overrides it).
     pub log_level: LogLevel,
     /// Number of daily log files to keep.
+    #[schemars(range(min = 1, max = 365))]
     pub log_retention_days: u32,
     /// Restore the window arrangement after a restart.
     pub restore_session: bool,

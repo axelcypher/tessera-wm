@@ -628,8 +628,10 @@ pub struct WallpaperConfig {
     /// Show animated wallpapers.
     pub enabled: bool,
     /// Frames per second (lower = less GPU usage).
+    #[schemars(range(min = 1, max = 240))]
     pub fps: u32,
     /// Internal render resolution relative to the monitor (0.1–1.0).
+    #[schemars(range(min = 0.1, max = 1.0))]
     pub render_scale: f32,
     /// Upper limit of the internal render height in pixels (0 = no limit). Larger monitors
     /// render at a lower internal resolution and are scaled up (a 4K monitor renders at 1080p
@@ -776,6 +778,108 @@ pub enum RgbBackend {
     GigabyteFusion2,
 }
 
+/// The keys of `[[rgb.devices]]` that only some backends read (see [`RgbBackend::fields`]); the
+/// other keys (name, backend, enabled, the placement, the LED layout and the calibration) apply
+/// to every device.
+pub const RGB_BACKEND_KEYS: [&str; 8] =
+    ["host", "port", "token", "layout_file", "match", "zone", "led_count", "razer_device"];
+
+impl RgbBackend {
+    /// Every backend, in declaration order.
+    pub const ALL: [Self; 10] = [
+        Self::Openrgb,
+        Self::Wled,
+        Self::Razer,
+        Self::Nanoleaf,
+        Self::Govee,
+        Self::Qmk,
+        Self::Roccat,
+        Self::CorsairHydro,
+        Self::HyperxMic,
+        Self::GigabyteFusion2,
+    ];
+
+    /// The name as written in the file (`backend = "corsair-hydro"`).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Openrgb => "openrgb",
+            Self::Wled => "wled",
+            Self::Razer => "razer",
+            Self::Nanoleaf => "nanoleaf",
+            Self::Govee => "govee",
+            Self::Qmk => "qmk",
+            Self::Roccat => "roccat",
+            Self::CorsairHydro => "corsair-hydro",
+            Self::HyperxMic => "hyperx-mic",
+            Self::GigabyteFusion2 => "gigabyte-fusion2",
+        }
+    }
+
+    /// The backend called `name` in the file.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.name() == name)
+    }
+
+    /// The name of the backend in messages and the settings app ("Corsair Hydro").
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Openrgb => "OpenRGB",
+            Self::Wled => "WLED",
+            Self::Razer => "Razer",
+            Self::Nanoleaf => "Nanoleaf",
+            Self::Govee => "Govee",
+            Self::Qmk => "QMK",
+            Self::Roccat => "Roccat",
+            Self::CorsairHydro => "Corsair Hydro",
+            Self::HyperxMic => "HyperX microphone",
+            Self::GigabyteFusion2 => "Gigabyte Fusion 2",
+        }
+    }
+
+    /// The keys of [`RGB_BACKEND_KEYS`] this backend reads, as written in the file. What
+    /// `tessera-rgb` takes from a device of the backend (`spec.rs`, the workers); the validation
+    /// warns about the other ones, the settings app shows only these.
+    ///
+    /// * OpenRGB: the server (`host`, `port`, falling back to `[rgb.openrgb]`), the controller
+    ///   (`match`, falling back to `name`) and one of its zones (`zone`); the LED count comes from
+    ///   the controller.
+    /// * WLED: `host`, `port` and `led_count` (queried from the controller when omitted).
+    /// * Razer: `razer_device` (the Chroma SDK runs on this PC).
+    /// * Nanoleaf: `host`, `port` and the API `token`.
+    /// * Govee: `host`, `port` and `led_count` (the sampled points).
+    /// * QMK: `match` and `layout_file`; Roccat, Corsair Hydro, HyperX microphones: `match` (USB;
+    ///   the LED count comes from the device).
+    /// * Gigabyte Fusion 2: `match`, `zone` and `led_count` (of a D_LED header).
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Openrgb => &["host", "port", "match", "zone"],
+            Self::Wled | Self::Govee => &["host", "port", "led_count"],
+            Self::Razer => &["razer_device"],
+            Self::Nanoleaf => &["host", "port", "token"],
+            Self::Qmk => &["match", "layout_file"],
+            Self::Roccat | Self::CorsairHydro | Self::HyperxMic => &["match"],
+            Self::GigabyteFusion2 => &["match", "zone", "led_count"],
+        }
+    }
+
+    /// Whether a device of this backend reads the key `key` of `[[rgb.devices]]` (every key that
+    /// is not one of [`RGB_BACKEND_KEYS`] applies to all backends).
+    #[must_use]
+    pub fn uses(self, key: &str) -> bool {
+        !RGB_BACKEND_KEYS.contains(&key) || self.fields().contains(&key)
+    }
+
+    /// Whether the device is a USB device on this PC (selected with `match`, no network address).
+    #[must_use]
+    pub const fn is_usb(self) -> bool {
+        matches!(self, Self::Qmk | Self::Roccat | Self::CorsairHydro | Self::HyperxMic | Self::GigabyteFusion2)
+    }
+}
+
 /// Razer Chroma device categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -861,6 +965,7 @@ pub struct RgbDevice {
     /// Gigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE
     /// 8297, 256 on the 5702, 5711 and 8950).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10_000))]
     pub led_count: Option<u32>,
     /// Razer: device category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -868,15 +973,19 @@ pub struct RgbDevice {
     /// Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,
     /// which covers the wallpaper). Not used with `position`.
     #[serde(default)]
+    #[schemars(range(min = -1.0, max = 2.0))]
     pub x: f32,
     /// Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.
     #[serde(default)]
+    #[schemars(range(min = -1.0, max = 2.0))]
     pub y: f32,
     /// Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "one")]
+    #[schemars(range(min = 0.0, max = 4.0))]
     pub width: f32,
     /// Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.
     #[serde(default = "tenth")]
+    #[schemars(range(min = 0.0, max = 4.0))]
     pub height: f32,
     /// Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in
     /// desktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner
@@ -893,6 +1002,7 @@ pub struct RgbDevice {
     pub layout: LedLayout,
     /// `layout = "matrix"`: LEDs per row (default: as many as make the matrix about square).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 10_000))]
     pub columns: Option<u32>,
     /// `layout = "custom"`: the position of every LED in LED order, `[x, y]` relative to the
     /// rectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the
@@ -903,6 +1013,7 @@ pub struct RgbDevice {
     /// (on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With
     /// `position` the whole device turns.
     #[serde(default, skip_serializing_if = "is_zero")]
+    #[schemars(range(min = -360.0, max = 360.0))]
     pub rotation: f32,
     /// Reverse the LED order.
     #[serde(default)]
@@ -916,9 +1027,11 @@ pub struct RgbDevice {
     pub flip_y: bool,
     /// Per-device brightness multiplier.
     #[serde(default = "one")]
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub brightness: f32,
     /// Gamma correction exponent.
     #[serde(default = "gamma")]
+    #[schemars(range(min = 0.1, max = 5.0))]
     pub gamma: f32,
     /// White point calibration: the colour the device shows for pure white is scaled by this.
     #[serde(default = "white")]
@@ -979,8 +1092,10 @@ pub struct RgbConfig {
     /// Drive RGB devices.
     pub enabled: bool,
     /// Update rate of the devices.
+    #[schemars(range(min = 1, max = 120))]
     pub fps: u32,
     /// Global brightness (0.0–1.0).
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub brightness: f32,
     /// Where the colours come from.
     pub source: RgbSource,
@@ -1034,6 +1149,11 @@ pub enum Fusion2Zone {
 pub const FUSION2_MAX_LEDS: u32 = 1024;
 
 impl Fusion2Zone {
+    /// Every zone name in its canonical spelling: the addressable headers `D_LED1`–`D_LED4`,
+    /// then the fixed zones `LED1`–`LED8`.
+    pub const NAMES: [&'static str; 12] =
+        ["D_LED1", "D_LED2", "D_LED3", "D_LED4", "LED1", "LED2", "LED3", "LED4", "LED5", "LED6", "LED7", "LED8"];
+
     /// Parses a zone name: `D_LED1`–`D_LED4` or `LED1`–`LED8`, ignoring case, spaces, `_` and
     /// `-` (`"d_led1"`, `"DLED 1"`, `"led5"`).
     #[must_use]
@@ -1204,5 +1324,47 @@ mod tests {
         assert_eq!(Fusion2Zone::Fixed(4).to_string(), "LED5");
         let d: RgbDevice = toml::from_str("name = \"m\"\nbackend = \"gigabyte-fusion2\"\nzone = \"D_LED1\"").unwrap();
         assert_eq!(d.backend, RgbBackend::GigabyteFusion2);
+        for name in Fusion2Zone::NAMES {
+            assert_eq!(z(name).map(|zone| zone.to_string()).as_deref(), Some(name), "canonical spelling");
+        }
+    }
+
+    /// The keys of every backend are keys of `[[rgb.devices]]`, and `ALL` lists every backend
+    /// once, with its name in the file.
+    #[test]
+    fn backend_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(RgbDevice)).unwrap();
+        let keys: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        for key in RGB_BACKEND_KEYS {
+            assert!(keys.contains(&key), "{key} is a key of [[rgb.devices]]");
+        }
+        let names: Vec<String> =
+            RgbBackend::ALL.iter().map(|b| serde_json::to_value(b).unwrap().as_str().unwrap().to_owned()).collect();
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 10, "{names:?}");
+        let variants = schema["$defs"]["RgbBackend"]["oneOf"].as_array().map_or(0, Vec::len);
+        assert_eq!(variants, RgbBackend::ALL.len(), "ALL lists every backend");
+        for (backend, name) in RgbBackend::ALL.into_iter().zip(&names) {
+            assert_eq!(backend.name(), name);
+            assert_eq!(RgbBackend::from_name(name), Some(backend));
+        }
+        assert_eq!(RgbBackend::from_name("roccat-kone"), None);
+        for backend in RgbBackend::ALL {
+            assert!(backend.fields().iter().all(|f| RGB_BACKEND_KEYS.contains(f)), "{backend:?}");
+            assert!(backend.uses("name") && backend.uses("layout") && backend.uses("white_point"));
+            assert_eq!(backend.uses("match"), backend.is_usb() || backend == RgbBackend::Openrgb, "{backend:?}");
+            assert_eq!(backend.uses("host"), backend.uses("port"), "{backend:?}");
+        }
+        assert!(!RgbBackend::CorsairHydro.uses("razer_device") && !RgbBackend::HyperxMic.uses("token"));
+        // docs/rgb.md lists the same keys per backend.
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/rgb.md")).unwrap();
+        for backend in RgbBackend::ALL {
+            let keys: Vec<String> = backend.fields().iter().map(|k| format!("`{k}`")).collect();
+            let row = format!("| {:<18} | {} |", format!("`{}`", backend.name()), keys.join(", "));
+            assert!(doc.contains(&row), "docs/rgb.md: {row}");
+        }
+        assert!(RgbBackend::GigabyteFusion2.uses("zone") && !RgbBackend::Roccat.uses("zone"));
     }
 }

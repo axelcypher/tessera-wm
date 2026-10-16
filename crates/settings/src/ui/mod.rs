@@ -1027,7 +1027,8 @@ impl App {
             self.worker.send(Job::ElevatedTask);
         }
         match self.page {
-            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper | Page::Rgb
+            // The choice fields of the generic pages offer monitors and workspaces as well.
+            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper | Page::Rgb | Page::All | Page::Other
                 if self.live.running() && self.live.snapshot.is_none() =>
             {
                 self.fetch_state();
@@ -1042,7 +1043,9 @@ impl App {
                 self.worker.send(Job::CommunityList { cache: tessera_config::paths::community_rules_cache() });
             }
         }
-        if matches!(self.page, Page::Wallpaper | Page::Rgb) && !self.live.packages_pending && !self.live.packages_loaded
+        if matches!(self.page, Page::Wallpaper | Page::Rgb | Page::All | Page::Other)
+            && !self.live.packages_pending
+            && !self.live.packages_loaded
         {
             self.live.packages_pending = true;
             let ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };

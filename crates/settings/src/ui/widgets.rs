@@ -2,7 +2,7 @@
 //! (policy lock, machine default, reset, problems), the "⋯" menus of rows and list elements,
 //! page and section titles, and editors for single values.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32, RichText, TextEdit, Ui};
 use tessera_core::StateSnapshot;
@@ -77,6 +77,8 @@ pub(crate) struct Live {
     pub rgb: Option<crate::device_layout::Fetched>,
     pub rgb_pending: bool,
     pub rgb_seq: u64,
+    /// The recognised USB devices for the `match` of USB RGB devices (`None` until listed).
+    pub usb_devices: Option<Vec<crate::choices::UsbChoice>>,
 }
 
 impl Live {
@@ -134,6 +136,8 @@ pub(crate) struct UiState {
     pub typed_keys: HashMap<KeyPath, (CaptureTarget, String)>,
     /// Names typed for new map entries.
     pub new_keys: HashMap<KeyPath, String>,
+    /// Choice fields for which "Other value…" was picked: they show their text field.
+    pub custom_values: HashSet<KeyPath>,
     /// The "New binding" rows, per binding table.
     pub new_bindings: HashMap<KeyPath, BindingDraft>,
     /// Hotkey capture in progress.
@@ -267,6 +271,19 @@ impl Ctx<'_> {
 
     pub(crate) fn locked(&self, path: &KeyPath) -> bool {
         self.doc.locked_by(path).is_some()
+    }
+
+    /// What the option sources of the choice fields can use ([`crate::choices`]).
+    pub(crate) fn known(&self) -> crate::choices::Known<'_> {
+        crate::choices::Known {
+            config: self.doc.effective(),
+            snapshot: self.live.snapshot.as_ref(),
+            packages: self.live.packages_loaded.then_some(&self.live.packages),
+            rgb: self.live.rgb.as_ref().and_then(|f| f.live.as_ref().ok()),
+            usb: self.live.usb_devices.as_deref(),
+            windows: &self.live.windows,
+            community: self.live.community_list.as_ref(),
+        }
     }
 }
 
@@ -492,8 +509,10 @@ pub(crate) fn edit_int(
     let lo = min.unwrap_or(i64::MIN);
     let hi = max.unwrap_or(i64::MAX);
     let speed = if hi.saturating_sub(lo) <= 300 { 0.1 } else { 1.0 };
-    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed));
-    if resp.changed() {
+    // A value outside the range stays as it is until it is edited (egui would clamp it, and so
+    // change the file, just by showing it); the problems list reports it.
+    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).speed(speed));
+    if resp.changed() && v != current {
         ctx.set(path, Value::Integer(v));
     }
     // One undo step per drag or typed value.
@@ -514,8 +533,9 @@ pub(crate) fn edit_float(
     let lo = min.unwrap_or(f64::MIN);
     let hi = max.unwrap_or(f64::MAX);
     let speed = if hi - lo <= 2.0 { 0.01 } else { 0.1 };
-    let resp = ui.add(egui::DragValue::new(&mut v).range(lo..=hi).speed(speed).max_decimals(3));
-    if resp.changed() {
+    let drag = egui::DragValue::new(&mut v).range(lo..=hi).clamp_existing_to_range(false).speed(speed);
+    let resp = ui.add(drag.max_decimals(3));
+    if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, Value::Float(v));
     }
     if resp.drag_stopped() || resp.lost_focus() {
@@ -656,6 +676,35 @@ pub(crate) fn edit_inline_toml(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, c
     buffered_text(ui, ctx, path, display, 320.0, value::parse_inline);
     ui.label(RichText::new("TOML").weak())
         .on_hover_text("Edited as a TOML value, e.g. \"text\", 42, [1, 2] or { a = 1 }");
+}
+
+/// A "▾" button next to a text field that lists values the system knows (`choices`, e.g. the
+/// executables of the open windows for a new application entry); returns the picked one. Nothing
+/// is shown without values; the note of the list is the tooltip of the button.
+pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate::choices::Choices) -> Option<Value> {
+    if choices.items.is_empty() {
+        return None;
+    }
+    let mut picked = None;
+    ui.push_id(id, |ui| {
+        let button = egui::Button::new(RichText::new("▾").monospace()).small();
+        let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            ui.set_min_width(160.0);
+            for c in &choices.items {
+                let resp = ui.button(&c.label);
+                let resp = match &c.hint {
+                    Some(h) => resp.on_hover_text(h),
+                    None => resp,
+                };
+                if resp.clicked() {
+                    picked = Some(c.value.clone());
+                    ui.close();
+                }
+            }
+        });
+        resp.on_hover_text(choices.note.as_deref().unwrap_or(s::SUGGESTIONS_HINT));
+    });
+    picked
 }
 
 /// One labelled action of a "⋯" menu.

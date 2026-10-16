@@ -103,6 +103,15 @@ pub const ROW_MENU: &str = "⋯";
 pub const ROW_MENU_HINT: &str = "More actions";
 pub const DEFAULT_SUFFIX: &str = "(default)";
 pub const NOT_SET: &str = "not set";
+/// The entry of a choice that lets another value be typed.
+pub const OTHER_VALUE: &str = "Other value…";
+pub const OTHER_VALUE_HINT: &str = "Type a value that is not in the list";
+/// Added to a value of a choice that is not one of the listed ones.
+pub const NOT_LISTED: &str = "not in the list";
+/// The group of fields that are set but do not apply (e.g. keys of another RGB backend).
+pub const NOT_USED: &str = "Set, but not used:";
+pub const NOT_USED_REMOVE_HINT: &str = "Remove it from tessera.toml (it has no effect)";
+pub const SUGGESTIONS_HINT: &str = "Pick a known value";
 pub const ADD: &str = "➕ Add";
 pub const REMOVE: &str = "Remove";
 pub const MOVE_UP: &str = "Move up";
@@ -349,7 +358,8 @@ pub fn humanize(key: &str) -> String {
         .split(['_', '-'])
         .filter(|w| !w.is_empty())
         .map(|w| match w {
-            "fps" | "rgb" | "dpi" | "id" | "ui" => w.to_uppercase(),
+            "fps" | "rgb" | "dpi" | "id" | "ui" | "led" | "url" | "usb" => w.to_uppercase(),
+            "leds" => "LEDs".to_owned(),
             "ms" => "(ms)".to_owned(),
             "openrgb" => "OpenRGB".to_owned(),
             "exe" => "executable".to_owned(),
@@ -373,7 +383,11 @@ mod tests {
         assert_eq!(humanize("focus_follows_mouse"), "Focus follows mouse");
         assert_eq!(humanize("duration_ms"), "Duration (ms)");
         assert_eq!(humanize("fps"), "FPS");
+        assert_eq!(humanize("rgb_fps"), "RGB FPS");
         assert_eq!(humanize("openrgb"), "OpenRGB");
+        assert_eq!(humanize("led_count"), "LED count");
+        assert_eq!(humanize("leds"), "LEDs");
+        assert_eq!(humanize("url"), "URL");
         assert_eq!(humanize("alt+h"), "Alt+h");
         assert_eq!(humanize(""), "");
     }
