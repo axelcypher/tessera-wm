@@ -21,6 +21,7 @@ mod review_p5a3;
 mod review_p5a5;
 mod review_p5a6;
 mod review_p5a7;
+mod review_p5a9;
 mod review_p5v2;
 mod roccat;
 mod support;

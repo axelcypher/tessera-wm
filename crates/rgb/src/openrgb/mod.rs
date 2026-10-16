@@ -45,6 +45,8 @@ const MAX_ENUMERATION_ATTEMPTS: u32 = 4;
 const MAX_DRAIN: usize = 64;
 /// How long a closing connection waits for the server to process the final packets.
 const LINGER: Duration = Duration::from_millis(500);
+/// The pause of [`Conn::recv`] while no data is waiting.
+const RECV_PAUSE: Duration = Duration::from_millis(1);
 
 /// A controller of the last enumeration.
 #[derive(Debug, Clone, PartialEq)]
@@ -446,11 +448,14 @@ struct Conn {
 }
 
 impl Conn {
+    /// Reads never use a timeout (`SO_RCVTIMEO`): on Windows a socket is in an undefined state
+    /// after a receive timed out, and a later read failed with os error 997 or data sent by the
+    /// server never arrived. Every read is non-blocking instead ([`Self::recv`], [`Self::poll`]).
     fn new(stream: TcpStream, peer: &str, timeout: Duration) -> Result<Self, WorkerError> {
         let setup = |s: &TcpStream| -> io::Result<()> {
             s.set_nodelay(true)?;
             s.set_write_timeout(Some(timeout))?;
-            s.set_read_timeout(Some(timeout))
+            s.set_read_timeout(None)
         };
         setup(&stream).map_err(|e| WorkerError::Failed(format!("cannot set up the connection to {peer}: {e}")))?;
         Ok(Self { stream, peer: peer.into(), rbuf: Vec::with_capacity(4096), wbuf: Vec::new(), list_updated: false })
@@ -502,17 +507,29 @@ impl Conn {
         Ok(Some(Packet { header, body }))
     }
 
-    fn read_into_buffer(&mut self) -> Result<(), WorkerError> {
+    /// Reads what the socket has (it is non-blocking while this runs); `false` if nothing was
+    /// waiting.
+    fn read_into_buffer(&mut self) -> Result<bool, WorkerError> {
         let mut chunk = [0u8; 4096];
         match self.stream.read(&mut chunk) {
             Ok(0) => Err(self.closed()),
             Ok(n) => {
                 self.rbuf.extend_from_slice(&chunk[..n]);
-                Ok(())
+                Ok(true)
             }
-            Err(e) if net::is_timeout(&e) || e.kind() == io::ErrorKind::Interrupted => Ok(()),
+            Err(e) if net::is_timeout(&e) || e.kind() == io::ErrorKind::Interrupted => Ok(false),
             Err(e) => Err(self.io_error(&e)),
         }
+    }
+
+    /// Runs `read` with the socket non-blocking, and makes it blocking again for the writes.
+    fn nonblocking<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, WorkerError>) -> Result<T, WorkerError> {
+        self.stream.set_nonblocking(true).map_err(|e| self.io_error(&e))?;
+        let result = read(self);
+        let restored = self.stream.set_nonblocking(false);
+        let value = result?;
+        restored.map_err(|e| self.io_error(&e))?;
+        Ok(value)
     }
 
     /// Returns a packet if one is available, without blocking.
@@ -520,32 +537,32 @@ impl Conn {
         if let Some(p) = self.parse()? {
             return Ok(Some(p));
         }
-        self.stream.set_nonblocking(true).map_err(|e| self.io_error(&e))?;
-        let read = self.read_into_buffer();
-        let restored = self.stream.set_nonblocking(false);
-        read?;
-        restored.map_err(|e| self.io_error(&e))?;
+        self.nonblocking(Self::read_into_buffer)?;
         self.parse()
     }
 
-    /// Waits for the next packet until `deadline` (`None` on timeout).
+    /// Waits for the next packet until `deadline` (`None` on timeout). Reads are non-blocking,
+    /// with a short pause while nothing is waiting, which also keeps the stop request responsive.
     fn recv(&mut self, deadline: Instant, stop: &AtomicBool) -> Result<Option<Packet>, WorkerError> {
-        loop {
-            if let Some(p) = self.parse()? {
-                return Ok(Some(p));
-            }
-            if stop.load(Ordering::Acquire) {
-                return Err(WorkerError::Stopped);
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return Ok(None);
-            }
-            // Short slices keep the stop request responsive.
-            let slice = (deadline - now).clamp(Duration::from_millis(1), Duration::from_millis(250));
-            self.stream.set_read_timeout(Some(slice)).map_err(|e| self.io_error(&e))?;
-            self.read_into_buffer()?;
+        if let Some(p) = self.parse()? {
+            return Ok(Some(p));
         }
+        self.nonblocking(|conn| {
+            loop {
+                if let Some(p) = conn.parse()? {
+                    return Ok(Some(p));
+                }
+                if stop.load(Ordering::Acquire) {
+                    return Err(WorkerError::Stopped);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                if !conn.read_into_buffer()? {
+                    std::thread::sleep(RECV_PAUSE);
+                }
+            }
+        })
     }
 
     /// Waits for reply `id` (from controller `dev_idx`, if given), skipping other packets.
@@ -1271,5 +1288,123 @@ mod tests {
         assert_eq!(list(std::iter::empty()), "none");
         let many: Vec<String> = (0..10).map(|i| i.to_string()).collect();
         assert_eq!(list(many.iter().map(String::as_str)), "\"0\", \"1\", \"2\", \"3\", \"4\", \"5\", \"6\", \"7\", …");
+    }
+
+    /// A loopback pair: the client side as a [`Conn`], and the server side. On a loaded Windows
+    /// machine a connection to a listening socket of this machine sometimes never completes;
+    /// only that setup is tried again, and the server side is the one of the client that
+    /// connected (an attempt given up may still be accepted).
+    fn pair() -> (Conn, TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = (0..10)
+            .find_map(|_| TcpStream::connect_timeout(&address, Duration::from_secs(5)).ok())
+            .unwrap_or_else(|| panic!("no connection on {address}"));
+        let server = loop {
+            let (server, peer) = listener.accept().unwrap();
+            if peer == client.local_addr().unwrap() {
+                break server;
+            }
+        };
+        (Conn::new(client, "test", Duration::from_secs(60)).unwrap(), server)
+    }
+
+    /// P5v9-N2: waiting for an answer never sets a receive timeout (`SO_RCVTIMEO`), after which
+    /// a Windows socket is in an undefined state; the socket is blocking again for the writes.
+    #[test]
+    fn waiting_leaves_no_receive_timeout_behind() {
+        let (mut conn, mut server) = pair();
+        let never = AtomicBool::new(false);
+        assert!(conn.recv(Instant::now() + Duration::from_millis(30), &never).unwrap().is_none());
+        assert_eq!(conn.stream.read_timeout().unwrap(), None);
+        // A packet that comes after many empty reads arrives whole.
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            server.write_all(&protocol::testing::packet(7, 9999, &[1, 2, 3])).unwrap();
+            server
+        });
+        let p = conn.recv(Instant::now() + Duration::from_secs(60), &never).unwrap().unwrap();
+        assert_eq!((p.header.dev_idx, p.header.id, p.body), (7, 9999, vec![1, 2, 3]));
+        let mut server = writer.join().unwrap();
+        assert_eq!(conn.stream.read_timeout().unwrap(), None);
+        // Blocking for the writes: a large packet is written whole while the server reads.
+        let reader = std::thread::spawn(move || {
+            let mut got = vec![0u8; HEADER_LEN + (1 << 20)];
+            server.read_exact(&mut got).map(|()| got.len())
+        });
+        let big = protocol::testing::packet(0, 9999, &vec![5; 1 << 20]);
+        conn.send(|b| {
+            b.clear();
+            b.extend_from_slice(&big);
+        })
+        .unwrap();
+        assert_eq!(reader.join().unwrap().unwrap(), HEADER_LEN + (1 << 20));
+    }
+
+    /// P5v9-N2: many waits that end without data, while packets come at random gaps, lose
+    /// nothing (with `SO_RCVTIMEO` reads, Windows failed some with os error 997 or dropped data).
+    #[test]
+    fn short_waits_lose_no_packet() {
+        waits_lose_no_packet(4, Duration::from_millis(1500));
+    }
+
+    /// [`short_waits_lose_no_packet`] as long as the measurement of the review
+    /// (`tests::review_p5a9::info_p5a9_reads_with_a_timeout_lose_no_data`, which reads with
+    /// `SO_RCVTIMEO` and lost data in 2–3 of 8 pairs): eight pairs for 20 s.
+    #[test]
+    #[ignore = "long: 20 s"]
+    fn short_waits_lose_no_packet_for_20_s() {
+        waits_lose_no_packet(8, Duration::from_secs(20));
+    }
+
+    /// `pairs` loopback pairs; for `span` the server sends numbered packets at random gaps of
+    /// 0–2 ms while the client waits for each with a deadline of 1 ms.
+    fn waits_lose_no_packet(pairs: u64, span: Duration) {
+        let pairs: Vec<_> = (1..=pairs)
+            .map(|seed| {
+                std::thread::spawn(move || {
+                    let (mut conn, mut server) = pair();
+                    let writer = std::thread::spawn(move || {
+                        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                        let start = Instant::now();
+                        let mut n = 0u32;
+                        while start.elapsed() < span {
+                            if server.write_all(&protocol::testing::packet(n, 9999, &[0; 48])).is_err() {
+                                break;
+                            }
+                            n += 1;
+                            x ^= x << 13;
+                            x ^= x >> 7;
+                            x ^= x << 17;
+                            std::thread::sleep(Duration::from_micros(x % 2001));
+                        }
+                        n
+                    });
+                    let never = AtomicBool::new(false);
+                    let (mut next, mut empty) = (0u32, 0u32);
+                    let give_up = Instant::now() + span + Duration::from_secs(60);
+                    let end = loop {
+                        assert!(Instant::now() < give_up, "the connection did not end ({next} packets)");
+                        match conn.recv(Instant::now() + Duration::from_millis(1), &never) {
+                            Ok(Some(p)) => {
+                                assert_eq!(p.header.dev_idx, next, "lost or reordered");
+                                next += 1;
+                            }
+                            Ok(None) => empty += 1,
+                            Err(e) => break e,
+                        }
+                    };
+                    let sent = writer.join().unwrap();
+                    (sent, next, empty, end)
+                })
+            })
+            .collect();
+        for p in pairs {
+            let (sent, received, empty, end) = p.join().unwrap();
+            eprintln!("sent {sent}, received {received}, {empty} waits without data, then {end:?}");
+            assert!(matches!(&end, WorkerError::Failed(e) if e.ends_with("closed the connection")), "{end:?}");
+            assert_eq!(received, sent, "{empty} waits without data");
+            assert!(empty > 0, "the waits did end without data");
+        }
     }
 }

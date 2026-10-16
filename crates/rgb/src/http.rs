@@ -650,9 +650,10 @@ mod tests {
         (port, connections, requests)
     }
 
-    /// Generous timeouts for a server that does answer: on a loaded machine the test server may
-    /// take a second to accept or answer, and a timeout would fail the request.
-    const PATIENT: Duration = Duration::from_secs(10);
+    /// Generous timeouts for a server that does answer: on a loaded machine (parallel builds and
+    /// test instances) the test server may stand still for many seconds, and a timeout would fail
+    /// the request.
+    const PATIENT: Duration = Duration::from_secs(60);
 
     #[test]
     fn client_reuses_connections_and_retries_stale_ones() {

@@ -97,8 +97,7 @@ fn session_effects_heartbeat_and_delete() {
     assert_eq!(ms["effect"], "CHROMA_CUSTOM2");
     assert_eq!(ms["param"].as_array().unwrap().len(), 9);
     assert_eq!(ms["param"][0].as_array().unwrap().len(), 7);
-    let s = wait_state(&m, "Mouse", ConnectionState::Failed);
-    assert_eq!(s.error.as_deref(), Some("Chroma SDK error 1167 (device not connected)"));
+    wait_error(&m, "Mouse", "Chroma SDK error 1167 (device not connected)");
     let s = status(&m, "Keyboard");
     assert_eq!((s.state, s.led_count, s.error), (ConnectionState::Connected, Some(132), None));
     assert_eq!(status(&m, "Headset").led_count, Some(5));
@@ -106,9 +105,12 @@ fn session_effects_heartbeat_and_delete() {
     // Heartbeats keep the session alive.
     wait_for("heartbeats", T, || (session.find("PUT", "/chromasdk/heartbeat").len() >= 2).then_some(()));
 
-    // Shutdown deletes the session.
+    // Shutdown deletes the session. (On a loaded machine a request may fail and the worker set
+    // up a new session meanwhile: every session is deleted exactly once.)
     drop(m);
-    assert_eq!(session.find("DELETE", "/chromasdk").len(), 1);
+    let sessions = sdk.find("POST", "/razer/chromasdk").len();
+    assert!(sessions >= 1);
+    assert_eq!(session.find("DELETE", "/chromasdk").len(), sessions);
     assert!(session.requests().iter().all(|r| r.path.starts_with("/chromasdk")));
 }
 
