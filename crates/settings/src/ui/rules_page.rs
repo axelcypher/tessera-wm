@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use toml::{Table, Value};
 
+use crate::choices::{self, Source};
 use crate::community::{Exclusion, exclude_positions};
 use crate::keypath::KeyPath;
 use crate::rules::{self, MatchBy, MatchOp, RuleDraft, SimpleMatcher};
@@ -386,8 +387,10 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 }
 
 fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft: &mut RuleDraft) {
-    let workspaces = rules::workspace_names(ctx.doc.effective(), ctx.live.snapshot.as_ref());
-    let monitors = rules::monitor_choices(ctx.doc.effective(), ctx.live.snapshot.as_ref());
+    // The same values as the monitor and workspace of a rule in the list (nothing made up).
+    let rule = KeyPath::parse("rules[0]");
+    let workspaces = choices::choices(Source::Workspaces, &rule.key("workspace"), &ctx.known());
+    let monitors = choices::choices(Source::Monitors, &rule.key("monitor"), &ctx.known());
     let schema = ctx.doc.schema_arc();
     let actions: Vec<String> = schema
         .node_at(&KeyPath::parse("rules[0].action"), None)
@@ -416,27 +419,35 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         });
         ui.end_row();
         ui.label("Monitor");
-        let shown = draft
-            .monitor
-            .as_ref()
-            .and_then(|m| monitors.iter().find(|(v, _)| v == m).map(|(_, l)| l.clone()))
-            .unwrap_or_else(|| "any".to_owned());
-        egui::ComboBox::from_id_salt("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.monitor, None, "any");
-            for (v, label) in &monitors {
-                ui.selectable_value(&mut draft.monitor, Some(v.clone()), label);
-            }
+        ui.horizontal(|ui| {
+            let shown = draft
+                .monitor
+                .as_ref()
+                .map(|m| monitors.find(m).map_or_else(|| value::display_short(m), |c| c.label.clone()))
+                .unwrap_or_else(|| "any".to_owned());
+            egui::ComboBox::from_id_salt("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.monitor, None, "any");
+                for c in &monitors.items {
+                    let here = c.value.as_integer().and_then(|i| usize::try_from(i).ok()) == window.monitor;
+                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
+                    ui.selectable_value(&mut draft.monitor, Some(c.value.clone()), label);
+                }
+            });
+            note(ui, &monitors);
         });
         ui.end_row();
         ui.label("Workspace");
-        let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
-        egui::ComboBox::from_id_salt("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.workspace, None, "any");
-            for name in &workspaces {
-                let here = window.workspace.as_deref() == Some(name.as_str());
-                let label = if here { format!("{name} (where it is now)") } else { name.clone() };
-                ui.selectable_value(&mut draft.workspace, Some(Value::String(name.clone())), label);
-            }
+        ui.horizontal(|ui| {
+            let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
+            egui::ComboBox::from_id_salt("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.workspace, None, "any");
+                for c in &workspaces.items {
+                    let here = window.workspace.as_deref() == c.value.as_str();
+                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
+                    ui.selectable_value(&mut draft.workspace, Some(c.value.clone()), label);
+                }
+            });
+            note(ui, &workspaces);
         });
         ui.end_row();
         ui.label("");
@@ -449,6 +460,13 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         ui.text_edit_singleline(&mut draft.name);
         ui.end_row();
     });
+}
+
+/// Where the values of a choice come from, or why there are none (ⓘ with a tooltip).
+fn note(ui: &mut Ui, c: &choices::Choices) {
+    if let Some(n) = &c.note {
+        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
+    }
 }
 
 fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -537,7 +555,8 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
         }
     });
     generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path", "stack"]);
-    stack_group(ui, ctx, p);
+    // The stack group: a choice of the groups in use, or another name ("Other value…").
+    generic::fields(ui, ctx, p, &["stack"]);
     if let Some(rule) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() {
         match rules::matching_windows(&rule, &ctx.live.windows) {
             Ok(m) if ctx.live.windows.is_empty() => {
@@ -570,109 +589,129 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
     }
 }
 
-/// The stack group of the rule at `p`: a text field and a choice of the groups the rules use.
-fn stack_group(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
-    let kp = p.key("stack");
-    let description = ctx.doc.schema_arc().node_at(&kp, None).and_then(|n| n.description().map(str::to_owned));
-    let groups = rules::stack_groups(ctx.doc.effective());
-    widgets::grid(ui, (p, "stack"), |ui| {
-        widgets::row_with_help(
-            ui,
-            ctx,
-            &kp,
-            s::STACK_GROUP,
-            Some(s::STACK_GROUP_HELP),
-            description.as_deref(),
-            |ui, ctx| {
-                let current = ctx.value(&kp).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                let mut text = current.clone();
-                let resp = ui.add(egui::TextEdit::singleline(&mut text).hint_text("none").desired_width(160.0));
-                if resp.changed() {
-                    type_stack_group(ctx, &kp, &text);
+/// The open windows' values offered for a condition on `key` (`exe` or `class`; none for the
+/// title and the path).
+fn condition_source(key: Option<&str>) -> Option<Source> {
+    match key {
+        Some("exe") => Some(Source::OpenExes),
+        Some("class") => Some(Source::OpenClasses),
+        _ => None,
+    }
+}
+
+/// Editor of a window condition: operator, text (with the values of the open windows for the
+/// executable and the class), "not" and case sensitivity. Several conditions that must all match
+/// are a list of such rows; conditions that are nested deeper are edited as TOML text.
+pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let key = path.last_key().map(str::to_owned);
+    let source = condition_source(key.as_deref());
+    match current {
+        Some(Value::Array(items)) => {
+            let simple: Option<Vec<SimpleMatcher>> = items.iter().map(rules::simple_matcher).collect();
+            match simple {
+                Some(list) if !list.is_empty() => condition_list(ui, ctx, path, &list, source),
+                _ => widgets::edit_inline_toml(ui, ctx, path, current),
+            }
+        }
+        Some(v) if rules::simple_matcher(v).is_none() => widgets::edit_inline_toml(ui, ctx, path, current),
+        _ => {
+            let m = current.and_then(rules::simple_matcher);
+            ui.horizontal(|ui| {
+                condition_row(ui, ctx, path, m.as_ref(), source, true);
+                if let Some(v) = current
+                    && ui.small_button("➕").on_hover_text(s::ADD_CONDITION_HINT).clicked()
+                {
+                    ctx.set(path, Value::Array(vec![v.clone(), Value::String(String::new())]));
                 }
-                if resp.lost_focus() {
-                    ctx.doc.end_edit();
+            });
+        }
+    }
+}
+
+/// Conditions that must all match: one row each with a "⋯" menu (move, remove) and a button
+/// that adds another one.
+fn condition_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, list: &[SimpleMatcher], source: Option<Source>) {
+    let len = list.len();
+    ui.vertical(|ui| {
+        for (i, m) in list.iter().enumerate() {
+            let p = path.index(i);
+            ui.horizontal(|ui| {
+                condition_row(ui, ctx, &p, Some(m), source, false);
+                widgets::problem_icon(ui, ctx, &p);
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this condition")) {
+                    if op == widgets::ElementOp::Remove && len == 2 {
+                        // Back to a single condition.
+                        ctx.set(path, rules::matcher_value(&list[1 - i]));
+                    } else {
+                        widgets::apply_element_op(ctx, path, i, op);
+                    }
                 }
-                let others = other_stack_groups(groups, &current);
-                if !others.is_empty() {
-                    egui::ComboBox::from_id_salt((&kp, "groups"))
-                        .selected_text(s::STACK_GROUPS_IN_USE)
-                        .width(130.0)
-                        .show_ui(ui, |ui| {
-                            for g in others {
-                                if ui.selectable_label(false, &g).clicked() {
-                                    choose_stack_group(ctx, &kp, g);
-                                }
-                            }
-                        });
-                }
-            },
-        );
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button(s::ADD).on_hover_text(s::ADD_CONDITION_HINT).clicked() {
+                ctx.insert(path, len, Value::String(String::new()));
+            }
+            widgets::hint(ui, "All conditions must match.");
+        });
     });
 }
 
-/// The text of the stack group field changed: store it, or remove the key for an empty or blank
-/// text. Typing is one undo step until the field loses the focus.
-fn type_stack_group(ctx: &mut Ctx<'_>, kp: &KeyPath, text: &str) {
-    match rules::stack_value(text) {
-        Some(v) => ctx.set(kp, v),
-        None => ctx.reset(kp),
-    }
-}
-
-/// A group chosen from "Groups in use" (one undo step of its own).
-fn choose_stack_group(ctx: &mut Ctx<'_>, kp: &KeyPath, group: String) {
-    ctx.doc.end_edit();
-    ctx.set(kp, Value::String(group));
-    ctx.doc.end_edit();
-}
-
-/// The groups offered for a rule whose group is `current`: the other groups in use (names
-/// ignore the case of ASCII letters, like in Tessera).
-fn other_stack_groups(groups: Vec<String>, current: &str) -> Vec<String> {
-    groups.into_iter().filter(|g| !g.eq_ignore_ascii_case(current.trim())).collect()
-}
-
-/// Editor of a window condition: operator, text, "not" and case sensitivity. Lists of
-/// conditions are edited as TOML text.
-pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
-    let simple = current.map(rules::simple_matcher);
-    if let Some(None) = simple {
-        widgets::edit_inline_toml(ui, ctx, path, current);
-        return;
-    }
-    let m = simple.flatten();
-    let shown = m.as_ref().map_or("any", |m| m.op.label());
+/// One condition at `path`: operator ("any" removes it, where offered), text, the values of
+/// `source`, "not" and case sensitivity.
+fn condition_row(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    m: Option<&SimpleMatcher>,
+    source: Option<Source>,
+    any: bool,
+) {
+    let shown = m.map_or("any", |m| m.op.label());
     let mut chosen: Option<Option<MatchOp>> = None;
     egui::ComboBox::from_id_salt((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
-        if ui.selectable_label(m.is_none(), "any").clicked() {
+        if any && ui.selectable_label(m.is_none(), "any").clicked() {
             chosen = Some(None);
         }
         for op in MatchOp::ALL {
-            if ui.selectable_label(m.as_ref().is_some_and(|m| m.op == op), op.label()).clicked() {
+            if ui.selectable_label(m.is_some_and(|m| m.op == op), op.label()).clicked() {
                 chosen = Some(Some(op));
             }
         }
     });
+    let empty = SimpleMatcher { op: MatchOp::Equals, text: String::new(), negate: false, case_sensitive: false };
     match chosen {
         Some(None) => ctx.reset(path),
         Some(Some(op)) => {
-            let mut new =
-                m.clone().unwrap_or(SimpleMatcher { op, text: String::new(), negate: false, case_sensitive: false });
-            new.op = op;
+            let new = SimpleMatcher { op, ..m.cloned().unwrap_or_else(|| empty.clone()) };
             ctx.set(path, rules::matcher_value(&new));
         }
         None => {}
     }
-    let Some(mut m) = m else { return };
-    let before = m.clone();
-    let resp = ui.add(egui::TextEdit::singleline(&mut m.text).desired_width(200.0));
-    ui.toggle_value(&mut m.negate, "not").on_hover_text("Invert the condition");
-    ui.toggle_value(&mut m.case_sensitive, "Aa").on_hover_text("Case-sensitive");
-    if m != before {
-        ctx.set(path, rules::matcher_value(&m));
+    let mut edited = m.cloned();
+    let resp = edited.as_mut().map(|e| ui.add(egui::TextEdit::singleline(&mut e.text).desired_width(200.0)));
+    // The executables or classes of the open windows (also for "any": picking one sets it).
+    let picked = source.and_then(|src| {
+        let found = choices::choices(src, path, &ctx.known());
+        widgets::suggestions(ui, (path, "open"), &found)
+    });
+    if let Some(e) = edited.as_mut() {
+        ui.toggle_value(&mut e.negate, "not").on_hover_text("Invert the condition");
+        ui.toggle_value(&mut e.case_sensitive, "Aa").on_hover_text("Case-sensitive");
     }
-    if resp.lost_focus() {
+    if let Some(Value::String(text)) = picked {
+        let new = SimpleMatcher { text, ..edited.unwrap_or(empty) };
+        ctx.doc.end_edit();
+        ctx.set(path, rules::matcher_value(&new));
+        ctx.doc.end_edit();
+        return;
+    }
+    if let (Some(e), Some(m)) = (&edited, m)
+        && e != m
+    {
+        ctx.set(path, rules::matcher_value(e));
+    }
+    if resp.is_some_and(|r| r.lost_focus()) {
         ctx.doc.end_edit();
     }
 }
@@ -801,35 +840,104 @@ mod tests {
         assert_eq!(rules::stack_groups(d.effective()), ["chat", "media"]);
     }
 
-    /// Typing a group, clearing the field (the key is removed, no blank group is written),
-    /// choosing a group in use, and undo: typing is one step, clearing and choosing one each.
+    /// B11: the stack group is the generic choice of the groups in use (with "Other value…",
+    /// emptying it removes the key); rendering it, also with the text field open, changes nothing.
     #[test]
-    fn editing_the_stack_group() {
+    fn the_stack_group_is_a_choice_of_the_groups_in_use() {
         let mut d = doc("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"Telegram.exe\"\n");
-        let mut state = UiState::default();
-        let live = Live::default();
         let kp = KeyPath::parse("rules[1].stack");
-        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-        for text in ["m", "me", "media"] {
-            type_stack_group(&mut ctx, &kp, text);
+        let schema = d.schema_arc();
+        let node = schema.node_at(&kp, Some(d.user())).unwrap();
+        let generic::Editor::Choice(spec) = generic::editor_for(node, &kp) else { panic!("a choice") };
+        assert!(spec.optional && spec.source == Some(Source::StackGroups) && spec.other.is_some());
+        let groups = choices::choices(Source::StackGroups, &kp, &choices::Known::config(d.effective()));
+        assert_eq!(groups.items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["chat"]);
+        let mut state = UiState::default();
+        state.custom_values.insert(kp.clone());
+        let live = Live::default();
+        let egui_ctx = egui::Context::default();
+        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                rule_editor(ui, &mut ctx, &KeyPath::parse("rules[1]"));
+            });
+        });
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
+    fn window(id: u64, exe: &str, class: &str, monitor: Option<usize>, workspace: Option<&str>) -> rules::OpenWindow {
+        rules::OpenWindow {
+            id,
+            exe: exe.into(),
+            class: class.into(),
+            title: "Title".into(),
+            location: String::new(),
+            monitor,
+            workspace: workspace.map(str::to_owned),
+            floating: false,
         }
-        ctx.doc.end_edit();
-        assert_eq!(ctx.doc.user_value(&kp).and_then(Value::as_str), Some("media"));
-        type_stack_group(&mut ctx, &kp, " ");
-        ctx.doc.end_edit();
-        assert!(ctx.doc.user_value(&kp).is_none(), "a blank field removes the key");
-        let offered = other_stack_groups(rules::stack_groups(ctx.doc.effective()), "");
-        assert_eq!(offered, ["chat"]);
-        assert!(other_stack_groups(vec!["chat".into()], " CHAT ").is_empty(), "the rule's own group is not offered");
-        choose_stack_group(&mut ctx, &kp, "chat".into());
-        assert_eq!(ctx.doc.user_value(&kp).and_then(Value::as_str), Some("chat"));
-        assert!(d.undo());
-        assert!(d.user_value(&kp).is_none(), "undo the choice");
-        assert!(d.undo());
-        assert_eq!(d.user_value(&kp).and_then(Value::as_str), Some("media"), "undo the clearing");
-        assert!(d.undo());
-        assert!(d.user_value(&kp).is_none(), "typing was one step");
-        assert!(!d.is_dirty());
+    }
+
+    /// B9: the form for a rule from an open window offers the monitors and workspaces Tessera
+    /// knows, without made-up monitors when the window manager reports none.
+    #[test]
+    fn the_rule_builder_offers_only_known_monitors() {
+        let windows = vec![window(1, "firefox.exe", "MozillaWindowClass", Some(0), Some("web"))];
+        let text = "[[monitors]]\nname = \"side\"\n[general]\ndefault_workspaces = [\"1\", \"web\"]\n";
+        let empty = Table::new();
+        let at = KeyPath::parse("rules[0].monitor");
+        let none = choices::choices(Source::Monitors, &at, &choices::Known::config(&empty));
+        assert!(none.items.is_empty(), "no 'Monitor 0-2' without Tessera");
+        let snapshot = tessera_core::StateSnapshot::default();
+        for live in [
+            Live { windows: windows.clone(), ..Live::default() },
+            Live { windows: windows.clone(), snapshot: Some(snapshot.clone()), ..Live::default() },
+        ] {
+            let mut d = doc(text);
+            let draft = RuleDraft::for_window(&windows[0]);
+            let mut state = UiState { rule_window: Some(1), rule_draft: Some(draft), ..UiState::default() };
+            let egui_ctx = egui::Context::default();
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    let offered = choices::choices(Source::Monitors, &at, &ctx.known());
+                    let values: Vec<Value> = offered.items.iter().map(|c| c.value.clone()).collect();
+                    assert_eq!(values, [Value::String("side".into())], "only the configured name");
+                    page(ui, &mut ctx);
+                });
+            });
+            assert!(!d.is_dirty(), "rendering changes nothing");
+        }
+    }
+
+    /// B10, B12: conditions offer the executables and classes of the open windows; several
+    /// conditions that must all match are a list of simple rows (TOML only for nested ones).
+    #[test]
+    fn conditions_with_suggestions_and_lists() {
+        assert_eq!(condition_source(Some("exe")), Some(Source::OpenExes));
+        assert_eq!(condition_source(Some("class")), Some(Source::OpenClasses));
+        assert_eq!(condition_source(Some("title")), None);
+        let mut d = doc(
+            "[[rules]]\nexe = [\"code.exe\", { contains = \"x\", negate = true }]\nclass = \"Chrome_WidgetWin_1\"\n\
+             title = [[\"a\"], \"b\"]\n[[rules]]\nexe = \"a.exe\"\n",
+        );
+        let live = Live { windows: vec![window(1, "Code.exe", "Chrome_WidgetWin_1", None, None)], ..Live::default() };
+        let mut state = UiState::default();
+        let egui_ctx = egui::Context::default();
+        for i in 0..2 {
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
+                });
+            });
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        let exe = d.user_value(&KeyPath::parse("rules[0].exe")).cloned().unwrap();
+        let list: Option<Vec<SimpleMatcher>> = exe.as_array().unwrap().iter().map(rules::simple_matcher).collect();
+        assert_eq!(list.map(|l| l.len()), Some(2), "a list of simple conditions");
+        let nested = d.user_value(&KeyPath::parse("rules[0].title")).cloned().unwrap();
+        assert!(nested.as_array().unwrap().iter().any(|v| rules::simple_matcher(v).is_none()), "edited as TOML");
     }
 
     #[test]

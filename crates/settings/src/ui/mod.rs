@@ -1038,12 +1038,24 @@ impl App {
         }
         match self.page {
             // The choice fields of the generic pages offer monitors and workspaces as well.
-            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper | Page::Rgb | Page::All | Page::Other
+            // The hotkeys page offers the applications of the open windows.
+            Page::Rules
+            | Page::Monitors
+            | Page::Hotkeys
+            | Page::Bar
+            | Page::Wallpaper
+            | Page::Rgb
+            | Page::All
+            | Page::Other
                 if self.live.running() && self.live.snapshot.is_none() =>
             {
                 self.fetch_state();
             }
             _ => {}
+        }
+        // The drives for the path of a disk widget (a bit mask from Windows, no disk access).
+        if matches!(self.page, Page::Bar | Page::All | Page::Other) {
+            self.live.drives = Some(crate::platform::drives());
         }
         if self.page == Page::Rules {
             if self.live.running() {

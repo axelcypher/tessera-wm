@@ -81,6 +81,8 @@ pub(crate) struct Live {
     pub usb_devices: Option<Vec<crate::choices::UsbChoice>>,
     /// The USB devices are being listed.
     pub usb_pending: bool,
+    /// The drives of this PC, for the `path` of a disk widget (`None` until listed).
+    pub drives: Option<Vec<String>>,
 }
 
 impl Live {
@@ -108,6 +110,8 @@ pub(crate) enum CaptureTarget {
     NewBinding(KeyPath),
     /// Set a string value (a mode's `enter` or an `exit` entry).
     Value(KeyPath),
+    /// The key combination that enters the new mode (the "New mode" row).
+    NewMode,
 }
 
 /// Where a command chosen from the command list goes.
@@ -175,6 +179,9 @@ pub(crate) struct UiState {
     /// The device layout tab of the RGB page.
     pub device_layout: super::device_layout::DeviceLayoutEditor,
     pub actions: Vec<Action>,
+    /// The key combination typed or recorded for a new binding mode (its name is in
+    /// `new_keys` under `hotkeys.modes`).
+    pub new_mode_keys: String,
 }
 
 /// Everything a page needs.
@@ -285,6 +292,7 @@ impl Ctx<'_> {
             usb: self.live.usb_devices.as_deref(),
             windows: &self.live.windows,
             community: self.live.community_list.as_ref(),
+            drives: self.live.drives.as_deref(),
         }
     }
 }

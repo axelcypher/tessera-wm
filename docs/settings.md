@@ -102,6 +102,9 @@ weight by name) and the values Tessera knows:
 | `from` and `to` of a wallpaper schedule | Every half hour from `00:00` to `24:00` (any other time can be typed) |
 | `[wallpaper] max_render_height` | No limit, 720, 1080 (the default), 1440 and 2160 pixels |
 | A new application entry of a hotkey, a new entry of `[wallpaper.params]` | The executables of the open windows, the wallpaper packages (the ▾ button next to the name) |
+| The executable and the window class of a rule's conditions | The executables and classes of the open windows (the ▾ button next to the text) |
+| `path` of a disk widget | The drives of this PC (any folder can be typed) |
+| A new entry of a widget's `icons` | The layouts (for `layout`) or the workspaces (for `workspaces`) |
 
 Where other values are allowed, **Other value…** shows a text field. A value that is not in the
 list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
@@ -110,7 +113,13 @@ Numbers and sliders stop at the range the configuration allows (the sliders of t
 RGB pages cover all of it, sizes and speeds on a logarithmic scale); a value outside it in the
 file stays as it is until you change it (the problems list reports it). The parameter values of
 wallpapers, scenes and effects get the slider, switch or colour their package declares, also on
-**All settings** (inline TOML when the package is not known).
+**All settings** (inline TOML when the package is not known). A list of fixed values (for
+example the `options` of a rule) offers under **➕ Add** only the values it does not contain
+yet. The name field of a new entry says what it names (*layout name*, *mode name*, …).
+
+Fields that do not apply to an entry are not shown: an RGB device shows the fields of its
+backend, a bar widget the options of its type. Such fields that are set anyway are listed below
+as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too).
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
@@ -140,14 +149,14 @@ your file.
 |---|---|
 | **General** | `[general]` in groups: *Focus and mouse* (focus follows mouse, mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; folded under *More options*: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors & workspaces** (a link leads there). |
 | **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
-| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
+| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id; *Now:* says which connected monitor the entry is for with the values shown, assigned like Tessera does), work area offset and a table of workspaces (name, layout — the built-in and the custom layouts, *not set* for the default —, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
 | **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
-| **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
+| **Bar** | Whether and where the bar is shown and on which monitors: *all*, *primary*, or *these:* a check box per monitor Tessera knows (the `[[monitors]]` names and the connected monitors; without Tessera only the names), the other entries of the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for the primary monitor, a model name or another value. Switching one monitor keeps all other entries. Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
-| **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications) and which machine files apply. |
+| **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Advanced (TOML)** | The complete file as text, see [Text editor](#text-editor). |
@@ -315,15 +324,20 @@ menu of a rule moves it up or down (this changes the order), duplicates it or re
 **Create a rule from an open window**: press **Refresh** to get the windows Tessera manages
 right now (Tessera must be running), select one, choose what to match (the executable, the
 window class, both, or the executable and a part of the title), the action, the monitor and the
-workspace (the workspace the window is on now is preselected), whether the window is moved back
+workspace (the same values as in a rule of the list; the workspace the window is on now is
+preselected, and the monitor and workspace it is on are marked), whether the window is moved back
 whenever it shows up elsewhere (`enforce = "always"`) and whether Tessera switches to the
 workspace when the window opens (`follow`). The form shows the resulting rule and how many of
 the open windows it matches. **Add rule** appends it to the list.
 
 Each rule of the list opens into an editor: name, the conditions (an operator — is, contains,
-starts with, ends with, matches regex — the text, *not* and case sensitivity), and all other
-options of the rule. Below, the editor lists the open windows the rule matches (refresh the
-window list first). Conditions that combine several matchers are edited as TOML text.
+starts with, ends with, matches regex — the text, *not* and case sensitivity; ▾ next to the
+executable and the class offers those of the open windows), and all other options of the rule
+with labels in everyday words; the stack group is a choice of the groups in use or another
+name. ➕ after a condition adds another condition on the same property: all of them must
+match, and each has its own row with a **⋯** menu (move, remove). Below, the editor lists the
+open windows the rule matches (refresh the window list first). Only conditions that are nested
+deeper are edited as TOML text.
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.
@@ -375,7 +389,8 @@ the other actions of the binding.
 * *Different commands per application* (⋯ menu) turns a binding into an application specific
   one: a command for all other applications (or *receive the key*: those applications get the
   key combination) and entries per executable that either run other commands or let the
-  application receive the key (remove one with its ⋯ menu). *Same command in all applications*
+  application receive the key (remove one with its ⋯ menu; ▾ next to the name of a new entry
+  offers the executables of the open windows that have none yet). *Same command in all applications*
   turns it back into the command for all other applications; it is available when the binding
   has such a command (untick *receive the key* first).
 * *Remove binding* (⋯ menu) removes a binding of your file. If your file changes a binding of
@@ -384,7 +399,9 @@ the other actions of the binding.
 * A binding the policy sets is locked as a whole (🔒), with its default and all its application
   entries: the daemon uses the policy's binding and ignores yours for the same keys.
 * **Modes**: each mode has the combination that enters it, the combinations that leave it, the
-  *oneshot* option and its own bindings.
+  *oneshot* option and its own bindings; its **⋯** menu removes it. **New mode** below the
+  modes takes the name and the combination that enters it (typed or recorded with ⏺); **Add
+  mode** adds the mode, left with Escape or Enter, once both are valid.
 
 ### Text editor
 
@@ -414,7 +431,8 @@ the syntax error is fixed.
 **File → Import from komorebi / yasb…** converts a komorebi configuration and/or a yasb bar
 with the same migration as `tesserac migrate` (see [migration.md](migration.md)). The dialog
 finds `komorebi.json`, `applications.json`, `whkdrc` or `komorebi.ahk` and `komorebi.bar.json`
-in their usual locations (or next to a `komorebi.json` you enter).
+in their usual locations (or next to a `komorebi.json` you enter); **Browse…** next to each field
+chooses a file.
 
 To import a yasb bar ([what is converted](migration.md#yasb)), enter its `config.yaml` (yasb
 keeps it in `%USERPROFILE%\.config\yasb`). Its stylesheet is taken from `styles.css` next to `config.yaml`

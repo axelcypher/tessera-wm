@@ -16,6 +16,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PWSTR};
 
+/// The bit mask of the drive letters in use (bit 0: `A:`), without touching the drives.
+pub(super) fn logical_drives() -> u32 {
+    // SAFETY: GetLogicalDrives takes no arguments and only reads the drive letters in use.
+    unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() }
+}
+
 /// Shows the system's "Open" dialog (on the calling thread, which it blocks) for one existing
 /// file of the kinds `extensions` (`label` names them). `Ok(None)` when cancelled.
 pub(super) fn open_file_dialog(title: &str, label: &str, extensions: &[&str]) -> Result<Option<PathBuf>, String> {
