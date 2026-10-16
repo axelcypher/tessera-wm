@@ -602,6 +602,12 @@ struct Converted {
 
 /// Interval conversion: yasb uses milliseconds for most widgets and seconds for some.
 fn interval_ms(value: f64, seconds: bool, kind: WidgetKind, ctx: &str, report: &mut MigrationReport) -> Option<u64> {
+    // Widgets that update on events (a clock every second, the volume when it changes) have no
+    // refresh interval: `interval_ms` would only be warned about.
+    if !kind.uses("interval_ms") {
+        report.skipped(SRC, format!("{ctx}: {} widgets have no update interval in Tessera; not migrated", kind.name()));
+        return None;
+    }
     if !value.is_finite() || value <= 0.0 {
         report.skipped(SRC, format!("{ctx}: invalid update interval {value}"));
         return None;

@@ -14,8 +14,11 @@ mod fx;
 mod generic;
 mod hotkeys_page;
 mod import;
+mod monitor_list;
 mod monitors;
 mod pages;
+#[cfg(test)]
+mod review_p6a9;
 #[cfg(test)]
 mod review_p7a3;
 #[cfg(test)]
@@ -26,6 +29,7 @@ mod search;
 mod startup;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod widget_editor;
 mod widgets;
 
@@ -188,14 +192,14 @@ const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
+            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::ok()));
         }
         Some(DaemonStatus::NotRunning) => {
             let namespace = crate::backend::ipc::namespace_note();
             ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
         }
         Some(DaemonStatus::Unreachable(e)) => {
-            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::WARNING)).on_hover_text(e);
+            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::warning())).on_hover_text(e);
         }
         Some(DaemonStatus::Unknown) | None => {
             ui.label(RichText::new(s::DAEMON_UNKNOWN).weak());
@@ -220,6 +224,7 @@ impl App {
         let session_end = SessionEnd::new(move || egui_ctx.request_repaint());
         worker.send(Job::Ping);
         ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+        theme::install(ctx);
         let page = match startup.page.as_deref().map(Page::parse) {
             Some(Some(p)) => p,
             Some(None) => Page::General,
@@ -818,9 +823,9 @@ impl App {
             if !self.doc.disk().exists() {
                 ui.label(RichText::new(s::NEW_FILE).italics());
             } else if typed && !dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
+                ui.label(RichText::new(s::UNSAVED).color(widgets::warning())).on_hover_text(s::RAW_UNAPPLIED);
             } else if dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING))
+                ui.label(RichText::new(s::UNSAVED).color(widgets::warning()))
                     .on_hover_text(format!("{} changed value(s)", self.doc.changes().len()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -870,19 +875,19 @@ impl App {
                 let (errors, warnings) = self.page_counts(page);
                 let mut text = RichText::new(page.title());
                 if errors > 0 {
-                    text = text.color(widgets::ERROR);
+                    text = text.color(widgets::error());
                 }
                 ui.horizontal(|ui| {
                     if ui.selectable_label(self.page == page, text).clicked() {
                         self.jump(page, None);
                     }
                     if errors > 0 {
-                        ui.label(RichText::new(format!("⛔{errors}")).color(widgets::ERROR).small());
+                        ui.label(RichText::new(format!("⛔{errors}")).color(widgets::error()).small());
                     } else if warnings > 0 {
-                        ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::WARNING).small());
+                        ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::warning()).small());
                     }
                     if page == Page::Advanced && self.raw.has_unapplied() {
-                        ui.label(RichText::new("⏺").color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
+                        ui.label(RichText::new("⏺").color(widgets::warning())).on_hover_text(s::RAW_UNAPPLIED);
                     }
                 });
             }
@@ -892,9 +897,9 @@ impl App {
     fn problems_panel(&mut self, ui: &mut Ui) {
         let (errors, warnings) = self.doc.problems().counts();
         let title = if errors + warnings == 0 {
-            RichText::new(s::NO_PROBLEMS).color(widgets::OK)
+            RichText::new(s::NO_PROBLEMS).color(widgets::ok())
         } else {
-            let color = if errors > 0 { widgets::ERROR } else { widgets::WARNING };
+            let color = if errors > 0 { widgets::error() } else { widgets::warning() };
             RichText::new(format!("{}: {errors} {}, {warnings} {}", s::PROBLEMS, s::ERRORS, s::WARNINGS)).color(color)
         };
         egui::CollapsingHeader::new(title).id_salt("problems").default_open(errors > 0).show(ui, |ui| {
@@ -903,9 +908,9 @@ impl App {
                 for p in problems {
                     ui.horizontal(|ui| {
                         let (icon, color) = if p.severity == Severity::Error {
-                            ("⛔", widgets::ERROR)
+                            ("⛔", widgets::error())
                         } else {
-                            ("⚠", widgets::WARNING)
+                            ("⚠", widgets::warning())
                         };
                         ui.label(RichText::new(icon).color(color));
                         let target = if p.path.is_root() { "tessera.toml".to_owned() } else { p.path.to_string() };
@@ -940,9 +945,9 @@ impl App {
                 for (i, n) in self.notices.iter().enumerate() {
                     let (icon, color) = match n.kind {
                         NoticeKind::Info => ("ℹ", ui.visuals().text_color()),
-                        NoticeKind::Success => ("✔", widgets::OK),
-                        NoticeKind::Warning => ("⚠", widgets::WARNING),
-                        NoticeKind::Error => ("⛔", widgets::ERROR),
+                        NoticeKind::Success => ("✔", widgets::ok()),
+                        NoticeKind::Warning => ("⚠", widgets::warning()),
+                        NoticeKind::Error => ("⛔", widgets::error()),
                     };
                     let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, color));
                     let resp = frame
@@ -962,9 +967,9 @@ impl App {
                     ui.add_space(4.0);
                 }
                 if let Some(disk) = self.external.clone() {
-                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::WARNING));
+                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::warning()));
                     frame.show(ui, |ui| {
-                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::WARNING));
+                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::warning()));
                         ui.horizontal_wrapped(|ui| {
                             // Not while a save is in flight: it decides which version is on disk.
                             let idle = !self.saving;
@@ -1087,7 +1092,7 @@ impl App {
     fn central(&mut self, ui: &mut Ui) {
         if self.doc.syntax_error().is_some() && self.page != Page::Advanced {
             widgets::page_title(ui, "tessera.toml has a syntax error", None);
-            ui.label(RichText::new(self.doc.syntax_error().unwrap_or_default()).monospace().color(widgets::ERROR));
+            ui.label(RichText::new(self.doc.syntax_error().unwrap_or_default()).monospace().color(widgets::error()));
             if ui.button("Open the text editor to fix it").clicked() {
                 self.page = Page::Advanced;
             }
@@ -1224,7 +1229,7 @@ impl App {
                 Dialog::SaveRefused(e) => {
                     ui.heading("Not saved");
                     ui.label("Tessera would not accept the new configuration:");
-                    ui.label(RichText::new(e).monospace().color(widgets::ERROR));
+                    ui.label(RichText::new(e).monospace().color(widgets::error()));
                     if ui.button("OK").clicked() {
                         keep = false;
                     }
@@ -1312,6 +1317,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        theme::follow(ctx);
         self.handle_events(ctx);
         self.doc.refresh();
         {

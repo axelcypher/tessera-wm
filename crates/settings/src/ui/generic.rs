@@ -10,7 +10,7 @@ use toml::Value;
 
 use crate::choices::{self, Choice};
 use crate::keypath::{KeyPath, Seg};
-use crate::schema::{Kind, Node, Schema};
+use crate::schema::{Kind, Node};
 use crate::strings::{self as s, humanize};
 use crate::value;
 
@@ -33,42 +33,9 @@ fn is_simple(node: Node<'_>) -> bool {
     }
 }
 
-/// The label and help line of [`s::SETTINGS`] for `path`: registered for the path itself, for
-/// every element of its list (`rgb.devices[].led_count`), or for every entry of its map
-/// (`bar.widgets.<name>.format`), the forms of the search index.
-fn setting_text(schema: &Schema, path: &KeyPath) -> Option<(&'static str, &'static str)> {
-    s::setting_text(&path.to_string())
-        .or_else(|| s::setting_text(&path.pattern()))
-        .or_else(|| s::setting_text(&map_pattern(schema, path)))
-}
-
-/// `path` with `[]` for every index and `<name>` for every key of a map (a table with arbitrary
-/// keys), e.g. `bar.widgets.<name>.format`.
-fn map_pattern(schema: &Schema, path: &KeyPath) -> String {
-    let mut out = String::new();
-    let mut node = Some(schema.root());
-    for seg in path.segments() {
-        match seg {
-            Seg::Index(_) => out.push_str("[]"),
-            Seg::Key(k) => {
-                if !out.is_empty() {
-                    out.push('.');
-                }
-                if node.is_some_and(|n| n.is_map()) {
-                    out.push_str("<name>");
-                } else {
-                    out.push_str(&KeyPath::root().key(k.clone()).to_string());
-                }
-            }
-        }
-        node = node.and_then(|n| n.child(seg, None));
-    }
-    out
-}
-
 /// The label of the last path segment: the label of [`s::SETTINGS`], or the humanized key.
-pub(crate) fn label_of(schema: &Schema, path: &KeyPath) -> String {
-    if let Some((label, _)) = setting_text(schema, path) {
+pub(crate) fn label_of(path: &KeyPath) -> String {
+    if let Some((label, _)) = s::setting_for(path) {
         return label.to_owned();
     }
     match path.last() {
@@ -79,8 +46,8 @@ pub(crate) fn label_of(schema: &Schema, path: &KeyPath) -> String {
 }
 
 /// The short help line of a setting ([`s::SETTINGS`]).
-fn help_of(schema: &Schema, path: &KeyPath) -> Option<&'static str> {
-    setting_text(schema, path).map(|(_, help)| help)
+fn help_of(path: &KeyPath) -> Option<&'static str> {
+    s::setting_for(path).map(|(_, help)| help)
 }
 
 /// All fields of the table at `path`, except `skip`.
@@ -119,12 +86,11 @@ fn unused_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, unused: &[&choi
     if unused.is_empty() {
         return;
     }
-    ui.label(RichText::new(s::NOT_USED).color(widgets::WARNING));
-    let schema = ctx.doc.schema_arc();
+    ui.label(RichText::new(s::NOT_USED).color(widgets::warning()));
     widgets::grid(ui, (path, "unused"), |ui| {
         for u in unused {
             let p = path.key(u.key);
-            widgets::label_with_help(ui, ctx, &p, &label_of(&schema, &p), Some(&u.reason), None);
+            widgets::label_with_help(ui, ctx, &p, &label_of(&p), Some(&u.reason), None);
             ui.horizontal(|ui| {
                 let shown = ctx.value(&p).map(|v| value::display_short(&v)).unwrap_or_default();
                 ui.label(RichText::new(shown).monospace());
@@ -182,12 +148,11 @@ fn render_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, parent: &KeyPath, nodes: &[(Key
     let mut pending: Vec<&(KeyPath, Node<'_>)> = Vec::new();
     let flush = |ui: &mut Ui, ctx: &mut Ctx<'_>, pending: &mut Vec<&(KeyPath, Node<'_>)>| {
         let Some(first) = pending.first() else { return };
-        let schema = ctx.doc.schema_arc();
         // Every field is shown once per page, so the first field identifies the grid.
         widgets::grid(ui, (parent, &first.0, "fields"), |ui| {
             for (path, node) in pending.iter() {
-                let text = label_of(&schema, path);
-                let help = help_of(&schema, path);
+                let text = label_of(path);
+                let help = help_of(path);
                 let description = node.description().map(str::to_owned);
                 widgets::row_with_help(ui, ctx, path, &text, help, description.as_deref(), |ui, ctx| {
                     simple_editor(ui, ctx, path, *node);
@@ -197,7 +162,8 @@ fn render_fields(ui: &mut Ui, ctx: &mut Ctx<'_>, parent: &KeyPath, nodes: &[(Key
         pending.clear();
     };
     for entry in nodes {
-        if is_simple(entry.1) {
+        // A list of monitors is one editor, not a block of single entries.
+        if is_simple(entry.1) || super::monitor_list::form(&entry.0, entry.1).is_some() {
             pending.push(entry);
         } else {
             flush(ui, ctx, &mut pending);
@@ -232,6 +198,9 @@ pub(crate) enum Editor<'a> {
     Actions,
     /// A window condition of a rule.
     Matcher,
+    /// A list of monitors (the bar, its overrides, a wallpaper widget): every, the primary or
+    /// these monitors ([`super::monitor_list`]).
+    Monitors(super::monitor_list::Form),
     /// A parameter of a wallpaper or effect package: the editor its manifest declares
     /// ([`super::fx::param_value_editor`]).
     Param,
@@ -288,6 +257,9 @@ pub(crate) enum Other<'a> {
 
 /// The editor of the value at `path` described by `node`.
 pub(crate) fn editor_for<'a>(node: Node<'a>, path: &KeyPath) -> Editor<'a> {
+    if let Some(form) = super::monitor_list::form(path, node) {
+        return Editor::Monitors(form);
+    }
     match node.type_name() {
         Some("Color") => Editor::Color,
         Some("Length") => Editor::Length,
@@ -414,14 +386,15 @@ fn render(
         }
         Editor::Matcher => super::rules_page::matcher_editor(ui, ctx, path, current),
         Editor::Param => super::fx::param_value_editor(ui, ctx, path, current),
+        Editor::Monitors(form) => super::monitor_list::editor(ui, ctx, path, *form),
         Editor::Bool => widgets::edit_bool(ui, ctx, path, current.and_then(Value::as_bool).unwrap_or(false)),
         Editor::Tristate => widgets::edit_tristate(ui, ctx, path, current.and_then(Value::as_bool)),
         Editor::Integer { min, max } => {
-            let v = current.and_then(Value::as_integer).unwrap_or_else(|| min.unwrap_or(0).max(0));
+            let v = current.and_then(Value::as_integer).unwrap_or_else(|| unset_integer(*min, *max));
             widgets::edit_int(ui, ctx, path, v, *min, *max);
         }
         Editor::Number { min, max } => {
-            let v = current.and_then(value::as_f64).unwrap_or_else(|| min.unwrap_or(0.0));
+            let v = current.and_then(value::as_f64).unwrap_or_else(|| unset_number(*min, *max));
             widgets::edit_float(ui, ctx, path, v, *min, *max);
         }
         Editor::Text => {
@@ -447,6 +420,21 @@ fn render(
     }
 }
 
+/// What an integer without a value and without a default in the schema shows: 0, the value
+/// Tessera uses for such keys (they are left out of the file when they are 0, e.g. `rotation`),
+/// or the nearest end of the range when 0 is outside it. Never just the lower end of the range
+/// (P6v9-N1: an unset rotation showed −360°).
+pub(crate) fn unset_integer(min: Option<i64>, max: Option<i64>) -> i64 {
+    let v = min.map_or(0, |m| m.max(0));
+    max.map_or(v, |m| v.min(m))
+}
+
+/// [`unset_integer`] for decimal numbers.
+pub(crate) fn unset_number(min: Option<f64>, max: Option<f64>) -> f64 {
+    let v = min.map_or(0.0, |m| m.max(0.0));
+    max.map_or(v, |m| v.min(m))
+}
+
 /// A choice: a combo box of the listed values (the schema's and the source's), "not set" for
 /// optional values and "Other value…" where other values are allowed, which shows the text
 /// field of [`Other`]. A value that is not listed is shown (with its text field) and kept.
@@ -455,13 +443,15 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     let mut items = fixed_values(ctx, spec.node);
     let mut open = spec.other.is_some();
     let mut note = None;
+    let mut spelling = choices::Spelling::Exact;
     if let Some(source) = spec.source {
         let found = choices::choices(source, path, &ctx.known());
         open &= found.open;
         note.clone_from(&found.note);
+        spelling = found.spelling;
         if !found.available && items.is_empty() {
             other_editor(ui, ctx, path, spec, current);
-            note_icon(ui, note.as_deref());
+            widgets::note_icon(ui, note.as_deref());
             return;
         }
         for item in found.items {
@@ -471,7 +461,8 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
         }
     }
     let typing = ctx.state.custom_values.contains(path);
-    let selected = current.and_then(|v| items.iter().position(|c| choices::same_value(&c.value, v)));
+    // A value in another spelling that Tessera reads the same (`d_led1`) is that choice.
+    let selected = current.and_then(|v| items.iter().position(|c| spelling.same(&c.value, v)));
     let shown = match (current, selected) {
         _ if typing => s::OTHER_VALUE.to_owned(),
         (None, _) if spec.optional => s::NOT_SET.to_owned(),
@@ -508,7 +499,7 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
         Some(choice) => {
             ctx.state.custom_values.remove(path);
             match choice {
-                Some(v) if current.is_none_or(|c| !choices::same_value(c, &v)) => ctx.set(path, v),
+                Some(v) if current.is_none_or(|c| !spelling.same(&v, c)) => ctx.set(path, v),
                 None if current.is_some() => ctx.reset(path),
                 _ => {}
             }
@@ -522,14 +513,7 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     if spec.other.is_some() && (ctx.state.custom_values.contains(path) || unlisted) {
         other_editor(ui, ctx, path, spec, current);
     }
-    note_icon(ui, note.as_deref());
-}
-
-/// A small sign whose tooltip says where the values of a choice come from.
-fn note_icon(ui: &mut Ui, note: Option<&str>) {
-    if let Some(n) = note {
-        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
-    }
+    widgets::note_icon(ui, note.as_deref());
 }
 
 /// The text field of a choice for a value that is not listed.
@@ -551,7 +535,7 @@ fn other_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSpe
             }
         }
         Some(Other::Integer { min, max }) => {
-            let v = current.and_then(Value::as_integer).unwrap_or_else(|| min.unwrap_or(0).max(0));
+            let v = current.and_then(Value::as_integer).unwrap_or_else(|| unset_integer(*min, *max));
             widgets::edit_int(ui, ctx, path, v, *min, *max);
         }
         Some(Other::Union(alts)) => scalar_union(ui, ctx, path, alts, current),
@@ -596,7 +580,7 @@ fn parse_union(text: &str, alts: &[Node<'_>]) -> Result<Value, String> {
     if alts.iter().any(|a| a.matches(&v)) { Ok(v) } else { Err("not an accepted value".to_owned()) }
 }
 
-// A list of simple values: one editor per element with a "⋯" menu (move, remove) and an add
+/// A list of simple values: one editor per element with a "⋯" menu (move, remove) and an add
 /// button.
 fn list_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items: Node<'_>) {
     let own = ctx.doc.own_items(path);
@@ -706,15 +690,11 @@ pub(crate) fn actions_editor(
 
 /// Tables, maps and lists of tables.
 fn compound(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, node: Node<'_>) {
-    let schema = ctx.doc.schema_arc();
-    let title = label_of(&schema, path);
-    let help = help_of(&schema, path);
+    let title = label_of(path);
+    let help = help_of(path);
     let worst = ctx.doc.worst_under(path);
     let mut header = RichText::new(&title).strong();
-    if let Some(sev) = worst {
-        header =
-            header.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-    }
+    header = widgets::marked(header, worst);
     let description = node.description().map(str::to_owned);
     match node.kind() {
         Kind::Optional(inner) if ctx.value(path).is_none() => {
@@ -829,10 +809,7 @@ pub(crate) fn object_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, items:
     for (i, element) in own.iter().enumerate() {
         let p = path.index(i);
         let mut title = RichText::new(element_title(element, i));
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&p));
         let op = collapsing_with_menu(
             ui,
             ctx,
@@ -981,10 +958,7 @@ pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
         let p = KeyPath::root().key(name.clone());
         let worst = ctx.doc.worst_under(&p);
         let mut title = RichText::new(humanize(name)).strong().size(widgets::SECTION_SIZE);
-        if let Some(sev) = worst {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, worst);
         let open = ctx.highlight_inside(&p).then_some(true);
         egui::CollapsingHeader::new(title).id_salt(("all", name)).open(open).show(ui, |ui| {
             let schema = ctx.doc.schema_arc();
@@ -1000,16 +974,13 @@ pub(crate) fn everything(ui: &mut Ui, ctx: &mut Ctx<'_>, sections: &[String]) {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::sync::Arc;
-
-    use eframe::egui;
     use serde_json::Value as Json;
 
     use super::*;
-    use crate::backend::config::{Layers, schema_json};
+    use crate::backend::config::schema_json;
     use crate::document::Document;
     use crate::schema::Schema;
-    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::test_support::{doc, show};
     use crate::ui::widgets::{Live, UiState};
 
     #[test]
@@ -1133,7 +1104,7 @@ mod tests {
                     has_fixed_values(spec.node.non_null())
                         || matches!(spec.node.non_null().kind(), Kind::Union(alts) if alts.iter().any(|a| has_fixed_values(*a)))
                 }
-                Editor::Bool | Editor::Tristate => true,
+                Editor::Bool | Editor::Tristate | Editor::Monitors(_) => true,
                 // The package's manifest says what the parameter is (a number, a colour, …).
                 Editor::Param => kp.to_string().contains("params"),
                 _ => false,
@@ -1174,7 +1145,8 @@ mod tests {
         assert_eq!(at("wallpaper.monitors[0].span"), "choice closed optional None");
         assert_eq!(at("bar.widgets.x.font_weight"), "choice union optional None", "a name or 1–1000");
         assert_eq!(at("wallpaper.widgets[0].direction"), "choice union None", "a direction or an angle");
-        assert_eq!(at("bar.monitors"), "choice union None", "all, primary or a list");
+        assert_eq!(at("bar.monitors"), "Monitors", "all, primary or a list: the monitor list editor");
+        assert_eq!(at("wallpaper.widgets[0].monitors"), "Monitors");
         assert_eq!(at("bar.monitors[0]"), "choice union Some(Monitors)");
         assert_eq!(at("bar.widgets.x.menu[0]"), "choice union None", "a power action or a table");
         assert_eq!(at("bar.widgets.x.on_click"), "choice union optional None", "a bar action or commands");
@@ -1205,27 +1177,6 @@ mod tests {
         assert_eq!(at("wallpaper.scenes.x.params.x"), "Param");
         assert_eq!(at("wallpaper.max_render_height"), "choice integer Some(RenderHeights)");
         assert_eq!(at("wallpaper.schedule[0].from"), "choice text optional Some(TimesOfDay)");
-    }
-
-    fn doc(text: &str) -> Document {
-        let disk = DiskState {
-            path: "tessera.toml".into(),
-            text: text.to_owned(),
-            bom: false,
-            fingerprint: Fingerprint::of(text.as_bytes()),
-        };
-        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
-    }
-
-    /// Renders `body` once in a headless context.
-    fn show(d: &mut Document, state: &mut UiState, live: &Live, body: impl Fn(&mut Ui, &mut Ctx<'_>)) {
-        let egui_ctx = egui::Context::default();
-        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-            egui::CentralPanel::default().show(c, |ui| {
-                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live };
-                body(ui, &mut ctx);
-            });
-        });
     }
 
     const RGB: &str = "[rgb]\nenabled = true\n\
@@ -1353,21 +1304,104 @@ mod tests {
         assert!(!d.is_dirty());
     }
 
+    /// The lists of tables of the schema (paths with `[0]` for elements and `x` for map keys) and
+    /// the node of their elements.
+    fn lists_of_tables<'a>(node: Node<'a>, path: &KeyPath, depth: usize, out: &mut Vec<(KeyPath, Node<'a>)>) {
+        if depth > 8 || node.type_name().is_some_and(|t| matches!(t, "Matcher" | "Color" | "Actions" | "Binding")) {
+            return;
+        }
+        match node.kind() {
+            Kind::Optional(inner) => lists_of_tables(inner, path, depth + 1, out),
+            Kind::Object { fields, extra, .. } => {
+                for (name, child) in fields {
+                    lists_of_tables(child, &path.key(name), depth + 1, out);
+                }
+                if let Some(extra) = extra {
+                    lists_of_tables(extra, &path.key("x"), depth + 1, out);
+                }
+            }
+            Kind::Array(items) if matches!(items.non_null().kind(), Kind::Object { .. }) => {
+                out.push((path.clone(), items));
+                lists_of_tables(items, &path.index(0), depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The value at the level of `node` for a file with one minimal element (its required keys)
+    /// in the list at the end of `rest`, with minimal tables and elements on the way.
+    fn minimal(node: Node<'_>, rest: &[Seg]) -> Option<Value> {
+        let Some((seg, rest)) = rest.split_first() else {
+            let Kind::Array(items) = node.non_null().kind() else { return None };
+            return Some(Value::Array(vec![items.non_null().default_value()?]));
+        };
+        let child = node.child(seg, None)?;
+        match seg {
+            Seg::Key(k) => {
+                let mut table = node.non_null().default_value()?.as_table().cloned().unwrap_or_default();
+                table.insert(k.clone(), minimal(child, rest)?);
+                Some(Value::Table(table))
+            }
+            Seg::Index(_) => Some(Value::Array(vec![minimal(child, rest)?])),
+        }
+    }
+
+    /// P6v9-N1: a number of a list element that is not set (list elements have no defaults below
+    /// them) shows the value Tessera uses for it: the schema's default, or else the value the
+    /// configuration reads for a minimal element (such keys are left out of the file when they
+    /// are 0, e.g. `rotation`), never an end of its range. Over every list of the schema.
+    #[test]
+    fn unset_numbers_show_the_value_tessera_uses() {
+        let schema = Schema::new(schema_json());
+        let mut lists = Vec::new();
+        lists_of_tables(schema.root(), &KeyPath::root(), 0, &mut lists);
+        assert!(lists.len() > 8, "{:?}", lists.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>());
+        let (mut checked, mut read_lists) = (Vec::new(), 0);
+        for (list, items) in &lists {
+            let Some(Value::Table(file)) = minimal(schema.root(), list.segments()) else { continue };
+            let Ok(cfg) = Value::Table(file.clone()).try_into::<tessera_config::Config>() else { continue };
+            read_lists += 1;
+            let written = toml::Table::try_from(cfg).unwrap();
+            let Kind::Object { fields, .. } = items.non_null().kind() else { continue };
+            for (name, node) in fields {
+                let element = list.index(0).key(name);
+                let shown = match node.kind() {
+                    Kind::Integer { min, max } => {
+                        node.default().and_then(Json::as_f64).unwrap_or_else(|| unset_integer(min, max) as f64)
+                    }
+                    Kind::Number { min, max } => {
+                        node.default().and_then(Json::as_f64).unwrap_or_else(|| unset_number(min, max))
+                    }
+                    _ => continue,
+                };
+                if value::get(&file, &element).is_some() {
+                    continue; // A required key of the minimal element: set.
+                }
+                let read = value::get(&written, &element).and_then(value::as_f64).unwrap_or(0.0);
+                assert!((shown - read).abs() < 1e-6, "{element}: shown {shown}, Tessera uses {read}");
+                checked.push(element.to_string());
+            }
+        }
+        assert!(read_lists > 6 && checked.len() > 15, "{read_lists} lists, {checked:?}");
+        assert!(checked.iter().any(|p| p == "rgb.devices[0].rotation"), "{checked:?}");
+        assert_eq!((unset_integer(Some(-360), Some(360)), unset_integer(Some(16), Some(200))), (0, 16));
+        assert_eq!((unset_number(Some(-360.0), Some(360.0)), unset_number(None, Some(-1.0))), (0.0, -1.0));
+    }
+
     /// Labels registered for the elements of a list apply to every element; keys with
     /// abbreviations read naturally.
     #[test]
     fn labels_of_list_elements() {
-        let schema = Schema::new(schema_json());
-        let label = |p: &str| label_of(&schema, &KeyPath::parse(p));
+        let label = |p: &str| label_of(&KeyPath::parse(p));
         assert_eq!(label("rgb.devices[2].led_count"), "LED count");
         assert_eq!(label("general.float_non_resizable"), "Float windows of fixed size");
-        assert_eq!(label("rgb.devices[0].flip_x"), "Mirror left ↔ right");
-        assert_eq!(label("rgb.devices[3].white_point"), "White balance");
-        assert_eq!(map_pattern(&schema, &KeyPath::parse("bar.widgets.clock.format")), "bar.widgets.<name>.format");
-        assert_eq!(
-            map_pattern(&schema, &KeyPath::parse("wallpaper.scenes.lake.layers[1].image")),
-            "wallpaper.scenes.<name>.layers[].image"
-        );
-        assert_eq!(map_pattern(&schema, &KeyPath::parse("hotkeys.bindings.\"alt+h\"")), "hotkeys.bindings.<name>");
+        assert_eq!(label("hotkeys.modes.resize.oneshot"), "Leave after one command", "a map entry (<name>)");
+        assert_eq!(label("hotkeys.modes.resize[0]"), "#1");
+        assert_eq!(label("rgb.devices[1].nope"), "Nope");
+        // Every registered key is found by a path of its form.
+        for (key, text, _) in s::SETTINGS {
+            let path = key.replace("[]", "[0]").replace("<name>", "x");
+            assert_eq!(label(&path), *text, "{key}");
+        }
     }
 }

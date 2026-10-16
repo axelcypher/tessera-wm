@@ -102,7 +102,12 @@ impl Names {
 fn common_options(body: &Value, ctx: &str, kind: WidgetKind, report: &mut MigrationReport) -> WidgetConfig {
     let mut w = WidgetConfig::default();
     if let Some(secs) = body.get("data_refresh_interval").and_then(Value::as_f64) {
-        if secs.is_finite() && secs > 0.0 {
+        if !kind.uses("interval_ms") {
+            report.skipped(
+                SRC,
+                format!("{ctx}: data_refresh_interval: {} widgets have no update interval in Tessera", kind.name()),
+            );
+        } else if secs.is_finite() && secs > 0.0 {
             let min = if kind == WidgetKind::Custom { 1_000.0 } else { 100.0 };
             // Clamped to the valid range first; the cast cannot truncate.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

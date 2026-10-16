@@ -21,6 +21,7 @@ use crate::keypath::{KeyPath, Seg};
 
 use crate::choices::Source;
 
+use super::monitor_list;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 
 /// Width of the preview in points (at most).
@@ -109,18 +110,18 @@ const fn kind_label(kind: WidgetKind) -> &'static str {
     }
 }
 
-/// The monitors as a short text: "all monitors", "monitor 1", "monitors 0, primary".
+/// The monitors as a short text, as every monitor list shows it ([`monitor_list::summary`]):
+/// "all monitors", "monitor 1", "monitor 0, the primary monitor".
 fn monitors_text(monitors: &[BarMonitor]) -> String {
-    let one = |m: &BarMonitor| match m {
-        BarMonitor::Index(i) => i.to_string(),
-        BarMonitor::Primary => "primary".to_owned(),
-        BarMonitor::Name(n) => format!("\"{n}\""),
-    };
-    match monitors {
-        [] => "all monitors".to_owned(),
-        [m] => format!("monitor {}", one(m)),
-        many => format!("monitors {}", many.iter().map(one).collect::<Vec<_>>().join(", ")),
-    }
+    let values = monitors
+        .iter()
+        .map(|m| match m {
+            BarMonitor::Index(i) => Value::Integer(i64::try_from(*i).unwrap_or(i64::MAX)),
+            BarMonitor::Primary => Value::String("primary".into()),
+            BarMonitor::Name(n) => Value::String(n.clone()),
+        })
+        .collect();
+    monitor_list::summary(monitor_list::Form::List, Some(&Value::Array(values)))
 }
 
 /// A slider value as written to the file: rounded to `decimals`.
@@ -163,59 +164,6 @@ fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options
             }
         }
     });
-}
-
-/// A monitor the monitor list of a widget offers, with its label and hint.
-#[derive(Debug, Clone, PartialEq)]
-struct MonitorOption {
-    monitor: BarMonitor,
-    label: String,
-    hint: Option<String>,
-}
-
-/// The monitors a widget can be shown on ([`Source::Monitors`]: the names of the `[[monitors]]`
-/// entries and the connected monitors, from the window manager or else the FX service), then
-/// `"primary"` and the entries of `current` that are none of them; and the note of the source
-/// when it knows no connected monitor.
-fn monitor_options(ctx: &Ctx<'_>, path: &KeyPath, current: &[BarMonitor]) -> (Vec<MonitorOption>, Option<String>) {
-    let found = crate::choices::choices(Source::Monitors, &path.index(0), &ctx.known());
-    let mut out: Vec<MonitorOption> = Vec::new();
-    for c in &found.items {
-        let monitor = match &c.value {
-            Value::Integer(i) => usize::try_from(*i).ok().map(BarMonitor::Index),
-            Value::String(n) => Some(BarMonitor::Name(n.clone())),
-            _ => None,
-        };
-        if let Some(monitor) = monitor {
-            out.push(MonitorOption { monitor, label: c.label.clone(), hint: c.hint.clone() });
-        }
-    }
-    out.push(MonitorOption {
-        monitor: BarMonitor::Primary,
-        label: "primary".into(),
-        hint: Some("The primary monitor, whichever it is".into()),
-    });
-    for m in current {
-        if !out.iter().any(|o| o.monitor == *m) {
-            let label = monitors_text(std::slice::from_ref(m)).trim_start_matches("monitor ").to_owned();
-            out.push(MonitorOption { monitor: m.clone(), label, hint: Some("Listed in the file".into()) });
-        }
-    }
-    let live = found.items.iter().any(|c| c.value.is_integer());
-    (out, (!live).then(|| found.note.unwrap_or_else(|| crate::strings::NEEDS_DAEMON.to_owned())))
-}
-
-/// A monitor typed into the "other monitor" field: an index, `primary` or a name.
-fn parse_monitor(text: &str) -> Option<BarMonitor> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    Some(match t.parse::<usize>() {
-        Ok(i) => BarMonitor::Index(i),
-        Err(_) if t.eq_ignore_ascii_case("primary") => BarMonitor::Primary,
-        Err(_) => BarMonitor::Name(t.to_owned()),
-    })
 }
 
 /// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
@@ -330,7 +278,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             RichText::new(
                 "Wallpapers are off ([wallpaper] enabled = false): widgets are drawn over them, so they do not show.",
             )
-            .color(widgets::WARNING),
+            .color(widgets::warning()),
         );
     }
     if widget.uses_audio() && !ctx.value(&wp.key("audio")).and_then(|v| v.as_bool()).unwrap_or(true) {
@@ -339,7 +287,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
                 "Audio capture is off ([wallpaper] audio = false): this widget never draws a line and does not \
                  look for audio.",
             )
-            .color(widgets::WARNING),
+            .color(widgets::warning()),
         );
     }
     let monitors = ctx.live.snapshot.as_ref().map(|s| s.monitors.as_slice()).unwrap_or_default();
@@ -551,88 +499,6 @@ fn preview(
     }
 }
 
-/// The editor of the monitors a widget is shown on: every monitor, or the ticked ones of
-/// [`monitor_options`]; another index or name can be typed (also while no monitor is known).
-fn monitors_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &[BarMonitor]) {
-    let (options, note) = monitor_options(ctx, path, current);
-    let store = |ctx: &mut Ctx<'_>, list: &[BarMonitor]| {
-        if list.is_empty() {
-            ctx.reset(path);
-        } else {
-            let values = list
-                .iter()
-                .map(|m| match m {
-                    BarMonitor::Index(i) => Value::Integer(i64::try_from(*i).unwrap_or(0)),
-                    BarMonitor::Primary => Value::String("primary".into()),
-                    BarMonitor::Name(n) => Value::String(n.clone()),
-                })
-                .collect();
-            ctx.set(path, Value::Array(values));
-        }
-    };
-    ui.vertical(|ui| {
-        let mut all = current.is_empty();
-        if ui.checkbox(&mut all, "every monitor").changed() {
-            if all {
-                store(ctx, &[]);
-            } else {
-                // The first connected monitor, else the primary one.
-                let first = options
-                    .iter()
-                    .find(|o| matches!(o.monitor, BarMonitor::Index(_)))
-                    .map_or(BarMonitor::Primary, |o| o.monitor.clone());
-                store(ctx, &[first]);
-            }
-        }
-        if all {
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            for option in &options {
-                let mut on = current.contains(&option.monitor);
-                let resp = ui.checkbox(&mut on, &option.label);
-                let resp = match &option.hint {
-                    Some(h) => resp.on_hover_text(h),
-                    None => resp,
-                };
-                if resp.changed() {
-                    let mut list: Vec<BarMonitor> = current.iter().filter(|m| **m != option.monitor).cloned().collect();
-                    if on {
-                        list.push(option.monitor.clone());
-                    }
-                    // The last monitor stays (an empty list would mean every monitor).
-                    if !list.is_empty() {
-                        store(ctx, &list);
-                    }
-                }
-            }
-            if let Some(note) = &note {
-                ui.label(RichText::new("ⓘ").weak()).on_hover_text(note);
-            }
-        });
-        // Another monitor: an index or a `[[monitors]]` name.
-        ui.horizontal(|ui| {
-            let buffer = path.key("new monitor");
-            let mut text = ctx.state.buffers.get(&buffer).cloned().unwrap_or_default();
-            ui.add(egui::TextEdit::singleline(&mut text).hint_text("index or name").desired_width(110.0));
-            let parsed = parse_monitor(&text).filter(|m| !current.contains(m));
-            if ui.add_enabled(parsed.is_some(), egui::Button::new("Add").small()).clicked()
-                && let Some(m) = parsed
-            {
-                let mut list = current.to_vec();
-                list.push(m);
-                store(ctx, &list);
-                text.clear();
-            }
-            if text.is_empty() {
-                ctx.state.buffers.remove(&buffer);
-            } else {
-                ctx.state.buffers.insert(buffer, text);
-            }
-        });
-    });
-}
-
 /// The settings of a widget.
 #[allow(clippy::too_many_lines)]
 fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
@@ -659,7 +525,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Monitors",
             Some("Where the widget is drawn."),
             Some("Monitor indices as in `tesserac state`; the file also takes \"primary\" and monitor names."),
-            |ui, ctx| monitors_editor(ui, ctx, &p, &w.monitors),
+            |ui, ctx| monitor_list::editor(ui, ctx, &p, monitor_list::Form::List),
         );
     });
 
@@ -881,43 +747,21 @@ mod tests {
         }
     }
 
-    /// C18: the monitors of a widget come from the option source: the `[[monitors]]` names and
-    /// the connected monitors, "primary" and the entries of the file; none are made up.
+    /// C18, P6v9-N4: the monitors of a widget are the one monitor list editor: the `[[monitors]]`
+    /// names and the connected monitors, "primary" and the entries of the file; none are made up.
     #[test]
     fn widget_monitors_come_from_the_known_monitors() {
-        let mut d = doc("[[monitors]]\nname = \"left\"\n");
-        let live = Live { snapshot: Some(snapshot(&["DELL", "LG"])), ..Live::default() };
-        let mut state = UiState::default();
-        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-        let path = KeyPath::parse("wallpaper.widgets[0].monitors");
-        let current = [BarMonitor::Name("tv".into())];
-        let (options, note) = monitor_options(&ctx, &path, &current);
-        let monitors: Vec<BarMonitor> = options.iter().map(|o| o.monitor.clone()).collect();
-        assert_eq!(
-            monitors,
-            [
-                BarMonitor::Name("left".into()),
-                BarMonitor::Index(0),
-                BarMonitor::Index(1),
-                BarMonitor::Primary,
-                BarMonitor::Name("tv".into())
-            ]
-        );
-        assert_eq!(options[2].label, "1: LG");
-        assert!(note.is_none());
-        let live = Live::default();
-        let ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-        let (options, note) = monitor_options(&ctx, &path, &[]);
-        assert_eq!(options.len(), 2, "the configured name and primary, no made-up indices");
-        assert!(note.is_some());
-        assert_eq!(parse_monitor(" 2 "), Some(BarMonitor::Index(2)));
-        assert_eq!(parse_monitor("Primary"), Some(BarMonitor::Primary));
-        assert_eq!(parse_monitor("tv"), Some(BarMonitor::Name("tv".into())));
-        assert_eq!(parse_monitor("  "), None);
-        let mut d = doc("[[wallpaper.widgets]]\nkind = \"audio-trace\"\nmonitors = [1, \"primary\"]\n");
+        let text = "[[monitors]]\nname = \"left\"\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n\
+                    monitors = [1, \"primary\", \"tv\"]\n";
+        let mut d = doc(text);
         let live = Live { snapshot: Some(snapshot(&["DELL", "LG"])), ..Live::default() };
         let texts = render(&mut d, &mut UiState::default(), &live, editor);
-        assert!(shows(&texts, "0: DELL") && shows(&texts, "1: LG") && shows(&texts, "primary"), "{texts:?}");
+        for shown in ["left", "0: DELL", "1: LG", "the primary monitor", "\"tv\"", "these:"] {
+            assert!(shows(&texts, shown), "{shown}: {texts:?}");
+        }
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        assert!(!shows(&texts, "0: DELL") && !shows(&texts, "1: Monitor"), "no made-up indices: {texts:?}");
+        assert!(shows(&texts, "left") && shows(&texts, "monitor 1"), "{texts:?}");
         assert!(!d.is_dirty());
     }
 
@@ -949,7 +793,7 @@ mod tests {
         assert_eq!(w.glow, WallpaperWidget::default().glow, "unusable values fall back to the default");
         assert_eq!(w.dot_after_silence, DotAfterSilence::Fade);
         assert_eq!(widget_of(&Value::Table(Table::new())), WallpaperWidget::default());
-        assert_eq!(monitors_text(&w.monitors), "monitors 1, primary");
+        assert_eq!(monitors_text(&w.monitors), "monitor 1, the primary monitor");
         assert_eq!(monitors_text(&[]), "all monitors");
     }
 

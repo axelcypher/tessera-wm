@@ -223,7 +223,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     };
     ui.label(line);
     if let Some(problem) = status.as_ref().and_then(|s| s.problem.as_deref()) {
-        ui.label(RichText::new(problem).color(widgets::ERROR));
+        ui.label(RichText::new(problem).color(widgets::error()));
     }
     widgets::hint(
         ui,

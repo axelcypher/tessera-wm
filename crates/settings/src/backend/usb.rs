@@ -2,11 +2,12 @@
 //! Hydro, HyperX microphones, Gigabyte Fusion 2): what `tesserac fx usb-devices` lists under
 //! "Recognised RGB devices".
 //!
-//! Listing only reads: [`tessera_rgb::hid_devices`] opens each HID interface without access
-//! rights and asks the HID class driver for its attributes and capabilities (and the USB string
-//! descriptors with the product name), [`tessera_rgb::usb_devices`] reads the device list of the
-//! USB bus driver. No input, output or feature report is sent or read, so nothing reaches the
-//! lights of a device, and the devices stay free for the FX service (and other programs such as
+//! Listing sends no report: [`tessera_rgb::hid_devices`] opens each HID interface without access
+//! rights and asks the HID class driver for its attributes and capabilities and for the USB
+//! string descriptors with the manufacturer and product name (a request to the device, which
+//! wakes one that sleeps); [`tessera_rgb::usb_devices`] reads the device list of the USB bus
+//! driver. No input, output or feature report is sent or read, so nothing reaches the lights of a
+//! device, and the devices stay free for the FX service (and other programs such as
 //! SignalRGB). This module is the only one that calls `tessera_rgb`; the listing runs on the
 //! worker thread ([`crate::worker::Job::UsbDevices`]).
 

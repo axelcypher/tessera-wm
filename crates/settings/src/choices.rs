@@ -68,16 +68,43 @@ pub struct Choices {
     pub available: bool,
     /// A line about the list (where the values come from, why some are missing).
     pub note: Option<String>,
+    /// Which spellings of a value Tessera reads as the same listed value.
+    pub spelling: Spelling,
+}
+
+/// Which spellings of a value Tessera reads as the same value of a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spelling {
+    /// Only the value itself ([`same_value`]).
+    #[default]
+    Exact,
+    /// A zone of a Gigabyte Fusion 2 board: any case, spaces, `_` and `-` (`d_led1` is
+    /// `D_LED1`), as [`Fusion2Zone::parse`] reads it.
+    Fusion2Zone,
+}
+
+impl Spelling {
+    /// Whether Tessera reads `value` as the listed value `listed`.
+    #[must_use]
+    pub fn same(self, listed: &Value, value: &Value) -> bool {
+        match self {
+            Self::Exact => same_value(listed, value),
+            Self::Fusion2Zone => {
+                let zone = |v: &Value| v.as_str().and_then(Fusion2Zone::parse);
+                same_value(listed, value) || zone(listed).is_some_and(|z| zone(value) == Some(z))
+            }
+        }
+    }
 }
 
 impl Choices {
     fn new(items: Vec<Choice>, open: bool) -> Self {
-        Self { items, open, available: true, note: None }
+        Self { items, open, available: true, note: None, spelling: Spelling::Exact }
     }
 
     /// No data: a text field with `note`.
     fn missing(note: impl Into<String>) -> Self {
-        Self { items: Vec::new(), open: true, available: false, note: Some(note.into()) }
+        Self { items: Vec::new(), open: true, available: false, note: Some(note.into()), spelling: Spelling::Exact }
     }
 
     fn with_note(mut self, note: impl Into<String>) -> Self {
@@ -85,10 +112,10 @@ impl Choices {
         self
     }
 
-    /// The choice whose value is `value`.
+    /// The choice whose value is `value`, in any spelling Tessera reads the same ([`Spelling`]).
     #[must_use]
     pub fn find(&self, value: &Value) -> Option<&Choice> {
-        self.items.iter().find(|c| same_value(&c.value, value))
+        self.items.iter().find(|c| self.spelling.same(&c.value, value))
     }
 }
 
@@ -594,7 +621,8 @@ fn rgb_match(path: &KeyPath, known: &Known<'_>) -> Choices {
             let c = Choices::new(items, true);
             if c.items.is_empty() {
                 c.with_note(format!(
-                    "No {} device was found on this PC (it may be unplugged); type vid:pid or a part of the product                      name.",
+                    "No {} device was found on this PC (it may be unplugged); type vid:pid or a part of the product \
+                     name.",
                     backend.label()
                 ))
             } else {
@@ -619,7 +647,8 @@ fn rgb_zone(path: &KeyPath, known: &Known<'_>) -> Choices {
                     Choice::text(name).hint(hint)
                 })
                 .collect();
-            Choices::new(items, false).with_note("Not set: the board's fixed zones LED1–LED8 together.")
+            Choices { spelling: Spelling::Fusion2Zone, ..Choices::new(items, false) }
+                .with_note("Not set: the board's fixed zones LED1–LED8 together.")
         }
         _ => Choices::missing("The zone's name as OpenRGB shows it (e.g. \"Logo\"); empty: the whole controller."),
     }
@@ -634,30 +663,44 @@ pub struct Unused {
     pub reason: String,
 }
 
-/// Which fields of a table apply to it: a function of the table's current value.
-pub type FieldFilter = fn(&Table) -> Vec<Unused>;
+/// Which fields of a table apply to it: a function of the table's name (the key of a map entry,
+/// e.g. a bar widget's name; empty for a list element or a section) and its current value (an
+/// empty table when the file has none, e.g. a built-in bar widget used by its name).
+pub type FieldFilter = fn(&str, &Table) -> Vec<Unused>;
 
-/// The tables whose fields depend on their value (key patterns as in [`SOURCES`]).
-pub const FIELD_FILTERS: &[(&str, FieldFilter)] = &[("rgb", rgb_fields), ("rgb.devices[]", rgb_device_fields)];
-
-/// Which fields of an entry of a map apply to it: a function of the entry's name and its value
-/// (an empty table when the file has no entry, e.g. a built-in bar widget used by its name).
-pub type NamedFieldFilter = fn(&str, &Table) -> Vec<Unused>;
-
-/// The entries of maps whose fields depend on their name and value (`*`: the entry).
-pub const NAMED_FIELD_FILTERS: &[(&str, NamedFieldFilter)] = &[("bar.widgets.*", bar_widget_fields)];
+/// The tables whose fields depend on their value (key patterns as in [`SOURCES`]; `*` is the
+/// entry of a map).
+pub const FIELD_FILTERS: &[(&str, FieldFilter)] = &[
+    ("rgb", |_, t| rgb_fields(t)),
+    ("rgb.devices[]", |_, t| rgb_device_fields(t)),
+    ("wallpaper.schedule[]", |_, t| schedule_fields(t)),
+    ("bar.widgets.*", bar_widget_fields),
+];
 
 /// The fields of the table at `path` that do not apply to it (empty without a filter).
 #[must_use]
 pub fn unused_fields(path: &KeyPath, table: Option<&Value>) -> Vec<Unused> {
-    if let Some(name) = path.last_key()
-        && let Some((_, f)) = NAMED_FIELD_FILTERS.iter().find(|(pattern, _)| path.fits(pattern))
-    {
-        let empty = Table::new();
-        return f(name, table.and_then(Value::as_table).unwrap_or(&empty));
+    let Some((_, filter)) = FIELD_FILTERS.iter().find(|(pattern, _)| path.fits(pattern)) else { return Vec::new() };
+    let empty = Table::new();
+    filter(path.last_key().unwrap_or_default(), table.and_then(Value::as_table).unwrap_or(&empty))
+}
+
+/// The fields of a `[[wallpaper.schedule]]` entry its kind does not use: `interval_minutes` and
+/// `shuffle` only apply to a playlist of two or more wallpapers, and `wallpaper` not with a
+/// playlist (the validation reports both, `wallpaper` together with `playlist` as an error).
+#[must_use]
+pub fn schedule_fields(entry: &Table) -> Vec<Unused> {
+    let playlist = entry.get("playlist").and_then(Value::as_array).map_or(0, Vec::len);
+    let mut out = Vec::new();
+    if playlist < 2 {
+        for key in ["interval_minutes", "shuffle"] {
+            out.push(Unused { key, reason: "Only used by a playlist with two or more wallpapers".into() });
+        }
     }
-    let Some(table) = table.and_then(Value::as_table) else { return Vec::new() };
-    FIELD_FILTERS.iter().find(|(pattern, _)| path.fits(pattern)).map(|(_, f)| f(table)).unwrap_or_default()
+    if playlist > 0 {
+        out.push(Unused { key: "wallpaper", reason: "Not used with a playlist (set one of them)".into() });
+    }
+    out
 }
 
 /// The options a bar widget does not read ([`WidgetKind::fields`]; the kind is its `type` or
@@ -767,7 +810,7 @@ mod tests {
             let node = schema.node_at(&KeyPath::parse(&concrete), None);
             assert!(node.is_some_and(|n| n.is_map()), "{pattern} is a map");
         }
-        let filters = FIELD_FILTERS.iter().map(|(p, _)| *p).chain(NAMED_FIELD_FILTERS.iter().map(|(p, _)| *p));
+        let filters = FIELD_FILTERS.iter().map(|(p, _)| *p);
         for pattern in filters {
             let concrete = pattern.replace("[]", "[0]").replace('*', "x");
             assert!(schema.node_at(&KeyPath::parse(&concrete), None).is_some(), "{pattern} is a key of the schema");
@@ -1034,6 +1077,36 @@ mod tests {
         let device = Value::Table(table("name = \"d\"\nbackend = \"razer\"\n"));
         assert!(unused_fields(&path, Some(&device)).iter().any(|u| u.key == "host"));
         assert!(unused_fields(&KeyPath::parse("rgb.openrgb"), Some(&device)).is_empty(), "no filter");
+    }
+
+    /// P6v9-N9: a schedule entry shows the interval and shuffling only for a playlist of two or
+    /// more wallpapers, and no single wallpaper next to a playlist.
+    #[test]
+    fn schedule_fields_follow_the_playlist() {
+        let unused =
+            |text: &str| -> Vec<&'static str> { schedule_fields(&table(text)).into_iter().map(|u| u.key).collect() };
+        assert_eq!(unused("wallpaper = \"aurora\"\n"), ["interval_minutes", "shuffle"]);
+        assert_eq!(unused(""), ["interval_minutes", "shuffle"], "a new entry: wallpaper or playlist");
+        assert_eq!(unused("playlist = [\"a\"]\n"), ["interval_minutes", "shuffle", "wallpaper"]);
+        assert_eq!(unused("playlist = [\"a\", \"b\"]\ninterval_minutes = 30\n"), ["wallpaper"]);
+        let entry = Value::Table(table("wallpaper = \"aurora\"\nshuffle = true\n"));
+        let found = unused_fields(&KeyPath::parse("wallpaper.schedule[0]"), Some(&entry));
+        assert!(found.iter().any(|u| u.key == "shuffle" && u.reason.contains("two or more")), "{found:?}");
+    }
+
+    /// P6v9-N2: a Fusion 2 zone in another spelling that Tessera reads the same is the listed zone.
+    #[test]
+    fn zone_spellings() {
+        let zone = Spelling::Fusion2Zone;
+        for spelling in ["D_LED1", "d_led1", "DLED 1", "d-led1"] {
+            assert!(zone.same(&s("D_LED1"), &s(spelling)), "{spelling}");
+        }
+        assert!(!zone.same(&s("D_LED1"), &s("D_LED2")) && !zone.same(&s("LED1"), &s("D_LED1")));
+        assert!(!zone.same(&s("D_LED1"), &s("Logo")), "another name is not a zone");
+        assert!(!Spelling::Exact.same(&s("D_LED1"), &s("d_led1")));
+        let config = table("[[rgb.devices]]\nname = \"b\"\nbackend = \"gigabyte-fusion2\"\n");
+        let c = choices(Source::RgbZone, &KeyPath::parse("rgb.devices[0].zone"), &Known::config(&config));
+        assert_eq!(c.find(&s("led5")).map(|c| c.label.as_str()), Some("LED5"));
     }
 
     /// C14: the effect and its parameters apply only with `source = "effect"` (the default);

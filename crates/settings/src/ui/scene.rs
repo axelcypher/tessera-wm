@@ -470,7 +470,7 @@ fn preview(
         );
     }
     for problem in problems {
-        ui.label(RichText::new(format!("⚠ {problem}")).color(widgets::WARNING));
+        ui.label(RichText::new(format!("⚠ {problem}")).color(widgets::warning()));
     }
 }
 
@@ -682,7 +682,7 @@ fn new_layer_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, list:
         });
         // Why it was not added, or what to do (always one line, so that nothing below moves).
         let line = match &editor.new_layer_error {
-            Some(e) => RichText::new(e).color(widgets::ERROR),
+            Some(e) => RichText::new(e).color(widgets::error()),
             None => RichText::new(s::NEW_LAYER_HINT).weak(),
         };
         ui.add(egui::Label::new(line).truncate());
@@ -1017,7 +1017,7 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut SceneEditor, package
         let default = ctx.value(&wp.key("default")).and_then(|v| v.as_str().map(str::to_owned));
         let enabled = ctx.value(&wp.key("enabled")).and_then(|v| v.as_bool()).unwrap_or(false);
         if default.as_deref() == Some(name.as_str()) && enabled {
-            ui.label(RichText::new("✔ This scene is the default wallpaper").color(widgets::OK));
+            ui.label(RichText::new("✔ This scene is the default wallpaper").color(widgets::ok()));
         } else if ui
             .add_enabled(!ctx.locked(&wp.key("default")), egui::Button::new("Use as the default wallpaper"))
             .on_hover_text("Sets [wallpaper] default to this scene and enables wallpapers. Save to apply.")

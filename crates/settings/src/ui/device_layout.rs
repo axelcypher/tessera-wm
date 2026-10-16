@@ -362,7 +362,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
         }
         let status = match fetched.map(|f| &f.live) {
             None => RichText::new("asking the FX service…").weak(),
-            Some(Ok(live)) if live.image.is_some() && ed.live_colors => RichText::new("● live").color(widgets::OK),
+            Some(Ok(live)) if live.image.is_some() && ed.live_colors => RichText::new("● live").color(widgets::ok()),
             Some(Ok(_)) if !ed.live_colors => RichText::new("static preview").weak(),
             Some(Ok(_)) => RichText::new("static preview: the LEDs are off or RGB is disabled").weak(),
             Some(Err(_)) => RichText::new("static preview: the FX service is not running").weak(),
@@ -372,7 +372,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             resp.on_hover_text(e);
         }
         if scene.monitors.is_empty() {
-            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::WARNING));
+            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::warning()));
         }
     });
 }
@@ -380,8 +380,8 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
 /// The state of a device as a coloured sign.
 fn state_sign(live: Option<&LiveDevice>) -> RichText {
     match live.map(|l| l.state.as_str()) {
-        Some("connected") => RichText::new("●").color(widgets::OK),
-        Some("failed") => RichText::new("⚠").color(widgets::ERROR),
+        Some("connected") => RichText::new("●").color(widgets::ok()),
+        Some("failed") => RichText::new("⚠").color(widgets::error()),
         Some("disabled") => RichText::new("–").weak(),
         Some(_) => RichText::new("○").weak(),
         None => RichText::new(" ").weak(),
@@ -1037,7 +1037,7 @@ fn inspector(
         if !editable {
             ui.label(
                 RichText::new(format!("{} locked by your administrator", crate::strings::LOCKED))
-                    .color(widgets::WARNING),
+                    .color(widgets::warning()),
             );
         }
         let mut items = vec![
@@ -1360,11 +1360,7 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
         if let Some(b) = backend {
             text.push_str(&format!(" ({})", b.label()));
         }
-        let mut title = RichText::new(text);
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            let color = if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING };
-            title = title.color(color);
-        }
+        let title = widgets::marked(RichText::new(text), ctx.doc.worst_under(&p));
         let picking = &mut ed.picking;
         let op = generic::collapsing_with_menu(
             ui,

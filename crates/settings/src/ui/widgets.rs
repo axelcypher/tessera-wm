@@ -18,12 +18,20 @@ use crate::validation::Severity;
 use crate::value;
 use crate::worker::Job;
 
-/// Colour of errors.
-pub(crate) const ERROR: Color32 = Color32::from_rgb(0xe0, 0x4f, 0x5f);
-/// Colour of warnings.
-pub(crate) const WARNING: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x20);
-/// Colour of success messages.
-pub(crate) const OK: Color32 = Color32::from_rgb(0x3f, 0xa3, 0x5b);
+/// Colour of errors in the theme of the frame ([`super::theme::palette`]).
+pub(crate) fn error() -> Color32 {
+    super::theme::palette().error
+}
+
+/// Colour of warnings in the theme of the frame.
+pub(crate) fn warning() -> Color32 {
+    super::theme::palette().warning
+}
+
+/// Colour of success messages in the theme of the frame.
+pub(crate) fn ok() -> Color32 {
+    super::theme::palette().ok
+}
 
 /// Kind of a notice shown over the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +152,9 @@ pub(crate) struct UiState {
     pub new_keys: HashMap<KeyPath, String>,
     /// Choice fields for which "Other value…" was picked: they show their text field.
     pub custom_values: HashSet<KeyPath>,
+    /// The lists of monitors left for "every" or "the primary monitor": they come back with "these
+    /// monitors" (`monitor_list`).
+    pub monitor_lists: HashMap<KeyPath, Vec<Value>>,
     /// The "New binding" rows, per binding table.
     pub new_bindings: HashMap<KeyPath, BindingDraft>,
     /// Hotkey capture in progress.
@@ -313,12 +324,7 @@ pub(crate) fn label_with_help(
     description: Option<&str>,
 ) {
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
-    let mut rich = RichText::new(text);
-    match worst {
-        Some(Severity::Error) => rich = rich.color(ERROR),
-        Some(Severity::Warning) => rich = rich.color(WARNING),
-        None => {}
-    }
+    let rich = marked(RichText::new(text), worst);
     let resp = match help {
         Some(help) => {
             ui.vertical(|ui| {
@@ -367,7 +373,7 @@ fn status_with(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, reset: bool) {
                 if let Some(v) = ctx.doc.user_value(path) {
                     hint.push_str(&format!("\nYour file sets {}, which is ignored.", value::display_short(v)));
                 }
-                ui.label(RichText::new(format!("{} {}", s::LOCKED, s::LOCKED_LABEL)).color(WARNING))
+                ui.label(RichText::new(format!("{} {}", s::LOCKED, s::LOCKED_LABEL)).color(warning()))
                     .on_hover_text(hint);
             }
             Source::Machine => {
@@ -379,7 +385,7 @@ fn status_with(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, reset: bool) {
         }
         let partly_locked = ctx.doc.lock_inside(path).is_some();
         if partly_locked && !ctx.locked(path) {
-            ui.label(RichText::new(format!("{} {}", s::LOCKED, s::PARTLY_LOCKED_LABEL)).color(WARNING))
+            ui.label(RichText::new(format!("{} {}", s::LOCKED, s::PARTLY_LOCKED_LABEL)).color(warning()))
                 .on_hover_text(s::PARTLY_LOCKED_HINT);
         }
         if reset && ctx.doc.source(path) == Source::User && !ctx.locked(path) && !partly_locked {
@@ -396,6 +402,31 @@ fn status_with(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, reset: bool) {
     });
 }
 
+/// The colour of a finding of `severity`.
+pub(crate) fn severity_color(severity: Severity) -> Color32 {
+    match severity {
+        Severity::Error => error(),
+        Severity::Warning => warning(),
+    }
+}
+
+/// `text` in the colour of the worst finding (`worst`, e.g. [`Document::worst_under`] for the
+/// title of a section or list element); unchanged without findings.
+pub(crate) fn marked(text: RichText, worst: Option<Severity>) -> RichText {
+    match worst {
+        Some(severity) => text.color(severity_color(severity)),
+        None => text,
+    }
+}
+
+/// ⓘ with `note` as its tooltip: where the values of a choice come from, or why there are none.
+/// Nothing without a note.
+pub(crate) fn note_icon(ui: &mut Ui, note: Option<&str>) {
+    if let Some(n) = note {
+        ui.label(RichText::new("ⓘ").weak()).on_hover_text(n);
+    }
+}
+
 /// An icon summarising the findings for exactly this value.
 pub(crate) fn problem_icon(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath) {
     let problems: Vec<String> = ctx.doc.problems().at(path).map(|p| p.message.clone()).collect();
@@ -403,8 +434,9 @@ pub(crate) fn problem_icon(ui: &mut Ui, ctx: &Ctx<'_>, path: &KeyPath) {
         return;
     }
     let worst = ctx.doc.problems().at(path).map(|p| p.severity).max();
-    let (icon, color) = if worst == Some(Severity::Error) { ("⛔", ERROR) } else { ("⚠", WARNING) };
-    ui.label(RichText::new(icon).color(color)).on_hover_text(problems.join("\n"));
+    let worst = worst.unwrap_or(Severity::Warning);
+    let icon = if worst == Severity::Error { "⛔" } else { "⚠" };
+    ui.label(RichText::new(icon).color(severity_color(worst))).on_hover_text(problems.join("\n"));
 }
 
 /// One labelled row of a [`egui::Grid`] with three columns.
@@ -642,7 +674,7 @@ pub(crate) fn buffered_text(
     }
     if resp.has_focus() {
         if let Err(e) = &parsed {
-            ui.label(RichText::new("⚠").color(WARNING)).on_hover_text(e);
+            ui.label(RichText::new("⚠").color(warning())).on_hover_text(e);
         }
         ctx.state.buffers.insert(path.clone(), text);
     } else {
@@ -661,7 +693,7 @@ pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curre
     let mut edit =
         TextEdit::singleline(&mut v).desired_width(width).font(egui::TextStyle::Monospace).hint_text("command");
     if check.is_err() {
-        edit = edit.text_color(ERROR);
+        edit = edit.text_color(error());
     }
     let resp = ui.add(edit);
     let resp = match &check {
