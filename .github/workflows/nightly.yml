@@ -35,10 +35,17 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Window manager state machine
         # Includes the extended harness of the phase 1 reviews (rv3_/rv4_random_sessions_ext_*)
-        # with all of its oracles.
+        # with all of its oracles, also with delayed echoes (rv4_random_sessions_delays_*).
         env:
           PROPTEST_CASES: ${{ github.event.inputs.cases || '200000' }}
         run: cargo test --release --locked -p tessera-core random_sessions
+      - name: Window manager state machine, extended harness with RV4_DELAYS
+        # The two rv4_random_sessions_ext_* tests with their delays switched on by the variable
+        # (the same harness as rv4_random_sessions_delays_*, a second sample of cases).
+        env:
+          PROPTEST_CASES: ${{ github.event.inputs.cases || '200000' }}
+          RV4_DELAYS: "1"
+        run: cargo test --release --locked -p tessera-core rv4_random_sessions_ext
       - name: Daemon against a simulated asynchronous desktop
         env:
           PROPTEST_CASES: "25000"

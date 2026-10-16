@@ -105,12 +105,15 @@ fn ok_minimize_hidden_maximized_window_hidden_and_shown_by_its_application() {
 }
 
 /// Minimize-hiding, Tessera shows the window: the window's requests run one at a time; it is
-/// never maximized on its way back and ends in its normal state (P3v5-N1).
+/// never maximized on its way back and ends in its normal state (P3v5-N1). The style worker has
+/// changed the placement by then (it runs at once unless the application does not respond;
+/// since the review of phase 3, attempt 7 the simulation runs it on its style worker).
 #[test]
 fn ok_minimize_hidden_maximized_window_shown_by_tessera_comes_back_normal() {
     let initial = [(0, Kind::App), (1, Kind::App)];
     let mut world = World::new(HidingBehaviour::Minimize, &initial, &[]);
     let w = hidden_maximized_window_with_deferred_unmaximize(&mut world);
+    steps(&mut world, &[Step::Styles]);
     // Tessera shows it; the window's queued requests run one at a time.
     steps(&mut world, &[Step::Command(command("focus-workspace 0")), Step::DeliverAll]);
     let mut seen = Vec::new();
@@ -122,6 +125,21 @@ fn ok_minimize_hidden_maximized_window_shown_by_tessera_comes_back_normal() {
     eprintln!("(minimized, maximized) after each request of the window: {seen:?}");
     assert!(!seen.contains(&(false, true)), "visibly maximized on its way back: {seen:?}");
     steps(&mut world, &[Step::Settle]);
+    let f = world.sim().windows[&w].info.flags;
+    assert!(f.visible && !f.minimized && !f.maximized, "{f:?}");
+    world.finish();
+}
+
+/// The same while the style worker has not changed the placement yet (it runs later, or the
+/// application does not respond): the restore that shows the window brings it back maximized for
+/// a moment, and the request queued behind it ends the maximization (P3v7-N1: the show is posted
+/// to the window, not queued on the style worker, so that a stop cannot drop it).
+#[test]
+fn minimize_hidden_maximized_window_shown_before_the_placement_change_ends_normal() {
+    let initial = [(0, Kind::App), (1, Kind::App)];
+    let mut world = World::new(HidingBehaviour::Minimize, &initial, &[]);
+    let w = hidden_maximized_window_with_deferred_unmaximize(&mut world);
+    steps(&mut world, &[Step::Command(command("focus-workspace 0")), Step::Settle]);
     let f = world.sim().windows[&w].info.flags;
     assert!(f.visible && !f.minimized && !f.maximized, "{f:?}");
     world.finish();

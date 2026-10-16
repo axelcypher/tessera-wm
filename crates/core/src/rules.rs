@@ -61,11 +61,14 @@ pub enum Matcher {
 pub enum RuleAction {
     /// Never manage the window.
     Ignore,
-    /// Manage the window even if the default heuristics would not (tiled).
+    /// Manage the window even if the default heuristics would not (empty title, tool window,
+    /// popup, ...): tiled, or floating with a `geometry` or `sticky = true`.
     Manage,
-    /// Manage the window as a tiled window.
+    /// Manage the window as a tiled window, even if the default heuristics would not.
     Tile,
-    /// Manage the window as a floating window.
+    /// Manage the window as a floating window if the default heuristics manage it: popups, menus,
+    /// tool and no-activate windows of the application stay unmanaged (`manage` with a
+    /// `geometry` takes them as floating windows).
     Float,
 }
 
@@ -1650,10 +1653,18 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         // Managed once it is restored (a restore event re-evaluates it).
         return Eligibility::Ignore("minimized");
     }
+    // `float` decides how a window is managed, not whether: popups, menus and notifications of
+    // an application with an `exe`-wide float rule stay with the heuristics (ignored). Only
+    // `manage`, `tile` and the `manage` command take a window the heuristics would ignore.
     let forced = match outcome.action {
-        Some(RuleAction::Float) => return Eligibility::Float,
         Some(RuleAction::Tile | RuleAction::Manage) => true,
         _ => opts.forced,
+    };
+    // `manage` with a geometry, or sticky: managed in any case, as a floating window.
+    let floating = match outcome.action {
+        Some(RuleAction::Float) => true,
+        Some(RuleAction::Manage) => outcome.geometry.is_some() || outcome.sticky,
+        _ => false,
     };
     if !forced {
         if w.title.trim().is_empty() {
@@ -1680,6 +1691,9 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         if opts.float_non_resizable && !w.flags.resizable {
             return Eligibility::Float;
         }
+    }
+    if floating {
+        return Eligibility::Float;
     }
     if opts.float_override && outcome.action.is_none() {
         return Eligibility::Float;

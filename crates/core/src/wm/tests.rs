@@ -294,6 +294,7 @@ impl Harness {
                         // Like the daemon: the deferred unmaximize runs behind the show (for a
                         // minimized window behind the restore, see `WinPlatform::unmaximize_now`).
                         o.info.flags.maximized = false;
+                        self.queue.push_back(Echo::StateChanged(*id));
                     } else {
                         // Invisible (its application hid it): with minimize-hiding no show is
                         // posted, it stays deferred.
@@ -462,6 +463,7 @@ impl Harness {
                 if let Some(o) = self.os.get_mut(&id) {
                     o.info.flags.maximized = false;
                 }
+                self.queue.push_back(Echo::StateChanged(id));
             }
         }
     }
@@ -4507,3 +4509,12 @@ include!("tests_rv8.rs");
 
 // Review of phase 13, attempt 2: the reviewer's tests (P13v2-N1 to N3) as regression tests.
 include!("tests_p13v2.rs");
+
+// Review 9 (phase 1): the reviewer's tests (P1v9-N1, N2) as regression tests.
+include!("tests_rv9.rs");
+
+// Review of phase 13, attempt 3: the reviewer's tests (P13v3-N1) as regression tests.
+include!("tests_p13v3.rs");
+
+// `action = "float"` and popups (user report of 2026-10-17).
+include!("tests_float.rs");

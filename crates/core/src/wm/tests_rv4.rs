@@ -800,7 +800,20 @@ fn rv4_off(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
 
+/// `run_ops4_with` without delayed echoes, unless `RV4_DELAYS` is set.
 fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
+    run_ops4_with(hiding, ops, rv4_off("RV4_DELAYS"));
+}
+
+/// `run_ops4_with` with delayed echoes, batched spawns and time jumps, whatever the environment
+/// says (the regression tests of cases found with delays).
+fn run_ops4_delays(hiding: HidingBehaviour, ops: &[Op4]) {
+    run_ops4_with(hiding, ops, true);
+}
+
+/// The extended property test; `delays`: `Op::Delay`, `Op::TimeJump` and `Op::SpawnBatched`
+/// take effect (otherwise they are left out).
+fn run_ops4_with(hiding: HidingBehaviour, ops: &[Op4], delays: bool) {
     let s = property_settings(hiding);
     let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
     let mut tessera_hidden: BTreeSet<WindowId> = BTreeSet::new();
@@ -832,14 +845,14 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     continue;
                 }
                 match ext {
-                    Op3::Base(Op::Delay(immediate)) if rv4_off("RV4_DELAYS") => {
+                    Op3::Base(Op::Delay(immediate)) if delays => {
                         if *immediate {
                             h.flush();
                         }
                         h.immediate = *immediate;
                     }
-                    Op3::Base(Op::TimeJump) if rv4_off("RV4_DELAYS") => h.now += 3_000,
-                    Op3::Base(Op::SpawnBatched(n)) if rv4_off("RV4_DELAYS") => rv4_spawn_batched(&mut h, *n),
+                    Op3::Base(Op::TimeJump) if delays => h.now += 3_000,
+                    Op3::Base(Op::SpawnBatched(n)) if delays => rv4_spawn_batched(&mut h, *n),
                     Op3::Base(Op::Delay(_) | Op::TimeJump | Op::SpawnBatched(_)) => {}
                     Op3::Base(base) => run_one(&mut h, base),
                     Op3::NativeMaximize(n) => {
@@ -953,5 +966,17 @@ proptest! {
     #[test]
     fn rv4_random_sessions_ext_minimize(ops in proptest::collection::vec(op4(), 1..60)) {
         run_ops4(HidingBehaviour::Minimize, &ops);
+    }
+
+    /// With delayed echoes, batched spawns and time jumps (what `RV4_DELAYS` switches on for the
+    /// two tests above), in every run.
+    #[test]
+    fn rv4_random_sessions_delays_hide(ops in proptest::collection::vec(op4(), 1..60)) {
+        run_ops4_delays(HidingBehaviour::Hide, &ops);
+    }
+
+    #[test]
+    fn rv4_random_sessions_delays_minimize(ops in proptest::collection::vec(op4(), 1..60)) {
+        run_ops4_delays(HidingBehaviour::Minimize, &ops);
     }
 }

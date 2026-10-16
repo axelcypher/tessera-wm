@@ -69,18 +69,6 @@ pub enum StyleCmd {
         /// Window handle.
         hwnd: isize,
     },
-    /// Restore a minimized window without activating it (`SW_SHOWNOACTIVATE`), in order with the
-    /// commands for it before (a [`StyleCmd::RestoreToNormal`]).
-    ShowNoActivate {
-        /// Window handle.
-        hwnd: isize,
-    },
-    /// End the maximization of a window shown meanwhile, in order with the commands for it
-    /// before (a [`StyleCmd::RestoreToNormal`] that came too late leaves it as it is).
-    EndMaximization {
-        /// Window handle.
-        hwnd: isize,
-    },
     /// The window was destroyed: forget it.
     Forget(isize),
     /// Give the desktop icon view a look (see [`crate::desktop_icons`]).
@@ -107,8 +95,6 @@ impl StyleCmd {
             | Self::Titlebar { hwnd, .. }
             | Self::RestoreTitlebar { hwnd }
             | Self::RestoreToNormal { hwnd }
-            | Self::ShowNoActivate { hwnd }
-            | Self::EndMaximization { hwnd }
             | Self::Forget(hwnd) => hwnd,
             // One key for the icon view, whatever its handle is now (Explorer restarts).
             Self::DesktopIcons { .. } | Self::ResetDesktopIcons { .. } => ICONS_KEY,
@@ -257,23 +243,6 @@ impl Worker<'_> {
                 true
             }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
-            StyleCmd::ShowNoActivate { hwnd: raw } => {
-                // SAFETY: posted; any handle is accepted.
-                unsafe {
-                    let _ = ShowWindowAsync(hwnd(raw), SW_SHOWNOACTIVATE);
-                }
-                true
-            }
-            StyleCmd::EndMaximization { hwnd: raw } => {
-                let h = hwnd(raw);
-                // SAFETY: state queries accept any handle; the restore is posted.
-                unsafe {
-                    if IsZoomed(h).as_bool() && !IsIconic(h).as_bool() {
-                        let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
-                    }
-                }
-                true
-            }
             StyleCmd::DesktopIcons { visible, alpha } => {
                 self.icons.apply(Look { visible, alpha }, PING_TIMEOUT_MS, self.msg_tx)
             }

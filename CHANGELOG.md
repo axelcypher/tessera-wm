@@ -56,7 +56,8 @@ such as `-rc.1`.
   that workspace, the one focused last if there are several; without one it gets a tile of its
   own as before. A new window comes to the front and takes the focus; an enforced move joins
   behind the window in front, so the focus stays (the window you are working in comes to the
-  front of a stack on screen and keeps the focus). The group goes before `general.new_window` and
+  front of a stack on screen and keeps the focus; moved out of view, the focus stays on your
+  workspace, as with `send-to-workspace`). The group goes before `general.new_window` and
   `slot`; floating, sticky and ignored windows are not stacked, nor is anything new on a
   workspace without tiling (stacks made before tiling was switched off stay, without
   stackbars), and `tesserac check` warns about such rules and about empty group names.
@@ -304,6 +305,13 @@ such as `-rc.1`.
   `canvas_size`, a parameter id) does not get that `#define` and compiles as before; only a
   declaration in a list after a comma (`float2 a, canvas_size;`) is not recognised. Compiled
   shaders are cached anew once.
+* **Behaviour of existing configurations:** `action = "float"` decides *how* a window is
+  managed, not *whether* (like komorebi's `floating_applications`): popups, menus, tool and
+  no-activate windows of an application with a float rule stay unmanaged, as without the rule,
+  also when the rule sets a `geometry`, `monitor` or `workspace`. To float a window the
+  heuristics leave alone (a picture-in-picture window that is a popup, for example), use
+  `action = "manage"` with a `geometry` or `sticky = true`; `manage` alone tiles it as before.
+  The picture-in-picture example in docs/configuration.md does so.
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now
@@ -404,8 +412,20 @@ such as `-rc.1`.
   where it was putting the window, so that a window minimized at that moment came back at its
   old place. A move of your own (`Win+Arrow`) is still noticed.
 * With `window_hiding = "minimize"`, a minimized, maximized window that Tessera shows again is
-  restored after its maximization was ended and no longer appears maximized for a moment; the
-  end of the maximization can no longer minimize a window that was shown at the same time.
+  restored after its maximization was ended (only if its application is busy at that moment it
+  appears maximized for a moment); the end of the maximization can no longer minimize a window
+  that was shown at the same time, and a show is never left behind when Tessera stops while an
+  application does not respond.
+* Window rules: an `exe`-wide `action = "float"` rule took the popups of the application as
+  well (Chrome's download bubble, menus, notifications) and moved them to the rule's
+  `geometry`, monitor and workspace; the download bubble ended up squeezed into a corner. Such
+  windows now stay unmanaged and untouched (see Changed).
+* Window manager: a window you maximized right after Tessera had ended its maximization (within
+  0.4 seconds) could be moved into a tile while it was maximized when the workspace was
+  rearranged at that moment.
+* Window rules: an `enforce = "always"` rule that moved the window you were working in to a
+  workspace out of view left the focus to Windows; it now stays on your workspace, as with
+  `send-to-workspace`.
 * Settings application: an RGB device without `rotation` showed −360° (the lower end of the new
   range) on the Lighting tab and on **All settings**; dragging it wrote −359.5. A number that is
   not set now shows the value Tessera uses for it (checked for every list of the schema).
