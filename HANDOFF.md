@@ -38,22 +38,24 @@ Alle Phasen sind bestanden (Schwelle 8.5). Angegeben ist der letzte Versuch.
 
 | Phase | Note |
 |---|---|
-| 1 Core | 8.5 |
-| 2 Konfiguration, IPC, CLI | 8.7 |
-| 3 Daemon | 8.6 |
-| 4 Bar | 8.7 |
-| 5 Wallpaper/RGB | 8.9 (Nachprüfung HyperX, Fusion 2, OpenRGB-Nachbarschaft) |
-| 6 Einstellungen | 9.0 (Nachprüfung Autostart) |
-| 7 Doku, CI, Release | 8.9 (Nachtrag: Upgrade, Versionsressourcen, CI für `main`) |
-| 8 Community-Regeln (komorebis `applications.json`) | 8.9 |
-| 9 Wallpaper-Widgets (Audio-Trace) | 8.9 |
-| 10 Desktop-Icons | 8.9 |
-| 11 Wallpaper-Canvas über alle Monitore, Bild/Video | 8.8 |
-| 12 RGB-Canvas | 8.9 |
+| 1 Core | 8.7 |
+| 2 Konfiguration, IPC, CLI | 9.0 |
+| 3 Daemon | 8.8 |
+| 4 Bar | 8.9 |
+| 5 Wallpaper/RGB | 9.0 |
+| 6 Einstellungen | 9.2 |
+| 7 Doku, CI, Release | 9.2 |
+| 8 Community-Regeln (komorebis `applications.json`) | 9.0 |
+| 9 Wallpaper-Widgets (Audio-Trace) | 9.0 |
+| 10 Desktop-Icons | 9.1 |
+| 11 Wallpaper-Canvas über alle Monitore, Bild/Video | 9.2 |
+| 12 RGB-Canvas | 9.1 |
+| 13 Stapel-Gruppen in Regeln | 9.0 |
 
-Nach diesen Reviews wurden fast alle niedrigen Befunde aller Phasen behoben (Details und
-Commits in `docs/reviews/README.md`). Diese Korrekturen bekommen Nachtrags-Reviews derselben
-Phasen; ihr Stand steht in der Tabelle von `docs/reviews/README.md`.
+Alle Korrekturen nach den ersten Abnahmen sind in Nachtrags-Reviews derselben Phasen geprüft
+(Stand 17.10.2026). Offen sind nur niedrige Befunde; sie stehen unter „Offene Punkte“ in
+`docs/reviews/README.md` (u. a. P1v8-N1 bis N4, P3v6-N1 bis N3, P13v2-N1 bis N3, P5v9-N2,
+P11v4-N1).
 
 ## Seit dem letzten Release-Stand neu (alles auf `dev`)
 
@@ -90,11 +92,11 @@ Phasen; ihr Stand steht in der Tabelle von `docs/reviews/README.md`.
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
-1. **Nachtrags-Reviews** der Korrekturen nach den Reviews abschließen (siehe
-   `docs/reviews/README.md`); Befunde beheben, falls eine Phase unter 8.5 fällt.
-2. **Pull Request `dev` → `main`**; der Auftraggeber merged.
-3. **Hardware-Test** am Rechner des Auftraggebers mit einem MSI aus `dev`/`main` (Checkliste
-   unten). Befunde daraus beheben.
+1. **Pull Request `dev` → `main`** (geöffnet am 17.10.2026); der Auftraggeber merged. GitHub
+   Actions hat im Oktober 2026 kein Kontingent mehr, die Prüfungen liefen lokal.
+2. **Hardware-Test** am Rechner des Auftraggebers mit dem lokal gebauten MSI 0.1.0.8 (`dist\`,
+   Checkliste unten). Befunde daraus beheben.
+3. Die offenen niedrigen Befunde aus `docs/reviews/README.md` abarbeiten.
 4. **Release:** Versions-Tag auf `main` (Ablauf in `docs/releasing.md`).
 5. **Nach dem Release:** Politur der Einstellungsanwendung (laut Auftraggeber kein
    Release-Hindernis, solange sie funktioniert).
