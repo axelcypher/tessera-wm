@@ -147,22 +147,28 @@ height.
 
 The settings look like those of Scry (its design tokens in `ui/src/styles/base.css` and
 `ui/src/settings/settings.css`), but more compact: the same colours, accent, font, corner radii
-and kinds of controls, with less space. Everything is defined in
-`crates/settings/src/ui/theme.rs`; the form elements (text fields, combo boxes, buttons, check
-boxes) are one block there.
+and kinds of controls, with less space. The colours and the sizes of the controls and of the
+spaces between them are defined in `crates/settings/src/ui/theme.rs`; the form elements (text
+fields, combo boxes, buttons, check boxes) are one block there. Only the previews (scene,
+widgets, device layout) draw their content with colours of their own.
 
 * **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
   (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
   the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
-  used.
+  used. A font file that egui cannot read (for example damaged) is skipped: it is checked with
+  the parser egui uses and tried on a separate drawing context first, so it never stops the
+  window.
 * **Rows**: label left in a column of 200 px, the field right, a help line below the field in
-  small text, a line between rows. Lists (RGB devices, bar widgets, rules, monitors, bindings)
-  are cards with the actions at the right end of their header; nested tables are groups with an
-  edge. *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
-* **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes in the accent
-  colour for true/false settings, **Save** in the accent colour, **Discard changes** without a
-  fill, and the buttons that drop changes (*Close without saving*, *Reload (discard my
-  changes)*) with red text.
+  small text, a line between rows. A row is 32 px high, a row with a help line at most 48 px:
+  the help line stays on one line (up to 560 px wide; a longer one ends in "…" and shows in full
+  when you point at it). Lists (RGB devices, bar widgets, rules, monitors, bindings) are cards
+  with the actions at the right end of their header; nested tables are groups with an edge.
+  *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
+* **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
+  buttons in the accent colour for true/false settings and choices, **Save** in the accent
+  colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without
+  saving*, *Reload (discard my changes)*) with red text. The control with the keyboard focus has
+  a 2 px outline in the accent colour.
 
 | Scry token | Scry (dark / light) | Tessera (dark / light) | Note |
 |---|---|---|---|
@@ -174,7 +180,7 @@ boxes) are one block there.
 | `--text` | `#f2f2f5` / `#18181b` | the same | |
 | `--text-dim` (hints, weak text) | 62 % of the text | `#a1a1a4` / `#6d6d6f` | light: one step darker, 4.5:1 on a card |
 | `--text-faint` (placeholders, disabled) | 40 % / 42 % | placeholders: `--text-dim`; disabled: opacity 0.5 | 40 % has 3.1:1 / 2.8:1 on a field; 4.5:1 needs 57 % / 63 %, practically `--text-dim` |
-| `--accent` | `#7c5cff` (Windows accent) | `#7c5cff` (fixed) | the Windows accent colour is not read |
+| `--accent` | `#7c5cff` (Windows accent) | `#7c5cff` (fixed) | the Windows accent colour is not read: the shades below are tested for contrast against this accent |
 | accent as text and outline | — | `#a996ff` / `#5b3ae0` | links, focus, selected text: the accent has 3.5:1 / 4.3:1 on a field |
 | `button.primary` | accent, white text | `#6a4bf0`, under the pointer `#7354f7` | white on `#7c5cff` is 4.35:1 |
 | `--ok` | `#4ade80` / `#16a34a` | `#4ade80` / `#117e39` | light: 2.9:1 on a card |
@@ -185,18 +191,20 @@ boxes) are one block there.
 | `--field-border` | white 14 % / black 16 % | `#444449` / `#d6d6d6` | |
 | `--field-border-hover` | white 26 % / black 30 % | `#5e5e62` / `#b2b2b2` | |
 | `--chevron` | `#c8c8d0` / `#52525b` | the same | |
-| focus | 2 px accent, 1 px gap | 2 px accent shade | egui draws it on the edge of a text field |
+| focus | 2 px accent, 1 px gap | 2 px accent shade | on the edge of text fields, buttons and combo boxes (egui); 1 px outside check boxes, radio buttons and **Save**; inside a navigation entry |
 | `--shadow` | `0 18px 48px`, black 45 % / 18 % | dialogs `0 10px 28px`, menus `0 6px 16px` | weaker |
 | `--radius` / `--radius-sm` | 12 px / 8 px | the same | dialogs / widgets, cards, navigation |
 | `--font` | Segoe UI Variable Text, 14 px | the same | labels at regular weight (Scry 500): egui draws only the default instance of a variable font |
 | `--font-mono` | Cascadia Mono | the same | |
 | page title / section | 1.3 em, 600 / 1.05 em | 18 px Segoe UI Semibold / 15 px | |
 | help line / badges | 0.82 em / 0.75 em | 11.5 px / 10.5 px | |
-| check box | native, 18 px, accent | 18 px, accent | |
+| check box, radio button | native, 18 px, accent | 18 px, accent | empty: the edge in `--text-dim` (3:1 against the page) |
+| problems in the navigation | `.count`, white on `--error` | count on the error or warning colour, dark or white text, whichever has more contrast | white on the dark theme's `#f87171` is 2.8:1 |
+| a page with errors in the navigation | — | text in the error colour, under the pointer normal text | the light error colour has 4.3:1 on the hover fill |
 | **compact** | | | |
 | height of fields, combo boxes, buttons | 32 px | 26 px | |
 | padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
-| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | |
+| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | with a help line at most 48 px |
 | `--gap` (between widgets) | 8 px | 6 × 4 px | |
 | space between groups | 24 px | 12 px | |
 | content margin | 18 × 28 px | 10 × 14 px | |

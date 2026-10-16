@@ -8,6 +8,7 @@ use crate::schema::{Kind, Node, Schema};
 use crate::strings::{self as s, humanize};
 
 use super::pages::{self, Page};
+use super::theme;
 use super::widgets::{self, UiState};
 
 /// How deep the search looks into tables and lists.
@@ -219,7 +220,7 @@ pub(crate) fn sidebar(ui: &mut Ui, state: &mut UiState, index: &[Entry]) -> Opti
     if state.search.trim().is_empty() {
         return chosen;
     }
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     let found = find(index, &state.search);
     if found.is_empty() {
         ui.label(RichText::new(s::SEARCH_NONE).weak());

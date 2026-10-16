@@ -14,6 +14,7 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
 
 fn rules_path() -> KeyPath {
@@ -212,7 +213,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let exclude = strings(effective);
     let own = strings(ctx.doc.own_items(&exclude_path));
     let locked = ctx.locked(&exclude_path);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.horizontal(|ui| {
         let title = format!("Community entries ({} applications, {} rules)", list.entries.len(), list.rule_count());
         ui.label(RichText::new(title).strong());

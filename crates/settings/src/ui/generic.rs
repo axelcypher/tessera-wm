@@ -474,16 +474,23 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     // default), where there is one (Scry); a value of the policy is shown as it is.
     let source = ctx.doc.source(path);
     let by_default = matches!(source, Source::Builtin | Source::Machine | Source::Unset);
-    let default = match (by_default, current, selected) {
-        (true, Some(_), Some(i)) => Some(format!("{} ({})", s::DEFAULT_LABEL, items[i].label)),
-        _ => default_label(ctx, path, spec.node, &items),
+    let default_known = (by_default && current.is_some() && selected.is_some())
+        || ctx.doc.inherited_value(path).is_some()
+        || spec.node.default().is_some_and(|d| !d.is_null());
+    // The text is made only where it is shown (an unset choice, the open list): a frame with
+    // many choices set in the file does not build it.
+    let unset = |ctx: &Ctx<'_>| {
+        let default = match (by_default, current, selected) {
+            (true, Some(_), Some(i)) => Some(default_text(&items[i].label)),
+            _ => default_label(ctx, path, spec.node, &items),
+        };
+        default.unwrap_or_else(|| s::NOT_SET.to_owned())
     };
-    let unset = default.clone().unwrap_or_else(|| s::NOT_SET.to_owned());
-    let offers_default = spec.optional || default.is_some();
+    let offers_default = spec.optional || default_known;
     let shown = match (current, selected) {
         _ if typing => s::OTHER_VALUE.to_owned(),
-        _ if by_default && default.is_some() => unset.clone(),
-        (None, _) if spec.optional => unset.clone(),
+        _ if by_default && default_known => unset(ctx),
+        (None, _) if spec.optional => unset(ctx),
         (None, _) => s::DEFAULT_SUFFIX.to_owned(),
         (Some(_), Some(i)) => items[i].label.clone(),
         // Another value of an open list (a command, an angle) is edited in the text field.
@@ -494,7 +501,7 @@ fn choice_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, spec: &ChoiceSp
     let mut other = false;
     widgets::combo((path, "choice")).selected_text(shown).width(220.0).show_ui(ui, |ui| {
         // The first entry removes the value from the file: "Default (x)", or "not set".
-        if offers_default && ui.selectable_label((by_default || current.is_none()) && !typing, &unset).clicked() {
+        if offers_default && ui.selectable_label((by_default || current.is_none()) && !typing, unset(ctx)).clicked() {
             chosen = Some(None);
         }
         for (i, item) in items.iter().enumerate() {
@@ -553,7 +560,14 @@ fn default_label(ctx: &Ctx<'_>, path: &KeyPath, node: Node<'_>, items: &[Choice]
         }
     };
     let label = items.iter().find(|i| value::display_short(&i.value) == shown).map_or(shown, |i| i.label.clone());
-    Some(format!("{} ({label})", s::DEFAULT_LABEL))
+    Some(default_text(&label))
+}
+
+/// "Default (x)" for the choice labelled `label`, without a "(default)" the label itself has
+/// (P6v10-N7: not "Default (1080 px (default))").
+fn default_text(label: &str) -> String {
+    let label = label.strip_suffix(s::DEFAULT_SUFFIX).map_or(label, str::trim_end);
+    format!("{} ({label})", s::DEFAULT_LABEL)
 }
 
 /// The text field of a choice for a value that is not listed.
@@ -1046,6 +1060,12 @@ mod tests {
         let mut d = doc("[bar]\nposition = \"bottom\"\n");
         let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &bar, &["position"]));
         assert!(shows(&texts, "bottom") && !texts.iter().any(|t| t.starts_with(s::DEFAULT_LABEL)), "{texts:?}");
+        // P6v10-N7: a choice whose label says "(default)" is not "Default (1080 px (default))".
+        assert_eq!(default_text("1080 px (default)"), "Default (1080 px)");
+        let wallpaper = KeyPath::parse("wallpaper");
+        let mut d = doc("");
+        let texts = render(&mut d, &mut state, &live, |ui, ctx| fields(ui, ctx, &wallpaper, &["max_render_height"]));
+        assert!(shows(&texts, "Default (1080 px)"), "{texts:?}");
     }
 
     #[test]

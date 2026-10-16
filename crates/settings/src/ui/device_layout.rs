@@ -27,6 +27,7 @@ use crate::keypath::KeyPath;
 use crate::worker::Job;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 
 /// Height of the canvas in points.
@@ -294,7 +295,7 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
          beyond the screens.",
     );
     toolbar(ui, ed, &scene, fetched.as_ref());
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     ui.horizontal_top(|ui| {
         ui.allocate_ui(Vec2::new(LIST_WIDTH, CANVAS_HEIGHT), |ui| {
             ui.set_width(LIST_WIDTH);
@@ -302,7 +303,7 @@ fn body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor) {
         });
         canvas(ui, ctx, ed, &scene);
     });
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     match ed.selected.and_then(|i| scene.item(i)) {
         Some(item) => inspector(ui, ctx, &scene, item, &mut ed.picking),
         None => {
@@ -421,7 +422,7 @@ fn device_list(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEditor, scen
                 }
             });
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::GAP_L);
         ui.label(RichText::new("Not placed yet").strong()).on_hover_text(
             "Devices with canvas coordinates (x, y, width, height) or without a place. They are drawn dashed where \
              they sample now (on the sampled monitor). Drag one onto the canvas or press Place.",

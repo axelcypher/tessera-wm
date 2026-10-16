@@ -3,7 +3,7 @@
 //! note when a scheduled task starts Tessera elevated. The switch acts at once (see
 //! [`crate::autostart`]); it never changes the document.
 
-use eframe::egui::{self, Response, RichText, Ui};
+use eframe::egui::{Response, RichText, Ui};
 
 use crate::autostart::{Autostart, Request, State};
 use crate::strings as s;
@@ -26,7 +26,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
     let state = autostart.state();
     let available = !matches!(state, State::Unavailable);
     let mut on = state.is_on();
-    let toggle = ui.add_enabled(available, egui::Checkbox::new(&mut on, s::AUTOSTART));
+    let toggle = ui.add_enabled_ui(available, |ui| widgets::checkbox(ui, &mut on, s::AUTOSTART)).inner;
     if toggle.changed() {
         ctx.act(Action::Autostart(if on { Request::Enable } else { Request::Disable }));
     }
@@ -74,6 +74,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use eframe::egui;
     use tessera_common::autostart::{MemoryRunKey, RunKey, ScheduledTask, Target, TaskSearch, VALUE_NAME};
 
     use super::*;

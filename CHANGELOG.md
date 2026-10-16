@@ -363,6 +363,20 @@ such as `-rc.1`.
 
 ### Fixed
 
+* Settings application: a damaged Windows font file (Segoe UI, Segoe UI Semibold or Cascadia
+  Mono) no longer stops the window at every start; the file is checked with the parser egui
+  reads it with and tried on a separate drawing context, and the built-in fonts are used
+  instead.
+* Settings application: help lines below fields no longer wrap into the narrow field column
+  (rows of 66–81 px on *General*); they stay on one line (a longer one ends in "…" with the full
+  text as its tooltip), so a row with help is at most 48 px high.
+* Settings application: **Save**, the navigation entries, buttons and combo boxes show the
+  keyboard focus as a 2 px outline in the accent colour; the radio buttons of the monitor lists
+  and the *Start with Windows* check box are drawn like the other check boxes (in the accent
+  colour, the empty edge with 3:1 contrast); a page with errors in the navigation has normal
+  text under the pointer (4.3:1 before in the light theme); an unset render height shows
+  *Default (1080 px)* instead of *Default (1080 px (default))*; the spaces of the pages are
+  defined in one place with the other sizes.
 * Window manager, after a restart: with `window_hiding = "minimize"`, a window that Tessera kept
   minimized and that its application then hid (closed to the tray) was taken over as one Tessera
   had hidden; showing its workspace left a gap where the invisible window was. It is now let go

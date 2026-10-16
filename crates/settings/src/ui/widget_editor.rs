@@ -22,6 +22,7 @@ use crate::keypath::{KeyPath, Seg};
 use crate::choices::Source;
 
 use super::monitor_list;
+use super::theme;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 
 /// Width of the preview in points (at most).
@@ -499,7 +500,7 @@ fn preview(
 /// The settings of a widget.
 #[allow(clippy::too_many_lines)]
 fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     widgets::grid(ui, (path, "widget"), |ui| {
         let p = path.key("name");
         widgets::row(
@@ -526,7 +527,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
         );
     });
 
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     ui.label(RichText::new("Line").strong());
     widgets::grid(ui, (path, "line"), |ui| {
         let p = path.key("position");
@@ -642,7 +643,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
         widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
     });
 
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     ui.label(RichText::new("Music").strong());
     widgets::grid(ui, (path, "music"), |ui| {
         let p = path.key("mode");
