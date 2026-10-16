@@ -265,7 +265,7 @@ fn monitor_entry(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             .as_ref()
             .map(|s| s.monitors.iter().map(|m| (m.id.clone(), m.name.clone(), m.index)).collect())
             .unwrap_or_default();
-        egui::ComboBox::from_id_salt((p, "pick")).selected_text("Use a connected monitor…").show_ui(ui, |ui| {
+        widgets::combo((p, "pick")).selected_text("Use a connected monitor…").show_ui(ui, |ui| {
             for (id, name, index) in &live {
                 if ui.selectable_label(false, format!("{index}: {name}")).on_hover_text(id).clicked() {
                     let mut m = Table::new();

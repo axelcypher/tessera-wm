@@ -18,6 +18,8 @@ use crate::validation::Severity;
 use crate::value;
 use crate::worker::Job;
 
+use super::theme;
+
 /// Colour of errors in the theme of the frame ([`super::theme::palette`]).
 pub(crate) fn error() -> Color32 {
     super::theme::palette().error
@@ -314,7 +316,8 @@ pub(crate) fn label(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, text: &str, 
     label_with_help(ui, ctx, path, text, None, description);
 }
 
-/// [`label`] with a short help line below it.
+/// [`label`] with a short help line below it (Scry's `.help`: small, in the weak colour, which
+/// has 4.5:1).
 pub(crate) fn label_with_help(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -329,11 +332,9 @@ pub(crate) fn label_with_help(
         Some(help) => {
             ui.vertical(|ui| {
                 // The same width in every group of a page, so that the editors line up.
-                ui.set_width(HELP_WIDTH);
-                // The help line has the size and colour of normal text (weak small text is hard to
-                // read); the label above it stands out instead.
-                let resp = ui.label(rich.strong());
-                ui.label(help);
+                ui.set_width(theme::LABEL_WIDTH);
+                let resp = ui.label(rich);
+                help_line(ui, help);
                 resp
             })
             .inner
@@ -351,8 +352,10 @@ pub(crate) fn label_with_help(
     ctx.take_highlight(path, &resp);
 }
 
-/// Width of a label with a help line below it.
-const HELP_WIDTH: f32 = 300.0;
+/// A help line: small text in the weak colour (Scry: 0.82 em, `--text-dim`).
+pub(crate) fn help_line(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(theme::SMALL_SIZE).weak());
+}
 
 /// The status after a field: policy lock, machine default, **Reset** and problems.
 pub(crate) fn status(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath) {
@@ -451,7 +454,8 @@ pub(crate) fn row(
     row_with_help(ui, ctx, path, text, None, description, editor);
 }
 
-/// [`row`] with a short help line below the label.
+/// [`row`] with a short help line below the editor, in the editor's column (Scry's `.help`).
+/// Rows are separated by a line (Scry: the bottom edge of a `.field`).
 pub(crate) fn row_with_help(
     ui: &mut Ui,
     ctx: &mut Ctx<'_>,
@@ -461,29 +465,42 @@ pub(crate) fn row_with_help(
     description: Option<&str>,
     editor: impl FnOnce(&mut Ui, &mut Ctx<'_>),
 ) {
-    label_with_help(ui, ctx, path, text, help, description);
+    label_with_help(ui, ctx, path, text, None, description);
     let locked = ctx.locked(path);
-    // The status (Reset, lock, problems) right after the editor, also after a narrow one.
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
-        status(ui, ctx, path);
+    ui.vertical(|ui| {
+        // The status (Reset, lock, problems) right after the editor, also after a narrow one.
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
+            status(ui, ctx, path);
+        });
+        if let Some(help) = help {
+            help_line(ui, help);
+        }
     });
     ui.end_row();
+    row_line(ui);
 }
 
-/// A grid for field rows.
+/// The line below a row of a [`grid`], in the middle of the gap to the next row.
+fn row_line(ui: &mut Ui) {
+    let y = ui.cursor().top() - theme::ROW_GAP / 2.0;
+    let color = theme::of(theme::theme_of(ui.visuals())).border;
+    ui.painter().hline(ui.max_rect().x_range(), y, egui::Stroke::new(1.0_f32, color));
+}
+
+/// A grid for field rows: the labels in a column of [`theme::LABEL_WIDTH`].
 pub(crate) fn grid(ui: &mut Ui, id: impl std::hash::Hash, body: impl FnOnce(&mut Ui)) {
-    egui::Grid::new(id).num_columns(3).spacing([14.0, 8.0]).min_col_width(170.0).show(ui, body);
+    let spacing = [theme::COLUMN_GAP, theme::ROW_GAP];
+    egui::Grid::new(id).num_columns(3).spacing(spacing).min_col_width(theme::LABEL_WIDTH).show(ui, body);
 }
 
-/// The title of a page with an optional explanation.
+/// The title of a page with an optional explanation (Scry: 1.3 em, weight 600).
 pub(crate) fn page_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
-    ui.add_space(4.0);
-    ui.heading(title);
+    ui.label(RichText::new(title).size(theme::HEADING_SIZE).family(theme::title_family(ui)).strong());
     if let Some(t) = intro {
         ui.label(RichText::new(t).weak());
     }
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 /// The title of a section of a page with an optional explanation. Every section of every page
@@ -494,28 +511,233 @@ pub(crate) fn section_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
 
 /// [`section_title`] of the section that edits `path`: a jump to `path` (search) scrolls to it.
 pub(crate) fn section_title_at(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>, title: &str, intro: Option<&str>) {
-    ui.add_space(14.0);
-    let resp = ui.label(RichText::new(title).strong().size(SECTION_SIZE));
+    ui.add_space(theme::GROUP_GAP);
+    let resp = ui.label(RichText::new(title).strong().size(SECTION_SIZE).family(theme::title_family(ui)));
     if let Some((ctx, path)) = at {
         ctx.take_highlight(path, &resp);
     }
     if let Some(t) = intro {
         ui.label(RichText::new(t).weak());
     }
-    ui.add_space(4.0);
+    ui.add_space(2.0);
 }
 
 /// Text size of section titles (between the body text and the page title).
-pub(crate) const SECTION_SIZE: f32 = 16.0;
+pub(crate) const SECTION_SIZE: f32 = theme::SECTION_SIZE;
+
+/// A single-line text field as high as the other input widgets ([`theme::INPUT_HEIGHT`]; egui's
+/// own is only as high as its text plus 4 px), with the text centred vertically. Every
+/// single-line text field of the settings is made here.
+pub(crate) fn field(text: &mut dyn egui::TextBuffer) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .min_size(egui::vec2(0.0, theme::INPUT_HEIGHT))
+        .vertical_align(egui::Align::Center)
+        .margin(theme::FIELD_MARGIN)
+}
+
+/// A combo box with Scry's arrow ([`theme::paint_chevron`]). Every combo box of the settings is
+/// made here.
+pub(crate) fn combo(id_salt: impl std::hash::Hash) -> egui::ComboBox {
+    egui::ComboBox::from_id_salt(id_salt).icon(theme::paint_chevron)
+}
+
+/// A check box in the accent colour (Scry: a native 18 px check box with `accent-color`) for a
+/// boolean value, with `text` after it (a click on the text switches too); the response is
+/// changed when it was switched. It is as high as the other input widgets.
+pub(crate) fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let text: egui::WidgetText = text.into();
+    let gap = ui.spacing().icon_spacing;
+    let galley = (!text.is_empty())
+        .then(|| text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body));
+    let width = theme::CHECKBOX_SIZE + galley.as_ref().map_or(0.0, |g| gap + g.size().x);
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let (value, enabled) = (*on, ui.is_enabled());
+    let label = galley.as_ref().map(|g| g.text().to_owned()).unwrap_or_default();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, &label));
+    if ui.is_rect_visible(rect) {
+        let theme = theme::theme_of(ui.visuals());
+        let (p, f) = (theme::of(theme), theme::form_of(theme));
+        let size = egui::Vec2::splat(theme::CHECKBOX_SIZE);
+        let square = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - size.y / 2.0), size);
+        let radius = theme::CHECKBOX_RADIUS;
+        let painter = ui.painter();
+        if value {
+            painter.rect_filled(square, radius, p.accent);
+            let at = |x: f32, y: f32| square.min + egui::vec2(x, y) * theme::CHECKBOX_SIZE;
+            let tick = vec![at(0.26, 0.52), at(0.43, 0.69), at(0.75, 0.33)];
+            painter.add(egui::epaint::PathShape::line(tick, egui::Stroke::new(2.0_f32, p.on_accent)));
+        } else {
+            // The edge in the weak colour: 3:1 against the page (WCAG 1.4.11).
+            let edge = if resp.hovered() { p.text } else { p.weak };
+            painter.rect(square, radius, f.fill, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+        }
+        if resp.has_focus() {
+            let outline = egui::Stroke::new(2.0_f32, p.accent_fg);
+            painter.rect_stroke(square.expand(1.0), radius + 1, outline, egui::StrokeKind::Outside);
+        }
+        if let Some(galley) = galley {
+            let pos = egui::pos2(square.right() + gap, rect.center().y - galley.size().y / 2.0);
+            painter.galley(pos, galley, ui.visuals().text_color());
+        }
+    }
+    resp
+}
+
+/// A navigation entry of the sidebar (Scry's `.nav-item`): weak text, a background under the
+/// pointer, and the open page on the accent background ([`theme::Palette::selected`]) in normal
+/// text. `color` colours the text of an entry that is not open (errors); `pill` is a count drawn
+/// as a pill in its colour at the right end (Scry's `.count`); `mark` a sign before it.
+pub(crate) fn nav_item(
+    ui: &mut Ui,
+    selected: bool,
+    text: &str,
+    color: Option<Color32>,
+    pill: Option<(&str, Color32)>,
+    mark: Option<(&str, Color32)>,
+) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), theme::NAV_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, selected, text));
+    if ui.is_rect_visible(rect) {
+        let p = theme::of(theme::theme_of(ui.visuals()));
+        let hovered = resp.hovered();
+        let painter = ui.painter();
+        if selected || hovered {
+            let fill = if selected { p.selected } else { p.surface_hover };
+            painter.rect_filled(rect, theme::RADIUS, fill);
+        }
+        let fg = match (selected, color) {
+            (true, _) => p.text,
+            (false, Some(c)) => c,
+            (false, None) if hovered => p.text,
+            (false, None) => p.weak,
+        };
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let left = egui::pos2(rect.left() + theme::NAV_PADDING, rect.center().y);
+        painter.text(left, egui::Align2::LEFT_CENTER, text, body, fg);
+        let mut right = rect.right() - theme::NAV_PADDING;
+        if let Some((count, fill)) = pill {
+            let font = egui::FontId::proportional(theme::BADGE_SIZE);
+            let galley = painter.layout_no_wrap(count.to_owned(), font, theme::text_on(fill));
+            let width = (galley.size().x + 14.0).max(galley.size().y + 6.0);
+            let pill = egui::Rect::from_min_max(
+                egui::pos2(right - width, rect.center().y - galley.size().y / 2.0 - 1.0),
+                egui::pos2(right, rect.center().y + galley.size().y / 2.0 + 1.0),
+            );
+            painter.rect_filled(pill, egui::CornerRadius::same(u8::MAX), fill);
+            painter.galley(pill.center() - galley.size() / 2.0, galley, theme::text_on(fill));
+            right = pill.left() - 4.0;
+        }
+        if let Some((sign, c)) = mark {
+            let small = egui::TextStyle::Small.resolve(ui.style());
+            painter.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, sign, small, c);
+        }
+    }
+    resp
+}
+
+/// A card (Scry's `.card`): a list entry on a surface with an edge, with little space inside
+/// ([`theme::CARD_MARGIN`]).
+pub(crate) fn card<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let p = theme::of(theme::theme_of(ui.visuals()));
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0_f32, p.border))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(theme::CARD_MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        })
+}
+
+/// A group of the fields of a nested table (Scry's `fieldset.nested`): an edge without a
+/// surface.
+pub(crate) fn group<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let p = theme::of(theme::theme_of(ui.visuals()));
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0_f32, p.border))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(theme::CARD_MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui)
+        })
+}
+
+/// A box with a dashed edge (Scry's `.unused`: values that have no effect).
+pub(crate) fn dashed_box<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    let inner = egui::Frame::new().inner_margin(theme::CARD_MARGIN).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        body(ui)
+    });
+    let r = inner.response.rect.shrink(0.5);
+    let edge = egui::Stroke::new(1.0_f32, theme::form_of(theme::theme_of(ui.visuals())).border_hover);
+    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    ui.painter().extend(egui::Shape::dashed_line(&corners, edge, 4.0, 3.0));
+    inner
+}
+
+/// A button with `fill` (normal, under the pointer), optionally the edge `edge`, and the text
+/// colour `fg` in every state.
+fn coloured_button(ui: &mut Ui, text: &str, fill: [Color32; 2], edge: Option<Color32>, fg: Color32) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        for (v, fill) in [(&mut w.inactive, fill[0]), (&mut w.hovered, fill[1]), (&mut w.active, fill[0])] {
+            v.weak_bg_fill = fill;
+            v.bg_fill = fill;
+            if let Some(edge) = edge {
+                v.bg_stroke.color = edge;
+            }
+            v.fg_stroke.color = fg;
+        }
+        ui.add(egui::Button::new(RichText::new(text).strong()))
+    })
+    .inner
+}
+
+/// The primary button of the window (Scry's `button.primary`: **Save**): the accent with white
+/// text; disabled it looks like any other disabled button.
+pub(crate) fn primary_button(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
+    if !enabled {
+        return ui.add_enabled(false, egui::Button::new(text));
+    }
+    let p = theme::of(theme::theme_of(ui.visuals()));
+    coloured_button(ui, text, [p.primary, p.primary_hover], Some(p.primary), p.on_accent)
+}
+
+/// A button without a fill (Scry's `button.ghost`: **Discard**); under the pointer it has the
+/// fill of a button.
+pub(crate) fn ghost_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let theme = theme::theme_of(ui.visuals());
+    let (p, f) = (theme::of(theme), theme::form_of(theme));
+    coloured_button(ui, text, [Color32::TRANSPARENT, f.fill_hover], None, p.widget_text)
+}
+
+/// A button whose text is in the colour of errors (Scry's `button.danger`: an action that loses
+/// changes). Under the pointer only its edge changes: on the hover fill of buttons the dark
+/// theme's error colour has 4.3:1.
+pub(crate) fn danger_button(ui: &mut Ui, text: &str) -> egui::Response {
+    let theme = theme::theme_of(ui.visuals());
+    let (p, f) = (theme::of(theme), theme::form_of(theme));
+    coloured_button(ui, text, [f.fill, f.fill], None, p.error)
+}
 
 /// Text that is shown as a hint/explanation.
 pub(crate) fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).weak().italics());
 }
 
+/// A check box for a boolean setting.
 pub(crate) fn edit_bool(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: bool) {
     let mut v = current;
-    if ui.checkbox(&mut v, "").changed() {
+    if checkbox(ui, &mut v, "").changed() {
         ctx.set(path, Value::Boolean(v));
     }
 }
@@ -527,7 +749,7 @@ pub(crate) fn edit_tristate(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, curr
         Some(true) => "yes".to_owned(),
         Some(false) => "no".to_owned(),
     };
-    egui::ComboBox::from_id_salt(path).selected_text(text(current)).show_ui(ui, |ui| {
+    combo(path).selected_text(text(current)).show_ui(ui, |ui| {
         for choice in [None, Some(true), Some(false)] {
             if ui.selectable_label(current == choice, text(choice)).clicked() && current != choice {
                 match choice {
@@ -587,7 +809,7 @@ pub(crate) fn edit_float(
 
 pub(crate) fn edit_string(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, hint_text: &str) {
     let mut v = current.to_owned();
-    let resp = ui.add(TextEdit::singleline(&mut v).hint_text(hint_text).desired_width(260.0));
+    let resp = ui.add(field(&mut v).hint_text(hint_text).desired_width(260.0));
     if resp.changed() {
         ctx.set(path, Value::String(v));
     }
@@ -605,7 +827,7 @@ pub(crate) fn edit_enum(
     options: &[(String, Option<String>)],
 ) {
     let shown = if current.is_empty() { s::DEFAULT_SUFFIX } else { current };
-    egui::ComboBox::from_id_salt(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+    combo(path).selected_text(shown).width(220.0).show_ui(ui, |ui| {
         for (value, description) in options {
             let resp = ui.selectable_label(current == value, value);
             let resp = match description {
@@ -665,7 +887,7 @@ pub(crate) fn buffered_text(
     parse: impl Fn(&str) -> Result<Value, String>,
 ) {
     let mut text = ctx.state.buffers.get(path).cloned().unwrap_or(display);
-    let resp = ui.add(TextEdit::singleline(&mut text).desired_width(width));
+    let resp = ui.add(field(&mut text).desired_width(width));
     let parsed = parse(&text);
     if resp.changed()
         && let Ok(v) = &parsed
@@ -690,8 +912,7 @@ pub(crate) fn buffered_text(
 pub(crate) fn edit_command(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, width: f32) {
     let mut v = current.to_owned();
     let check = crate::hotkeys::check_command(&v);
-    let mut edit =
-        TextEdit::singleline(&mut v).desired_width(width).font(egui::TextStyle::Monospace).hint_text("command");
+    let mut edit = field(&mut v).desired_width(width).font(egui::TextStyle::Monospace).hint_text("command");
     if check.is_err() {
         edit = edit.text_color(error());
     }
@@ -861,5 +1082,107 @@ pub(crate) fn appended_note(ui: &mut Ui, ctx: &Ctx<'_>, array: &KeyPath, describ
     ui.label(RichText::new(format!("{} Added by your administrator (read-only):", s::LOCKED)).strong());
     for v in extra {
         ui.label(format!("  • {}", describe(v)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use eframe::egui::Theme;
+
+    use super::super::test_support as t;
+    use super::*;
+
+    /// `fg` at `alpha` over `bg`, as Scry's translucent tokens are drawn.
+    fn mix(fg: Color32, alpha: f32, bg: Color32) -> [u8; 3] {
+        let m = |f: u8, b: u8| (f32::from(f) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
+        [m(fg.r(), bg.r()), m(fg.g(), bg.g()), m(fg.b(), bg.b())]
+    }
+
+    /// The open page in the navigation is drawn on the accent background (Scry's `--selected`:
+    /// the accent at 22 % or 16 % over the page); the other entries have none.
+    #[test]
+    fn selected_navigation_entry_has_the_accent() {
+        for (theme, alpha) in [(Theme::Dark, 0.22), (Theme::Light, 0.16)] {
+            let p = theme::of(theme);
+            let selected = p.selected;
+            assert_eq!([selected.r(), selected.g(), selected.b()], mix(theme::ACCENT, alpha, p.bg), "{theme:?}");
+            let egui_ctx = t::themed(theme);
+            let mut entries = Vec::new();
+            let mut rects = Vec::new();
+            for _ in 0..2 {
+                entries.clear();
+                let out = t::frame(&egui_ctx, Vec::new(), |ui| {
+                    ui.set_width(200.0);
+                    entries.push(nav_item(ui, false, "General", None, None, None).rect);
+                    entries.push(nav_item(ui, true, "Bar", None, Some(("1", p.warning)), None).rect);
+                    let rules =
+                        nav_item(ui, false, "Rules", Some(p.error), Some(("2", p.error)), Some(("⏺", p.warning)));
+                    entries.push(rules.rect);
+                });
+                rects = t::filled_rects(&t::shapes(&out));
+            }
+            let accented: Vec<_> = rects.iter().filter(|(_, fill)| *fill == selected).map(|(r, _)| *r).collect();
+            assert_eq!(accented, [entries[1]], "{theme:?}: only the open page has the accent: {rects:?}");
+            assert_eq!(entries[1].height(), theme::NAV_HEIGHT);
+            for other in [entries[0], entries[2]] {
+                assert!(
+                    rects.iter().all(|(r, _)| *r != other),
+                    "{theme:?}: an entry that is not open has no background"
+                );
+            }
+            // The counts of findings are pills in the colour of errors or warnings at the right end.
+            for (entry, fill) in [(entries[1], p.warning), (entries[2], p.error)] {
+                let pill = rects.iter().find(|(r, c)| *c == fill && entry.contains_rect(*r));
+                let pill = pill.map(|(r, _)| *r).unwrap();
+                assert!(pill.right() < entry.right() && pill.center().x > entry.center().x, "{theme:?}: {pill:?}");
+            }
+        }
+    }
+
+    /// Draws [`edit_bool`] for `path` with `events` as input.
+    fn draw_bool(
+        egui_ctx: &egui::Context,
+        doc: &mut Document,
+        state: &mut UiState,
+        path: &KeyPath,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let live = Live::default();
+        t::frame(egui_ctx, events, |ui| {
+            let current = doc.effective_value(path).and_then(Value::as_bool).unwrap_or(false);
+            let mut ctx = Ctx { doc: &mut *doc, state: &mut *state, live: &live };
+            edit_bool(ui, &mut ctx, path, current);
+        })
+    }
+
+    /// A boolean setting is a check box in the accent colour (Scry: an 18 px native check box
+    /// with `accent-color`): empty it has the fill of a field and an edge in the weak colour,
+    /// ticked the accent; a click ticks it and writes the value.
+    #[test]
+    fn boolean_settings_are_accent_check_boxes() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let (p, f) = (theme::of(theme), theme::form_of(theme));
+            let mut doc = t::doc("[desktop_icons]\nauto_hide = false\n");
+            let mut state = UiState::default();
+            let path = KeyPath::parse("desktop_icons.auto_hide");
+            let egui_ctx = t::themed(theme);
+            let square = |out: &egui::FullOutput| {
+                t::shapes(out).into_iter().find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.rect.size() == egui::Vec2::splat(theme::CHECKBOX_SIZE) => Some(r),
+                    _ => None,
+                })
+            };
+            let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new());
+            let off = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
+            assert_eq!((off.fill, off.stroke.color), (f.fill, p.weak), "{theme:?}: empty");
+            let [press, release] = t::click(off.rect.center());
+            let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, press);
+            let _ = draw_bool(&egui_ctx, &mut doc, &mut state, &path, release);
+            assert_eq!(doc.effective_value(&path), Some(&Value::Boolean(true)), "{theme:?}: the click ticked it");
+            let on = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
+            assert_eq!(on.fill, p.accent, "{theme:?}: ticked is the accent");
+        }
     }
 }

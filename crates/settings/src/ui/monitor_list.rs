@@ -200,7 +200,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
     ui.horizontal_wrapped(|ui| {
         for c in &offered.items {
             let mut on = list.iter().any(|v| same_monitor(v, &c.value));
-            let resp = ui.checkbox(&mut on, &c.label);
+            let resp = widgets::checkbox(ui, &mut on, &c.label);
             let resp = match &c.hint {
                 Some(h) => resp.on_hover_text(h),
                 None => resp,
@@ -234,7 +234,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
     extra.retain(|c| !list.iter().any(|v| same_monitor(v, &c.value)));
     let typing = ctx.state.custom_values.contains(&typed_key);
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt((path, "add")).selected_text(s::ADD).width(140.0).show_ui(ui, |ui| {
+        widgets::combo((path, "add")).selected_text(s::ADD).width(140.0).show_ui(ui, |ui| {
             for c in &extra {
                 let resp = ui.selectable_label(false, &c.label);
                 let resp = match &c.hint {
@@ -256,7 +256,7 @@ fn these(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form, list: &[Val
         });
         if typing {
             let text = ctx.state.new_keys.entry(typed_key.clone()).or_default();
-            ui.add(egui::TextEdit::singleline(text).hint_text("index or name").desired_width(140.0));
+            ui.add(widgets::field(text).hint_text("index or name").desired_width(140.0));
             let entry = parse(text);
             let known = entry.as_ref().is_some_and(|e| list.iter().any(|v| same_monitor(v, e)));
             if ui.add_enabled(entry.is_some() && !known, egui::Button::new(s::ADD).small()).clicked()

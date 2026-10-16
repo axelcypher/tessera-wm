@@ -216,7 +216,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
         let title = format!("Community entries ({} applications, {} rules)", list.entries.len(), list.rule_count());
         ui.label(RichText::new(title).strong());
-        ui.add(egui::TextEdit::singleline(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
+        ui.add(widgets::field(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
     });
     widgets::hint(
         ui,
@@ -320,7 +320,7 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 if ctx.live.snapshot_pending {
                     ui.spinner();
                 }
-                ui.add(egui::TextEdit::singleline(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
+                ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
             });
             if ctx.live.windows.is_empty() {
                 widgets::hint(ui, ctx.live.snapshot_error.as_deref().unwrap_or(s::NEEDS_DAEMON));
@@ -398,7 +398,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         .unwrap_or_default();
     egui::Grid::new("rule-draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Match");
-        egui::ComboBox::from_id_salt("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
+        widgets::combo("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
             for m in MatchBy::ALL {
                 ui.selectable_value(&mut draft.match_by, m, m.label());
             }
@@ -411,7 +411,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         }
         ui.label("Action");
         let shown = draft.action.clone().unwrap_or_else(|| s::DEFAULT_SUFFIX.to_owned());
-        egui::ComboBox::from_id_salt("draft-action").selected_text(shown).show_ui(ui, |ui| {
+        widgets::combo("draft-action").selected_text(shown).show_ui(ui, |ui| {
             ui.selectable_value(&mut draft.action, None, s::DEFAULT_SUFFIX);
             for a in &actions {
                 ui.selectable_value(&mut draft.action, Some(a.clone()), a);
@@ -425,7 +425,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
                 .as_ref()
                 .map(|m| monitors.find(m).map_or_else(|| value::display_short(m), |c| c.label.clone()))
                 .unwrap_or_else(|| "any".to_owned());
-            egui::ComboBox::from_id_salt("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
+            widgets::combo("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
                 ui.selectable_value(&mut draft.monitor, None, "any");
                 for c in &monitors.items {
                     let here = c.value.as_integer().and_then(|i| usize::try_from(i).ok()) == window.monitor;
@@ -439,7 +439,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         ui.label("Workspace");
         ui.horizontal(|ui| {
             let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
-            egui::ComboBox::from_id_salt("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
+            widgets::combo("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
                 ui.selectable_value(&mut draft.workspace, None, "any");
                 for c in &workspaces.items {
                     let here = window.workspace.as_deref() == c.value.as_str();
@@ -451,10 +451,14 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         });
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.enforce_always, "Move it back whenever it shows up elsewhere (enforce = \"always\")");
+        widgets::checkbox(
+            ui,
+            &mut draft.enforce_always,
+            "Move it back whenever it shows up elsewhere (enforce = \"always\")",
+        );
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.follow, "Switch to the workspace when the window opens (follow)");
+        widgets::checkbox(ui, &mut draft.follow, "Switch to the workspace when the window opens (follow)");
         ui.end_row();
         ui.label("Name (optional)");
         ui.text_edit_singleline(&mut draft.name);
@@ -664,7 +668,7 @@ fn condition_row(
 ) {
     let shown = m.map_or("any", |m| m.op.label());
     let mut chosen: Option<Option<MatchOp>> = None;
-    egui::ComboBox::from_id_salt((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+    widgets::combo((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
         if any && ui.selectable_label(m.is_none(), "any").clicked() {
             chosen = Some(None);
         }
@@ -684,7 +688,7 @@ fn condition_row(
         None => {}
     }
     let mut edited = m.cloned();
-    let resp = edited.as_mut().map(|e| ui.add(egui::TextEdit::singleline(&mut e.text).desired_width(200.0)));
+    let resp = edited.as_mut().map(|e| ui.add(widgets::field(&mut e.text).desired_width(200.0)));
     // The executables or classes of the open windows (also for "any": picking one sets it).
     let picked = source.and_then(|src| {
         let found = choices::choices(src, path, &ctx.known());

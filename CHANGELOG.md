@@ -202,6 +202,17 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: the look of Scry's settings, but more compact (see
+  [docs/settings.md](docs/settings.md#look)): Scry's colours and accent `#7c5cff` in the light and
+  the dark theme (some shades adjusted to keep 4.5:1), Segoe UI Variable Text with Segoe UI
+  Semibold titles and Cascadia Mono, read from the Windows font folder (egui's fonts without
+  them), corner radii of 8 and 12 px, 26 px fields and 32 px rows, a sidebar with the open page
+  in the accent colour and the number of problems as a pill, lists as cards, nested tables as
+  groups, a line between field rows and help lines below the field. True/false settings are
+  check boxes in the accent colour, combo boxes have an arrow, **Save** is in the accent colour,
+  and **Save** and **Discard changes** appear only while there is something to save (Ctrl+S,
+  Undo and the questions before closing work as before). A choice that is not set shows
+  *Default (x)* with the value Tessera uses; **Back to list** leaves **Other value…**.
 * Settings application: every list of monitors (the bar, its overrides, a wallpaper widget, also
   on **All settings**) is one editor with one reading of typed entries (before: three editors,
   and `Primary` was a name for the bar but the primary monitor for a widget). Entries of a
