@@ -93,7 +93,7 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13-M1, N1–N4) | 2 | 9.0 | **bestanden** | [phase-13-attempt-2.md](phase-13-attempt-2.md) |
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v2-N1 bis N3) | 3 | 9.1 | **bestanden** | [phase-13-attempt-3.md](phase-13-attempt-3.md) |
 
-## Offene Punkte (Stand 15.10.2026)
+## Offene Punkte (Stand 16.10.2026)
 
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
@@ -116,7 +116,7 @@ abgelegt und begründet die vergebene Note.
   sind behoben, Mutationsläufe belegen, dass das Testgerüst die Fehler findet. Die neuen Befunde
   unten sind in `73102ad` behoben, nicht nachgeprüft (P8v6-N1: 11 statt 66 von 143 `ignore`s,
   wie vor `ee8907f`; Ableton wird weiter aufgehoben). Beim Prüfen dieser Korrekturen fanden die
-  Property-Tests zwei offene Fälle für die Nachprüfung am 17.10.2026: die Daemon-Simulation im
+  Property-Tests zwei offene Fälle für die Nachprüfung am 16.10.2026: die Daemon-Simulation im
   Modus `hide` (nach `toggle-float` verwirft ein veraltetes `LocationChanged` über
   `moved_elsewhere` das neue Ziel; schon seit `c8e6f7d`, Seed in
   `review-tests/open-random-desktop-sessions-hide.txt`) und ein einmaliger Fehlschlag von
@@ -133,7 +133,7 @@ abgelegt und begründet die vergebene Note.
   (beim Start werden Paketverzeichnisse und Medienpfade noch auf dem Hauptthread gelesen),
   P11v3-N3 (die Sternregel kostet auf WARP bei 4K bis +41 %, auf der GPU 0,01–0,04 ms), P12v4-N1
   (die Altbestand-Warnung trifft auch Zonen-Aufteilungen „X #1/#2“ mit `zone`).
-- **Politur der Einstellungsoberfläche (17.10.2026, vom Auftraggeber vorgezogen):** Audit
+- **Politur der Einstellungsoberfläche (16.10.2026, vom Auftraggeber vorgezogen):** Audit
   aller Seiten (52 Befunde) und Umsetzung in drei Stufen (`b206705` Fundament mit Optionsquellen
   und Feldfiltern, `86d0a2a` FX/RGB-Seiten, `e5c515e` Fenster-Manager-Seiten). Feste und bekannte
   Wertemengen sind Auswahlfelder, RGB-Geräte und Bar-Widgets zeigen nur ihre Felder, Werte werden
@@ -148,7 +148,7 @@ abgelegt und begründet die vergebene Note.
   Tastaturfokus an Save und Navigation), N4 (leeres Radio 1,75:1), N5 (Autostart-Kästchen nicht im
   Stil), N6 (4,31:1 bei Fehlerseite unter dem Mauszeiger, hell), N7 („Default (1080 px
   (default))“), N8 (Maß-Literale außerhalb von `theme.rs`).
-- **Zweite Nachprüfung Kern, Daemon, Stapel-Gruppen am 17.10.2026 (Versuche 1/9, 3/7, 13/3):**
+- **Zweite Nachprüfung Kern, Daemon, Stapel-Gruppen am 16.10.2026 (Versuche 1/9, 3/7, 13/3):**
   `ea1d40a` bestanden (8.8, 8.8, 9.1); P1v8-N1 bis N4, T-5, P3v6-N1 bis N3 und P13v2-N1 bis N3
   behoben, Sitzungsdatei in beide Richtungen kompatibel. Die zwei im Testgerüst ausgenommenen
   Fälle mit Verzögerungen sind gerechtfertigt (auch dem echten Daemon fehlt die Information).
@@ -157,7 +157,7 @@ abgelegt und begründet die vergebene Note.
   P1v9-N1 (Maximieren innerhalb von 400 ms nach Tesseras Entmaximieren gilt als veraltet),
   P1v9-N2 (die `p1v8_rv4_delays_*`-Tests laufen ohne `RV4_DELAYS` ohne Verzögerungen),
   P13v3-N1 (erzwungene Verschiebung des fokussierten Fensters außer Sicht fordert keinen Fokus an).
-- **Nachprüfung Kern, Daemon, Stapel-Gruppen am 17.10.2026 (Versuche 13/2, 1/8, 3/6, 8/7, 2/7,
+- **Nachprüfung Kern, Daemon, Stapel-Gruppen am 16.10.2026 (Versuche 13/2, 1/8, 3/6, 8/7, 2/7,
   4/6):** bestanden (9.0, 8.7, 8.8, 9.0, 9.0, 8.9); P13-M1, P13-N1 bis N4, D-4, P3v5-N1, P8v6-N1,
   P2v6-N1 und P4v5-N1 behoben. Die beiden offenen Property-Fälle sind geklärt: (a) ist echt
   (P3v6-N2), (b) ein Artefakt des Testgerüsts (T-5); die weitere Suche fand P1v8-N2/N3. Der
@@ -180,7 +180,7 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
-- **Zweite Nachprüfung fx und RGB am 17.10.2026 (Versuche 5/10, 11/5):** `cdc3511` und `44af23c`
+- **Zweite Nachprüfung fx und RGB am 16.10.2026 (Versuche 5/10, 11/5):** `cdc3511` und `44af23c`
   bestanden (9.1, 9.2). P5v9-N2 behoben (OpenRGB-Client ohne `SO_RCVTIMEO`, nichts verloren bei
   110 000 Paketen), P11v4-N1 behoben (LEDs warten nicht auf den Paket-Scan). Die 60-s-Stillstände
   auf Loopback unter Extremlast kommen vom System. Offen, alle niedrig (in Arbeit): P5v10-N1
@@ -188,7 +188,7 @@ abgelegt und begründet die vergebene Note.
   (Produktcode: Frist vor dem letzten Lesen geprüft, eine angekommene Antwort kann als
   ausgeblieben gelten), P5v10-N4 (Wettlauf in `tracing-core` in zwei Warnungstests), P11v5-N1
   (Neuladen vor dem ersten Scan erreicht die frühen LEDs nicht).
-- **Nachprüfung fx und RGB am 17.10.2026 (Versuche 11/4, 12/5, 5/9):** `b7e1ab3`, `eca2219` und
+- **Nachprüfung fx und RGB am 16.10.2026 (Versuche 11/4, 12/5, 5/9):** `b7e1ab3`, `eca2219` und
   `75c8699` bestanden (9.2, 9.1, 9.0); P11v3-N1 bis N3 und P12v4-N1 behoben. Offen, alle niedrig:
   - P11v4-N1: Vor dem ersten Scan gibt es keine Ausgabe; liegt ein Paketverzeichnis auf einem
     nicht erreichbaren NAS, starten Wallpaper **und RGB** etwa 21 s später (`service.rs:1121`);
@@ -506,7 +506,7 @@ abgelegt und begründet die vergebene Note.
 - **Phase 13:** Versuch 1 (Stapel-Gruppen in Fensterregeln, `stack = "<gruppe>"`, Wunsch des
   Auftraggebers vom 15.10.2026) mit 8.7 bestanden. Alle Vorgaben umgesetzt und mit Tests belegt;
   je 200 000 Fälle der Property-Tests grün. Die Befunde unten sind in `3a6c1ce` behoben, nicht
-  nachgeprüft (Nachprüfung am 17.10.2026). Zu prüfen ist dabei auch `8144c6c`: Der Property-Test
+  nachgeprüft (Nachprüfung am 16.10.2026). Zu prüfen ist dabei auch `8144c6c`: Der Property-Test
   der Stapel-Gruppen lässt einen Neustart nach verzögerten Echos aus, wie die übrigen
   Property-Tests (bekannte Grenze im Modus `minimize`, unabhängig von den Gruppen). Die Befunde:
   - P13-M1 (Mittel): Auf einem Workspace ohne Kachelung wird trotzdem gestapelt; das ältere
