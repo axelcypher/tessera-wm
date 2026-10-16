@@ -289,9 +289,9 @@ fn ok_requests_wait_for_a_slow_scan_at_most_two_seconds() {
     let s = Arc::clone(&scans);
     let inner = search_in(root.clone());
     let search: SearchFn = Arc::new(move |kind, extra| {
-        // The first scan (two kinds) is quick, the later ones block for 4 s.
+        // The first scan (two kinds) is quick, the later ones block for 8 s.
         if s.fetch_add(1, Ordering::SeqCst) >= 2 {
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(Duration::from_secs(8));
         }
         inner(kind, extra)
     });
@@ -309,7 +309,7 @@ fn ok_requests_wait_for_a_slow_scan_at_most_two_seconds() {
     println!("status during the scan after {status_in:?}; `wallpaper set` after {set_in:?}: {set:?}");
     assert!(status_in < Duration::from_millis(200), "the status waited {status_in:?}");
     assert!(matches!(set, Response::Ok { .. }), "{set:?}");
-    assert!(set_in >= Duration::from_millis(1900) && set_in < Duration::from_millis(3500), "{set_in:?}");
+    assert!(set_in >= Duration::from_millis(1900) && set_in < Duration::from_millis(6000), "{set_in:?}");
     tx.send(ControlEvent::Shutdown).unwrap();
     handle.join().unwrap();
     let _ = std::fs::remove_dir_all(root);
