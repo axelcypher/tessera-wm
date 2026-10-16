@@ -218,7 +218,7 @@ A whkdrc replaces Tessera's default bindings completely.
 | `Media`, `Storage`, `Memory`, `Cpu`, `Network`, `Battery`, `Keyboard` | `media`, `disk`, `memory`, `cpu`, `network`, `battery`, `keyboard-layout` | `Storage` is approximated: Tessera's disk widget shows one drive. |
 | `Date` | a `date` widget of type `clock` | `MonthDateYear`, `YearMonthDate`, `DateMonthYear`, `DayDateMonthYear`, `{ "Custom": "..." }` → strftime formats. |
 | `Time` | `clock` | `TwelveHour(WithoutSeconds)`, `TwentyFourHour(WithoutSeconds)`, `Custom`. Graphical clocks (`BinaryCircle`, ...) → `%H:%M:%S` (approximated). |
-| `data_refresh_interval` (seconds) | `interval_ms` | |
+| `data_refresh_interval` (seconds) | `interval_ms` | Only for widgets that refresh on an interval; left out (and reported) for a clock, the volume and the other widgets that update on events. |
 | `label_prefix` | `"None"` → `icon = ""` | `"Text"` is approximated (an icon is shown). |
 | other widget options (`label_suffix`, `show_icon`, ...) | — | Skipped and reported per widget. |
 | other widgets (`Update`, `Applications`, ...) and keys (`frame`, `grouping`, `max_label_width`, ...) | — | Skipped and reported. |
@@ -302,7 +302,8 @@ For every widget:
   `bar.font_family` (taken from `styles.css`; the report says when the font does not look like
   one). Placeholders without an equivalent are removed and reported.
 * `update_interval` → `interval_ms` (milliseconds; seconds for `disk`, `weather` and `language`,
-  as in yasb).
+  as in yasb). Widgets that update on events (the clock, the volume, …) have no interval in
+  Tessera: their `update_interval` is left out and reported.
 * `callbacks.on_left` / `on_middle` / `on_right` → `on_click` / `on_middle_click` /
   `on_right_click`: `exec …` → `exec …`, `toggle_label` → `toggle-alt`, `toggle_calendar` and
   the `toggle_*_menu` callbacks → `popup` (clock, volume, microphone, brightness, power),

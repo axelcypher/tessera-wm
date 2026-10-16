@@ -97,7 +97,7 @@ weight by name) and the values Tessera knows:
 | Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
 | `community_rules.exclude` | The entries of the downloaded community rules |
 | `match` of an OpenRGB device | The controllers the FX service added by itself |
-| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened, and only read: nothing is sent to the devices). *Not set* uses the first suitable device |
+| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened. Listing sends no report and nothing reaches the lights, but it asks every HID device for its manufacturer and product name (its USB string descriptors), which wakes a device that sleeps). *Not set* uses the first suitable device |
 | `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` (*not set*: the board's fixed zones together) |
 | `from` and `to` of a wallpaper schedule | Every half hour from `00:00` to `24:00` (any other time can be typed) |
 | `[wallpaper] max_render_height` | No limit, 720, 1080 (the default), 1440 and 2160 pixels |
@@ -118,8 +118,25 @@ example the `options` of a rule) offers under **➕ Add** only the values it doe
 yet. The name field of a new entry says what it names (*layout name*, *mode name*, …).
 
 Fields that do not apply to an entry are not shown: an RGB device shows the fields of its
-backend, a bar widget the options of its type. Such fields that are set anyway are listed below
-as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too).
+backend, a bar widget the options of its type, a wallpaper schedule entry the interval and
+shuffling only for a playlist of two or more wallpapers. Such fields that are set anyway are
+listed below as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about
+them too). A value in another spelling that Tessera reads the same (the zone `d_led1` of a
+Gigabyte board is `D_LED1`) is shown as that choice and kept as it is written. A number that is
+not set shows the value Tessera uses for it (an unset rotation is 0°).
+
+Every list of monitors (which monitors show the bar, the monitors of a bar override and of a
+wallpaper widget, also on **All settings**) is the same editor: *every monitor*, *the primary
+monitor*, or *these:* with a check box per monitor Tessera knows (the `[[monitors]]` names and the
+connected monitors; without Tessera only the names, no monitor is made up), the other entries of
+the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for
+the primary monitor, a model name or a typed index or name (`primary` in any case is the primary
+monitor). Switching one monitor keeps all other entries; switching to every or the primary
+monitor and back to *these:* brings the list back.
+
+Text, hints, ⓘ, the colours of errors, warnings and success, and disabled fields have a contrast
+of at least 4.5:1 against their background in the light and in the dark theme (3:1 for disabled
+fields); combo boxes, text fields, number fields, sliders and buttons have the same height.
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
@@ -153,7 +170,7 @@ your file.
 | **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
-| **Bar** | Whether and where the bar is shown and on which monitors: *all*, *primary*, or *these:* a check box per monitor Tessera knows (the `[[monitors]]` names and the connected monitors; without Tessera only the names), the other entries of the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for the primary monitor, a model name or another value. Switching one monitor keeps all other entries. Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
+| **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
@@ -221,10 +238,9 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   visible and the window has the focus.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
-* **Settings** with sliders and short explanations: name, show, monitors (every monitor, or
-  check single monitors: the names of the `[[monitors]]` entries, the connected monitors (from
-  the window manager, or else the FX service) and `"primary"`; another index or name can be
-  typed and added, entries of the file are kept), dot position, direction
+* **Settings** with sliders and short explanations: name, show, monitors (the list of monitors
+  described under [The window](#the-window); the connected monitors come from the window manager,
+  or else the FX service), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
   the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The

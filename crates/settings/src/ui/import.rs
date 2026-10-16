@@ -146,7 +146,7 @@ impl ImportDialog {
                 }
             });
             if let Some(e) = &self.pick_error {
-                ui.label(RichText::new(e).color(widgets::WARNING));
+                ui.label(RichText::new(e).color(widgets::warning()));
             }
             widgets::hint(ui, s::IMPORT_YASB_HINT);
             ui.horizontal(|ui| {
@@ -168,7 +168,7 @@ impl ImportDialog {
             match &self.result {
                 None => {}
                 Some(Err(e)) => {
-                    ui.label(RichText::new(e).color(widgets::ERROR));
+                    ui.label(RichText::new(e).color(widgets::error()));
                 }
                 Some(Ok(preview)) => {
                     let [m, a, sk] = preview.counts;
@@ -178,11 +178,11 @@ impl ImportDialog {
                             RichText::new(
                                 "Hotkeys were converted: stop whkd/AutoHotkey before starting Tessera, or disable them in [hotkeys].",
                             )
-                            .color(widgets::WARNING),
+                            .color(widgets::warning()),
                         );
                     }
                     for p in &preview.problems {
-                        ui.label(RichText::new(p).color(widgets::WARNING));
+                        ui.label(RichText::new(p).color(widgets::warning()));
                     }
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.show_report, false, "Resulting tessera.toml");

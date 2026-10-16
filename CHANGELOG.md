@@ -202,6 +202,12 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: every list of monitors (the bar, its overrides, a wallpaper widget, also
+  on **All settings**) is one editor with one reading of typed entries (before: three editors,
+  and `Primary` was a name for the bar but the primary monitor for a widget). Entries of a
+  wallpaper schedule show `interval_minutes` and `shuffle` only for a playlist of two or more
+  wallpapers. Labels are looked up in an index: 0.6 µs instead of 9.6 µs per label in the release
+  build, a frame with 40 open RGB devices takes 12 ms instead of 32 ms.
 * Settings application: every value with a fixed set of values is a choice, also on **All
   settings** and in lists: the choices of the schema (for example `[wallpaper] span`, a font
   weight by name, the direction of an audio trace) and values Tessera knows: the installed
@@ -221,7 +227,9 @@ such as `-rc.1`.
 * Settings application, RGB page: the `match` of a QMK, Roccat, Corsair Hydro, HyperX or
   Gigabyte Fusion 2 device offers the devices of its backend recognised on this PC (`vid:pid`
   with the model, the list of `tesserac fx usb-devices`, read again when the RGB page is
-  opened). The listing only reads the device lists; nothing is sent to a device. The Lighting tab
+  opened). The listing sends no report and nothing reaches the lights, but it asks every HID
+  device for its manufacturer and product name (its USB string descriptors), which wakes a
+  device that sleeps. The Lighting tab
   asks the FX service once for the OpenRGB controllers when a device uses OpenRGB.
 * Settings application, RGB page: the inspector of the Device layout shows the fields of the
   device's backend and no others, like the Lighting tab, with the same choices (the zone of a
@@ -341,6 +349,23 @@ such as `-rc.1`.
   regular way, as with `tesserac stop`, while the installer waits for the process to exit.
 
 ### Fixed
+
+* Settings application: an RGB device without `rotation` showed −360° (the lower end of the new
+  range) on the Lighting tab and on **All settings**; dragging it wrote −359.5. A number that is
+  not set now shows the value Tessera uses for it (checked for every list of the schema).
+* Settings application: a Gigabyte Fusion 2 zone in another valid spelling (`d_led1`) was shown
+  as "not in the list"; it is now the zone it is, and the file keeps its spelling.
+* Settings application: switching the monitors of the bar to *all* or *primary* dropped the list
+  (only Undo brought it back); it now comes back with *these:*.
+* Settings application: weak text (hints, ⓘ, "not set", placeholders), links and the colours of
+  errors and warnings had too little contrast (down to 2.4:1 in the light theme); every text
+  colour now has at least 4.5:1 in both themes, disabled fields 3:1 (tested), and the colours are
+  set in one place. Combo boxes, text fields, number fields, sliders and buttons have the same
+  height.
+* Migration (yasb and komorebi-bar): `update_interval` and `data_refresh_interval` were written
+  as `interval_ms` also for widgets without an interval (the clock, the volume), which
+  `tesserac check` then warned about; they are now left out and reported.
+* Settings application: a hint about USB devices contained a block of spaces.
 
 * Settings application: a number outside its range (for example `port = 70000` of an RGB
   device) was set to the nearest allowed value as soon as its page was shown, which changed the

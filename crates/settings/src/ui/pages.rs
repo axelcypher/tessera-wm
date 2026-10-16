@@ -320,7 +320,7 @@ pub(crate) fn daemon(
             ui.label(format!("{} Policy: {} ({} locked values)", s::LOCKED, p.display(), layers.locked.len()));
         }
         for n in &layers.notes {
-            ui.label(RichText::new(n).color(widgets::WARNING));
+            ui.label(RichText::new(n).color(widgets::warning()));
         }
     }
 }
