@@ -893,7 +893,8 @@ Set exactly one of `image` and `video`. Paths are absolute or relative to the fo
   start does not look for image and video files), and the wallpapers appear once the package
   directories are scanned (with a directory on a drive that is away, about 20 seconds later;
   the LEDs do not wait with a built-in effect or `source = "screen"`, an effect of your own or
-  `source = "wallpaper"` does). `tesserac fx wallpapers`, `fx effects`, `fx wallpaper <name>`
+  `source = "wallpaper"` does; switching the LEDs off or to such a source meanwhile turns them
+  off at once). `tesserac fx wallpapers`, `fx effects`, `fx wallpaper <name>`
   and `fx effect <name>` wait up to 2 seconds for a scan, so a package installed just before
   is found. A replaced file is noticed by a helper thread the next time the plan
   is decided (a workspace switch, a pause) and then loaded again.
