@@ -16,6 +16,7 @@ use crate::strings as s;
 use crate::value;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -36,7 +37,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ),
     );
     new_binding_row(ui, ctx, &bindings_path);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Filter").weak());
         ui.add(widgets::field(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0));
@@ -711,7 +712,7 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
             for spec in hotkeys::search(&ctx.state.palette_query) {
                 if ctx.state.palette_query.is_empty() && spec.category != category {
                     category = spec.category;
-                    ui.add_space(4.0);
+                    ui.add_space(theme::GAP_S);
                     ui.label(RichText::new(category).strong());
                 }
                 ui.horizontal(|ui| {

@@ -154,6 +154,8 @@ pub(crate) struct UiState {
     pub new_keys: HashMap<KeyPath, String>,
     /// Choice fields for which "Other value…" was picked: they show their text field.
     pub custom_values: HashSet<KeyPath>,
+    /// The unit chosen for a length that is not set yet (it applies to the number typed next).
+    pub length_units: HashMap<KeyPath, LengthUnit>,
     /// The lists of monitors left for "every" or "the primary monitor": they come back with "these
     /// monitors" (`monitor_list`).
     pub monitor_lists: HashMap<KeyPath, Vec<Value>>,
@@ -345,7 +347,7 @@ pub(crate) fn label_with_help(
         ui.set_max_width(420.0);
         if let Some(d) = description {
             ui.label(d);
-            ui.add_space(4.0);
+            ui.add_space(theme::GAP_S);
         }
         ui.label(RichText::new(path.to_string()).monospace().weak());
     });
@@ -468,17 +470,34 @@ pub(crate) fn row_with_help(
     label_with_help(ui, ctx, path, text, None, description);
     let locked = ctx.locked(path);
     ui.vertical(|ui| {
+        // The help line follows the editor without a gap: a row with help is 26 + 15 px.
+        let spacing = ui.spacing().item_spacing.y;
+        if help.is_some() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
         // The status (Reset, lock, problems) right after the editor, also after a narrow one.
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.y = spacing;
             ui.add_enabled_ui(!locked, |ui| editor(ui, ctx));
             status(ui, ctx, path);
         });
         if let Some(help) = help {
-            help_line(ui, help);
+            row_help_line(ui, help);
         }
     });
     ui.end_row();
     row_line(ui);
+}
+
+/// The help line of a field row (P6v10-N2): one line below the editor that may be wider than the
+/// editor column, up to [`theme::HELP_MAX_WIDTH`] and the edge of the page; a longer text ends
+/// in "…" and shows in full as the tooltip (egui's own for cut labels).
+fn row_help_line(ui: &mut Ui, text: &str) {
+    let room = (ui.clip_rect().right() - ui.cursor().left()).clamp(theme::LABEL_WIDTH, theme::HELP_MAX_WIDTH);
+    ui.scope(|ui| {
+        ui.set_max_width(room);
+        ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).weak()).truncate());
+    });
 }
 
 /// The line below a row of a [`grid`], in the middle of the gap to the next row.
@@ -500,7 +519,7 @@ pub(crate) fn page_title(ui: &mut Ui, title: &str, intro: Option<&str>) {
     if let Some(t) = intro {
         ui.label(RichText::new(t).weak());
     }
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
 }
 
 /// The title of a section of a page with an optional explanation. Every section of every page
@@ -519,7 +538,7 @@ pub(crate) fn section_title_at(ui: &mut Ui, at: Option<(&mut Ctx<'_>, &KeyPath)>
     if let Some(t) = intro {
         ui.label(RichText::new(t).weak());
     }
-    ui.add_space(2.0);
+    ui.add_space(theme::GAP_XS);
 }
 
 /// Text size of section titles (between the body text and the page title).
@@ -545,40 +564,78 @@ pub(crate) fn combo(id_salt: impl std::hash::Hash) -> egui::ComboBox {
 /// boolean value, with `text` after it (a click on the text switches too); the response is
 /// changed when it was switched. It is as high as the other input widgets.
 pub(crate) fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetText>) -> egui::Response {
-    let text: egui::WidgetText = text.into();
+    mark_box(ui, on, text.into(), Mark::Check)
+}
+
+/// A radio button drawn like [`checkbox`] (Scry: a native radio button in the accent colour):
+/// an empty circle with an edge in the weak colour, the chosen one in the accent with a dot.
+/// The response is clicked when it is chosen.
+pub(crate) fn radio(ui: &mut Ui, selected: bool, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let mut selected = selected;
+    mark_box(ui, &mut selected, text.into(), Mark::Radio)
+}
+
+/// The two kinds of [`mark_box`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Check,
+    Radio,
+}
+
+/// A check box or radio button of [`theme::CHECKBOX_SIZE`] with `text` after it, as high as the
+/// other input widgets; a check box switches `on` when clicked.
+fn mark_box(ui: &mut Ui, on: &mut bool, text: egui::WidgetText, mark: Mark) -> egui::Response {
     let gap = ui.spacing().icon_spacing;
     let galley = (!text.is_empty())
         .then(|| text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body));
     let width = theme::CHECKBOX_SIZE + galley.as_ref().map_or(0.0, |g| gap + g.size().x);
     let size = egui::vec2(width, ui.spacing().interact_size.y);
     let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if resp.clicked() {
+    if mark == Mark::Check && resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let (value, enabled) = (*on, ui.is_enabled());
     let label = galley.as_ref().map(|g| g.text().to_owned()).unwrap_or_default();
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, value, &label));
+    let kind = if mark == Mark::Check { egui::WidgetType::Checkbox } else { egui::WidgetType::RadioButton };
+    resp.widget_info(|| egui::WidgetInfo::selected(kind, enabled, value, &label));
     if ui.is_rect_visible(rect) {
         let theme = theme::theme_of(ui.visuals());
         let (p, f) = (theme::of(theme), theme::form_of(theme));
         let size = egui::Vec2::splat(theme::CHECKBOX_SIZE);
         let square = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - size.y / 2.0), size);
-        let radius = theme::CHECKBOX_RADIUS;
+        // The edge of an empty one in the weak colour: 3:1 against the page (WCAG 1.4.11).
+        let edge = egui::Stroke::new(1.0_f32, if resp.hovered() { p.text } else { p.weak });
+        let focus = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
         let painter = ui.painter();
-        if value {
-            painter.rect_filled(square, radius, p.accent);
-            let at = |x: f32, y: f32| square.min + egui::vec2(x, y) * theme::CHECKBOX_SIZE;
-            let tick = vec![at(0.26, 0.52), at(0.43, 0.69), at(0.75, 0.33)];
-            painter.add(egui::epaint::PathShape::line(tick, egui::Stroke::new(2.0_f32, p.on_accent)));
-        } else {
-            // The edge in the weak colour: 3:1 against the page (WCAG 1.4.11).
-            let edge = if resp.hovered() { p.text } else { p.weak };
-            painter.rect(square, radius, f.fill, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
-        }
-        if resp.has_focus() {
-            let outline = egui::Stroke::new(2.0_f32, p.accent_fg);
-            painter.rect_stroke(square.expand(1.0), radius + 1, outline, egui::StrokeKind::Outside);
+        match mark {
+            Mark::Check => {
+                let radius = theme::CHECKBOX_RADIUS;
+                if value {
+                    painter.rect_filled(square, radius, p.accent);
+                    let at = |x: f32, y: f32| square.min + egui::vec2(x, y) * theme::CHECKBOX_SIZE;
+                    let tick = vec![at(0.26, 0.52), at(0.43, 0.69), at(0.75, 0.33)];
+                    painter.add(egui::epaint::PathShape::line(tick, egui::Stroke::new(2.0_f32, p.on_accent)));
+                } else {
+                    painter.rect(square, radius, f.fill, edge, egui::StrokeKind::Inside);
+                }
+                if resp.has_focus() {
+                    let ring = square.expand(theme::FOCUS_GAP);
+                    painter.rect_stroke(ring, f32::from(radius) + theme::FOCUS_GAP, focus, egui::StrokeKind::Outside);
+                }
+            }
+            Mark::Radio => {
+                let (center, r) = (square.center(), theme::CHECKBOX_SIZE / 2.0);
+                if value {
+                    painter.circle_filled(center, r, p.accent);
+                    painter.circle_filled(center, r * 0.4, p.on_accent);
+                } else {
+                    painter.circle(center, r - 0.5, f.fill, edge);
+                }
+                if resp.has_focus() {
+                    painter.circle_stroke(center, r + theme::FOCUS_GAP + theme::FOCUS_WIDTH / 2.0, focus);
+                }
+            }
         }
         if let Some(galley) = galley {
             let pos = egui::pos2(square.right() + gap, rect.center().y - galley.size().y / 2.0);
@@ -586,6 +643,18 @@ pub(crate) fn checkbox(ui: &mut Ui, on: &mut bool, text: impl Into<egui::WidgetT
         }
     }
     resp
+}
+
+/// The keyboard focus outline around `resp` (Scry's `:focus-visible`), for widgets egui draws
+/// without one.
+fn focus_ring(ui: &Ui, resp: &egui::Response) {
+    if resp.has_focus() {
+        let p = theme::of(theme::theme_of(ui.visuals()));
+        let ring = resp.rect.expand(theme::FOCUS_GAP);
+        let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
+        let radius = f32::from(theme::RADIUS) + theme::FOCUS_GAP;
+        ui.painter().rect_stroke(ring, radius, stroke, egui::StrokeKind::Outside);
+    }
 }
 
 /// A navigation entry of the sidebar (Scry's `.nav-item`): weak text, a background under the
@@ -612,10 +681,11 @@ pub(crate) fn nav_item(
             let fill = if selected { p.selected } else { p.surface_hover };
             painter.rect_filled(rect, theme::RADIUS, fill);
         }
-        let fg = match (selected, color) {
+        // Under the pointer normal text, also for a page with errors (the error colour on the
+        // hover fill has 4.3:1 in the light theme; the pill keeps it).
+        let fg = match (selected || hovered, color) {
             (true, _) => p.text,
             (false, Some(c)) => c,
-            (false, None) if hovered => p.text,
             (false, None) => p.weak,
         };
         let body = egui::TextStyle::Body.resolve(ui.style());
@@ -625,18 +695,22 @@ pub(crate) fn nav_item(
         if let Some((count, fill)) = pill {
             let font = egui::FontId::proportional(theme::BADGE_SIZE);
             let galley = painter.layout_no_wrap(count.to_owned(), font, theme::text_on(fill));
-            let width = (galley.size().x + 14.0).max(galley.size().y + 6.0);
-            let pill = egui::Rect::from_min_max(
-                egui::pos2(right - width, rect.center().y - galley.size().y / 2.0 - 1.0),
-                egui::pos2(right, rect.center().y + galley.size().y / 2.0 + 1.0),
-            );
+            let size = galley.size() + 2.0 * theme::PILL_PADDING;
+            // At least round: a single digit is a circle.
+            let size = egui::vec2(size.x.max(size.y), size.y);
+            let pill = egui::Rect::from_min_size(egui::pos2(right - size.x, rect.center().y - size.y / 2.0), size);
             painter.rect_filled(pill, egui::CornerRadius::same(u8::MAX), fill);
             painter.galley(pill.center() - galley.size() / 2.0, galley, theme::text_on(fill));
-            right = pill.left() - 4.0;
+            right = pill.left() - theme::PILL_GAP;
         }
         if let Some((sign, c)) = mark {
             let small = egui::TextStyle::Small.resolve(ui.style());
             painter.text(egui::pos2(right, rect.center().y), egui::Align2::RIGHT_CENTER, sign, small, c);
+        }
+        // The keyboard focus inside the entry: the sidebar ends at its edges.
+        if resp.has_focus() {
+            let stroke = egui::Stroke::new(theme::FOCUS_WIDTH, p.accent_fg);
+            painter.rect_stroke(rect, theme::RADIUS, stroke, egui::StrokeKind::Inside);
         }
     }
     resp
@@ -703,13 +777,15 @@ fn coloured_button(ui: &mut Ui, text: &str, fill: [Color32; 2], edge: Option<Col
 }
 
 /// The primary button of the window (Scry's `button.primary`: **Save**): the accent with white
-/// text; disabled it looks like any other disabled button.
+/// text and the focus outline around it; disabled it looks like any other disabled button.
 pub(crate) fn primary_button(ui: &mut Ui, enabled: bool, text: &str) -> egui::Response {
     if !enabled {
         return ui.add_enabled(false, egui::Button::new(text));
     }
     let p = theme::of(theme::theme_of(ui.visuals()));
-    coloured_button(ui, text, [p.primary, p.primary_hover], Some(p.primary), p.on_accent)
+    let resp = coloured_button(ui, text, [p.primary, p.primary_hover], Some(p.primary), p.on_accent);
+    focus_ring(ui, &resp);
+    resp
 }
 
 /// A button without a fill (Scry's `button.ghost`: **Discard**); under the pointer it has the
@@ -863,17 +939,103 @@ pub(crate) fn edit_color(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current
     });
 }
 
-/// Pixels or a percentage (`400`, `"60%"`).
+/// The unit of a length (`tessera_core::rules::Length`): a bare number is pixels, `"NN%"` percent
+/// of the work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LengthUnit {
+    Px,
+    Percent,
+}
+
+impl LengthUnit {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Percent => "%",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Px => s::LENGTH_PX_HINT,
+            Self::Percent => s::LENGTH_PERCENT_HINT,
+        }
+    }
+}
+
+/// The number and unit of a length value: `400` and `"400px"` are 400 px, `"60%"` is 60 %.
+pub(crate) fn split_length(v: &Value) -> Option<(f64, LengthUnit)> {
+    use tessera_core::rules::Length;
+    match v {
+        Value::Integer(i) => Some((*i as f64, LengthUnit::Px)),
+        Value::String(t) => match t.parse::<Length>().ok()? {
+            Length::Px(px) => Some((f64::from(px), LengthUnit::Px)),
+            Length::Percent(p) => Some((f64::from(p), LengthUnit::Percent)),
+        },
+        _ => None,
+    }
+}
+
+/// `number` in `unit` as it is written in the file: `99` (pixels, whole) or `"99%"`.
+pub(crate) fn length_value(number: f64, unit: LengthUnit) -> Value {
+    match unit {
+        LengthUnit::Px => Value::Integer(number.round() as i64),
+        LengthUnit::Percent => Value::String(format!("{}%", number_text(number))),
+    }
+}
+
+/// A number without a needless fraction: `99`, `33.5`.
+fn number_text(number: f64) -> String {
+    if number.fract() == 0.0 { format!("{number:.0}") } else { format!("{number}") }
+}
+
+/// A length (P6, user report: `width = 99` was meant as 99 %): the number, and the unit chosen
+/// next to it (Scry's duration pattern). Switching the unit keeps the number and changes how it
+/// is written (`99` ↔ `"99%"`); it does not convert. A number typed with its unit (`"99%"`,
+/// `"400px"`) takes that unit.
 pub(crate) fn edit_length(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
-    let display = current.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default();
-    buffered_text(ui, ctx, path, display, 100.0, |t| {
-        let length: tessera_core::rules::Length = t.parse().map_err(|e: String| e)?;
-        Ok(match length {
-            tessera_core::rules::Length::Px(px) => Value::Integer(i64::from(px)),
-            tessera_core::rules::Length::Percent(_) => Value::String(t.trim().to_owned()),
-        })
+    let parsed = current.and_then(split_length);
+    let unit = parsed.map(|(_, u)| u).or_else(|| ctx.state.length_units.get(path).copied()).unwrap_or(LengthUnit::Px);
+    let display = match (parsed, current) {
+        (Some((n, _)), _) => number_text(n),
+        (None, Some(v)) => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+        (None, None) => String::new(),
+    };
+    ui.scope(|ui| {
+        // The number and its unit belong together.
+        ui.spacing_mut().item_spacing.x = theme::GAP_XS;
+        buffered_text(ui, ctx, path, display, theme::LENGTH_WIDTH, move |t| {
+            let t = t.trim();
+            if t.ends_with('%') || t.ends_with("px") {
+                let typed = Value::String(t.to_owned());
+                let (n, u) =
+                    split_length(&typed).ok_or_else(|| format!("expected a number, e.g. 50{}", unit.label()))?;
+                return Ok(length_value(n, u));
+            }
+            let n: f64 = t.parse().map_err(|_| format!("expected a number, e.g. 50 ({})", unit.hint()))?;
+            if unit == LengthUnit::Px && n.fract() != 0.0 {
+                return Err("pixels are whole numbers".to_owned());
+            }
+            Ok(length_value(n, unit))
+        });
+        let mut chosen = unit;
+        let combo = combo((path, "unit")).selected_text(unit.label()).width(theme::LENGTH_UNIT_WIDTH);
+        combo
+            .show_ui(ui, |ui| {
+                for u in [LengthUnit::Px, LengthUnit::Percent] {
+                    ui.selectable_value(&mut chosen, u, u.label()).on_hover_text(u.hint());
+                }
+            })
+            .response
+            .on_hover_text(unit.hint());
+        if chosen != unit {
+            ctx.state.length_units.insert(path.clone(), chosen);
+            ctx.state.buffers.remove(path);
+            if let Some((n, _)) = parsed {
+                ctx.set(path, length_value(n, chosen));
+            }
+        }
     });
-    ui.label(RichText::new("px or %").weak());
 }
 
 /// A text field whose content is only stored when it parses. While it has the focus the typed
@@ -952,7 +1114,7 @@ pub(crate) fn suggestions(ui: &mut Ui, id: impl std::hash::Hash, choices: &crate
     ui.push_id(id, |ui| {
         let button = egui::Button::new(RichText::new("▾").monospace()).small();
         let (resp, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-            ui.set_min_width(160.0);
+            ui.set_min_width(theme::MENU_MIN_WIDTH);
             for c in &choices.items {
                 let resp = ui.button(&c.label);
                 let resp = match &c.hint {
@@ -1015,7 +1177,7 @@ pub(crate) fn menu<A: Clone>(ui: &mut Ui, items: &[MenuItem<A>]) -> Option<A> {
     // The default proportional font has no "⋯"; the monospace one has.
     let button = egui::Button::new(RichText::new(s::ROW_MENU).monospace().strong()).small();
     let (resp, inner) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-        ui.set_min_width(160.0);
+        ui.set_min_width(theme::MENU_MIN_WIDTH);
         let mut chosen = None;
         for item in items {
             if item.separator {
@@ -1078,7 +1240,7 @@ pub(crate) fn appended_note(ui: &mut Ui, ctx: &Ctx<'_>, array: &KeyPath, describ
     if extra.is_empty() {
         return;
     }
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     ui.label(RichText::new(format!("{} Added by your administrator (read-only):", s::LOCKED)).strong());
     for v in extra {
         ui.label(format!("  • {}", describe(v)));
@@ -1184,5 +1346,73 @@ mod tests {
             let on = square(&draw_bool(&egui_ctx, &mut doc, &mut state, &path, Vec::new())).unwrap();
             assert_eq!(on.fill, p.accent, "{theme:?}: ticked is the accent");
         }
+    }
+
+    /// Lengths are a number and a unit: a bare number is pixels, `"NN%"` percent (`"400px"` is
+    /// pixels too); the value is written back in the same notation.
+    #[test]
+    fn lengths_are_a_number_and_a_unit() {
+        let s = |t: &str| Value::String(t.to_owned());
+        assert_eq!(split_length(&Value::Integer(99)), Some((99.0, LengthUnit::Px)));
+        assert_eq!(split_length(&s("99%")), Some((99.0, LengthUnit::Percent)));
+        assert_eq!(split_length(&s("33.5%")), Some((33.5, LengthUnit::Percent)));
+        assert_eq!(split_length(&s("400px")), Some((400.0, LengthUnit::Px)));
+        assert_eq!(split_length(&s("wide")), None);
+        assert_eq!(length_value(99.0, LengthUnit::Px), Value::Integer(99));
+        assert_eq!(length_value(99.0, LengthUnit::Percent), s("99%"));
+        assert_eq!(length_value(33.5, LengthUnit::Percent), s("33.5%"));
+    }
+
+    /// Draws [`edit_length`] for `path` with `events` as input; the texts with their centres.
+    fn draw_length(
+        egui_ctx: &egui::Context,
+        doc: &mut Document,
+        state: &mut UiState,
+        path: &KeyPath,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let live = Live::default();
+        let out = t::frame(egui_ctx, events, |ui| {
+            let current = doc.effective_value(path).cloned();
+            let mut ctx = Ctx { doc: &mut *doc, state: &mut *state, live: &live };
+            ui.horizontal(|ui| edit_length(ui, &mut ctx, path, current.as_ref()));
+        });
+        t::shapes(&out)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() / 2.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// User report: `geometry = { width = 99, … }` was meant as 99 % but is 99 pixels. The field
+    /// shows the number with its unit next to it; switching the unit to % keeps the number and
+    /// writes `"99%"` (and back to px writes `99`).
+    #[test]
+    fn a_length_shows_its_unit_and_switches_the_notation() {
+        let mut doc = t::doc("[[rules]]\nexe = \"chrome.exe\"\ngeometry = { width = 99, height = 99 }\n");
+        let mut state = UiState::default();
+        let path = KeyPath::parse("rules[0].geometry.width");
+        let egui_ctx = t::themed(Theme::Dark);
+        let at = |texts: &[(String, egui::Pos2)], text: &str| {
+            texts.iter().rev().find(|(t, _)| t == text).map(|(_, p)| *p).unwrap_or_else(|| panic!("{text}: {texts:?}"))
+        };
+        let switch = |doc: &mut Document, state: &mut UiState, from: &str, to: &str| {
+            let _ = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            let texts = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            assert!(texts.iter().any(|(t, _)| t == "99"), "{texts:?}");
+            let [press, release] = t::click(at(&texts, from));
+            let _ = draw_length(&egui_ctx, doc, state, &path, press);
+            let _ = draw_length(&egui_ctx, doc, state, &path, release);
+            let texts = draw_length(&egui_ctx, doc, state, &path, Vec::new());
+            let [press, release] = t::click(at(&texts, to));
+            let _ = draw_length(&egui_ctx, doc, state, &path, press);
+            let _ = draw_length(&egui_ctx, doc, state, &path, release);
+        };
+        switch(&mut doc, &mut state, "px", "%");
+        assert_eq!(doc.effective_value(&path), Some(&Value::String("99%".into())));
+        switch(&mut doc, &mut state, "%", "px");
+        assert_eq!(doc.effective_value(&path), Some(&Value::Integer(99)));
     }
 }

@@ -154,7 +154,7 @@ pub(crate) fn editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, form: Form)
                 (Mode::Primary, "the primary monitor", "Only the primary monitor, whichever it is"),
                 (Mode::These, "these:", "The monitors chosen below"),
             ] {
-                if ui.radio(mode == choice, label).on_hover_text(hint).clicked() && mode != choice {
+                if widgets::radio(ui, mode == choice, label).on_hover_text(hint).clicked() && mode != choice {
                     switch(ctx, path, form, mode, &list, choice, &offered);
                 }
             }

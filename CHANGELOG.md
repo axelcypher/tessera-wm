@@ -205,6 +205,11 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: lengths (a rule's `geometry`, the scratchpad size) are a number with a
+  unit choice **px** / **%** next to it instead of one text field; switching the unit keeps the
+  number and changes how it is written (`99` ↔ `"99%"`). `tesserac check` and the settings warn
+  about a rule geometry so small that percent was probably meant (every value at most 100 and the
+  window under 150 × 150 pixels, such as `width = 99, height = 99`).
 * Settings application: the look of Scry's settings, but more compact (see
   [docs/settings.md](docs/settings.md#look)): Scry's colours and accent `#7c5cff` in the light and
   the dark theme (some shades adjusted to keep 4.5:1), Segoe UI Variable Text with Segoe UI
@@ -364,6 +369,20 @@ such as `-rc.1`.
 
 ### Fixed
 
+* Settings application: a damaged Windows font file (Segoe UI, Segoe UI Semibold or Cascadia
+  Mono) no longer stops the window at every start; the file is checked with the parser egui
+  reads it with and tried on a separate drawing context, and the built-in fonts are used
+  instead.
+* Settings application: help lines below fields no longer wrap into the narrow field column
+  (rows of 66–81 px on *General*); they stay on one line (a longer one ends in "…" with the full
+  text as its tooltip), so a row with help is at most 48 px high.
+* Settings application: **Save**, the navigation entries, buttons and combo boxes show the
+  keyboard focus as a 2 px outline in the accent colour; the radio buttons of the monitor lists
+  and the *Start with Windows* check box are drawn like the other check boxes (in the accent
+  colour, the empty edge with 3:1 contrast); a page with errors in the navigation has normal
+  text under the pointer (4.3:1 before in the light theme); an unset render height shows
+  *Default (1080 px)* instead of *Default (1080 px (default))*; the spaces of the pages are
+  defined in one place with the other sizes.
 * Window manager, after a restart: with `window_hiding = "minimize"`, a window that Tessera kept
   minimized and that its application then hid (closed to the tray) was taken over as one Tessera
   had hidden; showing its workspace left a gap where the invisible window was. It is now let go

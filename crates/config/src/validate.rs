@@ -249,8 +249,38 @@ fn rules(c: &mut Checker, cfg: &Config) {
                 "geometry only applies to floating windows; it is ignored with action = \"tile\"",
             );
         }
+        if let Some(hint) = r.geometry.as_ref().and_then(percent_meant) {
+            c.warn(format!("{path}.geometry"), hint);
+        }
         stack_group(c, &path, r);
     }
+}
+
+/// A rule geometry in pixels so small that percent was probably meant: every value at most
+/// 100 px and the window under 150 × 150 px (`width = 99, height = 99` is a window of 99 × 99
+/// pixels; percent is written `"99%"`). The hint names the values in percent.
+fn percent_meant(g: &tessera_core::rules::Geometry) -> Option<String> {
+    use tessera_core::rules::Length;
+    let px = |l: Length| match l {
+        Length::Px(v) => Some(v),
+        Length::Percent(_) => None,
+    };
+    let (width, height) = (px(g.width)?, px(g.height)?);
+    let mut values = vec![("width", width), ("height", height)];
+    for (name, l) in [("x", g.x), ("y", g.y)] {
+        if let Some(l) = l {
+            values.push((name, px(l)?));
+        }
+    }
+    let small = width < 150 && height < 150 && values.iter().all(|(_, v)| (0..=100).contains(v));
+    small.then(|| {
+        let as_percent: Vec<String> = values.iter().map(|(name, v)| format!("{name} = \"{v}%\"")).collect();
+        format!(
+            "the window would be {width} × {height} pixels: numbers are pixels; did you mean percent of the \
+             work area ({})?",
+            as_percent.join(", ")
+        )
+    })
 }
 
 /// `stack` of a rule: a blank group name, or a group for windows that are never stacked.
@@ -1414,11 +1444,33 @@ mod tests {
             ("action = \"float\"", "floating windows are not stacked"),
             ("action = \"ignore\"", "ignored windows are not stacked"),
             ("sticky = true", "sticky windows are not stacked"),
-            ("geometry = { width = 100, height = 100 }", "geometry floats them"),
+            ("geometry = { width = 800, height = 600 }", "geometry floats them"),
         ] {
             let w = warnings(&format!("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\n{setting}"));
             assert_eq!(w.len(), 1, "{setting}: {w:?}");
             assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
+        }
+    }
+
+    /// A rule geometry in pixels so small that percent was probably meant (`99` instead of
+    /// `"99%"`) is pointed out with the values in percent; real pixel sizes, percentages and
+    /// small offsets of a real window are not.
+    #[test]
+    fn a_tiny_geometry_probably_meant_percent() {
+        let rule = |g: &str| format!("[[rules]]\nexe = \"chrome.exe\"\ngeometry = {{ {g} }}");
+        let w = warnings(&rule("width = 99, height = 99, x = 1, y = 1"));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("rules[0].geometry") && w[0].contains("99 × 99 pixels"), "{w:?}");
+        assert!(w[0].contains(r#"width = "99%", height = "99%", x = "1%", y = "1%""#), "{w:?}");
+        assert_eq!(warnings(&rule("width = 50, height = 80")).len(), 1);
+        for fine in [
+            r#"width = "99%", height = "99%", x = "1%", y = "1%""#,
+            "width = 800, height = 600, x = 10, y = 10",
+            "width = 120, height = 400",
+            "width = 99, height = 99, x = 1500, y = 10",
+            r#"width = 99, height = "50%""#,
+        ] {
+            assert!(warnings(&rule(fine)).is_empty(), "{fine}: {:?}", warnings(&rule(fine)));
         }
     }
 

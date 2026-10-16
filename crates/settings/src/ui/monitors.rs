@@ -10,6 +10,7 @@ use crate::strings as s;
 use crate::worker::Job;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 
 fn monitors_path() -> KeyPath {
@@ -25,14 +26,14 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ),
     );
     connected(ui, ctx);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     widgets::section_title(
         ui,
         "Default workspaces",
         Some("Workspace names for monitors without a [[monitors]] entry."),
     );
     generic::field(ui, ctx, &KeyPath::parse("general.default_workspaces"));
-    ui.add_space(14.0);
+    ui.add_space(theme::GROUP_GAP);
     configured(ui, ctx);
 }
 

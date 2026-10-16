@@ -44,6 +44,9 @@ eframe = { version = "0.33.3", default-features = false, features = ["default_fo
 # Decodes the layer and background images of the wallpaper scene preview (eframe depends on it
 # already; BMP needs no further crate).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+# Checks a Windows font file with the parser egui reads it with (eframe depends on it already),
+# so that a damaged file is skipped instead of stopping the first frame.
+ab_glyph = "0.2.32"
 
 [dev-dependencies]
 # Serves a test daemon and FX service in the IPC namespace of a test (tests/ipc_isolation.rs).

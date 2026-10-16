@@ -9,6 +9,7 @@ use crate::choices::{self, Source};
 use crate::keypath::KeyPath;
 use crate::strings as s;
 
+use super::theme;
 use super::widgets::{self, Ctx, MenuItem};
 use super::{generic, monitor_list};
 
@@ -40,10 +41,10 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ),
     );
     layout(ui, ctx);
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     widget_options(ui, ctx);
     overrides(ui, ctx);
-    ui.add_space(14.0);
+    ui.add_space(theme::GROUP_GAP);
     // Colours, fonts and sizes: folded, but open for a jump to one of them (search, problems).
     let shown = ["enabled", "position", "height", "monitors", "left", "center", "right", "widgets", "overrides"];
     let open = ctx.highlight_inside(&bar) && !shown.iter().any(|k| ctx.highlight_inside(&bar.key(*k)));
@@ -256,7 +257,7 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         (Some(k), None) => format!("{} (built-in)", k.name()),
         (None, _) => "unknown".to_owned(),
     };
-    ui.add_space(14.0);
+    ui.add_space(theme::GROUP_GAP);
     ui.horizontal(|ui| {
         let resp = ui.label(RichText::new(format!("Widget \"{selected}\"")).strong().size(widgets::SECTION_SIZE));
         ctx.take_highlight(&wp, &resp);
@@ -277,7 +278,7 @@ fn widget_options(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     );
     let skip: Vec<&str> = GESTURES.iter().map(|(k, _)| *k).collect();
     generic::section(ui, ctx, &wp, &skip);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.label(RichText::new("Mouse actions").strong());
     widgets::grid(ui, (&wp, "actions"), |ui| {
         for (key, label) in GESTURES {
