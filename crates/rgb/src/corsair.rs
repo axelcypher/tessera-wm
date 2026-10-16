@@ -716,4 +716,13 @@ mod tests {
         let mut channel = Channel::new(Box::new(Stalling(None)));
         assert!(channel.exchange(CMD_STATUS, Some(SUB_STATUS), &[]).unwrap().is_some());
     }
+
+    /// P5v11-N1: reports that are no reply, without a pause, end the wait at its deadline.
+    #[test]
+    fn a_flood_of_other_reports_ends_at_the_deadline() {
+        let mut channel = Channel::new(Box::new(crate::hid::Flood(vec![0; 2])));
+        let t = Instant::now();
+        assert!(channel.exchange(CMD_STATUS, Some(SUB_STATUS), &[]).unwrap().is_none());
+        assert!(t.elapsed() < REPLY_TIMEOUT + Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 }

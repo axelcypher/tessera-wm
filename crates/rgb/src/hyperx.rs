@@ -696,4 +696,13 @@ mod tests {
         assert_eq!(lighting(&HidDevice { interface: Some(0), usage: 0x0001, ..two_s.clone() }), None);
         assert_eq!(lighting(&HidDevice { input_len: 0, ..two_s }), None);
     }
+
+    /// P5v11-N1: reports that are no echo, without a pause, end the wait at its deadline.
+    #[test]
+    fn a_flood_of_other_reports_ends_at_the_deadline() {
+        let mut link = crate::hid::Flood(vec![0; 64]);
+        let t = Instant::now();
+        assert!(!exchange(&mut link, &[0x01, 0x02]).unwrap());
+        assert!(t.elapsed() < REPLY_TIMEOUT + Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 }

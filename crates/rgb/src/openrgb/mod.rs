@@ -19,6 +19,8 @@
 //! being driven (their device was removed from the configuration) are set to black once.
 
 pub(crate) mod protocol;
+#[cfg(test)]
+mod review_p5a11;
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -436,6 +438,20 @@ struct Packet {
     body: Vec<u8>,
 }
 
+/// A wait for packets until a deadline ([`Conn::recv`]), over one or more calls.
+#[derive(Debug)]
+struct Wait {
+    deadline: Instant,
+    /// The read after the deadline was made: nothing more is read.
+    over: bool,
+}
+
+impl Wait {
+    const fn new(deadline: Instant) -> Self {
+        Self { deadline, over: false }
+    }
+}
+
 /// A connection with packet framing.
 #[derive(Debug)]
 struct Conn {
@@ -541,11 +557,21 @@ impl Conn {
         self.parse()
     }
 
-    /// Waits for the next packet until `deadline` (`None` on timeout). Reads are non-blocking,
-    /// with a short pause while nothing is waiting, which also keeps the stop request responsive.
-    fn recv(&mut self, deadline: Instant, stop: &AtomicBool) -> Result<Option<Packet>, WorkerError> {
+    /// Waits for the next packet until the deadline of `wait` (`None` on timeout). Reads are
+    /// non-blocking, with a short pause while nothing is waiting, which also keeps the stop
+    /// request responsive.
+    ///
+    /// Every read is followed by a look at the deadline. A read that began after it is the last
+    /// one of `wait` ([`Wait::over`]): an answer that arrived while this thread stood still past
+    /// the deadline (a loaded machine) is still taken, and a server that keeps sending other
+    /// packets cannot make the wait last longer (later calls with the same `wait` only hand out
+    /// the packets read already).
+    fn recv(&mut self, wait: &mut Wait, stop: &AtomicBool) -> Result<Option<Packet>, WorkerError> {
         if let Some(p) = self.parse()? {
             return Ok(Some(p));
+        }
+        if wait.over {
+            return Ok(None);
         }
         self.nonblocking(|conn| {
             loop {
@@ -555,15 +581,15 @@ impl Conn {
                 if stop.load(Ordering::Acquire) {
                     return Err(WorkerError::Stopped);
                 }
-                // Read first, then judge the deadline: an answer that arrived while this thread
-                // stood still past it (a loaded machine) is still taken.
-                if conn.read_into_buffer()? {
-                    continue;
+                let expired = Instant::now() >= wait.deadline;
+                let got = conn.read_into_buffer()?;
+                if expired {
+                    wait.over = true;
+                    return conn.parse();
                 }
-                if Instant::now() >= deadline {
-                    return Ok(None);
+                if !got {
+                    std::thread::sleep(RECV_PAUSE);
                 }
-                std::thread::sleep(RECV_PAUSE);
             }
         })
     }
@@ -576,7 +602,8 @@ impl Conn {
         deadline: Instant,
         stop: &AtomicBool,
     ) -> Result<Option<Vec<u8>>, WorkerError> {
-        while let Some(p) = self.recv(deadline, stop)? {
+        let mut wait = Wait::new(deadline);
+        while let Some(p) = self.recv(&mut wait, stop)? {
             if p.header.id == id && dev_idx.is_none_or(|i| i == p.header.dev_idx) {
                 return Ok(Some(p.body));
             }
@@ -593,7 +620,8 @@ impl Conn {
         let deadline = Instant::now() + LINGER;
         // The worker is stopping already; this wait is bounded by LINGER instead.
         let never = AtomicBool::new(false);
-        while let Ok(Some(_)) = self.recv(deadline, &never) {}
+        let mut wait = Wait::new(deadline);
+        while let Ok(Some(_)) = self.recv(&mut wait, &never) {}
     }
 }
 
@@ -1318,7 +1346,7 @@ mod tests {
     fn waiting_leaves_no_receive_timeout_behind() {
         let (mut conn, mut server) = pair();
         let never = AtomicBool::new(false);
-        assert!(conn.recv(Instant::now() + Duration::from_millis(30), &never).unwrap().is_none());
+        assert!(conn.recv(&mut Wait::new(Instant::now() + Duration::from_millis(30)), &never).unwrap().is_none());
         assert_eq!(conn.stream.read_timeout().unwrap(), None);
         // A packet that comes after many empty reads arrives whole.
         let writer = std::thread::spawn(move || {
@@ -1326,7 +1354,7 @@ mod tests {
             server.write_all(&protocol::testing::packet(7, 9999, &[1, 2, 3])).unwrap();
             server
         });
-        let p = conn.recv(Instant::now() + Duration::from_secs(60), &never).unwrap().unwrap();
+        let p = conn.recv(&mut Wait::new(Instant::now() + Duration::from_secs(60)), &never).unwrap().unwrap();
         assert_eq!((p.header.dev_idx, p.header.id, p.body), (7, 9999, vec![1, 2, 3]));
         let mut server = writer.join().unwrap();
         assert_eq!(conn.stream.read_timeout().unwrap(), None);
@@ -1388,7 +1416,7 @@ mod tests {
                     let give_up = Instant::now() + span + Duration::from_secs(60);
                     let end = loop {
                         assert!(Instant::now() < give_up, "the connection did not end ({next} packets)");
-                        match conn.recv(Instant::now() + Duration::from_millis(1), &never) {
+                        match conn.recv(&mut Wait::new(Instant::now() + Duration::from_millis(1)), &never) {
                             Ok(Some(p)) => {
                                 assert_eq!(p.header.dev_idx, next, "lost or reordered");
                                 next += 1;
@@ -1420,7 +1448,33 @@ mod tests {
         // Until the packet is there (a blocking peek on a clone of the client's socket).
         conn.stream.try_clone().unwrap().peek(&mut [0u8; 1]).unwrap();
         let never = AtomicBool::new(false);
-        let p = conn.recv(Instant::now(), &never).unwrap().unwrap();
+        let p = conn.recv(&mut Wait::new(Instant::now()), &never).unwrap().unwrap();
         assert_eq!((p.header.dev_idx, p.header.id, p.body), (3, 9999, vec![1]));
+    }
+
+    /// P5v11-N1: a wait that keeps getting other packets ends at its deadline: the packets read
+    /// once it passed are handed out, then `recv` returns `None` without reading more.
+    #[test]
+    fn a_wait_reads_once_after_its_deadline() {
+        let (mut conn, mut server) = pair();
+        let flood = {
+            let mut block = Vec::new();
+            while block.len() < 64 * 1024 {
+                block.extend_from_slice(&protocol::testing::packet(0, 9999, &[7; 100]));
+            }
+            std::thread::spawn(move || while server.write_all(&block).is_ok() {})
+        };
+        let never = AtomicBool::new(false);
+        let mut wait = Wait::new(Instant::now() + Duration::from_millis(100));
+        let t = Instant::now();
+        let mut packets = 0u32;
+        while conn.recv(&mut wait, &never).unwrap().is_some() {
+            packets += 1;
+            assert!(t.elapsed() < Duration::from_secs(5), "{packets} packets, still waiting");
+        }
+        assert!(wait.over);
+        assert!(conn.recv(&mut wait, &never).unwrap().is_none(), "nothing is read after the last read");
+        drop(conn);
+        let _ = flood.join();
     }
 }

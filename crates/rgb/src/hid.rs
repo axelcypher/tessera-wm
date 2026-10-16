@@ -209,6 +209,22 @@ pub(crate) trait HidLink: Send {
     }
 }
 
+/// A device that answers every read at once with `0` (tests): a flood of reports that are not
+/// the awaited reply. A wait for a reply must still end at its deadline.
+#[cfg(test)]
+pub(crate) struct Flood(pub Vec<u8>);
+
+#[cfg(test)]
+impl HidLink for Flood {
+    fn write(&mut self, _data: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn read(&mut self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        Ok(Some(self.0.clone()))
+    }
+}
+
 /// Lists and opens HID interfaces.
 pub(crate) trait HidBus: Send + Sync {
     /// The HID interfaces `filter` accepts. Strings are only read for those.

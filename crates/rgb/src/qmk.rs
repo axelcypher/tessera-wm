@@ -654,4 +654,13 @@ mod tests {
         assert!(layout_points(r#"{"rgb_matrix": {"layout": [{"x": 1}]}}"#).unwrap_err().contains("LED 0"));
         assert_eq!(strict_json(r#"{"a": "x // y, ]", "b": [1,],}"#), r#"{"a": "x // y, ]", "b": [1]}"#);
     }
+
+    /// P5v11-N1: reports that are no reply, without a pause, end the wait at its deadline.
+    #[test]
+    fn a_flood_of_other_reports_ends_at_the_deadline() {
+        let mut link = crate::hid::Flood(vec![0; REPORT_LEN + 1]);
+        let t = Instant::now();
+        assert_eq!(request(&mut link, |_| None::<()>), Ok(None));
+        assert!(t.elapsed() < REPLY_TIMEOUT + Duration::from_secs(2), "{:?}", t.elapsed());
+    }
 }
