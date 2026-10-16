@@ -244,8 +244,6 @@ enum Req {
     Move(Rect),
     /// `SetForegroundWindow`; the activation is processed after the requests queued before it.
     Activate,
-    /// `SetWindowPlacement` dropping `WPF_RESTORETOMAXIMIZED` of a minimized window.
-    RestoreToNormal,
     /// `PostMessage(WM_CLOSE)`.
     Close,
 }
@@ -407,6 +405,9 @@ enum StyleOp {
     Titlebar(bool),
     RestoreTitlebar,
     Forget,
+    /// `StyleCmd::RestoreToNormal`: a minimized window restores to its normal state (waits while
+    /// the window does not respond).
+    RestoreToNormal,
 }
 
 /// Mirror of the daemon's effect executor (`win::platform::WinPlatform`), its mover thread
@@ -438,8 +439,6 @@ struct Executor {
     deferred_restore: BTreeSet<WindowId>,
     /// Hidden windows whose maximization must end when shown.
     deferred_unmaximize: BTreeSet<WindowId>,
-    /// `WinPlatform::placement_pending`.
-    placement_pending: BTreeSet<WindowId>,
     /// `WinPlatform::earlier_targets`.
     earlier_targets: BTreeMap<WindowId, EarlierTargets>,
     /// Windows the style worker made layered.
@@ -1017,12 +1016,6 @@ impl Sim {
                     self.activate(w);
                 }
             }
-            Req::RestoreToNormal => {
-                if f.minimized {
-                    let o = self.windows.get_mut(&w).expect("exists");
-                    o.restore_maximized = false;
-                }
-            }
             Req::Close => match o.kind {
                 Kind::Tray => self.app_hide(w),
                 _ => self.destroy(w),
@@ -1211,17 +1204,6 @@ impl Sim {
         let hidden_by = self.exec.hidden.remove(&w);
         let unmaximize = self.exec.deferred_unmaximize.remove(&w);
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
-        // `WinPlatform::show`: restored behind the change of its placement (the style worker's
-        // requests and the window's own run in one queue here).
-        let behind_placement = self.exec.placement_pending.remove(&w)
-            && f.minimized
-            && (self.exec.deferred_restore.contains(&w) || (hidden_by == Some(HidingBehaviour::Minimize) && shown));
-        if behind_placement {
-            self.exec.deferred_restore.remove(&w);
-            self.post(w, Req::ShowNoActivate, Why::Layout);
-            self.exec.restoring.insert(w);
-            return;
-        }
         let unhide = hidden_by == Some(HidingBehaviour::Hide) || (hidden_by.is_none() && !f.visible);
         let posted = if self.exec.deferred_restore.remove(&w) {
             self.post(w, Req::ShowNoActivate, Why::User);
@@ -1268,11 +1250,10 @@ impl Sim {
     fn exec_unmaximize(&mut self, w: WindowId) {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
         if self.exec.hidden.get(&w) == Some(&HidingBehaviour::Minimize) && f.minimized {
-            // Minimized by Tessera: the placement changes now; still marked (`unmaximize_now`
-            // at the show if the change has not run by then).
-            self.post(w, Req::RestoreToNormal, Why::Layout);
+            // Minimized by Tessera: the placement changes now, on the style worker; still marked
+            // (`unmaximize_now` at the show if the change has not run by then).
+            self.submit_style(w, StyleOp::RestoreToNormal);
             self.exec.deferred_unmaximize.insert(w);
-            self.exec.placement_pending.insert(w);
         } else if self.exec.hidden.contains_key(&w) || !f.visible {
             self.exec.deferred_unmaximize.insert(w);
         } else {
@@ -1285,7 +1266,7 @@ impl Sim {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
         let restores_maximized = self.windows.get(&w).is_some_and(|o| o.restore_maximized);
         if f.minimized && !restoring {
-            self.post(w, Req::RestoreToNormal, Why::Layout);
+            self.submit_style(w, StyleOp::RestoreToNormal);
         } else if (f.minimized && restores_maximized) || f.maximized {
             self.post(w, Req::ShowNoActivate, Why::Layout);
             if let Some(rect) = self.exec.targets.get(&w).copied() {
@@ -1367,6 +1348,20 @@ impl Sim {
     /// but does not respond (`win::worker`: `set_alpha`, `reset_alpha`, `set_caption`).
     fn style_execute(&mut self, w: WindowId, op: StyleOp) -> bool {
         self.touch(w);
+        if op == StyleOp::RestoreToNormal {
+            // `win::worker::restore_to_normal`: only a minimized window that restores to the
+            // maximized state is changed (the state is read again right before the change, so a
+            // window restored meanwhile is left as it is).
+            let Some(o) = self.windows.get_mut(&w) else { return true };
+            if !o.info.flags.minimized || !o.restore_maximized {
+                return true;
+            }
+            if o.hung {
+                return false;
+            }
+            o.restore_maximized = false;
+            return true;
+        }
         let exec = &mut self.exec;
         let mut confirm = false;
         match (self.windows.get_mut(&w), op) {
@@ -1378,7 +1373,7 @@ impl Sim {
                 exec.layered.remove(&w);
             }
             (None, StyleOp::Titlebar(true) | StyleOp::RestoreTitlebar) => confirm = true,
-            (None, _) => {}
+            (None, _) | (Some(_), StyleOp::RestoreToNormal) => {}
             (Some(o), StyleOp::Alpha(Some(a))) => {
                 if !exec.layered.contains(&w) {
                     if o.layered {
@@ -1537,7 +1532,6 @@ impl Platform for Sim {
         self.exec.deferred.remove(&window);
         self.exec.deferred_restore.remove(&window);
         self.exec.deferred_unmaximize.remove(&window);
-        self.exec.placement_pending.remove(&window);
         self.exec.unhiding.remove(&window);
         self.exec.restoring.remove(&window);
         if let Some(old) = self.exec.targets.remove(&window) {
@@ -3619,3 +3613,7 @@ mod tests_p3v5;
 /// The tests of the phase 3 review, attempt 6 (they use the simulation).
 #[path = "tests_p3v6.rs"]
 mod tests_p3v6;
+
+/// The tests of the phase 3 review, attempt 7 (they use the simulation).
+#[path = "tests_p3v7.rs"]
+mod tests_p3v7;

@@ -563,7 +563,7 @@ tool windows and popups are ignored, see [Actions](#actions)).
 | `enforce` | `"initial"` \| `"always"` |  | When the placement (`workspace`/`monitor`) is applied. |
 | `exe` | matcher |  | Condition on the executable file name, e.g. `firefox.exe`. |
 | `follow` | bool |  | Switch to the target workspace when the window opens there. |
-| `geometry` | Geometry |  | Fixed geometry for floating windows (implies `action = "float"` if no action is set). |
+| `geometry` | Geometry |  | Fixed geometry for floating windows (implies `action = "float"` if no action is set; with `action = "manage"` the window floats even where the heuristics would ignore it). |
 | `monitor` | name or index |  | Monitor the window is placed on (index or configured monitor name). |
 | `name` | string |  | Optional human readable name, used in logs and the settings UI. |
 | `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
@@ -604,10 +604,17 @@ Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-i
 | `action` | Meaning |
 |---|---|
 | `"ignore"` | Never manage the window. Wins over every other rule. |
-| `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, ...) and tile it. |
-| `"tile"` | Like `manage`. |
-| `"float"` | Manage the window as a floating window. |
+| `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, popup, ...) and tile it; with a `geometry` (or `sticky = true`) it floats. |
+| `"tile"` | Like `manage`, always tiled. |
+| `"float"` | Float the window if the heuristics manage it. Popups, menus, notifications, tool windows and other windows the heuristics ignore stay unmanaged and untouched, also with a `geometry`, `workspace` or `monitor` in the rule. |
 | (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |
+
+`float` decides *how* a window is managed, not *whether* (like komorebi's
+`floating_applications`): a rule such as `exe = "chrome.exe"`, `action = "float"` with a
+`geometry` floats Chrome's windows, but leaves its download bubble, menus and other popups where
+Chrome puts them. To take a window the heuristics ignore and let it float, use
+`action = "manage"` with a `geometry` (or `sticky = true`), narrowed down to that window, for
+example by its `class` or `title`.
 
 Your actions also win over the community rules, with one exception: a community `ignore` that
 concerns only some windows of an application (for instance its dialogs, by their class) gives
@@ -683,7 +690,9 @@ Tessera places a window, and stacks it, in these cases:
   changes its title, or right away for a rule added with a command such as `workspace-rule`).
   The window joins the stack behind the window in front: what you see and
   the focus do not change. If you are working in the window itself and the stack is on screen,
-  it comes to the front of the stack and keeps the focus.
+  it comes to the front of the stack and keeps the focus; if the workspace is not on screen, the
+  focus goes to the next window of the workspace you are on, as with `send-to-workspace` (also
+  for a window without a group).
 
 These do not place the window, so it keeps its tile: restoring it from the minimized state,
 its return from another virtual desktop, `toggle-float` back to tiling, a reload of the
@@ -1385,6 +1394,8 @@ workspaces = [{ name = "chat", layout = "rows" }]
 
 [[rules]]
 title = { contains = "Picture-in-Picture" }
+# `manage`: also if the browser makes it a popup or tool window; it floats (geometry, sticky).
+action = "manage"
 sticky = true
 geometry = { x = "70%", y = "70%", width = "28%", height = "25%" }
 

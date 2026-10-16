@@ -2781,17 +2781,17 @@
           "const": "ignore"
         },
         {
-          "description": "Manage the window even if the default heuristics would not (tiled).",
+          "description": "Manage the window even if the default heuristics would not (empty title, tool window,\npopup, ...): tiled, or floating with a `geometry` or `sticky = true`.",
           "type": "string",
           "const": "manage"
         },
         {
-          "description": "Manage the window as a tiled window.",
+          "description": "Manage the window as a tiled window, even if the default heuristics would not.",
           "type": "string",
           "const": "tile"
         },
         {
-          "description": "Manage the window as a floating window.",
+          "description": "Manage the window as a floating window if the default heuristics manage it: popups, menus,\ntool and no-activate windows of the application stay unmanaged (`manage` with a\n`geometry` takes them as floating windows).",
           "type": "string",
           "const": "float"
         }

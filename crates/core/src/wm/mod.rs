@@ -302,6 +302,9 @@ pub struct WindowManager {
     /// Parked windows that held the native maximization marker of their workspace when they were
     /// parked (see `park`, `unpark`).
     parked_maximized: BTreeSet<WindowId>,
+    /// Windows reported maximized on screen while the guard of `restore_native` is on (see
+    /// `update_info`, `apply_positions`).
+    maximized_in_guard: BTreeSet<WindowId>,
     /// Windows that minimize-hiding keeps minimized and that their application hid on top (e.g.
     /// closed to the tray). They stay in place; when their workspace becomes visible they are
     /// released instead of being shown.
@@ -373,6 +376,7 @@ impl WindowManager {
             titlebar_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
             parked_maximized: BTreeSet::new(),
+            maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
             settings,
@@ -920,6 +924,7 @@ impl WindowManager {
     fn restore_native(&mut self, w: WindowId) {
         self.effects.push(Effect::Unmaximize(w));
         self.unmaximizing.insert(w, self.now_ms + UNMAXIMIZE_GUARD_MS);
+        self.maximized_in_guard.remove(&w);
         self.applied.remove(&w);
     }
 
@@ -1075,6 +1080,7 @@ impl WindowManager {
         self.detach(w);
         self.app_hidden.remove(&w);
         self.parked_maximized.remove(&w);
+        self.maximized_in_guard.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1605,6 +1611,17 @@ impl WindowManager {
                 continue;
             }
             if tiled && self.applied.get(&w) == Some(&rect) {
+                continue;
+            }
+            if tiled
+                && self.maximized_in_guard.contains(&w)
+                && self.unmaximizing.get(&w).is_some_and(|until| *until >= self.now_ms)
+            {
+                // Reported maximized on screen after Tessera asked it to leave the maximized state:
+                // the report counts as stale while the request is on its way, but the user may
+                // have maximized it again meanwhile. Positioned once the report of the restore
+                // arrives; still maximized after the guard, it gets the marker with the next
+                // reconciliation. A maximized window is never moved into a tile.
                 continue;
             }
             if !tiled {

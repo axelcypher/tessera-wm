@@ -17,7 +17,7 @@
 #[test]
 fn p1v8_rv4_delays_workspace_moved_right_after_toggle_maximize() {
     assert_eq!([COMMANDS[21], COMMANDS[61]], ["toggle-maximize", "cycle-move-workspace-to-monitor next"]);
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Hide,
         &[
             Op4::Ext(Op3::Base(Op::Delay(false))),
@@ -288,11 +288,11 @@ fn p1v8_maximized_window_brought_to_the_front_by_a_release_keeps_its_maximizatio
 /// (`focus-workspace 0`, command 24) and its application hides it while the echoes are still
 /// pending; then Tessera restarts. The harness took the window for one on the daemon's recovery
 /// list (the old instance had hidden it) and showed it; the daemon's list no longer holds a
-/// window Tessera showed again (the list of the harness is `exec_hidden` now). The delays only
-/// take effect with `RV4_DELAYS`.
+/// window Tessera showed again (the list of the harness is `exec_hidden` now). The test switches
+/// the delays on itself.
 #[test]
 fn p1v8_rv4_delays_window_hidden_by_its_application_after_tesseras_show_stays_hidden() {
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Hide,
         &[
             Op4::Ext(Op3::Base(Op::Monitors(0))),
@@ -310,11 +310,11 @@ fn p1v8_rv4_delays_window_hidden_by_its_application_after_tesseras_show_stays_hi
 /// (`focus-workspace 1`, command 25), the shell moves it to another virtual desktop before the
 /// echo arrives, and the echo comes after its expectation expired (`TimeJump`). It was taken for
 /// a minimize of the user's (`on_minimized` of a parked window), and after a restart the window,
-/// minimized and cloaked, was not adopted (`adopt_minimized` judged it as cloaked). The delays
-/// only take effect with `RV4_DELAYS`.
+/// minimized and cloaked, was not adopted (`adopt_minimized` judged it as cloaked). The test
+/// switches the delays on itself.
 #[test]
 fn p1v8_rv4_delays_parked_window_minimized_by_tessera_stays_managed_after_a_restart() {
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Minimize,
         &[
             Op4::Ext(Op3::Base(Op::Delay(false))),
@@ -372,7 +372,7 @@ fn p1v8_released_window_is_restored_after_a_monitor_change_and_a_restart() {
 #[test]
 fn p1v8_rv4_delays_ambiguous_minimize_of_the_user_then_unmanage() {
     assert_eq!([COMMANDS[56], COMMANDS[47]], ["close-workspace", "unmanage"]);
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Minimize,
         &[
             Op4::Ext(Op3::Base(Op::Delay(false))),
@@ -393,7 +393,7 @@ fn p1v8_rv4_delays_ambiguous_minimize_of_the_user_then_unmanage() {
 #[test]
 fn p1v8_rv4_delays_maximized_again_right_after_tesseras_unmaximize() {
     assert_eq!(COMMANDS[19], "toggle-float");
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Hide,
         &[
             Op4::Ext(Op3::Base(Op::Delay(false))),
@@ -416,7 +416,7 @@ fn p1v8_rv4_delays_maximized_again_right_after_tesseras_unmaximize() {
 #[test]
 fn p1v8_rv4_delays_two_maximizations_before_the_first_report() {
     assert_eq!(COMMANDS[21], "toggle-maximize");
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Minimize,
         &[
             Op4::Ext(Op3::Base(Op::Spawn(2))),
@@ -438,7 +438,7 @@ fn p1v8_rv4_delays_two_maximizations_before_the_first_report() {
 #[test]
 fn p1v8_rv4_delays_application_shows_and_hides_a_window_before_the_notifications_arrive() {
     assert_eq!(COMMANDS[36], "move-workspace-to-monitor 1");
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Hide,
         &[
             Op4::Ext(Op3::Base(Op::Delay(false))),
@@ -457,7 +457,7 @@ fn p1v8_rv4_delays_application_shows_and_hides_a_window_before_the_notifications
 #[test]
 fn p1v8_rv4_delays_application_hides_a_window_tessera_shows_before_it_hears_of_it() {
     assert_eq!(COMMANDS[60], "toggle-window-container-behaviour");
-    run_ops4(
+    run_ops4_delays(
         HidingBehaviour::Hide,
         &[
             Op4::Ext(Op3::Base(Op::Spawn(9))),

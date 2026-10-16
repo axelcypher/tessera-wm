@@ -76,12 +76,24 @@ impl WindowManager {
         let w = info.id;
         if !info.flags.maximized {
             self.unmaximizing.remove(&w);
+            self.maximized_in_guard.remove(&w);
         }
         // A restore Tessera requested has not been applied yet: the report is stale. The stored
         // information keeps the reported state, so that the platform notices (and reports) the
         // moment the window really leaves the maximized state.
         let now = self.now_ms;
-        let maximized = info.flags.maximized && !self.unmaximizing.get(&w).is_some_and(|until| *until >= now);
+        let guarded = self.unmaximizing.get(&w).is_some_and(|until| *until >= now);
+        let maximized = info.flags.maximized && !guarded;
+        if guarded
+            && info.flags.maximized
+            && info.flags.visible
+            && !info.flags.minimized
+            && self.windows.contains_key(&w)
+        {
+            // Stale, or the user maximized it again: not positioned into a tile meanwhile (see
+            // `apply_positions`).
+            self.maximized_in_guard.insert(w);
+        }
         let Some(m) = self.windows.get_mut(&w) else { return };
         let previous = m.info.clone();
         m.info = info.clone();
@@ -779,8 +791,10 @@ impl WindowManager {
         if current == Some((tm, tw)) || current.is_none() {
             return;
         }
-        // The window the user works in, moved to a visible workspace, stays in view.
-        let in_view = self.focused_window() == Some(w) && self.is_workspace_visible(tm, tw);
+        // The window the user works in, moved to a visible workspace, stays in view; moved out of
+        // view, the focus stays on the workspace it leaves (like `send-to-workspace`).
+        let was_focused = self.focused_window() == Some(w);
+        let in_view = was_focused && self.is_workspace_visible(tm, tw);
         let loc = self.detach_for_move(w);
         // A tiled window of a stack group joins the group's stack on the target workspace.
         let joined = match (&loc, outcome.stack.as_deref()) {
@@ -810,6 +824,8 @@ impl WindowManager {
         if in_view {
             self.focus_location_of(w);
             self.request_focus(Some(w), false);
+        } else if was_focused {
+            self.request_focus(None, false);
         }
         self.changed("rule-enforced");
     }
