@@ -171,7 +171,8 @@ pub enum Command {
     ToggleCrossMonitorMoveBehaviour,
     /// Re-apply all window positions and decorations.
     Retile,
-    /// Force the foreground window to be managed.
+    /// Force the foreground window to be managed (never click-through windows, drag images and
+    /// windows smaller than 8 px, see [`crate::rules::never_managed`]).
     Manage,
     /// Stop managing the focused window.
     Unmanage,
@@ -396,7 +397,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Toggle between insert and swap when moving across monitors",
     ),
     spec("retile", "", "Global", "Re-apply all window positions"),
-    spec("manage", "", "Window", "Force the foreground window to be managed"),
+    spec(
+        "manage",
+        "",
+        "Window",
+        "Force the foreground window to be managed, except click-through windows, drag images and windows smaller than 8 px (see the rule actions in configuration.md)",
+    ),
     spec("unmanage", "", "Window", "Stop managing the focused window"),
     spec("close", "", "Window", "Close the focused window"),
     spec("minimize", "", "Window", "Minimize the focused window"),

@@ -1651,6 +1651,25 @@ const DRAG_IMAGE_CLASSES: [&str; 1] = ["SysDragImage"];
 /// Windows narrower or lower than this (pixels) are not managed: nothing to arrange.
 const MIN_WINDOW_SIZE: i32 = 8;
 
+/// Why a window is never managed, also not by a `manage` rule or the `manage` command: clicks go
+/// through it (overlays, drag images), it is the drag image of the shell, or it is too small to
+/// arrange. Tessera must not move such windows or put them into a stack (an application's drag
+/// image appears and goes away many times during a drag).
+#[must_use]
+pub fn never_managed(w: &WindowInfo) -> Option<&'static str> {
+    if w.flags.transparent {
+        return Some("click-through window (WS_EX_TRANSPARENT)");
+    }
+    if DRAG_IMAGE_CLASSES.iter().any(|c| w.class.eq_ignore_ascii_case(c)) {
+        return Some("drag image");
+    }
+    if w.rect != crate::geometry::Rect::default() && (w.rect.width < MIN_WINDOW_SIZE || w.rect.height < MIN_WINDOW_SIZE)
+    {
+        return Some("too small");
+    }
+    None
+}
+
 /// Decides whether and how a window is managed, combining rule results and heuristics.
 #[must_use]
 pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) -> Eligibility {
@@ -1676,19 +1695,8 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
         // Managed once it is restored (a restore event re-evaluates it).
         return Eligibility::Ignore("minimized");
     }
-    // Never managed, also not by `manage`: windows clicks go through (overlays, drag images),
-    // the drag image of the shell, and windows too small to arrange. Tessera must not move them
-    // or put them into a stack (an application's drag image appears and goes away many times
-    // during a drag).
-    if w.flags.transparent {
-        return Eligibility::Ignore("click-through window (WS_EX_TRANSPARENT)");
-    }
-    if DRAG_IMAGE_CLASSES.iter().any(|c| w.class.eq_ignore_ascii_case(c)) {
-        return Eligibility::Ignore("drag image");
-    }
-    if w.rect != crate::geometry::Rect::default() && (w.rect.width < MIN_WINDOW_SIZE || w.rect.height < MIN_WINDOW_SIZE)
-    {
-        return Eligibility::Ignore("too small");
+    if let Some(reason) = never_managed(w) {
+        return Eligibility::Ignore(reason);
     }
     // `float` and `tile` decide how a window is managed, not whether: popups, menus, drag images
     // and notifications of an application with an `exe`-wide rule stay with the heuristics

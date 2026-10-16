@@ -4612,3 +4612,6 @@ include!("tests_p13v4.rs");
 
 // VS Code drag image and short-lived windows (user report of 2026-10-17).
 include!("tests_drag.rs");
+
+// Tests of the phase 1 review, attempt 11 (and the core part of phase 3, attempt 10).
+include!("tests_p1v11.rs");

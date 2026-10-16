@@ -900,23 +900,32 @@ impl WindowManager {
                 if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
                     let before = ws.container_index_of(w).map(|ci| {
                         let front = ws.containers().get(ci).is_some_and(|c| c.focused_window() == w);
-                        (ci, front, ws.focused_index() == ci)
+                        (ci, front, ws.focused_index() == ci && ws.focused_floating.is_none())
                     });
-                    let previous = history.iter().copied().find(|x| *x != w && ws.container_index_of(*x).is_some());
-                    let same_stack =
-                        previous.is_some_and(|p| before.is_some_and(|(ci, ..)| ws.container_index_of(p) == Some(ci)));
+                    // The window shown in front of the stack before (the latest one of the stack in
+                    // the history), and the window that had the focus of the workspace before, a
+                    // tiled or a floating one.
+                    let in_stack = before.and_then(|(ci, ..)| {
+                        history.iter().copied().find(|x| *x != w && ws.container_index_of(*x) == Some(ci))
+                    });
+                    let previous = history.iter().copied().find(|x| {
+                        *x != w && (ws.container_index_of(*x).is_some() || ws.floating.iter().any(|f| f.id == *x))
+                    });
                     ws.remove_window(w);
-                    if let (Some(p), Some((_, front, focused))) = (previous, before)
-                        && let Some(pi) = ws.container_index_of(p)
-                    {
+                    if let Some((_, front, focused)) = before {
                         if front
-                            && same_stack
+                            && let Some(p) = in_stack
+                            && let Some(pi) = ws.container_index_of(p)
                             && let Some(c) = ws.container_mut(pi)
                         {
                             c.focus_window(p);
                         }
-                        if focused {
-                            ws.set_focused(pi);
+                        if focused && let Some(p) = previous {
+                            if let Some(pi) = ws.container_index_of(p) {
+                                ws.set_focused(pi);
+                            } else if ws.floating.iter().any(|f| f.id == p) {
+                                ws.focused_floating = Some(p);
+                            }
                         }
                     }
                 }
@@ -1084,6 +1093,20 @@ impl WindowManager {
     /// them again (see `release_app_hidden`).
     pub fn released_minimized(&self) -> impl Iterator<Item = WindowId> + '_ {
         self.released_minimized.keys().copied()
+    }
+
+    /// The platform reports that an [`Effect::Show`] or [`Effect::Hide`] of a window Tessera hides
+    /// by minimizing is not echoed: it skipped the show (its application hid the window since
+    /// Tessera minimized it), or the window was minimized already when it was hidden. The
+    /// restore or minimize expected for it is dropped, so a later notification (its application
+    /// restoring it) is not taken for that echo.
+    pub fn not_echoed(&mut self, effect: &Effect) {
+        let (w, kind) = match *effect {
+            Effect::Show(w) => (w, PendingKind::Restore),
+            Effect::Hide(w) => (w, PendingKind::Minimize),
+            _ => return,
+        };
+        self.consume(w, kind);
     }
 
     /// A window that Tessera hid by minimizing, and that its application hid on top (it is
@@ -1590,6 +1613,8 @@ impl WindowManager {
                 }
             }
             let focused = ws.focused_index();
+            // A focused floating window has the focus of the workspace, not its focused stack.
+            let floating_focus = ws.focused_floating.is_some();
             for (ci, c) in ws.containers().iter().enumerate() {
                 let w = c.focused_window();
                 if !ws.tiling {
@@ -1621,7 +1646,7 @@ impl WindowManager {
                         rect: Rect::new(r.x, r.y, r.width, bar_height),
                         tabs,
                         focused: c.focused_index(),
-                        active: monitor_focused && ci == focused,
+                        active: monitor_focused && !floating_focus && ci == focused,
                     });
                     r = Rect::new(r.x, r.y + bar_height, r.width, r.height - bar_height);
                 }
