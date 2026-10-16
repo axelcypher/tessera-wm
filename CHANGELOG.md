@@ -356,10 +356,14 @@ such as `-rc.1`.
 * **Behaviour of existing configurations:** `action = "tile"` no longer forces management. Like
   `float`, it decides *how* a window that the heuristics manage is managed (tiled, also a dialog
   they would float); only `action = "manage"` and the `manage` command take windows the
-  heuristics ignore (tool windows, popups, windows without a title). A rule that relied on
-  `tile` for such a window needs `action = "manage"`. Windows that let clicks through
-  (`WS_EX_TRANSPARENT`), drag images (class `SysDragImage`) and windows smaller than 8 pixels
-  are never managed, also not by `manage`.
+  heuristics ignore: tool windows, popups, windows without a title, owned windows (such as the
+  file dialogs of an application that an `exe`-wide `tile` used to tile), windows with
+  `WS_EX_NOACTIVATE`, and layered windows (`WS_EX_LAYERED`, such as an Electron window with
+  `transparent: true`) without the option `layered`. A rule that relied on `tile` for such a
+  window needs `action = "manage"` (for a layered window, the option `layered` is enough).
+  Windows that let clicks through (`WS_EX_TRANSPARENT`), drag images (class `SysDragImage`) and
+  windows smaller than 8 pixels are never managed, also not by `manage`; the `manage` command
+  says so.
 * **Behaviour of existing configurations:** a configured rule that only places an application
   (`workspace`, `monitor`, `slot`, `follow`) or sets another property of managed windows
   (`sticky`, `border`, `transparency`, `titlebar`, the options `layered` and `slow-start`) now
@@ -425,6 +429,12 @@ such as `-rc.1`.
 
 ### Fixed
 
+* With minimize-hiding, a window Tessera had minimized and its application had hidden since
+  could stay "hidden" for Tessera after its application showed it again (two windows of a
+  stack visible at once): Tessera expected the restore of a show it did not send, or the
+  minimize of a window that was minimized already, and took the application's restore for it.
+* `tesserac rules community` and the *App rules* page no longer list a community `manage` as
+  overridden by a `tile` or `float` of yours: the `manage` still takes the windows.
 * A maximized window that Tessera was hiding and about to unmaximize could be restored right
   after you minimized it with the `minimize` command: Tessera ended the maximization with a
   restore that ran after your minimize. The window now stays minimized; its maximization ends
@@ -434,8 +444,8 @@ such as `-rc.1`.
   forced management, so the window that shows the dragged tab was tiled into the stack and taken
   out again many times per second. It is no longer managed (see the change of `tile` above). A
   window that goes away within 1.5 seconds after Tessera started managing it also gives the
-  front of its stack and the focus of its workspace back, so a short-lived helper window no
-  longer changes which window a stack shows.
+  front of its stack and the focus of its workspace back (also to a floating window), so a
+  short-lived helper window no longer changes which window a stack shows.
 * Settings application: a damaged Windows font file (Segoe UI, Segoe UI Semibold or Cascadia
   Mono) no longer stops the window at every start; the file is checked with the parser egui
   reads it with and tried on a separate drawing context, and the built-in fonts are used

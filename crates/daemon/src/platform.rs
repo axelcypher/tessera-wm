@@ -187,6 +187,14 @@ pub trait Platform {
     /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
     /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.
     fn adopt_hidden(&mut self, _window: WindowId, _how: HidingBehaviour) {}
+    /// Whether the [`Effect::Show`] or [`Effect::Hide`] of `window` just applied is not echoed
+    /// although the core expects it to be (a restore or a minimize, with minimize-hiding): the
+    /// show was skipped because its application hid the window since Tessera minimized it
+    /// (restoring it would show what its application hid), or the window was minimized already
+    /// when it was hidden. The default echoes every request.
+    fn unechoed(&mut self, _window: WindowId) -> bool {
+        false
+    }
     /// Removes the transparency a previous instance of Tessera left on a window (it crashed or
     /// was killed). The caller verified the window's identity. Must not touch windows that use
     /// layering for their own purposes (colour keys).

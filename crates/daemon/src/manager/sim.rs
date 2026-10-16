@@ -451,6 +451,8 @@ struct Executor {
     minimizing: BTreeSet<WindowId>,
     /// `WinPlatform::unmaximize_restored`.
     unmaximize_restored: BTreeSet<WindowId>,
+    /// `WinPlatform::unechoed`.
+    unechoed: Option<WindowId>,
 }
 
 /// The simulated operating system plus the daemon's effect executor.
@@ -1120,6 +1122,10 @@ impl Sim {
             Effect::Hide(w) => {
                 let race = self.stale_decision(w, true);
                 self.exec.hidden.insert(w, self.exec.hiding);
+                let iconic = self.windows.get(&w).is_some_and(|o| o.info.flags.minimized);
+                self.exec.unechoed =
+                    (self.exec.hiding == HidingBehaviour::Minimize && iconic && !self.exec.restoring.contains(&w))
+                        .then_some(w);
                 self.exec.restoring.remove(&w);
                 let shown = self.exec_shown(w);
                 self.mover_cmd(MoveCmd::Cancel(w));
@@ -1200,6 +1206,22 @@ impl Sim {
         }
     }
 
+    /// `WinPlatform::release_placement`.
+    fn release_placement(&mut self, window: WindowId) {
+        self.requested.remove(&window);
+        self.exec.hidden.remove(&window);
+        self.exec.deferred.remove(&window);
+        self.exec.deferred_restore.remove(&window);
+        self.exec.deferred_unmaximize.remove(&window);
+        self.exec.unhiding.remove(&window);
+        self.exec.restoring.remove(&window);
+        if let Some(old) = self.exec.targets.remove(&window) {
+            let now = self.now;
+            self.exec.earlier_targets.entry(window).or_default().replaced(old, now);
+        }
+        self.mover_cmd(MoveCmd::Cancel(window));
+    }
+
     /// `WinPlatform::shown`.
     fn exec_shown(&self, w: WindowId) -> bool {
         let f = self.windows.get(&w).map(|o| o.info.flags).unwrap_or_default();
@@ -1248,6 +1270,7 @@ impl Sim {
         if posted && unhide {
             self.exec.unhiding.insert(w);
         }
+        self.exec.unechoed = (!posted && hidden_by == Some(HidingBehaviour::Minimize)).then_some(w);
         if let Some((rect, cross_monitor)) = self.exec.deferred.remove(&w) {
             // Queued behind the show request.
             let known = self.exec.measured.contains(&w);
@@ -1539,24 +1562,22 @@ impl Platform for Sim {
         self.release_window(window);
         self.exec.earlier_targets.remove(&window);
         self.exec.measured.remove(&window);
-        self.exec.minimizing.remove(&window);
-        self.exec.unmaximize_restored.remove(&window);
         self.submit_style(window, StyleOp::Forget);
     }
 
-    fn release_window(&mut self, window: WindowId) {
-        self.requested.remove(&window);
-        self.exec.hidden.remove(&window);
-        self.exec.deferred.remove(&window);
-        self.exec.deferred_restore.remove(&window);
-        self.exec.deferred_unmaximize.remove(&window);
-        self.exec.unhiding.remove(&window);
-        self.exec.restoring.remove(&window);
-        if let Some(old) = self.exec.targets.remove(&window) {
-            let now = self.now;
-            self.exec.earlier_targets.entry(window).or_default().replaced(old, now);
+    fn unechoed(&mut self, window: WindowId) -> bool {
+        let unechoed = self.exec.unechoed == Some(window);
+        if unechoed {
+            self.exec.unechoed = None;
         }
-        self.mover_cmd(MoveCmd::Cancel(window));
+        unechoed
+    }
+
+    fn release_window(&mut self, window: WindowId) {
+        self.release_placement(window);
+        // `WinPlatform::release_window`: no longer managed, no `window_restored` any more.
+        self.exec.minimizing.remove(&window);
+        self.exec.unmaximize_restored.remove(&window);
     }
 
     fn release_hidden(&mut self, window: WindowId) {
@@ -1564,7 +1585,7 @@ impl Platform for Sim {
         if self.exec.deferred_unmaximize.remove(&window) && visible {
             self.exec_unmaximize_now(window, false);
         }
-        self.release_window(window);
+        self.release_placement(window);
     }
 
     fn window_restored(&mut self, window: WindowId) {
@@ -3266,6 +3287,24 @@ fn regressions_minimize() {
     use Step::*;
     let sessions: &[Session<'_>] = &[
         (&[(0, Ruled)], &[Crash { panic_hook: false, lost_recovery: 0, lost_session: 0 }]),
+        // P3v10-N3: a show skipped (the application hid the window Tessera minimized) and a
+        // minimize of a minimized window were not echoed; the core took the application's
+        // restore for their echo and believed the window hidden.
+        (
+            &[(6, App)],
+            &[
+                Hotkey(1),
+                Deliver(1),
+                Command(169),
+                Command(76),
+                AppHide(6),
+                Spawn { slot: 0, kind: App, variant: 0, share: None },
+                Deliver(1),
+                Settle,
+                AppShow(6),
+                Run(0),
+            ],
+        ),
         // A maximized window hidden by Tessera (minimize still queued), to be unmaximized, then
         // minimized with the `minimize` command: the unmaximize carried out when the core let
         // go of the hidden window restored it behind the user's minimize.
@@ -3724,3 +3763,7 @@ mod tests_p3v6;
 /// The tests of the phase 3 review, attempt 7 (they use the simulation).
 #[path = "tests_p3v7.rs"]
 mod tests_p3v7;
+
+/// The tests of the phase 3 review, attempt 10 (they use the simulation).
+#[path = "tests_p3v10.rs"]
+mod tests_p3v10;

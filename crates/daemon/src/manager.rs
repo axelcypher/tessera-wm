@@ -876,6 +876,10 @@ impl<P: Platform> Manager<P> {
                         hidden_changed = true;
                     }
                     self.platform.apply(e);
+                    if self.platform.unechoed(*w) {
+                        // Minimized already: no notification follows.
+                        self.wm.not_echoed(e);
+                    }
                 }
                 Effect::Show(w) => {
                     if let Some(identity) = self.tracked.hidden.get(w).cloned() {
@@ -899,6 +903,11 @@ impl<P: Platform> Manager<P> {
                         }
                     }
                     self.platform.apply(e);
+                    if self.platform.unechoed(*w) {
+                        // No notification follows: a later one about the window (its
+                        // application restoring it) is not the echo of this show.
+                        self.wm.not_echoed(e);
+                    }
                 }
                 Effect::SetAlpha { window, alpha: Some(_) } => {
                     if !self.tracked.transparent.contains_key(window) {

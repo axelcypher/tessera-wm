@@ -1246,9 +1246,12 @@ impl WindowManager {
         if self.windows.contains_key(&w) {
             return Ok(());
         }
+        let never = crate::rules::never_managed(&info);
         if self.try_manage(info, true) {
             self.focus_location_of(w);
             Ok(())
+        } else if let Some(reason) = never {
+            Err(CommandError::Invalid(format!("the foreground window is never managed: {reason}")))
         } else {
             Err(CommandError::Invalid("the foreground window cannot be managed (system or elevated window)".into()))
         }

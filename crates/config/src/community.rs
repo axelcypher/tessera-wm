@@ -801,9 +801,13 @@ impl Compiled {
                 };
                 let Some(w) = common_window(&own, &u.values, both) else { continue };
                 let d = decisions.of(&w).clone();
+                // A `tile` or `float` of yours only says how a window the community `manage`s is
+                // managed: the `manage` still forces its management, so it is not overridden.
+                let completes_manage = action == RuleAction::Manage && d.action != Some(RuleAction::Ignore);
                 if overrides
                     && d.base == Some(action)
                     && d.action != d.base
+                    && !completes_manage
                     && (!ignore || self.wins_for_siblings(i, &w, entry_ignores.get(entry), &both, &mut decisions))
                 {
                     overridden = Some((d.action.unwrap_or(RuleAction::Manage), d.by));
@@ -1153,8 +1157,9 @@ mod tests {
             action: (!workspace).then_some(RuleAction::Tile),
             ..Rule::default()
         };
-        // Rules for the whole application (placed, or tiled: that overrides the community's
-        // `manage` of IntelliJ) leave the `ignore`s of the dialogs in force.
+        // Rules for the whole application (placed, or tiled: that only says how the windows the
+        // community's `manage` of IntelliJ takes are managed) leave the `ignore`s of the dialogs
+        // in force.
         for whole in [
             rule(Some("idea64.exe"), None, true),
             rule(Some("idea64.exe"), None, false),
@@ -1164,8 +1169,15 @@ mod tests {
             let o = c.overridden_by(&user(std::slice::from_ref(&whole)));
             assert!(o.iter().all(|o| o.effect != "ignore"), "{whole:?}: {o:?}");
         }
+        // P8v9-N1: your `tile` does not override the community's `manage`, which still forces
+        // the management of IntelliJ's windows; your `ignore` does.
         let o = c.overridden_by(&user(&[rule(Some("idea64.exe"), None, false)]));
-        assert_eq!((o.len(), o[0].effect.as_str(), o[0].instead.as_str()), (1, "manage", "tile"), "{o:?}");
+        assert!(o.is_empty(), "{o:?}");
+        let ignore = Rule { action: Some(RuleAction::Ignore), ..rule(Some("idea64.exe"), None, false) };
+        let o = c.overridden_by(&user(&[ignore]));
+        assert_eq!((o.len(), o[0].effect.as_str(), o[0].instead.as_str()), (1, "manage", "ignore"), "{o:?}");
+        let float = Rule { action: Some(RuleAction::Float), ..rule(Some("idea64.exe"), None, false) };
+        assert!(c.overridden_by(&user(&[float])).is_empty());
         let o = c.overridden_by(&user(&[rule(Some("idea64.exe"), Some("SunAwtDialog"), true)]));
         assert_eq!(o.len(), 1, "{o:?}");
         assert_eq!(

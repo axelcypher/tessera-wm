@@ -52,7 +52,7 @@ counted from 0. Arguments with spaces are quoted (`exec "C:\Program Files\app.ex
 | `toggle-monocle` |  | Show only the focused container, using the whole work area. |
 | `toggle-maximize` |  | Toggle native maximisation of the focused window. |
 | `toggle-sticky` |  | Make the focused window visible on all workspaces. |
-| `manage` |  | Force the foreground window to be managed. |
+| `manage` |  | Force the foreground window to be managed, except click-through windows, drag images and windows smaller than 8 px (see the rule actions in configuration.md). |
 | `unmanage` |  | Stop managing the focused window. |
 | `close` |  | Close the focused window. |
 | `minimize` |  | Minimize the focused window. |

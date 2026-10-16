@@ -512,7 +512,8 @@ A bar is redrawn only when its titles, focus, size, DPI or settings change.
 
 Only the stack with the focus shows its visible tab in `focused_background` and
 `focused_text`. The visible tab of every other stack has the colours of the other tabs and a
-line in `focused_background` along its lower edge, so the focused stack stands out.
+line in `focused_background` along its lower edge, so the focused stack stands out. While a
+floating window has the focus, every stack looks like that.
 
 Program icons come from the window class or the executable (Tessera never asks the application,
 so a hung program cannot block it); windows of packaged (Store) apps show no icon. Icons of
@@ -912,7 +913,8 @@ ignored. To take every window of a host out of the community rules, name its exe
 `tesserac rules community` and the settings application list:
 
 * **overridden:** the community rules that your rules override: another action of yours, or a
-  lifted `ignore`;
+  lifted `ignore`. A community `manage` with a `tile` or `float` of yours is not listed: the
+  `manage` still takes the windows, your action says how they are managed;
 * **still ignored:** the community `ignore`s that keep some windows of a rule of yours ignored,
   because your rule does not cover them (e.g. IntelliJ IDEA's `class = "SunAwtDialog"` for a rule
   with `exe = "idea64.exe"`), with the property your rule would have to look at as well. Listed
