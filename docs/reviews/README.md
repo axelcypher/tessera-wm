@@ -192,7 +192,7 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
-- **Nachträge am 16./17.10.2026 nach Meldungen des Auftraggebers:**
+- **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
   - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
     am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.
   - Flackern beim Ziehen von Tabs in VS Code: `tile` erzwingt nicht mehr, nur `manage`;
