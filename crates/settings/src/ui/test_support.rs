@@ -42,6 +42,7 @@ pub(crate) fn render(
     body: impl Fn(&mut Ui, &mut Ctx<'_>),
 ) -> Vec<String> {
     let egui_ctx = egui::Context::default();
+    super::theme::install(&egui_ctx);
     let mut texts = Vec::new();
     for _ in 0..3 {
         let input = egui::RawInput {
@@ -62,6 +63,11 @@ pub(crate) fn render(
     texts
 }
 
+/// Draws `body` like [`render`] when only what it does to the document matters.
+pub(crate) fn show(d: &mut Document, state: &mut UiState, live: &Live, body: impl Fn(&mut Ui, &mut Ctx<'_>)) {
+    let _ = render(d, state, live, body);
+}
+
 /// A window manager state with the monitors `names` (index 0, 1, …; 1920 × 1080 side by side).
 pub(crate) fn snapshot(names: &[&str]) -> tessera_core::StateSnapshot {
     let monitors = names
@@ -80,6 +86,64 @@ pub(crate) fn snapshot(names: &[&str]) -> tessera_core::StateSnapshot {
         })
         .collect();
     tessera_core::StateSnapshot { monitors, ..tessera_core::StateSnapshot::default() }
+}
+
+/// The shapes of `output`, with nested lists of shapes flattened.
+pub(crate) fn shapes(output: &egui::FullOutput) -> Vec<Shape> {
+    fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        flatten(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// The filled rectangles of `shapes`, with their fill.
+pub(crate) fn filled_rects(shapes: &[Shape]) -> Vec<(egui::Rect, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.fill != egui::Color32::TRANSPARENT => Some((r.rect, r.fill)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A frame of a headless context in the `theme` of the settings, with `events` as its input.
+pub(crate) fn frame(egui_ctx: &egui::Context, events: Vec<egui::Event>, body: impl FnMut(&mut Ui)) -> egui::FullOutput {
+    let mut body = body;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+        events,
+        ..egui::RawInput::default()
+    };
+    egui_ctx.run(input, |c| {
+        egui::CentralPanel::default().show(c, |ui| body(ui));
+    })
+}
+
+/// A headless context with the settings' styles in `theme`.
+pub(crate) fn themed(theme: egui::Theme) -> egui::Context {
+    let egui_ctx = egui::Context::default();
+    super::theme::install(&egui_ctx);
+    egui_ctx.set_theme(theme);
+    egui_ctx
+}
+
+/// The events of a click (press and release of the primary button) at `pos`.
+pub(crate) fn click(pos: egui::Pos2) -> [Vec<egui::Event>; 2] {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    [vec![egui::Event::PointerMoved(pos), button(true)], vec![button(false)]]
 }
 
 /// Whether one of `texts` is exactly `text`.

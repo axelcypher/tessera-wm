@@ -334,20 +334,17 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             v.scale = (v.scale * 1.25).min(layout::MAX_SCALE);
         }
         ui.separator();
-        ui.checkbox(&mut ed.snap_grid, "Snap to grid");
-        egui::ComboBox::from_id_salt("device-layout-grid")
-            .width(70.0)
-            .selected_text(format!("{} px", ed.grid))
-            .show_ui(ui, |ui| {
-                for g in GRIDS {
-                    ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
-                }
-            });
-        ui.checkbox(&mut ed.snap_edges, "Snap to edges").on_hover_text(
+        widgets::checkbox(ui, &mut ed.snap_grid, "Snap to grid");
+        widgets::combo("device-layout-grid").width(70.0).selected_text(format!("{} px", ed.grid)).show_ui(ui, |ui| {
+            for g in GRIDS {
+                ui.selectable_value(&mut ed.grid, g, format!("{g} px"));
+            }
+        });
+        widgets::checkbox(ui, &mut ed.snap_edges, "Snap to edges").on_hover_text(
             "Edges and centres snap to the edges of monitors and other devices. Hold Alt to place freely.",
         );
         ui.separator();
-        ui.checkbox(&mut ed.live_colors, "Live colours").on_hover_text(
+        widgets::checkbox(ui, &mut ed.live_colors, "Live colours").on_hover_text(
             "Show each LED in the colour the running FX service gives it (asked for once a second while this \
              window has the focus).",
         );
@@ -362,7 +359,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
         }
         let status = match fetched.map(|f| &f.live) {
             None => RichText::new("asking the FX service…").weak(),
-            Some(Ok(live)) if live.image.is_some() && ed.live_colors => RichText::new("● live").color(widgets::OK),
+            Some(Ok(live)) if live.image.is_some() && ed.live_colors => RichText::new("● live").color(widgets::ok()),
             Some(Ok(_)) if !ed.live_colors => RichText::new("static preview").weak(),
             Some(Ok(_)) => RichText::new("static preview: the LEDs are off or RGB is disabled").weak(),
             Some(Err(_)) => RichText::new("static preview: the FX service is not running").weak(),
@@ -372,7 +369,7 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
             resp.on_hover_text(e);
         }
         if scene.monitors.is_empty() {
-            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::WARNING));
+            ui.label(RichText::new("⚠ no monitors known yet").color(widgets::warning()));
         }
     });
 }
@@ -380,8 +377,8 @@ fn toolbar(ui: &mut Ui, ed: &mut DeviceLayoutEditor, scene: &Scene<'_>, fetched:
 /// The state of a device as a coloured sign.
 fn state_sign(live: Option<&LiveDevice>) -> RichText {
     match live.map(|l| l.state.as_str()) {
-        Some("connected") => RichText::new("●").color(widgets::OK),
-        Some("failed") => RichText::new("⚠").color(widgets::ERROR),
+        Some("connected") => RichText::new("●").color(widgets::ok()),
+        Some("failed") => RichText::new("⚠").color(widgets::error()),
         Some("disabled") => RichText::new("–").weak(),
         Some(_) => RichText::new("○").weak(),
         None => RichText::new(" ").weak(),
@@ -1037,7 +1034,7 @@ fn inspector(
         if !editable {
             ui.label(
                 RichText::new(format!("{} locked by your administrator", crate::strings::LOCKED))
-                    .color(widgets::WARNING),
+                    .color(widgets::warning()),
             );
         }
         let mut items = vec![
@@ -1160,7 +1157,7 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
                     [("flip_x", "left ↔ right", item.device.flip_x), ("flip_y", "top ↕ bottom", item.device.flip_y)]
                 {
                     let mut v = current;
-                    if ui.checkbox(&mut v, label).changed() {
+                    if widgets::checkbox(ui, &mut v, label).changed() {
                         let k = path.key(key);
                         if v { ctx.set(&k, Value::Boolean(true)) } else { ctx.reset(&k) }
                     }
@@ -1171,7 +1168,7 @@ fn geometry_rows(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, item: &Item, re
     let p = path.key("layout");
     row(ui, ctx, &p, "LED shape", "How the LEDs are spread over the rectangle.", |ui, ctx| {
         let current = item.device.layout;
-        egui::ComboBox::from_id_salt(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
+        widgets::combo(&p).width(200.0).selected_text(layout_name(current)).show_ui(ui, |ui| {
             for (shape, name, help) in SHAPES {
                 let disabled = shape == LedLayout::Custom && item.device.leds.is_empty() && current != shape;
                 let resp = ui.add_enabled(!disabled, egui::Button::selectable(current == shape, name));
@@ -1272,7 +1269,7 @@ const JSON_FILES: &[&str] = &["json"];
 fn layout_file_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, picking: &mut Option<(KeyPath, PickedFile)>) {
     let current = ctx.value(path).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     let mut text = current.clone();
-    let field = egui::TextEdit::singleline(&mut text)
+    let field = widgets::field(&mut text)
         .hint_text("C:\\Users\\me\\qmk_firmware\\keyboards\\…\\keyboard.json")
         .desired_width(260.0);
     let resp = ui.add(field);
@@ -1360,11 +1357,7 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
         if let Some(b) = backend {
             text.push_str(&format!(" ({})", b.label()));
         }
-        let mut title = RichText::new(text);
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            let color = if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING };
-            title = title.color(color);
-        }
+        let title = widgets::marked(RichText::new(text), ctx.doc.worst_under(&p));
         let picking = &mut ed.picking;
         let op = generic::collapsing_with_menu(
             ui,
@@ -1394,16 +1387,15 @@ fn lighting_devices_body(ui: &mut Ui, ctx: &mut Ctx<'_>, ed: &mut DeviceLayoutEd
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
             ui.label("New device:");
-            egui::ComboBox::from_id_salt("rgb-new-device-backend")
-                .selected_text(ed.new_backend.label())
-                .width(170.0)
-                .show_ui(ui, |ui| {
+            widgets::combo("rgb-new-device-backend").selected_text(ed.new_backend.label()).width(170.0).show_ui(
+                ui,
+                |ui| {
                     for b in RgbBackend::ALL {
                         ui.selectable_value(&mut ed.new_backend, b, b.label()).on_hover_text(backend_hint(b));
                     }
-                });
-            let field =
-                egui::TextEdit::singleline(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
+                },
+            );
+            let field = widgets::field(&mut ed.new_name).hint_text(ed.new_backend.label()).desired_width(160.0);
             ui.add(field).on_hover_text("The device's name (shown in the list and the status)");
             let add = ui
                 .button("Add device")

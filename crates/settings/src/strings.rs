@@ -8,6 +8,11 @@
 
 #![allow(missing_docs)]
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::keypath::{KeyPath, Seg};
+
 pub const APP_TITLE: &str = "Tessera Settings";
 
 // Pages.
@@ -106,6 +111,11 @@ pub const NOT_SET: &str = "not set";
 /// The entry of a choice that lets another value be typed.
 pub const OTHER_VALUE: &str = "Other value…";
 pub const OTHER_VALUE_HINT: &str = "Type a value that is not in the list";
+/// Leaves the text field of "Other value…".
+pub const BACK_TO_LIST: &str = "Back to list";
+pub const BACK_TO_LIST_HINT: &str = "Choose from the list again";
+/// The entry of a choice that is not set, followed by the value Tessera uses: "Default (bsp)".
+pub const DEFAULT_LABEL: &str = "Default";
 /// Added to a value of a choice that is not one of the listed ones.
 pub const NOT_LISTED: &str = "not in the list";
 /// The group of fields that are set but do not apply (e.g. keys of another RGB backend).
@@ -497,11 +507,95 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The label and the help line of a setting from [`SETTINGS`] (`key` as in the file, e.g.
-/// `general.resize_delta`).
+/// The label and the help line of a setting from [`SETTINGS`] (`key` as registered, e.g.
+/// `general.resize_delta` or `rgb.devices[].led_count`).
 #[must_use]
 pub fn setting_text(key: &str) -> Option<(&'static str, &'static str)> {
-    SETTINGS.iter().find(|(k, _, _)| *k == key).map(|(_, label, help)| (*label, *help))
+    index().exact.get(key).copied()
+}
+
+/// One step of a key of [`SETTINGS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Key(&'static str),
+    /// `<name>`: any entry of a map.
+    AnyKey,
+    /// `[]`: any element of a list.
+    Index,
+}
+
+/// A key of [`SETTINGS`] as steps, with its label and help line.
+type Entry = (Vec<Step>, &'static str, &'static str);
+
+/// [`SETTINGS`] prepared for the lookups of every frame (P6v9-N6: a linear search per field,
+/// twice per field and frame, cost more than anything else but drawing).
+struct Index {
+    exact: HashMap<&'static str, (&'static str, &'static str)>,
+    /// The keys by their last step (`*` for keys that end with `<name>`).
+    by_last: HashMap<&'static str, Vec<Entry>>,
+}
+
+fn steps(key: &'static str) -> Vec<Step> {
+    let mut out = Vec::new();
+    for part in key.split('.') {
+        let mut name = part;
+        let mut indices = 0;
+        while let Some(rest) = name.strip_suffix("[]") {
+            name = rest;
+            indices += 1;
+        }
+        let name = name.trim_matches('"');
+        out.push(if name == "<name>" { Step::AnyKey } else { Step::Key(name) });
+        out.extend(std::iter::repeat_n(Step::Index, indices));
+    }
+    out
+}
+
+fn index() -> &'static Index {
+    static INDEX: OnceLock<Index> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut exact = HashMap::new();
+        let mut by_last: HashMap<&'static str, Vec<Entry>> = HashMap::new();
+        for (key, label, help) in SETTINGS {
+            exact.insert(*key, (*label, *help));
+            let steps = steps(key);
+            let last = match steps.iter().rev().find(|s| !matches!(s, Step::Index)) {
+                Some(Step::Key(k)) => k,
+                _ => "*",
+            };
+            by_last.entry(last).or_default().push((steps, *label, *help));
+        }
+        Index { exact, by_last }
+    })
+}
+
+/// The label and the help line of [`SETTINGS`] for the value at `path`: registered for the path
+/// itself, for every element of its list (`rgb.devices[].led_count`) or for every entry of its map
+/// (`hotkeys.modes.<name>.oneshot`), the forms of the search index. A key written out wins over
+/// `<name>`.
+#[must_use]
+pub fn setting_for(path: &KeyPath) -> Option<(&'static str, &'static str)> {
+    let segs = path.segments();
+    let last = segs.iter().rev().find_map(|s| match s {
+        Seg::Key(k) => Some(k.as_str()),
+        Seg::Index(_) => None,
+    })?;
+    let fits = |steps: &[Step]| {
+        steps.len() == segs.len()
+            && steps.iter().zip(segs).all(|(step, seg)| match (step, seg) {
+                (Step::Key(k), Seg::Key(s)) => k == s,
+                (Step::AnyKey, Seg::Key(_)) | (Step::Index, Seg::Index(_)) => true,
+                _ => false,
+            })
+    };
+    let index = index();
+    [index.by_last.get(last), index.by_last.get("*")]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|(steps, _, _)| fits(steps))
+        .min_by_key(|(steps, _, _)| steps.iter().filter(|s| **s == Step::AnyKey).count())
+        .map(|(_, label, help)| (*label, *help))
 }
 
 /// A label for a configuration key: `focus_follows_mouse` → `Focus follows mouse`.

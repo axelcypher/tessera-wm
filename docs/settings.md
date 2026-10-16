@@ -37,10 +37,11 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
 ## The window
 
 * **Toolbar**: the File menu (open the configuration folder, open the log folder,
-  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit), **Save** (Ctrl+S, see
-  [Saving](#saving)), **Discard changes** (also drops text typed into the text editor),
+  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit),
   **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y). On the right: whether Tessera is running (and its
-  version) with **Start** and **Stop**.
+  version) with **Start** and **Stop**, and, only while there is something to save,
+  **Discard changes** (also drops text typed into the text editor) and **Save** (Ctrl+S, also
+  when the button is hidden; see [Saving](#saving)).
 * **Reload from disk** reads `tessera.toml` and the machine configuration files (defaults and
   policy) again, for example to see new settings of your administrator. With unsaved changes,
   or text typed into the text editor and not applied, it asks first, because reloading drops
@@ -55,7 +56,8 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   without asking. Text typed into the text editor and not applied is not part of the undo
   history.
 * **Sidebar**: the search box and the pages in four groups (Windows, Look, System, Whole file).
-  A page with problems shows their number (⛔ errors, ⚠ warnings).
+  The open page is highlighted in the accent colour. A page with problems shows their number in
+  a pill (red: errors, amber: warnings).
 * **Search** (Ctrl+F): type a few letters of a setting's label, its key in the file
   (`resize_delta`, also `resize delta`) or a word of its description; plurals find the singular
   too ("gaps" finds "Gap around each window"). The sidebar lists the matching pages and settings
@@ -97,7 +99,7 @@ weight by name) and the values Tessera knows:
 | Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
 | `community_rules.exclude` | The entries of the downloaded community rules |
 | `match` of an OpenRGB device | The controllers the FX service added by itself |
-| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened, and only read: nothing is sent to the devices). *Not set* uses the first suitable device |
+| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened. Listing sends no report and nothing reaches the lights, but it asks every HID device for its manufacturer and product name (its USB string descriptors), which wakes a device that sleeps). *Not set* uses the first suitable device |
 | `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` (*not set*: the board's fixed zones together) |
 | `from` and `to` of a wallpaper schedule | Every half hour from `00:00` to `24:00` (any other time can be typed) |
 | `[wallpaper] max_render_height` | No limit, 720, 1080 (the default), 1440 and 2160 pixels |
@@ -106,8 +108,10 @@ weight by name) and the values Tessera knows:
 | `path` of a disk widget | The drives of this PC (any folder can be typed) |
 | A new entry of a widget's `icons` | The layouts (for `layout`) or the workspaces (for `workspaces`) |
 
-Where other values are allowed, **Other value…** shows a text field. A value that is not in the
-list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
+A choice that your file does not set shows *Default (x)*, where x is the value Tessera uses (the
+built-in or the administrator's default); picking *Default (x)* removes the value from the file,
+picking x itself writes it. Where other values are allowed, **Other value…** shows a text field,
+and **Back to list** hides it again. A value that is not in the list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
 or the FX service does not run) the field is a text field, and ⓘ says how to get the list.
 Numbers and sliders stop at the range the configuration allows (the sliders of the Wallpaper and
 RGB pages cover all of it, sizes and speeds on a logarithmic scale); a value outside it in the
@@ -118,8 +122,88 @@ example the `options` of a rule) offers under **➕ Add** only the values it doe
 yet. The name field of a new entry says what it names (*layout name*, *mode name*, …).
 
 Fields that do not apply to an entry are not shown: an RGB device shows the fields of its
-backend, a bar widget the options of its type. Such fields that are set anyway are listed below
-as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too).
+backend, a bar widget the options of its type, a wallpaper schedule entry the interval and
+shuffling only for a playlist of two or more wallpapers. Such fields that are set anyway are
+listed below as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about
+them too). A value in another spelling that Tessera reads the same (the zone `d_led1` of a
+Gigabyte board is `D_LED1`) is shown as that choice and kept as it is written. A number that is
+not set shows the value Tessera uses for it (an unset rotation is 0°).
+
+Every list of monitors (which monitors show the bar, the monitors of a bar override and of a
+wallpaper widget, also on **All settings**) is the same editor: *every monitor*, *the primary
+monitor*, or *these:* with a check box per monitor Tessera knows (the `[[monitors]]` names and the
+connected monitors; without Tessera only the names, no monitor is made up), the other entries of
+the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for
+the primary monitor, a model name or a typed index or name (`primary` in any case is the primary
+monitor). Switching one monitor keeps all other entries; switching to every or the primary
+monitor and back to *these:* brings the list back.
+
+Text, hints, ⓘ, the colours of errors, warnings and success, and disabled fields have a contrast
+of at least 4.5:1 against their background in the light and in the dark theme (3:1 for disabled
+fields); combo boxes, text fields, number fields, sliders, check boxes and buttons have the same
+height.
+
+### Look
+
+The settings look like those of Scry (its design tokens in `ui/src/styles/base.css` and
+`ui/src/settings/settings.css`), but more compact: the same colours, accent, font, corner radii
+and kinds of controls, with less space. Everything is defined in
+`crates/settings/src/ui/theme.rs`; the form elements (text fields, combo boxes, buttons, check
+boxes) are one block there.
+
+* **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
+  (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
+  the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
+  used.
+* **Rows**: label left in a column of 200 px, the field right, a help line below the field in
+  small text, a line between rows. Lists (RGB devices, bar widgets, rules, monitors, bindings)
+  are cards with the actions at the right end of their header; nested tables are groups with an
+  edge. *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
+* **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes in the accent
+  colour for true/false settings, **Save** in the accent colour, **Discard changes** without a
+  fill, and the buttons that drop changes (*Close without saving*, *Reload (discard my
+  changes)*) with red text.
+
+| Scry token | Scry (dark / light) | Tessera (dark / light) | Note |
+|---|---|---|---|
+| `--bg-solid` (window, sidebar) | `#1c1c20` / `#fafafc` | the same | sidebar separated by a 1 px line |
+| `--surface` (cards) | white 5 % / black 4 % | `#27272b` / `#f0f0f2` | mixed over the window |
+| `--surface-hover` | white 8 % / black 6 % | `#2e2e32` / `#ebebed` | |
+| `--selected` (open page, selected entry) | accent 22 % / 16 % | `#312a51` / `#e6e1fc` | |
+| `--border` | white 9 % / black 9 % | `#303034` / `#e4e4e5` | |
+| `--text` | `#f2f2f5` / `#18181b` | the same | |
+| `--text-dim` (hints, weak text) | 62 % of the text | `#a1a1a4` / `#6d6d6f` | light: one step darker, 4.5:1 on a card |
+| `--text-faint` (placeholders, disabled) | 40 % / 42 % | placeholders: `--text-dim`; disabled: opacity 0.5 | 40 % has 3.1:1 / 2.8:1 on a field; 4.5:1 needs 57 % / 63 %, practically `--text-dim` |
+| `--accent` | `#7c5cff` (Windows accent) | `#7c5cff` (fixed) | the Windows accent colour is not read |
+| accent as text and outline | — | `#a996ff` / `#5b3ae0` | links, focus, selected text: the accent has 3.5:1 / 4.3:1 on a field |
+| `button.primary` | accent, white text | `#6a4bf0`, under the pointer `#7354f7` | white on `#7c5cff` is 4.35:1 |
+| `--ok` | `#4ade80` / `#16a34a` | `#4ade80` / `#117e39` | light: 2.9:1 on a card |
+| `--info` | `#60a5fa` / `#2563eb` | the same | |
+| `--warning` | `#fbbf24` / `#b45309` | `#fbbf24` / `#b15209` | light: 4.4:1 on a card |
+| `--error` | `#f87171` / `#dc2626` | `#f87171` / `#d42525` | light: 4.2:1 on a card |
+| `--field` (fields, lists of combo boxes) | `#26262b` / `#ffffff` | the same | opaque |
+| `--field-border` | white 14 % / black 16 % | `#444449` / `#d6d6d6` | |
+| `--field-border-hover` | white 26 % / black 30 % | `#5e5e62` / `#b2b2b2` | |
+| `--chevron` | `#c8c8d0` / `#52525b` | the same | |
+| focus | 2 px accent, 1 px gap | 2 px accent shade | egui draws it on the edge of a text field |
+| `--shadow` | `0 18px 48px`, black 45 % / 18 % | dialogs `0 10px 28px`, menus `0 6px 16px` | weaker |
+| `--radius` / `--radius-sm` | 12 px / 8 px | the same | dialogs / widgets, cards, navigation |
+| `--font` | Segoe UI Variable Text, 14 px | the same | labels at regular weight (Scry 500): egui draws only the default instance of a variable font |
+| `--font-mono` | Cascadia Mono | the same | |
+| page title / section | 1.3 em, 600 / 1.05 em | 18 px Segoe UI Semibold / 15 px | |
+| help line / badges | 0.82 em / 0.75 em | 11.5 px / 10.5 px | |
+| check box | native, 18 px, accent | 18 px, accent | |
+| **compact** | | | |
+| height of fields, combo boxes, buttons | 32 px | 26 px | |
+| padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
+| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | |
+| `--gap` (between widgets) | 8 px | 6 × 4 px | |
+| space between groups | 24 px | 12 px | |
+| content margin | 18 × 28 px | 10 × 14 px | |
+| label column | 240 px | 200 px | |
+| sidebar | 220 px | 200 px | |
+| navigation entry | 8 × 12 px padding | 5 × 10 px (28 px high) | no icons |
+| card | 10–16 px padding | 5 × 8 px | |
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
@@ -153,7 +237,7 @@ your file.
 | **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
-| **Bar** | Whether and where the bar is shown and on which monitors: *all*, *primary*, or *these:* a check box per monitor Tessera knows (the `[[monitors]]` names and the connected monitors; without Tessera only the names), the other entries of the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for the primary monitor, a model name or another value. Switching one monitor keeps all other entries. Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
+| **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
 | **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
 | **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
 | **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
@@ -221,10 +305,9 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   visible and the window has the focus.
 * **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
   capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
-* **Settings** with sliders and short explanations: name, show, monitors (every monitor, or
-  check single monitors: the names of the `[[monitors]]` entries, the connected monitors (from
-  the window manager, or else the FX service) and `"primary"`; another index or name can be
-  typed and added, entries of the file are kept), dot position, direction
+* **Settings** with sliders and short explanations: name, show, monitors (the list of monitors
+  described under [The window](#the-window); the connected monitors come from the window manager,
+  or else the FX service), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
   the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The

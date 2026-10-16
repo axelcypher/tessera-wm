@@ -90,10 +90,7 @@ fn configured(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let p = path.index(i);
         let name = m.get("name").and_then(Value::as_str).unwrap_or("unnamed");
         let mut title = RichText::new(format!("Monitor entry {}: {name} — {}", i + 1, match_summary(m))).strong();
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&p));
         let op = generic::collapsing_with_menu(
             ui,
             ctx,
@@ -219,50 +216,40 @@ pub(crate) enum Assigned {
     Unknown,
 }
 
-fn contains_ci(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
-}
-
-/// The connected monitor of every `[[monitors]]` entry, the way Tessera assigns them: the
-/// monitors are ordered left to right (then top to bottom); entries with criteria take the first
-/// free monitor that matches all of them, the entries without criteria the free monitors in
-/// order.
+/// The connected monitor of every `[[monitors]]` entry, the way Tessera assigns them: with the
+/// window manager's own [`tessera_core::wm::assign_monitors`] (monitors in positional order;
+/// entries with criteria take the first free monitor that matches all of them, the others the
+/// free monitors in order). The snapshot has no serial numbers: with an entry that matches by
+/// serial number the assignment is not known here.
 pub(crate) fn assigned_monitors(
     entries: &[Value],
     connected: &[tessera_core::snapshot::MonitorSnapshot],
 ) -> Vec<Assigned> {
-    let mut positional: Vec<usize> = (0..connected.len()).collect();
-    positional.sort_by_key(|i| (connected[*i].rect.x, connected[*i].rect.y, connected[*i].id.clone()));
-    let criteria = |e: &Value| e.get("match").and_then(Value::as_table).cloned().unwrap_or_default();
-    if entries.iter().any(|e| criteria(e).contains_key("serial")) {
+    use tessera_core::settings::{MonitorMatch, MonitorSettings};
+    let matcher = |e: &Value| -> MonitorMatch {
+        e.get("match").and_then(|m| m.clone().try_into::<MonitorMatch>().ok()).unwrap_or_default()
+    };
+    let configs: Vec<MonitorSettings> =
+        entries.iter().map(|e| MonitorSettings { matcher: matcher(e), ..MonitorSettings::default() }).collect();
+    if configs.iter().any(|c| c.matcher.serial.is_some()) {
         return vec![Assigned::Unknown; entries.len()];
     }
-    let fits = |m: &Table, pos: usize, i: usize| {
-        let info = &connected[i];
-        let text = |k: &str| m.get(k).and_then(Value::as_str);
-        m.get("index").and_then(Value::as_integer).is_none_or(|x| usize::try_from(x).ok() == Some(pos))
-            && text("id").is_none_or(|id| contains_ci(&info.id, id))
-            && text("name").is_none_or(|n| contains_ci(&info.name, n))
-    };
+    let infos: Vec<tessera_core::MonitorInfo> = connected
+        .iter()
+        .map(|m| tessera_core::MonitorInfo {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            serial: String::new(),
+            rect: m.rect,
+            work_area: m.work_area,
+            dpi: m.dpi,
+            primary: false,
+        })
+        .collect();
     let mut out = vec![Assigned::None; entries.len()];
-    let mut taken = vec![false; connected.len()];
-    for (ci, e) in entries.iter().enumerate() {
-        let m = criteria(e);
-        if m.is_empty() {
-            continue;
-        }
-        if let Some((_, &i)) = positional.iter().enumerate().find(|(pos, i)| !taken[**i] && fits(&m, *pos, **i)) {
-            taken[i] = true;
-            out[ci] = Assigned::Monitor(connected[i].index);
-        }
-    }
-    for (ci, e) in entries.iter().enumerate() {
-        if !criteria(e).is_empty() {
-            continue;
-        }
-        if let Some(&i) = positional.iter().find(|i| !taken[**i]) {
-            taken[i] = true;
-            out[ci] = Assigned::Monitor(connected[i].index);
+    for (info, config) in tessera_core::wm::assign_monitors(&infos, &configs) {
+        if let Some(ci) = config {
+            out[ci] = Assigned::Monitor(connected[info].index);
         }
     }
     out
@@ -278,7 +265,7 @@ fn monitor_entry(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             .as_ref()
             .map(|s| s.monitors.iter().map(|m| (m.id.clone(), m.name.clone(), m.index)).collect())
             .unwrap_or_default();
-        egui::ComboBox::from_id_salt((p, "pick")).selected_text("Use a connected monitor…").show_ui(ui, |ui| {
+        widgets::combo((p, "pick")).selected_text("Use a connected monitor…").show_ui(ui, |ui| {
             for (id, name, index) in &live {
                 if ui.selectable_label(false, format!("{index}: {name}")).on_hover_text(id).clicked() {
                     let mut m = Table::new();
@@ -450,34 +437,16 @@ mod tests {
     /// generic choice (with the custom layouts), the paddings keep values outside the range.
     #[test]
     fn the_page_renders() {
-        use std::sync::Arc;
-
-        use crate::backend::config::{Layers, schema_json};
-        use crate::document::Document;
-        use crate::storage::{DiskState, Fingerprint};
+        use crate::ui::test_support::{doc, show};
         use crate::ui::widgets::{Live, UiState};
 
         let text = "[layouts.wide]\ncolumns = [{ width = 50 }, { width = 50 }]\n\
                     [[monitors]]\nname = \"main\"\nmatch = { name = \"dell\" }\n\
                     workspaces = [{ name = \"1\", layout = \"custom:wide\", container_padding = 900 }, { name = \"2\" }]\n";
-        let disk = DiskState {
-            path: "tessera.toml".into(),
-            text: text.to_owned(),
-            bom: false,
-            fingerprint: Fingerprint::of(text.as_bytes()),
-        };
-        let mut d =
-            Document::open(disk, Arc::new(crate::schema::Schema::new(schema_json())), Arc::new(Layers::builtin_only()));
+        let mut d = doc(text);
         let snapshot = tessera_core::StateSnapshot { monitors: connected(), ..Default::default() };
         for live in [Live::default(), Live { snapshot: Some(snapshot), ..Live::default() }] {
-            let mut state = UiState::default();
-            let egui_ctx = egui::Context::default();
-            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-                egui::CentralPanel::default().show(c, |ui| {
-                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
-                    page(ui, &mut ctx);
-                });
-            });
+            show(&mut d, &mut UiState::default(), &live, page);
         }
         assert!(!d.is_dirty(), "rendering changes nothing (also the padding of 900)");
         let schema = d.schema_arc();

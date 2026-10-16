@@ -82,11 +82,12 @@ such as `-rc.1`.
   renderer or by the thread that answers `tesserac fx …` and pauses the wallpapers (only the cache
   of the built-in shaders under `%LOCALAPPDATA%` is read there, when a GPU device is created). At
   the start only the configuration file is read before the service runs; the wallpapers appear once
-  the packages are scanned, and `tesserac fx wallpapers`, `fx wallpaper <name>` and `fx effect
-  <name>` wait up to 2 s for a scan, so a package installed just before is found. The scene editor
-  chooses the file (with a file dialog), the fit, the colour and the fallback and previews images in
-  the size of the area they fill (the desktop canvas as the renderer builds it, also from
-  per-monitor `span` entries).
+  the packages are scanned (the LEDs start at once with a built-in effect or `source = "screen"`; an
+  effect of your own waits for the scan), and `tesserac fx wallpapers`, `fx effects`, `fx wallpaper
+  <name>` and `fx effect <name>` wait up to 2 s for a scan, so a package installed just before is
+  found. The scene editor chooses the file (with a file dialog), the fit, the colour and the
+  fallback and previews images in the size of the area they fill (the desktop canvas as the renderer
+  builds it, also from per-monitor `span` entries).
 
 * Wallpapers: **one canvas over all monitors** (`span = "desktop"`). Every monitor renders only its
   own part, at its own resolution and DPI, with per-monitor pausing, and gets its position in the
@@ -203,6 +204,23 @@ such as `-rc.1`.
 
 ### Changed
 
+* Settings application: the look of Scry's settings, but more compact (see
+  [docs/settings.md](docs/settings.md#look)): Scry's colours and accent `#7c5cff` in the light and
+  the dark theme (some shades adjusted to keep 4.5:1), Segoe UI Variable Text with Segoe UI
+  Semibold titles and Cascadia Mono, read from the Windows font folder (egui's fonts without
+  them), corner radii of 8 and 12 px, 26 px fields and 32 px rows, a sidebar with the open page
+  in the accent colour and the number of problems as a pill, lists as cards, nested tables as
+  groups, a line between field rows and help lines below the field. True/false settings are
+  check boxes in the accent colour, combo boxes have an arrow, **Save** is in the accent colour,
+  and **Save** and **Discard changes** appear only while there is something to save (Ctrl+S,
+  Undo and the questions before closing work as before). A choice that is not set shows
+  *Default (x)* with the value Tessera uses; **Back to list** leaves **Other value…**.
+* Settings application: every list of monitors (the bar, its overrides, a wallpaper widget, also
+  on **All settings**) is one editor with one reading of typed entries (before: three editors,
+  and `Primary` was a name for the bar but the primary monitor for a widget). Entries of a
+  wallpaper schedule show `interval_minutes` and `shuffle` only for a playlist of two or more
+  wallpapers. Labels are looked up in an index: 0.6 µs instead of 9.6 µs per label in the release
+  build, a frame with 40 open RGB devices takes 12 ms instead of 32 ms.
 * Settings application: every value with a fixed set of values is a choice, also on **All
   settings** and in lists: the choices of the schema (for example `[wallpaper] span`, a font
   weight by name, the direction of an audio trace) and values Tessera knows: the installed
@@ -222,7 +240,9 @@ such as `-rc.1`.
 * Settings application, RGB page: the `match` of a QMK, Roccat, Corsair Hydro, HyperX or
   Gigabyte Fusion 2 device offers the devices of its backend recognised on this PC (`vid:pid`
   with the model, the list of `tesserac fx usb-devices`, read again when the RGB page is
-  opened). The listing only reads the device lists; nothing is sent to a device. The Lighting tab
+  opened). The listing sends no report and nothing reaches the lights, but it asks every HID
+  device for its manufacturer and product name (its USB string descriptors), which wakes a
+  device that sleeps. The Lighting tab
   asks the FX service once for the OpenRGB controllers when a device uses OpenRGB.
 * Settings application, RGB page: the inspector of the Device layout shows the fields of the
   device's backend and no others, like the Lighting tab, with the same choices (the zone of a
@@ -366,6 +386,22 @@ such as `-rc.1`.
 * With `window_hiding = "minimize"`, a minimized, maximized window that Tessera shows again is
   restored after its maximization was ended and no longer appears maximized for a moment; the
   end of the maximization can no longer minimize a window that was shown at the same time.
+* Settings application: an RGB device without `rotation` showed −360° (the lower end of the new
+  range) on the Lighting tab and on **All settings**; dragging it wrote −359.5. A number that is
+  not set now shows the value Tessera uses for it (checked for every list of the schema).
+* Settings application: a Gigabyte Fusion 2 zone in another valid spelling (`d_led1`) was shown
+  as "not in the list"; it is now the zone it is, and the file keeps its spelling.
+* Settings application: switching the monitors of the bar to *all* or *primary* dropped the list
+  (only Undo brought it back); it now comes back with *these:*.
+* Settings application: weak text (hints, ⓘ, "not set", placeholders), links and the colours of
+  errors and warnings had too little contrast (down to 2.4:1 in the light theme); every text
+  colour now has at least 4.5:1 in both themes, disabled fields 3:1 (tested), and the colours are
+  set in one place. Combo boxes, text fields, number fields, sliders and buttons have the same
+  height.
+* Migration (yasb and komorebi-bar): `update_interval` and `data_refresh_interval` were written
+  as `interval_ms` also for widgets without an interval (the clock, the volume), which
+  `tesserac check` then warned about; they are now left out and reported.
+* Settings application: a hint about USB devices contained a block of spaces.
 
 * Settings application: a number outside its range (for example `port = 70000` of an RGB
   device) was set to the nearest allowed value as soon as its page was shown, which changed the
@@ -477,6 +513,11 @@ such as `-rc.1`.
   all the same and kept Tessera's last colour (or, if no colour had reached it, showed whatever
   its effect register held). A failed black is now sent once more, and only the zones that took
   the black are switched.
+* RGB, OpenRGB: while waiting for an answer the client read with a receive timeout. On Windows a
+  socket is in an undefined state after such a read timed out, so now and then a later read
+  failed ("os error 997") or data from the server never arrived: the connection was set up anew
+  (a short flicker, Direct mode again), or a changed device list went unnoticed until the next
+  connection. The client now always reads without blocking.
 * RGB device layout: monitor aliases follow the monitor (by its id), not its place: after two
   monitors of the same size changed places, each showed the other's alias. The window manager is
   also asked again (at most every five seconds) while its monitors do not fit the FX service's.

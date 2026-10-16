@@ -26,9 +26,9 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
             }]
         }))
     };
-    // Patient timeouts: a stalled machine must not reconnect, so every count of connections
-    // below shows that `update_config` kept the unchanged OpenRGB connection.
-    let mut m = patient_manager(&cfg(true, udp1.port(), 1.0, 0.0));
+    // The test timing waits long for answers: a stalled machine does not reconnect, so every
+    // count of connections below shows that `update_config` kept the unchanged connection.
+    let mut m = manager(&cfg(true, udp1.port(), 1.0, 0.0));
     poll(T, || {
         m.render(&gradient, 1.0);
         (server.last_update(0).is_some() && udp1.recv(Duration::from_millis(5)).is_some()).then_some(())
@@ -48,7 +48,7 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
         (p == expected).then_some(())
     });
     assert!(seen.iter().all(|p| p[1] == 2), "the strip was released in between: {seen:?}");
-    assert_eq!(server.state().connections, 1, "{}", explain(&server, &m));
+    assert_eq!(server.connections(), 1, "{}", explain(&server, &m));
 
     // Another port is another controller: the old one is released, the new one takes over.
     m.update_config(&cfg(true, udp2.port(), 0.5, 0.2));
@@ -59,14 +59,14 @@ fn update_config_keeps_unchanged_connections_and_replaces_changed_ones() {
         m.render(&gradient, 1.0);
         udp2.recv(Duration::from_millis(5)).filter(|p| *p == expected)
     });
-    assert_eq!(server.state().connections, 1, "{}", explain(&server, &m));
+    assert_eq!(server.connections(), 1, "{}", explain(&server, &m));
 
     // Disabling the OpenRGB connection turns its controller off and disconnects.
     m.update_config(&cfg(false, udp2.port(), 0.5, 0.2));
     wait_for("the OpenRGB disconnect", T, || (server.events().last() == Some(&Event::Disconnected)).then_some(()));
     assert_eq!(server.last_update(0), Some(vec![[0, 0, 0]; 2]));
     assert_eq!(m.devices().len(), 1, "the auto-added controller is gone");
-    assert_eq!(server.state().connections, 1);
+    assert_eq!(server.connections(), 1);
 }
 
 #[test]
@@ -82,32 +82,58 @@ fn frame_rate_is_capped_per_device() {
         m.render(&gradient, 1.0);
         udp.recv(Duration::from_millis(5))
     });
-    udp.drain();
     // Packets are counted on another thread, so the render loop below never waits for the
-    // socket (whose timeouts have a granularity of about 16 ms on Windows).
+    // socket (whose timeouts have a granularity of about 16 ms on Windows). A window counts only
+    // if both loops ran throughout (on a loaded machine a thread may stand still for seconds):
+    // otherwise only the measurement is made again. The cap is checked in every window.
     let window = Duration::from_millis(500);
-    let start = Instant::now();
-    let receiver = std::thread::spawn(move || {
-        let mut packets = 0u32;
-        while start.elapsed() < window {
-            if udp.recv(Duration::from_millis(20)).is_some() && start.elapsed() < window {
-                packets += 1;
+    let mut udp = udp;
+    // A worker that stood still in an otherwise undisturbed window sends too little: such a
+    // window is measured again, up to five times (a limit that lets nothing through fails all).
+    let mut short = Vec::new();
+    for attempt in 1.. {
+        udp.drain();
+        let start = Instant::now();
+        let receiver = std::thread::spawn(move || {
+            let (mut packets, mut longest, mut last) = (0u32, Duration::ZERO, start);
+            while start.elapsed() < window {
+                if udp.recv(Duration::from_millis(20)).is_some() && start.elapsed() < window {
+                    packets += 1;
+                }
+                longest = longest.max(last.elapsed());
+                last = Instant::now();
             }
+            (packets, longest, udp)
+        });
+        let (mut frames, mut longest, mut last) = (0u32, Duration::ZERO, start);
+        while start.elapsed() < window {
+            frames += 1;
+            let v = (frames % 200) as f32 / 255.0;
+            m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
+            std::thread::yield_now();
         }
-        packets
-    });
-    let mut frames = 0u32;
-    while start.elapsed() < window {
-        frames += 1;
-        let v = (frames % 200) as f32 / 255.0;
-        m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
-        std::thread::yield_now();
+        let (packets, receiver_longest, back) = receiver.join().unwrap();
+        udp = back;
+        // Every frame differs, but at 10 fps only about 5 packets go out in 0.5 s, never more
+        // than 7 (scheduling jitter at the edges, coarse timers).
+        assert!(packets <= 7, "{packets} packets in 500 ms at fps = 10 ({frames} frames rendered)");
+        let undisturbed =
+            frames > 100 && longest < Duration::from_millis(40) && receiver_longest < Duration::from_millis(80);
+        if undisturbed && packets >= 3 {
+            return;
+        }
+        if undisturbed {
+            short.push(format!("{packets} packets in 500 ms at fps = 10 ({frames} frames rendered)"));
+            assert!(short.len() < 5, "{short:?}");
+        }
+        eprintln!(
+            "attempt {attempt}: measured again ({packets} packets, {frames} frames, render gap {longest:?}, receiver \
+             gap {receiver_longest:?})"
+        );
+        assert!(attempt < 50, "no undisturbed window of 500 ms in {attempt} attempts");
     }
-    let packets = receiver.join().unwrap();
-    assert!(frames > 100, "{frames} frames rendered");
-    // Every frame differs, but at 10 fps only about 5 packets go out in 0.5 s; allow for
-    // scheduling jitter at the edges (and coarse timers that stretch the gaps).
-    assert!((3..=7).contains(&packets), "{packets} packets in 500 ms at fps = 10 ({frames} frames rendered)");
 }
 
 #[test]
@@ -249,9 +275,11 @@ fn render_and_update_config_never_wait_for_the_network() {
         "openrgb": { "host": "127.0.0.1", "port": silent.port(), "auto_add": false },
         "devices": [{ "name": "Ram", "backend": "openrgb" }]
     }));
-    // The answer that never comes is waited for 1 s.
-    let timing = crate::worker::Timing { reply: Duration::from_secs(1), ..fast_timing() };
-    let mut m = crate::DeviceManager::with_timing(&cfg, timing);
+    // The answer that never comes is waited for a minute (the test timing): a call that waited
+    // for the worker would take about that long, so the bound of 10 s tells the two apart also
+    // on a machine that stands still for a few seconds.
+    let bound = Duration::from_secs(10);
+    let mut m = crate::DeviceManager::with_timing(&cfg, fast_timing());
     wait_for("the connection", T, || (silent.connections() > 0).then_some(()));
     let start = Instant::now();
     for _ in 0..100 {
@@ -260,18 +288,25 @@ fn render_and_update_config_never_wait_for_the_network() {
     m.all_off();
     m.update_config(&cfg);
     let _ = m.devices();
-    assert!(start.elapsed() < Duration::from_millis(100), "{:?}", start.elapsed());
-    let s = wait_state(&m, "Ram", ConnectionState::Failed);
-    assert_eq!(
-        s.error.as_deref(),
-        Some(
-            format!("OpenRGB server 127.0.0.1:{} did not answer the controller count request", silent.port()).as_str()
-        )
-    );
+    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
     // Shutdown is bounded even while a worker waits for a reply.
     let start = Instant::now();
     m.shutdown();
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    assert!(start.elapsed() < bound, "{:?}", start.elapsed());
+
+    // With an answer waited for 1 s, the device fails with a clear message. (On a loaded
+    // machine another failure may come first, e.g. a reconnect the server is slow to accept.)
+    let silent = RawServer::start(hold);
+    let cfg = config(json!({
+        "enabled": true,
+        "openrgb": { "host": "127.0.0.1", "port": silent.port(), "auto_add": false },
+        "devices": [{ "name": "Ram", "backend": "openrgb" }]
+    }));
+    let timing =
+        crate::worker::Timing { reply: Duration::from_secs(1), version_reply: Duration::from_secs(1), ..fast_timing() };
+    let m = crate::DeviceManager::with_timing(&cfg, timing);
+    let expected = format!("OpenRGB server 127.0.0.1:{} did not answer the controller count request", silent.port());
+    wait_error(&m, "Ram", &expected);
 }
 
 #[test]

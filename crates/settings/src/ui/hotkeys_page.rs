@@ -39,9 +39,7 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Filter").weak());
-        ui.add(
-            egui::TextEdit::singleline(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0),
-        );
+        ui.add(widgets::field(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0));
     });
     bindings(ui, ctx, &bindings_path);
     let modes_path = KeyPath::parse("hotkeys.modes");
@@ -58,9 +56,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str, buffer_key: &KeyPath) {
     let mut text = ctx.state.buffers.get(buffer_key).cloned().unwrap_or_else(|| current.to_owned());
     let parsed = parse_hotkey(&text);
-    let mut edit = egui::TextEdit::singleline(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
+    let mut edit = widgets::field(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
     if parsed.is_err() {
-        edit = edit.text_color(widgets::ERROR);
+        edit = edit.text_color(widgets::error());
     }
     let resp = ui.add(edit);
     let resp = match &parsed {
@@ -176,27 +174,27 @@ fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
     let mut draft = ctx.state.new_bindings.get(table).cloned().unwrap_or_default();
     let check = check_draft(ctx.doc, table, &draft);
     let mut add = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(s::NEW_BINDING);
             let keys_ok = draft.keys.trim().is_empty() || parse_hotkey(&draft.keys).is_ok();
-            let mut keys = egui::TextEdit::singleline(&mut draft.keys)
+            let mut keys = widgets::field(&mut draft.keys)
                 .hint_text(s::NEW_BINDING_KEYS)
                 .desired_width(175.0)
                 .font(egui::TextStyle::Monospace);
             if !keys_ok {
-                keys = keys.text_color(widgets::ERROR);
+                keys = keys.text_color(widgets::error());
             }
             let keys = ui.add(keys);
             let current = draft.keys.clone();
             record_button(ui, ctx, CaptureTarget::NewBinding(table.clone()), &current);
             let command_ok = draft.command.trim().is_empty() || hotkeys::check_command(&draft.command).is_ok();
-            let mut command = egui::TextEdit::singleline(&mut draft.command)
+            let mut command = widgets::field(&mut draft.command)
                 .hint_text("command, e.g. focus left")
                 .desired_width(240.0)
                 .font(egui::TextStyle::Monospace);
             if !command_ok {
-                command = command.text_color(widgets::ERROR);
+                command = command.text_color(widgets::error());
             }
             let command = ui.add(command);
             if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
@@ -349,7 +347,7 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 let nested: Vec<String> =
                     ctx.doc.problems().under(&kp).filter(|p| p.path != kp).map(|p| p.message.clone()).collect();
                 if !nested.is_empty() {
-                    ui.label(RichText::new("⛔").color(widgets::ERROR)).on_hover_text(nested.join("\n"));
+                    ui.label(RichText::new("⛔").color(widgets::error())).on_hover_text(nested.join("\n"));
                 }
             });
             ui.add_enabled_ui(whole, |ui| {
@@ -380,7 +378,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                     ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
                         ui.label("Other applications:");
                         let mut pass = default.is_none();
-                        if ui.checkbox(&mut pass, "receive the key").changed() {
+                        if widgets::checkbox(ui, &mut pass, "receive the key").changed() {
                             if pass {
                                 ctx.reset(&default_path);
                             } else {
@@ -403,7 +401,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                         ui.add_enabled_ui(!ctx.locked(&ap), |ui| {
                             ui.label(RichText::new(exe).monospace());
                             let mut pass = *entry == AppEntry::Pass;
-                            if ui.checkbox(&mut pass, "receives the key").changed() {
+                            if widgets::checkbox(ui, &mut pass, "receives the key").changed() {
                                 ctx.set(
                                     &ap,
                                     if pass { Value::String("pass".into()) } else { Value::String("retile".into()) },
@@ -448,7 +446,7 @@ fn new_app_row(ui: &mut Ui, ctx: &mut Ctx<'_>, apps_path: &KeyPath, apps: &[(Str
     let offered = offered_apps(found, apps);
     ui.horizontal(|ui| {
         let name = ctx.state.new_keys.entry(apps_path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text("application.exe").desired_width(150.0));
+        ui.add(widgets::field(name).hint_text("application.exe").desired_width(150.0));
         if let Some(Value::String(picked)) = widgets::suggestions(ui, (apps_path, "apps"), &offered) {
             *name = picked;
         }
@@ -503,19 +501,19 @@ fn new_mode_row(ui: &mut Ui, ctx: &mut Ctx<'_>, modes_path: &KeyPath) {
     let name = ctx.state.new_keys.get(modes_path).cloned().unwrap_or_default();
     let keys = ctx.state.new_mode_keys.clone();
     let check = check_new_mode(ctx.doc, &name, &keys);
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("New mode:");
             let name = ctx.state.new_keys.entry(modes_path.clone()).or_default();
-            ui.add(egui::TextEdit::singleline(name).hint_text("name, e.g. resize").desired_width(150.0));
+            ui.add(widgets::field(name).hint_text("name, e.g. resize").desired_width(150.0));
             ui.label("entered with");
             let keys_ok = keys.trim().is_empty() || parse_hotkey(&keys).is_ok();
-            let mut edit = egui::TextEdit::singleline(&mut ctx.state.new_mode_keys)
+            let mut edit = widgets::field(&mut ctx.state.new_mode_keys)
                 .hint_text(s::NEW_BINDING_KEYS)
                 .desired_width(175.0)
                 .font(egui::TextStyle::Monospace);
             if !keys_ok {
-                edit = edit.text_color(widgets::ERROR);
+                edit = edit.text_color(widgets::error());
             }
             ui.add(edit);
             record_button(ui, ctx, CaptureTarget::NewMode, &keys);
@@ -564,10 +562,7 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let mp = modes_path.key(name.clone());
         let locked = ctx.locked(&mp);
         let mut title = RichText::new(format!("Mode \"{name}\"")).strong();
-        if let Some(sev) = ctx.doc.worst_under(&mp) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&mp));
         let in_file = ctx.doc.user_value(&mp).is_some();
         let remove = generic::collapsing_with_menu(
             ui,
@@ -689,7 +684,7 @@ pub(crate) fn capture_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
         .show(egui_ctx, |ui| {
             ui.label("Press the key combination now (with Ctrl, Alt and Shift as needed).");
             let mut win = capture.win;
-            if ui.checkbox(&mut win, "Add the Windows key").changed()
+            if widgets::checkbox(ui, &mut win, "Add the Windows key").changed()
                 && let Some(c) = ctx.state.capture.as_mut()
             {
                 c.win = win;
@@ -710,11 +705,7 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
     let mut open = true;
     let mut picked: Option<String> = None;
     egui::Window::new("Commands").open(&mut open).default_size([520.0, 480.0]).show(egui_ctx, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut ctx.state.palette_query)
-                .hint_text("search commands")
-                .desired_width(f32::INFINITY),
-        );
+        ui.add(widgets::field(&mut ctx.state.palette_query).hint_text("search commands").desired_width(f32::INFINITY));
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut category = "";
             for spec in hotkeys::search(&ctx.state.palette_query) {

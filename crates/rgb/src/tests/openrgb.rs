@@ -19,9 +19,9 @@ fn auto_config(port: u16) -> tessera_config::RgbConfig {
 #[test]
 fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     let server = MockOpenRgb::start(vec![TestController::new("Strip", &[("A", 4)])], Some(4));
-    // Patient timeouts: the handshake and the single connection below are what is checked, not
-    // a reply that came late on a loaded machine.
-    let mut m = patient_manager(&auto_config(server.port()));
+    // The test timing waits long for answers: the handshake and the single connection below are
+    // what is checked, not a reply that came late on a loaded machine.
+    let mut m = manager(&auto_config(server.port()));
     let strip =
         |y: f32| -> Vec<Rgb> { [0.125, 0.375, 0.625, 0.875].iter().map(|&x| [byte(x), byte(y), byte(0.4)]).collect() };
 
@@ -68,7 +68,7 @@ fn auto_added_controllers_show_the_canvas_and_follow_device_list_updates() {
     assert_eq!(events.iter().filter(|e| **e == Event::CustomMode(0)).count(), 2, "{events:?}");
     assert_eq!(events.iter().filter(|e| **e == Event::CustomMode(1)).count(), 1);
     assert!(events.contains(&Event::Data { index: 1, version: Some(3) }));
-    assert_eq!(server.state().connections, 1, "re-enumeration must not reconnect");
+    assert_eq!(server.connections(), 1, "re-enumeration must not reconnect");
 }
 
 #[test]
@@ -150,7 +150,9 @@ fn zone_devices_update_only_their_zones() {
 #[test]
 fn protocol_zero_servers_are_detected_by_timeout() {
     let server = MockOpenRgb::start(vec![TestController::new("Old", &[("A", 2)])], None);
-    let mut m = manager(&auto_config(server.port()));
+    // The version reply that never comes is waited for 1 s.
+    let timing = crate::worker::Timing { version_reply: Duration::from_secs(1), ..fast_timing() };
+    let mut m = crate::DeviceManager::with_timing(&auto_config(server.port()), timing);
     let got = wait_for("colours", T, || {
         m.render(&gradient, 1.0);
         server.last_update(0)
@@ -216,11 +218,12 @@ fn unchanged_frames_are_not_resent_and_off_and_shutdown_send_black() {
     });
     let before = server.updates(0).len();
     drop(m);
+    // The client closed the connection after the server processed the final frame. (On a loaded
+    // machine the mock may read both only after the client gave up waiting for it, `LINGER`.)
+    wait_for("the end of the connection", T, || (server.events().last() == Some(&Event::Disconnected)).then_some(()));
     let updates = server.updates(0);
     assert_eq!(updates.len(), before + 1);
     assert_eq!(updates.last(), Some(&vec![[0, 0, 0]; 3]));
-    // The client closed the connection after the server processed the final frame.
-    assert_eq!(server.events().last(), Some(&Event::Disconnected));
 }
 
 #[test]

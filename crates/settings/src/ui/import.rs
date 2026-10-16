@@ -134,7 +134,7 @@ impl ImportDialog {
                 for (i, label) in LABELS.iter().enumerate() {
                     let hint = placeholder(i, &self.paths);
                     ui.label(*label);
-                    ui.add(egui::TextEdit::singleline(&mut self.paths[i]).desired_width(420.0).hint_text(hint));
+                    ui.add(widgets::field(&mut self.paths[i]).desired_width(420.0).hint_text(hint));
                     let busy = self.picking.is_some();
                     if ui.add_enabled(!busy, egui::Button::new("Browse…")).on_hover_text("Choose the file").clicked() {
                         let (kind, extensions) = FILE_KINDS[i];
@@ -146,7 +146,7 @@ impl ImportDialog {
                 }
             });
             if let Some(e) = &self.pick_error {
-                ui.label(RichText::new(e).color(widgets::WARNING));
+                ui.label(RichText::new(e).color(widgets::warning()));
             }
             widgets::hint(ui, s::IMPORT_YASB_HINT);
             ui.horizontal(|ui| {
@@ -168,7 +168,7 @@ impl ImportDialog {
             match &self.result {
                 None => {}
                 Some(Err(e)) => {
-                    ui.label(RichText::new(e).color(widgets::ERROR));
+                    ui.label(RichText::new(e).color(widgets::error()));
                 }
                 Some(Ok(preview)) => {
                     let [m, a, sk] = preview.counts;
@@ -178,11 +178,11 @@ impl ImportDialog {
                             RichText::new(
                                 "Hotkeys were converted: stop whkd/AutoHotkey before starting Tessera, or disable them in [hotkeys].",
                             )
-                            .color(widgets::WARNING),
+                            .color(widgets::warning()),
                         );
                     }
                     for p in &preview.problems {
-                        ui.label(RichText::new(p).color(widgets::WARNING));
+                        ui.label(RichText::new(p).color(widgets::warning()));
                     }
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.show_report, false, "Resulting tessera.toml");

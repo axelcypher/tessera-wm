@@ -435,11 +435,7 @@ fn unchanged_colours_are_not_sent_and_updates_are_limited() {
     });
     let c = c.lock().unwrap();
     let times: Vec<Instant> = c.applies[applied..].iter().map(|a| a.0).collect();
-    let gaps: Vec<Duration> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    assert!(
-        gaps.iter().all(|g| *g >= MIN_INTERVAL - Duration::from_millis(5)),
-        "{gaps:?} – an update came sooner than {MIN_INTERVAL:?} after the previous one"
-    );
+    assert_spaced(&times, MIN_INTERVAL, Duration::from_millis(5));
     // One update per interval while the frames came, and the last one after them.
     let most = (took.as_millis() / MIN_INTERVAL.as_millis()) as usize + 2;
     assert!(times.len() <= most, "{} updates for 40 frames in {took:?}", times.len());

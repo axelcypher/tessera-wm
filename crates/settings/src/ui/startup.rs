@@ -44,7 +44,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
     let mut fix = None;
     match state {
         State::Different { .. } => {
-            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::WARNING));
+            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::warning()));
             let button = ui.button(s::AUTOSTART_FIX).on_hover_text(s::AUTOSTART_FIX_HINT);
             if button.clicked() {
                 ctx.act(Action::Autostart(Request::Fix));
@@ -52,7 +52,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
             fix = Some(button);
         }
         State::Unreadable(_) => {
-            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::WARNING));
+            ui.label(RichText::new(format!("⚠ {}", autostart.status_text())).color(widgets::warning()));
         }
         State::Off | State::On(_) | State::Unavailable => {
             ui.label(RichText::new(autostart.status_text()).weak());
@@ -61,7 +61,7 @@ pub(crate) fn section(ui: &mut Ui, ctx: &mut Ctx<'_>, autostart: &Autostart) -> 
     // Found by the worker thread when the page was opened; nothing is looked up here.
     let task = autostart.task_text().map(|text| {
         if state.is_on() {
-            ui.label(RichText::new(format!("⚠ {text}")).color(widgets::WARNING))
+            ui.label(RichText::new(format!("⚠ {text}")).color(widgets::warning()))
         } else {
             ui.label(RichText::new(text).weak())
         }

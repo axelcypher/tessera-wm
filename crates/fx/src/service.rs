@@ -376,7 +376,7 @@ impl Service {
             search,
             wallpapers: Registry::builtin_only(PackageKind::Wallpaper),
             effects: Registry::builtin_only(PackageKind::Effect),
-            scanned: HashMap::new(),
+            scanned: crate::offload::builtin_programs(),
             programs: HashMap::new(),
             scanner: None,
             scanned_once: false,
@@ -488,8 +488,10 @@ impl Service {
                 | FxRequest::SetWallpaper { .. }
                 | FxRequest::SetEffect { .. }
         );
+        // A request the machine policy refuses is answered at once.
+        let refused = tessera_config::policy::locked_setting_among(settings_changed_by(request), &self.locked_keys);
         let directories = self.wallpaper.directories.clone();
-        self.scanner.as_mut().filter(|_| names_packages).map(|s| s.request(directories))
+        self.scanner.as_mut().filter(|_| names_packages && refused.is_none()).map(|s| s.request(directories))
     }
 
     /// Whether the scan `generation` (or a later one) was applied.
@@ -1116,12 +1118,54 @@ impl Service {
         (Some(CanvasSource::Effect { program, params: Box::new(resolved.packed()), fps, workspace }), Value::Null, note)
     }
 
+    /// The outputs before the first package scan (on the scanner thread; with a package
+    /// directory on a drive that is away it takes about 20 seconds). No wallpaper yet: a plan now
+    /// would show the user's packages as missing, so the desktop keeps its wallpaper. The LEDs
+    /// start at once when they need no package of the user: with `source = "screen"` or a
+    /// built-in effect (a user package of the same name replaces it when the scan arrives). An
+    /// effect of the user and `source = "wallpaper"` wait for the scan.
+    fn emit_before_scan(&mut self, notifications: Vec<Notification>) -> Outputs {
+        let mut out = Outputs { notifications, ..Outputs::default() };
+        let effect = self.effective_effect();
+        let builtin = crate::package::builtin::of_kind(PackageKind::Effect).iter().any(|b| b.name == effect);
+        let early = self.rgb.enabled
+            && match self.rgb.source {
+                RgbSource::Screen => true,
+                RgbSource::Effect => builtin,
+                RgbSource::Wallpaper | RgbSource::Off => false,
+            };
+        if !early {
+            return out;
+        }
+        self.local = self.clock.now();
+        let decision = self.pause_decision();
+        let canvas = self.rgb_canvas(&decision, &[]).0;
+        let audio =
+            self.wallpaper.audio && matches!(&canvas, Some(CanvasSource::Effect { program, .. }) if program.audio);
+        let frame = self.rgb_frame(canvas.as_ref());
+        let rgb = RgbPlan { config: Arc::clone(&self.rgb), canvas, fps: self.rgb.fps.max(1), flash: self.flash, frame };
+        let plan = RenderPlan {
+            render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
+            max_render_height: self.wallpaper.max_render_height,
+            surfaces: Vec::new(),
+            rgb: Some(rgb),
+            gpu_epoch: self.gpu_epoch,
+        };
+        if self.emitted.plan.as_ref() != Some(&plan) {
+            self.emitted.plan = Some(plan.clone());
+            out.plan = Some(plan);
+        }
+        if self.emitted.audio != Some(audio) {
+            self.emitted.audio = Some(audio);
+            out.audio = Some(audio);
+        }
+        out
+    }
+
     /// Computes the desired outputs and emits what changed.
     fn emit(&mut self, mut notifications: Vec<Notification>) -> Outputs {
         if !self.scanned_once {
-            // The first scan is still on its way (the scanner thread): a plan now would show
-            // the user's packages as missing. The desktop keeps its wallpaper meanwhile.
-            return Outputs { notifications, ..Outputs::default() };
+            return self.emit_before_scan(notifications);
         }
         self.local = self.clock.now();
         let decision = self.pause_decision();
@@ -1396,6 +1440,9 @@ impl Service {
         );
         if !self.wallpaper.enabled {
             message.push_str("; note: wallpapers are disabled ([wallpaper] enabled = false)");
+        } else if !self.scanned_once {
+            // The scan of the package directories is still on its way (a drive that is away).
+            message.push_str("; it appears once the package directories are scanned");
         }
         Response::Ok { message: Some(message) }
     }

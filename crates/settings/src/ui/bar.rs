@@ -8,10 +8,9 @@ use toml::{Table, Value};
 use crate::choices::{self, Source};
 use crate::keypath::KeyPath;
 use crate::strings as s;
-use crate::value;
 
-use super::generic;
 use super::widgets::{self, Ctx, MenuItem};
+use super::{generic, monitor_list};
 
 const SECTIONS: [(&str, &str); 3] = [("left", "Left"), ("center", "Center"), ("right", "Right")];
 
@@ -57,174 +56,19 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         });
 }
 
-/// Whether two entries of a monitor list name the same monitor (names ignore case, like the bar).
-fn same_monitor(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::String(a), Value::String(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
-        _ => choices::same_value(a, b),
-    }
-}
-
-/// The list with the monitor `entry` switched on or off; every other entry stays as it is, in
-/// its place (also names, `"primary"` and indices of monitors that are not connected).
-pub(crate) fn toggled(list: &[Value], entry: &Value) -> Vec<Value> {
-    match list.iter().position(|v| same_monitor(v, entry)) {
-        Some(i) => list.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, v)| v.clone()).collect(),
-        None => list.iter().cloned().chain(std::iter::once(entry.clone())).collect(),
-    }
-}
-
-/// The list a selection becomes when "these monitors" is chosen: `"primary"` stays the primary
-/// monitor; "all" becomes the connected monitors (`offered`, by index), or the primary one when
-/// they are not known (no monitor is made up).
-pub(crate) fn first_list(current: Option<&Value>, offered: &choices::Choices) -> Vec<Value> {
-    if current.and_then(Value::as_str) == Some("primary") {
-        return vec![Value::String("primary".into())];
-    }
-    let connected: Vec<Value> = offered.items.iter().map(|c| c.value.clone()).filter(Value::is_integer).collect();
-    if connected.is_empty() { vec![Value::String("primary".into())] } else { connected }
-}
-
-/// A monitor typed into the list: an index, or a name (`"primary"` is the primary monitor).
-pub(crate) fn typed_monitor(text: &str) -> Option<Value> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    Some(t.parse::<i64>().ok().filter(|i| *i >= 0).map_or_else(|| Value::String(t.to_owned()), Value::Integer))
-}
-
-/// How an entry of a monitor list is shown.
-fn monitor_text(v: &Value) -> String {
-    match v {
-        Value::String(name) if name.trim().eq_ignore_ascii_case("primary") => "the primary monitor".to_owned(),
-        Value::String(name) => format!("\"{name}\""),
-        other => format!("monitor {}", value::display_short(other)),
-    }
+/// Which monitors show a bar (`bar.monitors`) or an override applies to: the one monitor list
+/// editor ([`monitor_list::editor`]) in a labelled row.
+pub(crate) fn monitor_selection(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, help: &str) {
+    widgets::grid(ui, (path, "monitors"), |ui| {
+        widgets::row(ui, ctx, path, "Monitors", Some(help), |ui, ctx| {
+            monitor_list::editor(ui, ctx, path, monitor_list::Form::Keywords);
+        });
+    });
 }
 
 /// A short summary of a monitor selection ("all monitors", "monitor 1, \"DELL\"").
 fn selection_text(v: Option<&Value>) -> String {
-    match v {
-        None => "all monitors".to_owned(),
-        Some(Value::String(k)) if k == "all" => "all monitors".to_owned(),
-        Some(Value::String(k)) if k == "primary" => "the primary monitor".to_owned(),
-        Some(Value::Array(list)) if list.is_empty() => "no monitor".to_owned(),
-        Some(Value::Array(list)) => list.iter().map(monitor_text).collect::<Vec<_>>().join(", "),
-        Some(other) => value::display_short(other),
-    }
-}
-
-/// Which monitors show a bar (`bar.monitors`) or an override applies to: every monitor, the
-/// primary one, or a list. The list has a check box per monitor Tessera knows (the
-/// `[[monitors]]` names and the connected monitors); other entries (model names, `"primary"`,
-/// monitors that are not connected) are listed with a button that removes them, and more can be
-/// added. Entries are never dropped by switching another one.
-pub(crate) fn monitor_selection(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, help: &str) {
-    let current = ctx.value(path);
-    let keyword = current.as_ref().and_then(Value::as_str).map(str::to_owned);
-    let list = current.as_ref().and_then(Value::as_array).cloned();
-    let offered = choices::choices(Source::Monitors, &path.index(0), &ctx.known());
-    widgets::grid(ui, (path, "monitors"), |ui| {
-        widgets::row(ui, ctx, path, "Monitors", Some(help), |ui, ctx| {
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    let all = list.is_none() && keyword.as_deref().is_none_or(|k| k == "all");
-                    if ui.radio(all, "all").on_hover_text("Every monitor").clicked() && !all {
-                        ctx.set(path, Value::String("all".into()));
-                    }
-                    let primary = keyword.as_deref() == Some("primary");
-                    if ui.radio(primary, "primary").on_hover_text("Only the primary monitor").clicked() && !primary {
-                        ctx.set(path, Value::String("primary".into()));
-                    }
-                    let these = ui.radio(list.is_some(), "these:").on_hover_text("The monitors chosen below");
-                    if these.clicked() && list.is_none() {
-                        ctx.set(path, Value::Array(first_list(current.as_ref(), &offered)));
-                    }
-                });
-                if let Some(list) = &list {
-                    monitor_list(ui, ctx, path, list, &offered);
-                }
-            });
-        });
-    });
-}
-
-fn monitor_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, list: &[Value], offered: &choices::Choices) {
-    ui.horizontal_wrapped(|ui| {
-        for c in &offered.items {
-            let mut on = list.iter().any(|v| same_monitor(v, &c.value));
-            let resp = ui.checkbox(&mut on, &c.label);
-            let resp = match &c.hint {
-                Some(h) => resp.on_hover_text(h),
-                None => resp,
-            };
-            if resp.changed() {
-                ctx.set(path, Value::Array(toggled(list, &c.value)));
-            }
-        }
-    });
-    if let Some(note) = &offered.note {
-        widgets::hint(ui, note);
-    }
-    // The other entries, each with a button that removes it.
-    for (i, v) in list.iter().enumerate() {
-        if offered.items.iter().any(|c| same_monitor(v, &c.value)) {
-            continue;
-        }
-        ui.horizontal(|ui| {
-            ui.label(monitor_text(v));
-            widgets::problem_icon(ui, ctx, &path.index(i));
-            if ui.small_button("✖").on_hover_text("Remove it from the list").clicked() {
-                let rest: Vec<Value> =
-                    list.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, v)| v.clone()).collect();
-                ctx.set(path, Value::Array(rest));
-            }
-        });
-    }
-    // More entries: the primary monitor, the model names of the connected monitors, or typed.
-    let typed_key = path.key("#add");
-    let mut extra: Vec<choices::Choice> = Vec::new();
-    extra.push(choices::Choice::text("primary").hint("The primary monitor"));
-    let names = choices::choices(Source::MonitorNames, &path.index(0), &ctx.known());
-    extra.extend(names.items.into_iter().map(|c| c.hint("A part of the model name")));
-    extra.retain(|c| !list.iter().any(|v| same_monitor(v, &c.value)));
-    let typing = ctx.state.custom_values.contains(&typed_key);
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt((path, "add")).selected_text(s::ADD).width(140.0).show_ui(ui, |ui| {
-            for c in &extra {
-                let resp = ui.selectable_label(false, &c.label);
-                let resp = match &c.hint {
-                    Some(h) => resp.on_hover_text(h),
-                    None => resp,
-                };
-                if resp.clicked() {
-                    ctx.set(path, Value::Array(toggled(list, &c.value)));
-                }
-            }
-            ui.separator();
-            if ui
-                .selectable_label(typing, s::OTHER_VALUE)
-                .on_hover_text("An index, a [[monitors]] name, a part of the model name or the device id")
-                .clicked()
-            {
-                ctx.state.custom_values.insert(typed_key.clone());
-            }
-        });
-        if typing {
-            let text = ctx.state.new_keys.entry(typed_key.clone()).or_default();
-            ui.add(egui::TextEdit::singleline(text).hint_text("index or name").desired_width(140.0));
-            let entry = typed_monitor(text);
-            let known = entry.as_ref().is_some_and(|e| list.iter().any(|v| same_monitor(v, e)));
-            if ui.add_enabled(entry.is_some() && !known, egui::Button::new(s::ADD).small()).clicked()
-                && let Some(e) = entry
-            {
-                ctx.set(path, Value::Array(toggled(list, &e)));
-                ctx.state.new_keys.remove(&typed_key);
-                ctx.state.custom_values.remove(&typed_key);
-            }
-        }
-    });
+    monitor_list::summary(monitor_list::Form::Keywords, v)
 }
 
 /// The widgets the sections offer: those of `[bar.widgets]` and the built-in kinds.
@@ -251,7 +95,7 @@ fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                         let selected = ctx.state.bar_widget.as_deref() == Some(name.as_str());
                         let mut text = RichText::new(name);
                         if ctx.doc.problems().at(&path.index(i)).next().is_some() {
-                            text = text.color(widgets::ERROR);
+                            text = text.color(widgets::error());
                         }
                         if ui.selectable_label(selected, text).clicked() {
                             ctx.state.bar_widget = Some(name.clone());
@@ -264,7 +108,7 @@ fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                         }
                     });
                 }
-                egui::ComboBox::from_id_salt((&path, "add")).selected_text(s::ADD).show_ui(ui, |ui| {
+                widgets::combo((&path, "add")).selected_text(s::ADD).show_ui(ui, |ui| {
                     for item in &available.items {
                         let resp = ui.selectable_label(false, &item.label);
                         let resp = match &item.hint {
@@ -351,11 +195,11 @@ fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     ui.horizontal(|ui| {
         ui.strong("New widget:");
         let name = ctx.state.new_keys.entry(widgets_path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text("name, e.g. clock2").desired_width(150.0));
+        ui.add(widgets::field(name).hint_text("name, e.g. clock2").desired_width(150.0));
         let name = name.trim().to_owned();
         let chosen = ctx.state.new_keys.get(&new_kind_key()).cloned().unwrap_or_else(|| "custom".to_owned());
         ui.label("of type");
-        egui::ComboBox::from_id_salt("new-widget-type").selected_text(&chosen).width(150.0).show_ui(ui, |ui| {
+        widgets::combo("new-widget-type").selected_text(&chosen).width(150.0).show_ui(ui, |ui| {
             for (kind, description) in &kinds {
                 let resp = ui.selectable_label(*kind == chosen, kind);
                 let resp = match description {
@@ -487,7 +331,7 @@ pub(crate) fn action_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, kind
         ActionForm::Mixed => "Actions and commands".to_owned(),
     };
     let mut chosen: Option<ActionForm> = None;
-    egui::ComboBox::from_id_salt((path, "action")).selected_text(shown).width(170.0).show_ui(ui, |ui| {
+    widgets::combo((path, "action")).selected_text(shown).width(170.0).show_ui(ui, |ui| {
         let entries = [
             (ActionForm::BuiltIn, s::DEFAULT_SUFFIX, "The widget's built-in behaviour (docs/bar.md, Mouse actions)"),
             (ActionForm::Nothing, "nothing", "The button does nothing"),
@@ -562,10 +406,7 @@ fn overrides(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     for (i, o) in own.iter().enumerate() {
         let p = path.index(i);
         let mut title = RichText::new(format!("{}. On {}", i + 1, selection_text(o.get("monitors"))));
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&p));
         let op = generic::collapsing_with_menu(
             ui,
             ctx,
@@ -601,37 +442,13 @@ fn overrides(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::sync::Arc;
-
     use tessera_core::Rect;
     use tessera_core::snapshot::MonitorSnapshot;
 
     use super::*;
-    use crate::backend::config::{Layers, schema_json};
     use crate::document::Document;
-    use crate::schema::Schema;
-    use crate::storage::{DiskState, Fingerprint};
+    use crate::ui::test_support::{doc, show};
     use crate::ui::widgets::{Live, UiState};
-
-    fn doc(text: &str) -> Document {
-        let disk = DiskState {
-            path: "tessera.toml".into(),
-            text: text.to_owned(),
-            bom: false,
-            fingerprint: Fingerprint::of(text.as_bytes()),
-        };
-        Document::open(disk, Arc::new(Schema::new(schema_json())), Arc::new(Layers::builtin_only()))
-    }
-
-    fn show(d: &mut Document, state: &mut UiState, live: &Live, body: impl Fn(&mut Ui, &mut Ctx<'_>)) {
-        let egui_ctx = egui::Context::default();
-        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
-            egui::CentralPanel::default().show(c, |ui| {
-                let mut ctx = Ctx { doc: &mut *d, state: &mut *state, live };
-                body(ui, &mut ctx);
-            });
-        });
-    }
 
     fn live_with_monitors(n: usize) -> Live {
         let monitor = |index: usize| MonitorSnapshot {
@@ -653,16 +470,10 @@ mod tests {
         Value::String(text.into())
     }
 
-    /// B1: switching a monitor of the list keeps every other entry (names, `"primary"`, indices
-    /// of monitors that are not connected); before, the first click dropped all but the indices.
+    /// B1: a list with names, `"primary"` and indices of monitors that are not connected is shown
+    /// as it is, with and without Tessera (the editor is `monitor_list`, tested there).
     #[test]
-    fn switching_a_monitor_keeps_the_other_entries() {
-        let list = [Value::Integer(0), s("primary"), s("left")];
-        assert_eq!(toggled(&list, &Value::Integer(1)), [Value::Integer(0), s("primary"), s("left"), Value::Integer(1)]);
-        assert_eq!(toggled(&list, &Value::Integer(0)), [s("primary"), s("left")]);
-        assert_eq!(toggled(&list, &s("LEFT")), [Value::Integer(0), s("primary")], "names ignore case");
-        assert_eq!(toggled(&[], &s("primary")), [s("primary")]);
-        // Rendering the page with such a list, with and without Tessera, changes nothing.
+    fn a_monitor_list_is_kept_as_it_is() {
         let text = "[bar]\nmonitors = [0, \"primary\", \"left\", 7]\n[[monitors]]\nname = \"left\"\n\
                     [[bar.overrides]]\nmonitors = [\"DELL\"]\nheight = 24\n[[bar.overrides]]\n";
         let mut d = doc(text);
@@ -674,25 +485,6 @@ mod tests {
         assert!(!d.is_dirty(), "rendering changes nothing");
         let kept = d.user_value(&KeyPath::parse("bar.monitors")).cloned();
         assert_eq!(kept, Some(Value::Array(vec![Value::Integer(0), s("primary"), s("left"), Value::Integer(7)])));
-    }
-
-    /// B1: without Tessera no monitors are made up; "these monitors" starts with the connected
-    /// ones, or with the primary monitor.
-    #[test]
-    fn the_first_list_names_only_known_monitors() {
-        let empty = Table::new();
-        let path = KeyPath::parse("bar.monitors[0]");
-        let none = choices::choices(Source::Monitors, &path, &choices::Known::config(&empty));
-        assert!(none.items.is_empty() && !none.available, "nothing is made up");
-        assert_eq!(first_list(None, &none), [s("primary")]);
-        assert_eq!(first_list(Some(&s("primary")), &none), [s("primary")]);
-        let live = live_with_monitors(2);
-        let known = choices::Known { snapshot: live.snapshot.as_ref(), ..choices::Known::config(&empty) };
-        let two = choices::choices(Source::Monitors, &path, &known);
-        assert_eq!(first_list(Some(&s("all")), &two), [Value::Integer(0), Value::Integer(1)]);
-        assert_eq!(typed_monitor(" 2 "), Some(Value::Integer(2)));
-        assert_eq!(typed_monitor("DELL U2720Q"), Some(s("DELL U2720Q")));
-        assert_eq!((typed_monitor("  "), typed_monitor("-1")), (None, Some(s("-1"))));
         assert_eq!(
             selection_text(Some(&Value::Array(vec![Value::Integer(1), s("primary")]))),
             "monitor 1, the primary monitor"

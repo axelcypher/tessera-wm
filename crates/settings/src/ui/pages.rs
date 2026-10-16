@@ -204,7 +204,9 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let mut skip: Vec<&str> = GENERAL_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
     skip.extend(GENERAL_ELSEWHERE);
     let rest: Vec<KeyPath> = generic::section_keys(ctx, &general, &skip).into_iter().map(|k| general.key(k)).collect();
-    ui.add_space(10.0);
+    // Folded, below a line (Scry's `details.advanced`; the arrow turns by 90°).
+    ui.add_space(6.0);
+    ui.separator();
     let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
     eframe::egui::CollapsingHeader::new(RichText::new(s::MORE_OPTIONS).strong().size(widgets::SECTION_SIZE))
         .id_salt("general-more")
@@ -320,7 +322,7 @@ pub(crate) fn daemon(
             ui.label(format!("{} Policy: {} ({} locked values)", s::LOCKED, p.display(), layers.locked.len()));
         }
         for n in &layers.notes {
-            ui.label(RichText::new(n).color(widgets::WARNING));
+            ui.label(RichText::new(n).color(widgets::warning()));
         }
     }
 }
