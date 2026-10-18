@@ -281,6 +281,7 @@ fn scratchpad(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
         ("slot", r.slot.is_some()),
         ("follow", r.follow.is_some()),
         ("sticky", r.sticky.is_some()),
+        ("enforce", r.enforce != tessera_core::rules::Enforce::Initial),
     ];
     for (key, set) in unused {
         if set {
@@ -1533,7 +1534,9 @@ scratchpad = true
         assert!(w.len() == 1 && w[0].contains("rules[0].scratchpad") && w[0].contains("ignored"), "{w:?}");
         let w = rule("action = \"tile\"");
         assert!(w.len() == 1 && w[0].contains("rules[0].action") && w[0].contains("float"), "{w:?}");
-        for key in ["workspace = \"1\"", "monitor = 0", "slot = 0", "follow = true", "sticky = true"] {
+        for key in
+            ["workspace = \"1\"", "monitor = 0", "slot = 0", "follow = true", "sticky = true", "enforce = \"always\""]
+        {
             let w = rule(key);
             let name = key.split(' ').next().unwrap_or_default();
             assert!(w.len() == 1 && w[0].contains(&format!("rules[0].{name}")), "{key}: {w:?}");

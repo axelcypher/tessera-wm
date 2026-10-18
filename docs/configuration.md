@@ -549,18 +549,23 @@ monitor (`send-to-scratchpad` puts the focused window there).
 
 A rule with `scratchpad = true` sends a window there as soon as Tessera manages it, without
 showing it on a workspace (the focus stays where it was). With a `geometry` in the rule,
-`toggle-scratchpad` shows the window at that size and position instead of the size below:
+`toggle-scratchpad` (and `focus-app`, or a click on its taskbar button) shows the window at that
+size and position on the focused monitor instead of the size below:
 
 ```toml
 [[rules]]
-exe = "WindowsTerminal.exe"
-title = "Dropdown"
+exe = "KeePassXC.exe"
 scratchpad = true
 geometry = { width = "80%", height = "45%", x = "10%", y = 0 }
 ```
 
-`workspace`, `monitor`, `slot`, `follow`, `sticky` and `stack` have no effect on such a window
-(`tesserac check` warns about them), and it floats also with `action = "tile"`. With
+The rule decides when the window is first managed: a window whose title matches only later
+(a `title` condition on a title the application sets after opening the window) stays where it
+is, also with `enforce = "always"`. A window that `send-to-scratchpad` puts there is shown at the
+size below, also if a rule without `scratchpad = true` gives it a `geometry`.
+
+`workspace`, `monitor`, `slot`, `follow`, `sticky`, `stack` and `enforce` have no effect on such
+a window (`tesserac check` warns about them), and it floats also with `action = "tile"`. With
 `action = "manage"` the scratchpad also takes a window the heuristics would ignore.
 
 | Key | Type | Default | Description |

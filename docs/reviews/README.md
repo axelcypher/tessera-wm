@@ -19,6 +19,7 @@ abgelegt und begründet die vergebene Note.
 | 1 – tessera-core (Nachprüfung: P1v9-N1/N2, `float` ohne Zwang) | 10 | 8.9 | **bestanden** | [phase-1-attempt-10.md](phase-1-attempt-10.md) |
 | 1 – tessera-core (Nachprüfung: nur `manage` erzwingt, Drag-Bilder, kurzlebige Fenster) | 11 | 8.8 | **bestanden** | [phase-1-attempt-11.md](phase-1-attempt-11.md) |
 | 1 – tessera-core (Nachtrag, kurz: eigene Layouts mit Zeilen, Resize eigener Layouts) | 12 | 8.9 | **bestanden** | [phase-1-attempt-12.md](phase-1-attempt-12.md) |
+| 1 – tessera-core (Nachtrag, kurz: Regel `scratchpad = true`) | 13 | 8.9 | **bestanden** | [phase-1-attempt-13.md](phase-1-attempt-13.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 1 | 6.7 | nicht bestanden | [phase-2-attempt-1.md](phase-2-attempt-1.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 2 | 8.0 | nicht bestanden | [phase-2-attempt-2.md](phase-2-attempt-2.md) |
 | 2 – Konfiguration, IPC, Common, CLI | 3 | 8.4 | vorläufig angenommen (Entscheidung des Auftraggebers) | [phase-2-attempt-3.md](phase-2-attempt-3.md) |
@@ -192,6 +193,12 @@ abgelegt und begründet die vergebene Note.
     `moved_elsewhere` das neue Ziel (Seed in `review-tests/open-random-desktop-sessions-hide.txt`;
     Vorschlag: nur verwerfen, wenn der Rahmen keinem kürzlich selbst verlangten entspricht).
   - P3v6-N3: Ein Policy-Test scheitert in Release (`TESSERA_MACHINE_HOME` wirkt nur in Debug).
+- **Nachtrag am 18.10.2026 (Wunsch des Auftraggebers):** Regel-Schlüssel `scratchpad = true`
+  schickt ein Fenster beim Verwalten direkt ins Scratchpad (`2f7bee9`). Phase 1, Versuch 13, kurzes
+  Review (8.9). Die niedrigen Befunde sind direkt behoben: P1v13-N1 (nur die Geometrie einer
+  `scratchpad`-Regel zählt), P1v13-N2 (`focus-app` und die Taskleiste zeigen ein verstecktes
+  Scratchpad-Fenster wie `toggle-scratchpad`) und P1v13-N3 (dokumentiert, `tesserac check` warnt
+  vor `enforce`). Die Tests des Reviewers stehen in `crates/core/src/wm/tests_p1v13.rs`.
 - **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
   - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
     am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.

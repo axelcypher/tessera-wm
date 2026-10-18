@@ -1392,9 +1392,17 @@ impl WindowManager {
             return;
         }
         let Some(&w) = self.scratchpad.first() else { return };
+        self.show_scratchpad(w);
+        self.request_focus(Some(w), false);
+        self.changed("scratchpad");
+    }
+
+    /// Makes a window of the scratchpad its visible window, on the focused monitor: with the
+    /// geometry of its `scratchpad = true` rule, else centred at the size of `[scratchpad]`.
+    pub(super) fn show_scratchpad(&mut self, w: WindowId) {
         let area = self.monitor_area(self.focused_monitor);
-        // The geometry of the window's rule, else the size of `[scratchpad]`, centred.
-        let rect = match self.windows.get(&w).and_then(|m| m.rule.geometry.as_ref()) {
+        let rule = self.windows.get(&w).map(|m| &m.rule).filter(|r| r.scratchpad);
+        let rect = match rule.and_then(|r| r.geometry.as_ref()) {
             Some(g) => g.resolve(area),
             None => area.centered(
                 self.settings.scratchpad.width.resolve(area.width),
@@ -1403,8 +1411,6 @@ impl WindowManager {
         };
         self.scratchpad_visible = Some(w);
         self.queue_position(w, rect);
-        self.request_focus(Some(w), false);
-        self.changed("scratchpad");
     }
 
     fn cmd_focus_app(&mut self, exe: &str) -> Result<(), CommandError> {
@@ -1425,8 +1431,8 @@ impl WindowManager {
             self.effects.push(Effect::Restore(target));
             return Ok(());
         }
-        if self.scratchpad.contains(&target) {
-            self.scratchpad_visible = Some(target);
+        if self.scratchpad.contains(&target) && self.scratchpad_visible != Some(target) {
+            self.show_scratchpad(target);
         }
         self.focus_location_of(target);
         self.request_focus(Some(target), true);

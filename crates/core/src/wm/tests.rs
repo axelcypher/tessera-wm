@@ -4618,3 +4618,6 @@ include!("tests_p1v11.rs");
 
 // Rules that send windows to the scratchpad (`scratchpad = true`).
 include!("tests_scratchpad_rule.rs");
+
+// Tests of the phase 1 review, attempt 13 (`scratchpad = true`).
+include!("tests_p1v13.rs");

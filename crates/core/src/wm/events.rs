@@ -522,14 +522,20 @@ impl WindowManager {
     /// Puts a user-minimized window back where it was (by workspace name, then index).
     fn restore_minimized(&mut self, w: WindowId) {
         let Some(mut from) = self.windows.get_mut(&w).and_then(|m| m.minimized.take()) else { return };
+        // Hidden in the scratchpad (not shown) before: shown like `toggle-scratchpad` shows it.
+        let mut show_hidden = false;
         if let MinimizedFrom::Scratchpad { visible } = &mut from {
             // Restored from the taskbar: it becomes the visible scratchpad window.
+            show_hidden = !*visible;
             *visible = true;
         }
         if !self.place_back(w, from) {
             // No monitors: drop the registry entry rather than keeping an unlocated window.
             self.windows.remove(&w);
             return;
+        }
+        if show_hidden {
+            self.show_scratchpad(w);
         }
         self.known_visible.insert(w, true);
         self.self_hidden.remove(&w);
