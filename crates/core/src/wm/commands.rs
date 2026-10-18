@@ -1393,10 +1393,16 @@ impl WindowManager {
         }
         let Some(&w) = self.scratchpad.first() else { return };
         let area = self.monitor_area(self.focused_monitor);
-        let width = self.settings.scratchpad.width.resolve(area.width);
-        let height = self.settings.scratchpad.height.resolve(area.height);
+        // The geometry of the window's rule, else the size of `[scratchpad]`, centred.
+        let rect = match self.windows.get(&w).and_then(|m| m.rule.geometry.as_ref()) {
+            Some(g) => g.resolve(area),
+            None => area.centered(
+                self.settings.scratchpad.width.resolve(area.width),
+                self.settings.scratchpad.height.resolve(area.height),
+            ),
+        };
         self.scratchpad_visible = Some(w);
-        self.queue_position(w, area.centered(width, height));
+        self.queue_position(w, rect);
         self.request_focus(Some(w), false);
         self.changed("scratchpad");
     }

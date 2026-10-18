@@ -2753,6 +2753,13 @@
             }
           ]
         },
+        "scratchpad": {
+          "description": "Send the window to the scratchpad when Tessera manages it (floating, hidden until\n`toggle-scratchpad` shows it; a `geometry` sets its size and position when shown).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "slot": {
           "description": "Preferred container index within the layout (0 = main position).",
           "type": [
@@ -2824,7 +2831,7 @@
           "const": "ignore"
         },
         {
-          "description": "Manage the window even if the default heuristics would not (empty title, tool window,\npopup, ...): tiled, or floating with a `geometry` or `sticky = true`.",
+          "description": "Manage the window even if the default heuristics would not (empty title, tool window,\npopup, ...): tiled, or floating with a `geometry`, `sticky = true` or `scratchpad = true`.",
           "type": "string",
           "const": "manage"
         },

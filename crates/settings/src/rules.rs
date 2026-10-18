@@ -329,6 +329,9 @@ pub fn summary(rule: &Table) -> String {
     if rule.get("sticky").and_then(Value::as_bool) == Some(true) {
         effects.push("sticky".into());
     }
+    if rule.get("scratchpad").and_then(Value::as_bool) == Some(true) {
+        effects.push("scratchpad".into());
+    }
     let what = if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") };
     let summary = if effects.is_empty() { what } else { format!("{what} ▶ {}", effects.join(", ")) };
     match rule.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {

@@ -377,6 +377,11 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     ("rules[].slot", "Position in the layout", "The tile the window gets: 0 is the main position."),
     ("rules[].stack", STACK_GROUP, STACK_GROUP_HELP),
     ("rules[].sticky", "On every workspace", "The window floats and stays visible on all workspaces of its monitor."),
+    (
+        "rules[].scratchpad",
+        "Send to the scratchpad",
+        "The window goes to the scratchpad when it opens; toggle-scratchpad shows it (with the geometry, if set).",
+    ),
     ("rules[].titlebar", "Title bar", "Off removes the title bar while Tessera manages the window."),
     ("rules[].border", "Focus border", "Draw a focus border around this window."),
     ("rules[].transparency", "Transparent when unfocused", "Allow the transparency of unfocused windows for it."),

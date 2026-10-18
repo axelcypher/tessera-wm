@@ -62,7 +62,7 @@ pub enum RuleAction {
     /// Never manage the window.
     Ignore,
     /// Manage the window even if the default heuristics would not (empty title, tool window,
-    /// popup, ...): tiled, or floating with a `geometry` or `sticky = true`.
+    /// popup, ...): tiled, or floating with a `geometry`, `sticky = true` or `scratchpad = true`.
     Manage,
     /// Tile the window if the default heuristics manage it (`manage` takes windows the
     /// heuristics ignore).
@@ -313,6 +313,10 @@ pub struct Rule {
     /// Keep the window visible on every workspace of its monitor (floating).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticky: Option<bool>,
+    /// Send the window to the scratchpad when Tessera manages it (floating, hidden until
+    /// `toggle-scratchpad` shows it; a `geometry` sets its size and position when shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratchpad: Option<bool>,
     /// Switch to the target workspace when the window opens there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<bool>,
@@ -333,7 +337,8 @@ pub struct Rule {
 
 impl Rule {
     /// Whether the rule only makes sense for a managed window: it places the window (`workspace`,
-    /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry or makes it sticky, sets its border,
+    /// `monitor`, `slot`, `stack`, `follow`), gives it a geometry, makes it sticky or sends it to the
+    /// scratchpad, sets its border,
     /// transparency or title bar, or sets the option `layered` or `slow-start`. Such a configured
     /// rule lifts an `ignore` of the base layer (the community rules) that it covers (see
     /// [`Rule::covers`]): the window is managed.
@@ -346,6 +351,7 @@ impl Rule {
             || self.follow.is_some()
             || self.geometry.is_some()
             || self.sticky.is_some()
+            || self.scratchpad.is_some()
             || self.transparency.is_some()
             || self.border.is_some()
             || self.titlebar.is_some()
@@ -367,10 +373,14 @@ impl Rule {
         self.action.is_some_and(|a| a != RuleAction::Ignore) || self.implies_management()
     }
 
-    /// The action the rule sets: its `action`, or `float` for a `geometry` or `sticky = true`.
+    /// The action the rule sets: its `action`, or `float` for a `geometry`, `sticky = true` or
+    /// `scratchpad = true`.
     #[must_use]
     pub fn effective_action(&self) -> Option<RuleAction> {
-        self.action.or_else(|| (self.geometry.is_some() || self.sticky == Some(true)).then_some(RuleAction::Float))
+        self.action.or_else(|| {
+            (self.geometry.is_some() || self.sticky == Some(true) || self.scratchpad == Some(true))
+                .then_some(RuleAction::Float)
+        })
     }
 
     /// Whether this rule narrows down every window property `other` looks at: for each of `exe`,
@@ -1174,6 +1184,8 @@ pub struct RuleOutcome {
     pub geometry: Option<Geometry>,
     /// Keep the window visible on every workspace of its monitor.
     pub sticky: bool,
+    /// Send the window to the scratchpad when it is managed.
+    pub scratchpad: bool,
     /// Switch to the target workspace when the window opens there.
     pub follow: bool,
     /// Allow unfocused-window transparency (default `true`).
@@ -1200,6 +1212,7 @@ impl Default for RuleOutcome {
             stack: None,
             geometry: None,
             sticky: false,
+            scratchpad: false,
             follow: false,
             transparency: true,
             border: true,
@@ -1387,6 +1400,9 @@ impl RuleSet {
             if let Some(s) = rule.sticky {
                 out.sticky = s;
             }
+            if let Some(s) = rule.scratchpad {
+                out.scratchpad = s;
+            }
             if let Some(f) = rule.follow {
                 out.follow = f;
             }
@@ -1414,7 +1430,7 @@ impl RuleSet {
     /// How the action of a window is decided, from the rules that matched it
     /// ([`RuleOutcome::matched`]):
     ///
-    /// * Within a layer, a rule's action (`float` for a `geometry` or `sticky = true`) replaces
+    /// * Within a layer, a rule's action (`float` for a `geometry`, `sticky` or `scratchpad`) replaces
     ///   the actions of the rules before it, except that `ignore` always wins.
     /// * An `ignore` of the configured rules wins.
     /// * Without a base-layer `ignore`, an action of the configured rules replaces the base
@@ -1704,10 +1720,11 @@ pub fn classify(w: &WindowInfo, outcome: &RuleOutcome, opts: ClassifyOptions) ->
     // command take a window the heuristics would ignore; how it is managed follows the action,
     // like komorebi's `manage_rules` with `floating_applications`.
     let forced = outcome.forced || opts.forced || outcome.action == Some(RuleAction::Manage);
-    // `manage` with a geometry, or sticky: managed in any case, as a floating window.
+    // `manage` with a geometry, sticky or in the scratchpad: managed in any case, as a floating
+    // window.
     let floating = match outcome.action {
         Some(RuleAction::Float) => true,
-        Some(RuleAction::Manage) => outcome.geometry.is_some() || outcome.sticky,
+        Some(RuleAction::Manage) => outcome.geometry.is_some() || outcome.sticky || outcome.scratchpad,
         _ => false,
     };
     if !forced {

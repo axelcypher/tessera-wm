@@ -4615,3 +4615,6 @@ include!("tests_drag.rs");
 
 // Tests of the phase 1 review, attempt 11 (and the core part of phase 3, attempt 10).
 include!("tests_p1v11.rs");
+
+// Rules that send windows to the scratchpad (`scratchpad = true`).
+include!("tests_scratchpad_rule.rs");

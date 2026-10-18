@@ -16,6 +16,9 @@ such as `-rc.1`.
 
 ### Configuration
 
+* New rule key `scratchpad = true`: the window goes to the scratchpad as soon as Tessera manages
+  it (hidden, floating) instead of onto a workspace; `toggle-scratchpad` shows it with the rule's
+  `geometry`, or with the size of `[scratchpad]`.
 * `[layouts.<name>]` takes `rows` instead of `columns`: rows from top to bottom (for a monitor in
   portrait orientation) with `height` instead of `width`, the same `kind`, `capacity` and `split`;
   inside a row the containers are side by side by default (`split = "vertical"`). A layout has

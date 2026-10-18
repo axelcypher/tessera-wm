@@ -253,6 +253,42 @@ fn rules(c: &mut Checker, cfg: &Config) {
             c.warn(format!("{path}.geometry"), hint);
         }
         stack_group(c, &path, r);
+        scratchpad(c, &path, r);
+    }
+}
+
+/// `scratchpad = true` with settings that do not apply to a window in the scratchpad: it is not
+/// on a workspace (shown on the focused monitor), not sticky, and it floats.
+fn scratchpad(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
+    use tessera_core::rules::RuleAction;
+    if r.scratchpad != Some(true) {
+        return;
+    }
+    match r.action {
+        Some(RuleAction::Ignore) => {
+            c.warn(format!("{path}.scratchpad"), "the window is ignored; it is not sent to the scratchpad");
+            return;
+        }
+        Some(RuleAction::Tile) => c.warn(
+            format!("{path}.action"),
+            "windows in the scratchpad float; action = \"tile\" has no effect with scratchpad = true",
+        ),
+        _ => {}
+    }
+    let unused = [
+        ("workspace", r.workspace.is_some()),
+        ("monitor", r.monitor.is_some()),
+        ("slot", r.slot.is_some()),
+        ("follow", r.follow.is_some()),
+        ("sticky", r.sticky.is_some()),
+    ];
+    for (key, set) in unused {
+        if set {
+            c.warn(
+                format!("{path}.{key}"),
+                format!("the window goes to the scratchpad (shown on the focused monitor); {key} has no effect"),
+            );
+        }
     }
 }
 
@@ -298,6 +334,8 @@ fn stack_group(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
     }
     let reason = if r.action == Some(RuleAction::Ignore) {
         Some("ignored windows")
+    } else if r.scratchpad == Some(true) {
+        Some("windows in the scratchpad")
     } else if r.sticky == Some(true) {
         Some("sticky windows")
     } else if r.effective_action() == Some(RuleAction::Float) {
@@ -1469,12 +1507,46 @@ mod tests {
             ("action = \"float\"", "floating windows are not stacked"),
             ("action = \"ignore\"", "ignored windows are not stacked"),
             ("sticky = true", "sticky windows are not stacked"),
+            ("scratchpad = true", "windows in the scratchpad are not stacked"),
             ("geometry = { width = 800, height = 600 }", "geometry floats them"),
         ] {
             let w = warnings(&format!("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\n{setting}"));
             assert_eq!(w.len(), 1, "{setting}: {w:?}");
             assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
         }
+    }
+
+    #[test]
+    fn scratchpad_rules_are_checked() {
+        let rule = |extra: &str| {
+            warnings(&format!(
+                "[[rules]]
+exe = \"term.exe\"
+scratchpad = true
+{extra}"
+            ))
+        };
+        assert!(rule("").is_empty());
+        assert!(rule("geometry = { width = \"60%\", height = \"50%\" }").is_empty());
+        assert!(rule("action = \"manage\"").is_empty());
+        let w = rule("action = \"ignore\"");
+        assert!(w.len() == 1 && w[0].contains("rules[0].scratchpad") && w[0].contains("ignored"), "{w:?}");
+        let w = rule("action = \"tile\"");
+        assert!(w.len() == 1 && w[0].contains("rules[0].action") && w[0].contains("float"), "{w:?}");
+        for key in ["workspace = \"1\"", "monitor = 0", "slot = 0", "follow = true", "sticky = true"] {
+            let w = rule(key);
+            let name = key.split(' ').next().unwrap_or_default();
+            assert!(w.len() == 1 && w[0].contains(&format!("rules[0].{name}")), "{key}: {w:?}");
+        }
+        assert!(
+            warnings(
+                "[[rules]]
+exe = \"a.exe\"
+scratchpad = false
+workspace = 0"
+            )
+            .is_empty()
+        );
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of

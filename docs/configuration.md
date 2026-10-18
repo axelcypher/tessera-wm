@@ -547,6 +547,22 @@ to the former look.
 The scratchpad is a hidden floating window that `toggle-scratchpad` shows centred on the focused
 monitor (`send-to-scratchpad` puts the focused window there).
 
+A rule with `scratchpad = true` sends a window there as soon as Tessera manages it, without
+showing it on a workspace (the focus stays where it was). With a `geometry` in the rule,
+`toggle-scratchpad` shows the window at that size and position instead of the size below:
+
+```toml
+[[rules]]
+exe = "WindowsTerminal.exe"
+title = "Dropdown"
+scratchpad = true
+geometry = { width = "80%", height = "45%", x = "10%", y = 0 }
+```
+
+`workspace`, `monitor`, `slot`, `follow`, `sticky` and `stack` have no effect on such a window
+(`tesserac check` warns about them), and it floats also with `action = "tile"`. With
+`action = "manage"` the scratchpad also takes a window the heuristics would ignore.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `height` | pixels or `"NN%"` | `"60%"` | Height of the scratchpad window (pixels or percent of the work area, default 60%). |
@@ -635,6 +651,7 @@ tool windows and popups are ignored, see [Actions](#actions)).
 | `name` | string |  | Optional human readable name, used in logs and the settings UI. |
 | `options` | list of `"tray-and-multi-window"` \| `"object-name-change"` \| `"layered"` \| `"slow-start"` \| `"border-overflow"` |  | Compatibility options for applications with unusual window behaviour. |
 | `path` | matcher |  | Condition on the full executable path. |
+| `scratchpad` | bool |  | Send the window to the scratchpad when Tessera manages it (floating, hidden until `toggle-scratchpad` shows it; a `geometry` sets its size and position when shown). See [scratchpad](#scratchpad). |
 | `slot` | integer |  | Preferred container index within the layout (0 = main position). |
 | `stack` | string |  | Stack group: a tiled window joins the stack of another window of the same group on its workspace when Tessera places it (instead of getting a tile of its own). See [Stack groups](#stack-groups). |
 | `sticky` | bool |  | Keep the window visible on every workspace of its monitor (floating). |
@@ -671,7 +688,7 @@ Regular expressions use the [regex](https://docs.rs/regex) syntax and are case-i
 | `action` | Meaning |
 |---|---|
 | `"ignore"` | Never manage the window. Wins over every other rule. |
-| `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, popup, ...) and tile it; with a `geometry` (or `sticky = true`) it floats. |
+| `"manage"` | Manage the window even if the heuristics would not (empty title, tool window, popup, ...) and tile it; with a `geometry` (or `sticky = true`, `scratchpad = true`) it floats. |
 | `"tile"` | Tile the window if the heuristics manage it, also where they would let it float (a dialog). Like `float`, it does not take windows the heuristics ignore: an application's popups, menus and drag images stay unmanaged. |
 | `"float"` | Float the window if the heuristics manage it. Popups, menus, notifications, tool windows and other windows the heuristics ignore stay unmanaged and untouched, also with a `geometry`, `workspace` or `monitor` in the rule. |
 | (none) | Use the heuristics (dialogs float, tool windows and popups are ignored). |

@@ -1426,6 +1426,16 @@ impl WindowManager {
             let mi = self.default_monitor_for(info);
             (mi, self.monitors.get(mi).map_or(0, |m| m.focused_workspace))
         });
+        if outcome.scratchpad {
+            // Hidden until `toggle-scratchpad` shows it; the activation Windows queued for the new
+            // window is stale, and the focus stays where it was.
+            self.scratchpad.push(w);
+            self.placed_hidden.insert(w);
+            if self.foreground.as_ref().is_some_and(|f| f.id == w) {
+                self.request_focus(None, false);
+            }
+            return;
+        }
         if outcome.sticky {
             self.sticky.push(w);
             if let Some(r) = self.floating_target_rect(info, outcome, mi) {
