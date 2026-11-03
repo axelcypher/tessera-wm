@@ -41,6 +41,9 @@ pub enum CommandError {
     /// No managed window belongs to this executable.
     #[error("no window of '{0}' is managed")]
     NoSuchApp(String),
+    /// The window is not managed.
+    #[error("window {0} is not managed")]
+    NoSuchWindow(WindowId),
     /// The command must be handled by the daemon (the command name).
     #[error("'{0}' is handled by the daemon, not the window manager core")]
     DaemonCommand(&'static str),
@@ -526,6 +529,7 @@ impl WindowManager {
                 Ok(())
             }
             C::FocusApp(exe) => self.cmd_focus_app(exe),
+            C::FocusWindow(w) => self.cmd_focus_window(*w),
             // Handled above.
             C::TogglePause
             | C::ToggleFloatOverride
@@ -1427,16 +1431,30 @@ impl WindowManager {
             .find(|w| matches(w))
             .or_else(|| self.windows.keys().copied().find(|w| matches(w)))
             .ok_or_else(|| CommandError::NoSuchApp(exe.to_owned()))?;
+        self.focus_managed(target);
+        Ok(())
+    }
+
+    fn cmd_focus_window(&mut self, w: WindowId) -> Result<(), CommandError> {
+        if !self.windows.contains_key(&w) {
+            return Err(CommandError::NoSuchWindow(w));
+        }
+        self.focus_managed(w);
+        Ok(())
+    }
+
+    /// Brings a managed window into view and focuses it: restores it when it is minimized,
+    /// shows it from the scratchpad, or switches to its workspace.
+    fn focus_managed(&mut self, target: WindowId) {
         if self.windows.get(&target).is_some_and(|m| m.minimized.is_some()) {
             self.effects.push(Effect::Restore(target));
-            return Ok(());
+            return;
         }
         if self.scratchpad.contains(&target) && self.scratchpad_visible != Some(target) {
             self.show_scratchpad(target);
         }
         self.focus_location_of(target);
         self.request_focus(Some(target), true);
-        Ok(())
     }
 
     fn cmd_new_workspace(&mut self, name: &str) -> Result<(), CommandError> {

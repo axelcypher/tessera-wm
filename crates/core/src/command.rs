@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::geometry::{Direction, Sides};
 use crate::layout::{FlipAxis, Layout};
 use crate::settings::CrossMonitorMove;
+use crate::window::WindowId;
 
 /// Direction of a cycle operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -313,6 +314,9 @@ pub enum Command {
     ToggleScratchpad,
     /// Focus the first window of an application (by executable name), switching workspace if needed.
     FocusApp(String),
+    /// Focus a managed window by its handle, switching workspace (and showing it from the
+    /// scratchpad or restoring it) if needed. The bar's taskbar sends it.
+    FocusWindow(WindowId),
     /// Launch a program from a command line.
     Exec(String),
     // Daemon level commands (handled outside of the core state machine).
@@ -589,6 +593,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("send-to-scratchpad", "", "Scratchpad", "Hide the focused window in the scratchpad"),
     spec("toggle-scratchpad", "", "Scratchpad", "Show/hide the scratchpad window (cycles through multiple)"),
     spec("focus-app", "<exe>", "Window", "Focus the first window of an application, switching workspace if needed"),
+    spec(
+        "focus-window",
+        "<handle>",
+        "Window",
+        "Focus a managed window by its handle (0x1a2b or decimal), switching workspace if needed",
+    ),
     spec("exec", "<command line>", "Global", "Launch a program"),
     spec("reload-configuration", "", "Global", "Reload the configuration file"),
     spec("stop", "", "Global", "Stop Tessera and restore all windows"),
@@ -979,6 +989,10 @@ impl Command {
                     _ => C::SwapWorkspacesWithMonitor(i),
                 }
             }
+            "focus-window" => {
+                a.expect(1)?;
+                C::FocusWindow(a.parse(0, "window handle")?)
+            }
             "focus-monitor-workspace" | "move-to-monitor-workspace" | "send-to-monitor-workspace" => {
                 a.expect(2)?;
                 let m: usize = a.parse(0, "monitor index")?;
@@ -1315,6 +1329,7 @@ impl Command {
             C::SendToScratchpad => "send-to-scratchpad",
             C::ToggleScratchpad => "toggle-scratchpad",
             C::FocusApp(_) => "focus-app",
+            C::FocusWindow(_) => "focus-window",
             C::Exec(_) => "exec",
             C::ReloadConfiguration => "reload-configuration",
             C::Stop => "stop",
@@ -1479,6 +1494,7 @@ impl fmt::Display for Command {
             | C::Save(s)
             | C::Load(s) => write!(f, "{name} {}", quote(s)),
             C::Exec(s) => write!(f, "{name} {s}"),
+            C::FocusWindow(w) => write!(f, "{name} {w}"),
             C::ResizeEdge(d, s) => write!(f, "{name} {d} {s}"),
             C::ResizeAxis(a, s) => write!(f, "{name} {a} {s}"),
             C::ChangeLayout(l) => write!(f, "{name} {}", quote(&l.to_string())),
@@ -1588,6 +1604,7 @@ mod tests {
             C::AdjustContainerPadding(Sizing::Increase, 5),
             C::Exec("wt.exe -p \"PowerShell\"".into()),
             C::FocusApp("firefox.exe".into()),
+            C::FocusWindow(WindowId(0x1a2b)),
             C::Save("C:\\Users\\me\\layout.json".into()),
             C::Save("C:\\my dir\\".into()),
             C::Load("say \"hi\" \\\"x".into()),
@@ -1681,6 +1698,7 @@ mod tests {
                 "<name> <enable|disable>" => "dev disable".into(),
                 "<left> <top> <right> <bottom>" => "0 40 0 0".into(),
                 "<monitor> <left> <top> <right> <bottom>" => "1 0 40 0 0".into(),
+                "<handle>" => "0x1a2b".into(),
                 "<exe|class|title|path> <id>" => "exe app.exe".into(),
                 "<exe|class|title|path> <id> <monitor> <workspace>" => "class \"Chrome Widget\" 0 1".into(),
                 "<exe|class|title|path> <id> <workspace name>" => "title Teams chat".into(),

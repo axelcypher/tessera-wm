@@ -140,6 +140,7 @@ pub const fn settings_changed_by(command: &Command) -> &'static [&'static str] {
         | Command::SendToScratchpad
         | Command::ToggleScratchpad
         | Command::FocusApp(_)
+        | Command::FocusWindow(_)
         | Command::Exec(_)
         | Command::ReloadConfiguration
         | Command::Stop
@@ -291,6 +292,7 @@ mod tests {
         ("send-to-scratchpad", NONE),
         ("toggle-scratchpad", NONE),
         ("focus-app firefox.exe", NONE),
+        ("focus-window 0x1a2b", NONE),
         ("exec notepad.exe", NONE),
         ("reload-configuration", NONE),
         ("stop", NONE),

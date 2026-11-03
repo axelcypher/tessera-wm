@@ -18,6 +18,24 @@ impl fmt::Display for WindowId {
     }
 }
 
+impl std::str::FromStr for WindowId {
+    type Err = String;
+
+    /// Parses a handle as written by [`fmt::Display`] (`0x1a2b`) or in decimal (`6699`).
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let t = s.trim();
+        let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16),
+            None => t.parse::<u64>(),
+        };
+        match parsed {
+            Ok(0) => Err("a window handle is never 0".to_owned()),
+            Ok(v) => Ok(Self(v)),
+            Err(_) => Err(format!("invalid window handle '{t}' (expected e.g. 0x1a2b or 6699)")),
+        }
+    }
+}
+
 /// Style information about a window, gathered by the platform layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

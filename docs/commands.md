@@ -59,6 +59,7 @@ counted from 0. Arguments with spaces are quoted (`exec "C:\Program Files\app.ex
 | `toggle-lock` |  | Keep the focused container at its position when others are added or removed. |
 | `toggle-workspace-layer` |  | Move focus between the tiling and the floating layer. |
 | `focus-app` | `<exe>` | Focus the first window of an application, switching workspace if needed. |
+| `focus-window` | `<handle>` | Focus a managed window by its handle (0x1a2b or decimal), switching workspace if needed. |
 
 ## Workspace
 

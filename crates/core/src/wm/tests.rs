@@ -1273,6 +1273,37 @@ fn focus_app_switches_workspace() {
 }
 
 #[test]
+fn focus_window_switches_workspace_restores_and_shows_the_scratchpad() {
+    let mut h = Harness::single();
+    let a = h.spawn(1, "a.exe");
+    let b = h.spawn(2, "a.exe");
+    h.cmd("focus-workspace 1").unwrap();
+    let c = h.spawn(3, "c.exe");
+    // The second window of the same program on another workspace, by handle (hex and decimal).
+    h.cmd(&format!("focus-window {b}")).unwrap();
+    assert_eq!(h.wm.monitors()[0].focused_workspace, 0);
+    assert_eq!(h.foreground, Some(b));
+    assert!(h.os_visible(a) && h.os_visible(b) && !h.os_visible(c));
+    h.cmd(&format!("focus-window {}", c.0)).unwrap();
+    assert_eq!((h.wm.monitors()[0].focused_workspace, h.foreground), (1, Some(c)));
+    // A minimized window is restored to its place.
+    h.user_minimize(c);
+    h.cmd(&format!("focus-window {c}")).unwrap();
+    assert!(h.os_visible(c));
+    assert_eq!(h.wm.locate(c), Some(Location::Tiled { monitor: 0, workspace: 1, container: 0, index: 0 }));
+    // A window in the scratchpad is shown.
+    h.cmd(&format!("focus-window {a}")).unwrap();
+    h.cmd("send-to-scratchpad").unwrap();
+    assert!(!h.os_visible(a));
+    h.cmd(&format!("focus-window {a}")).unwrap();
+    assert!(h.os_visible(a));
+    assert_eq!(h.foreground, Some(a));
+    assert!(h.cmd("focus-window 0x999").is_err(), "unmanaged");
+    assert!(Command::parse("focus-window 0").is_err() && Command::parse("focus-window x").is_err());
+    h.assert_consistent();
+}
+
+#[test]
 fn unmanage_and_manage() {
     let mut h = Harness::single();
     let a = h.spawn(1, "a.exe");
