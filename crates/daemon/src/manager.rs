@@ -1495,11 +1495,13 @@ impl<P: Platform> Manager<P> {
         if rewatch {
             self.watch_config();
         }
-        let mut rescan = false;
+        // A changed rule may manage a window the old rules (or the heuristics) left alone, e.g. a
+        // `layered` option for an open window.
+        let mut rescan = rules_changed;
         if community_changed || rules_changed {
             if !self.config.community_rules.enabled {
                 // Nothing to compile: off at once.
-                rescan = self.clear_community_rules();
+                rescan |= self.clear_community_rules();
             }
             if let Some(updater) = &self.community {
                 updater.configure(self.config.community_rules.clone(), self.config.rules.clone());
@@ -1508,7 +1510,7 @@ impl<P: Platform> Manager<P> {
         self.sync_runtime_state();
         self.update_companions();
         if rescan {
-            // The windows the community rules ignored are managed now (as after a new version).
+            // The windows the rules ignored are managed now (as after a new community version).
             self.manage_unmanaged_windows();
         }
         tracing::info!("configuration applied");
@@ -1608,9 +1610,10 @@ impl<P: Platform> Manager<P> {
     }
 
     /// Offers the visible windows that are not managed to the window manager again, after the
-    /// community rules changed (a window they ignored before may be managed now). Windows the
-    /// user unmanaged stay unmanaged.
+    /// community rules or the user's rules changed (a window they ignored before may be managed
+    /// now). Windows the user unmanaged stay unmanaged; the focus stays with the foreground window.
     fn manage_unmanaged_windows(&mut self) {
+        let mut offered = false;
         for w in self.platform.top_level_windows() {
             if self.wm.is_managed(w) {
                 continue;
@@ -1623,7 +1626,16 @@ impl<P: Platform> Manager<P> {
                 let now = self.now();
                 self.wm.handle_event(Event::WindowShown(info), now);
                 self.flush();
+                offered = true;
             }
+        }
+        if offered {
+            // A newly managed window takes the focus of its workspace, but Windows did not
+            // activate it: the next command acts on the window the user works in.
+            let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
+            let now = self.now();
+            self.wm.handle_event(Event::WindowFocused(fg), now);
+            self.flush();
         }
     }
 

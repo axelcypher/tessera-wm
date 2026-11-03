@@ -1476,6 +1476,32 @@ fn review3_reload_with_ignore_rule_for_hidden_window() {
     assert!(m.wm().is_managed(b) || m.platform.visible(b), "b is hidden and no longer managed");
 }
 
+/// A reload with a rule that manages an open window the heuristics ignored (a layered Electron
+/// window, like Claude Desktop's) manages it at once; a window the user unmanaged stays unmanaged.
+#[test]
+fn reload_with_a_rule_manages_open_ignored_windows() {
+    let env = Env::new("reload-layered");
+    env.write_config(BASE_CONFIG);
+    let mut d = Desktop::with_monitors(1);
+    let app = d.add(1, "app.exe");
+    d.windows.get_mut(&app).unwrap().info.flags.layered = true;
+    let other = d.add(2, "other.exe");
+    let mut m = env.manager(d);
+    m.start();
+    assert!(!m.wm().is_managed(app), "layered windows are ignored without the option");
+    m.platform.foreground = Some(other);
+    raw(&mut m, RawKind::Foreground, other);
+    command(&mut m, "unmanage");
+    assert!(!m.wm().is_managed(other));
+    let rules =
+        "[[rules]]\nexe = \"app.exe\"\noptions = [\"layered\"]\n[[rules]]\nexe = \"other.exe\"\naction = \"tile\"\n";
+    env.write_config(&format!("{BASE_CONFIG}{rules}"));
+    m.handle(Msg::ConfigChanged);
+    m.flush();
+    assert!(m.wm().is_managed(app), "the new rule manages the open window");
+    assert!(!m.wm().is_managed(other), "a window the user unmanaged stays unmanaged");
+}
+
 /// Minimize-hiding: does the core ask the platform to restore a window that Tessera currently
 /// hides by minimizing it? (WinPlatform::restore checks IsWindowVisible, which is true for
 /// minimized windows, and would un-minimize = show it.)
@@ -2006,3 +2032,7 @@ mod review_p8a2;
 /// Regression tests for the findings of the review of phase 8, attempt 3.
 #[path = "tests_p8a3.rs"]
 mod review_p8a3;
+
+/// Tests of the review of phase 3, attempt 11 (changed rules apply to open windows).
+#[path = "tests_p3v11.rs"]
+mod review_p3v11;

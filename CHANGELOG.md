@@ -432,6 +432,10 @@ such as `-rc.1`.
 
 ### Fixed
 
+* A changed `[[rules]]` section now applies to windows that are already open: a visible window
+  the old rules or the heuristics left alone (e.g. a layered window that gets
+  `options = ["layered"]`) is managed at once, not only after it is shown again. Windows you
+  unmanaged stay unmanaged.
 * With minimize-hiding, a window Tessera had minimized and its application had hidden since
   could stay "hidden" for Tessera after its application showed it again (two windows of a
   stack visible at once): Tessera expected the restore of a show it did not send, or the

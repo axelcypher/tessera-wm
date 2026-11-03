@@ -643,6 +643,13 @@ Below these rules Tessera applies komorebi's community application rules (see
 and the policy — always win over them. Below both are the built-in heuristics (dialogs float,
 tool windows and popups are ignored, see [Actions](#actions)).
 
+When the configuration is reloaded with changed rules, the open windows follow them as after a
+new community version: a visible window the rules or the heuristics left alone so far (e.g. a
+layered window that now gets `options = ["layered"]`) is managed at once. Windows you unmanaged
+with `unmanage` stay unmanaged. Rules added at runtime (`manage-rule`,
+`identify-layered-application` and the like) apply to an open window when it is activated or
+shown next.
+
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `action` | `"ignore"` \| `"manage"` \| `"tile"` \| `"float"` |  | How a matching window is managed. |

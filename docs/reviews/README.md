@@ -37,6 +37,8 @@ abgelegt und begründet die vergebene Note.
 | 3 – Windows-Daemon (Nachprüfung: P3v7-N1) | 8 | 8.9 | **bestanden** | [phase-3-attempt-8.md](phase-3-attempt-8.md) |
 | 3 – Windows-Daemon (Nachtrag: Stackbar neu gestaltet, Alpha pro Pixel) | 9 | 8.8 | **bestanden** | [phase-3-attempt-9.md](phase-3-attempt-9.md) |
 | 3 – Windows-Daemon (Nachprüfung: Stackbar-Fixes, Minimieren hebt wartendes Zeigen auf) | 10 | 8.8 | **bestanden** | [phase-3-attempt-10.md](phase-3-attempt-10.md) |
+| 3 – Windows-Daemon (Nachtrag, kurz: geänderte Regeln gelten für offene Fenster) | 11 | 8.6 | **bestanden** | [phase-3-attempt-11.md](phase-3-attempt-11.md) |
+| 3 – Windows-Daemon (Nachprüfung: P3v11-N1 bis N3) | 12 | 8.9 | **bestanden** | [phase-3-attempt-12.md](phase-3-attempt-12.md) |
 | 4 – Statusleiste tessera-bar | 1 | 7.7 | nicht bestanden | [phase-4-attempt-1.md](phase-4-attempt-1.md) |
 | 4 – Statusleiste tessera-bar | 2 | 8.2 | nicht bestanden | [phase-4-attempt-2.md](phase-4-attempt-2.md) |
 | 4 – Statusleiste tessera-bar | 3 | 8.7 | **bestanden** | [phase-4-attempt-3.md](phase-4-attempt-3.md) |
@@ -199,6 +201,20 @@ abgelegt und begründet die vergebene Note.
   `scratchpad`-Regel zählt), P1v13-N2 (`focus-app` und die Taskleiste zeigen ein verstecktes
   Scratchpad-Fenster wie `toggle-scratchpad`) und P1v13-N3 (dokumentiert, `tesserac check` warnt
   vor `enforce`). Die Tests des Reviewers stehen in `crates/core/src/wm/tests_p1v13.rs`.
+- **Nachtrag am 03.11.2026 (Meldung des Auftraggebers):** Ein Neuladen mit geänderten `[[rules]]`
+  verwaltet sichtbare, bisher ignorierte Fenster sofort (Claude Desktop mit
+  `options = ["layered"]`); mit `unmanage` herausgenommene bleiben draußen. Phase 3, Versuch 11,
+  kurzes Review (8.6). Behoben: P3v11-N1 (Mittel: nach dem erneuten Anbieten meldet
+  `manage_unmanaged_windows` das Vordergrundfenster als fokussiert, der Fokus im Baum bleibt dort;
+  gilt auch für die Community-Regeln), P3v11-N3 (`configuration.md`, Abschnitt `[[rules]]`).
+  P3v11-N2 (niedrig) ist dokumentiert statt geändert: Laufzeitregeln wirken auf offene Fenster
+  erst bei deren nächster Aktivierung (ein Scan pro Befehl wäre bei Startskripten teuer). Die
+  Tests des Reviewers stehen in `crates/daemon/src/manager/tests_p3v11.rs`. Nachgeprüft in
+  Versuch 12 (8.9, bestanden). Offen, niedrig: P3v12-N1. Ist das Vordergrundfenster unverwaltet
+  oder fehlt es, bleibt der Baumfokus auf dem neu verwalteten Fenster. Mit
+  `unmanaged_window_operation = "op"` oder ohne Vordergrundfenster trifft `close` dann dieses
+  Fenster (`daemon/src/manager.rs:1632-1638`). Der Test dazu steht in
+  `review-tests/phase-3-attempt-12.rs`.
 - **Nachträge am 16.10.2026 nach Meldungen des Auftraggebers:**
   - Stackbar neu gestaltet (Direct2D/DirectWrite, Alpha pro Pixel, runde Tabs, Icons, Akzent nur
     am fokussierten Stapel): Phase 3, Versuch 9 (8.8); P3v9-N1 bis N5 in `cfe3a8b` behoben.
