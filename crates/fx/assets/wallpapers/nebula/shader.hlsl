@@ -49,10 +49,18 @@ float fbm4(float2 p)
     return v / 0.9375;
 }
 
+// The star in the star cell `cell` (0 in most cells).
+float star_at(float2 cell)
+{
+    return step(0.997, hash12(cell)) * (0.5 + 0.5 * hash12(cell + 5.0));
+}
+
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed * 0.05;
-    float2 p = (uv - 0.5) * float2(aspect, 1.0) * scale;
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float2 p = (canvas_uv(uv) - 0.5) * float2(ratio, 1.0) * scale;
 
     float2 q = float2(fbm3(p + float2(0.0, t)), fbm3(p + float2(5.2, 1.3) - t));
     float f = fbm4(p + 3.0 * q + float2(1.7, 9.2) + t * 0.7);
@@ -62,8 +70,57 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
     col = lerp(col, color_b.rgb, saturate(pow(max(f, 0.0), 3.0) * 2.2));
     col *= 0.25 + 1.1 * f * f;
 
-    float2 cell = floor(pos.xy / 3.0);
-    float star = step(0.997, hash12(cell)) * (0.5 + 0.5 * hash12(cell + 5.0));
+    // Stars in cells of 3 canvas pixels: one grid for every monitor of the desktop canvas,
+    // whatever its internal resolution (without the canvas, 3 render pixels). A render pixel
+    // larger than a cell (a very low render_scale) shows a star of the cells starting in it,
+    // so none is skipped and the density stays the same.
+    float2 texel2 = canvas_rect.zw / max(resolution, 1.0);
+    float star = 0.0;
+    [branch] if (max(texel2.x, texel2.y) <= 3.0)
+    {
+        star = star_at(floor(canvas_pos(uv) / 3.0));
+    }
+    else
+    {
+        // The cells starting in this render pixel: the one with the largest hash is its star,
+        // if it has one (stars are rare), and only that one is drawn.
+        float2 first = ceil((canvas_pos(uv) - 0.5 * texel2) / 3.0);
+        float2 end = ceil((canvas_pos(uv) + 0.5 * texel2) / 3.0);
+        float2 best = first;
+        float top = -1.0;
+        [branch] if (max(texel2.x, texel2.y) <= 6.0)
+        {
+            // Up to 6 canvas pixels (a 4K monitor in software rendering): at most 2 x 2 cells.
+            [unroll] for (int j = 0; j < 2; j++)
+            {
+                [unroll] for (int i = 0; i < 2; i++)
+                {
+                    float2 cell = first + float2(i, j);
+                    float h = all(cell < end) ? hash12(cell) : -1.0;
+                    best = h > top ? cell : best;
+                    top = max(top, h);
+                }
+            }
+        }
+        else
+        {
+            end = min(end, first + 4.0);
+            [loop] for (float cy = first.y; cy < end.y; cy += 1.0)
+            {
+                [loop] for (float cx = first.x; cx < end.x; cx += 1.0)
+                {
+                    float h = hash12(float2(cx, cy));
+                    best = h > top ? float2(cx, cy) : best;
+                    top = max(top, h);
+                }
+            }
+        }
+        // Most render pixels have no star: the rest of it only where one is.
+        [branch] if (top >= 0.997)
+        {
+            star = star_at(best);
+        }
+    }
     col += star * (1.0 - saturate(f * 1.5));
 
     col = 1.0 - exp(-col * 1.3);

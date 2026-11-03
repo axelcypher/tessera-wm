@@ -121,6 +121,8 @@ pub struct SourcePlan {
     pub microphone: bool,
     /// The media source is needed, with its polling interval.
     pub media: Option<Duration>,
+    /// The window list of the taskbar is needed (event driven).
+    pub taskbar: bool,
 }
 
 /// Effective interval of a widget: `interval_ms` if configured, else the kind's default, clamped
@@ -205,6 +207,7 @@ pub fn plan_all<'a>(bars: impl IntoIterator<Item = &'a BarConfig>) -> SourcePlan
             | WidgetKind::Separator
             | WidgetKind::Power
             | WidgetKind::Tray => {}
+            WidgetKind::Taskbar => plan.taskbar = true,
         }
     }
     let (dedicated, polls): (Vec<PollJob>, Vec<PollJob>) =
@@ -372,8 +375,12 @@ impl KindSet {
     /// Every kind.
     pub const ALL: Self = Self((1 << WidgetKind::ALL.len()) - 1);
     /// The kinds rendered from the window manager state.
-    pub const WINDOW_MANAGER: Self =
-        Self(Self::bit(WidgetKind::Workspaces) | Self::bit(WidgetKind::Layout) | Self::bit(WidgetKind::Title));
+    pub const WINDOW_MANAGER: Self = Self(
+        Self::bit(WidgetKind::Workspaces)
+            | Self::bit(WidgetKind::Layout)
+            | Self::bit(WidgetKind::Title)
+            | Self::bit(WidgetKind::Taskbar),
+    );
 
     const fn bit(kind: WidgetKind) -> u32 {
         let index = match kind {
@@ -401,6 +408,7 @@ impl KindSet {
             WidgetKind::Gpu => 21,
             WidgetKind::Weather => 22,
             WidgetKind::Tray => 23,
+            WidgetKind::Taskbar => 24,
         };
         1 << index
     }
@@ -496,6 +504,8 @@ pub struct SystemValues {
     pub uptime: Option<Duration>,
     /// Output per custom widget.
     pub custom: HashMap<String, String>,
+    /// The windows of the taskbar (`None` while no taskbar is placed).
+    pub tasks: Option<crate::taskbar::TaskList>,
 }
 
 impl SystemValues {

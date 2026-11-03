@@ -17,7 +17,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tessera_config::bar::MonitorFacts;
-use tessera_config::fx::{MAX_SCENE_LAYERS, ParamValue, RgbSource, WallpaperLayer, WallpaperScene};
+use tessera_config::desktop_space::{DesktopCanvas, DesktopRect};
+use tessera_config::fx::{
+    MAX_SCENE_LAYERS, MediaBackground, ParamValue, RgbSource, WallpaperLayer, WallpaperScene, WallpaperSpan,
+};
+use tessera_config::rgb_layout::CanvasFrame;
 use tessera_config::widget::WallpaperWidget;
 use tessera_config::{Config, RgbConfig, WallpaperConfig};
 use tessera_core::{MonitorInfo, Rect, StateSnapshot};
@@ -28,14 +32,17 @@ use crate::monitors::{
     OrderedMonitor, bounding_box, covered_by_workspace, focused_workspace_index, order_monitors, region_in,
     workspace_switched,
 };
+use crate::offload::{FileVersions, PackageScan, PackageScanner, scan_packages};
 use crate::package::params::{self, PackedParams};
-use crate::package::{PackageKind, Program, Registry, SearchDir};
+use crate::package::{PackageKind, Program, Registry};
 use crate::pause::{MonitorInputs, PauseDecision, PauseInputs, PausePolicy, PauseReason, SystemState, decide};
 use crate::plan::{
-    CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, ProxyPlan, RenderPlan, RgbPlan,
-    ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig, WorkspaceInputs,
+    CanvasPlacement, CanvasSource, DesktopState, FULL_REGION, FlashPlan, GpuNotice, LayerPlan, MediaNotice, MediaPlan,
+    ProxyPlan, RenderPlan, RgbPlan, ShaderStatus, SurfaceKey, SurfacePlan, SystemUpdate, Telemetry, WindowConfig,
+    WorkspaceInputs,
 };
 use crate::playlist::{self, LocalClock, LocalTime, SystemClock};
+use crate::rgb_frame::{self, Shows};
 use crate::widgets::WidgetPlan;
 
 /// Shortest wait for the next schedule change (guards against a clock that reports a change
@@ -50,12 +57,12 @@ type Layers<'a> = Vec<(String, &'a BTreeMap<String, ParamValue>)>;
 
 /// Returns the package search directories for a kind (injected so tests can use temporary
 /// directories).
-pub type SearchFn = Box<dyn Fn(PackageKind, &[PathBuf]) -> Vec<SearchDir> + Send>;
+pub use crate::offload::SearchFn;
 
 /// The standard search directories.
 #[must_use]
 pub fn standard_search() -> SearchFn {
-    Box::new(crate::package::registry::search_dirs)
+    Arc::new(crate::package::registry::search_dirs)
 }
 
 /// An update from the window manager daemon subscription.
@@ -86,10 +93,18 @@ pub enum Input {
     Daemon(DaemonUpdate),
     /// The render thread prepared a program.
     Shader(ShaderStatus),
+    /// An image or video background cannot be shown (from the render thread).
+    Media(MediaNotice),
     /// The audio capture state changed.
     Audio(AudioStatus),
     /// Files of an active package changed (hot reload).
     PackagesChanged,
+    /// The package directories were scanned (on the scanner thread, see
+    /// [`Service::work_in_background`]).
+    Packages(Box<PackageScan>),
+    /// An image or video file of the configuration changed (its version, see
+    /// [`FileVersions`]).
+    FilesChanged,
     /// The configuration was reloaded (or failed to load).
     Config(Result<Box<Config>, String>),
     /// GPU state reported by the render thread.
@@ -150,7 +165,10 @@ struct Assignment {
     index: usize,
     key: SurfaceKey,
     monitor: Option<OrderedMonitor>,
-    program: Arc<Program>,
+    /// The program (see [`SurfacePlan::program`]).
+    program: Option<Arc<Program>>,
+    /// The image or video background of a scene.
+    media: Option<Arc<MediaPlan>>,
     /// The image layers of a scene.
     layers: Option<Arc<LayerPlan>>,
     params: PackedParams,
@@ -164,6 +182,26 @@ struct Assignment {
     size: [u32; 2],
     /// The widgets drawn over the wallpaper.
     widgets: Vec<WidgetPlan>,
+    /// The surface's part of the desktop canvas.
+    canvas: Option<CanvasPlacement>,
+    /// The chosen wallpaper or scene name.
+    name: String,
+}
+
+impl Assignment {
+    /// The name in notifications: the rendered package, or the scene of an image or video.
+    fn shown_name(&self) -> String {
+        match (&self.program, &self.media) {
+            (Some(p), None) => p.name.clone(),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+/// Whether a surface shows a program that reads the audio inputs (an image or video background
+/// does not; its fallback package only runs when it fails).
+fn shows_audio_program(s: &SurfacePlan) -> bool {
+    s.media.is_none() && s.program.as_ref().is_some_and(|p| p.audio)
 }
 
 /// Where a monitor's wallpaper comes from (highest precedence first).
@@ -184,7 +222,19 @@ pub struct Service {
     search: SearchFn,
     wallpapers: Registry,
     effects: Registry,
+    /// The program of every package found by the last scan.
+    scanned: HashMap<(PackageKind, String), Arc<Program>>,
+    /// The programs in use (kept while they do not change, so plans stay equal).
     programs: HashMap<(PackageKind, String), Arc<Program>>,
+    /// Scans the packages on a helper thread (`None`: on the caller).
+    scanner: Option<PackageScanner>,
+    /// Whether a scan was applied (until then no plan is emitted: it would name packages that
+    /// are not known yet).
+    scanned_once: bool,
+    /// The number of the last scan applied ([`PackageScan::generation`]).
+    scan_generation: u64,
+    /// The versions of image and video files (a replaced file is loaded again).
+    versions: FileVersions,
     overrides: Overrides,
     raw_monitors: Vec<MonitorInfo>,
     monitors: Vec<OrderedMonitor>,
@@ -228,6 +278,7 @@ pub const fn settings_changed_by(request: &FxRequest) -> &'static [&'static str]
         | FxRequest::ListWallpapers
         | FxRequest::ListEffects
         | FxRequest::ListDevices
+        | FxRequest::RgbPreview
         | FxRequest::Status
         | FxRequest::Subscribe
         | FxRequest::Ping => &[],
@@ -263,6 +314,7 @@ fn devices_json(telemetry: &Telemetry) -> Value {
             if let (Some(leds), Some(object)) = (leds, value.as_object_mut()) {
                 let positions: Vec<[f64; 2]> = leds.positions.iter().map(|p| [round(p[0]), round(p[1])]).collect();
                 object.insert("leds".into(), json!(positions));
+                object.insert("geometry".into(), json!(leds.geometry));
             }
             value
         })
@@ -270,12 +322,52 @@ fn devices_json(telemetry: &Telemetry) -> Value {
     Value::Array(list)
 }
 
+/// An image or video background for the status: the file, how it fills the surface and what
+/// the render thread reports about it.
+fn media_json(m: &MediaPlan, t: Option<&crate::plan::MediaTelemetry>) -> Value {
+    let kind = match m.kind {
+        tessera_config::fx::MediaKind::Image => "image",
+        tessera_config::fx::MediaKind::Video => "video",
+    };
+    json!({
+        "kind": kind,
+        "path": m.key.0.display().to_string(),
+        "fit": m.fit.as_str(),
+        "state": t.map(|t| t.state),
+        "size": t.and_then(|t| t.size),
+        "fps": t.and_then(|t| t.fps),
+        "decoder": t.and_then(|t| t.decoder),
+        "error": t.and_then(|t| t.error.clone()),
+    })
+}
+
+/// A surface's place in the desktop canvas for the status: the canvas in virtual desktop
+/// coordinates (`[x, y, width, height]`) and the surface in canvas pixels (`view`).
+fn canvas_json(c: &CanvasPlacement) -> Value {
+    let r = c.canvas.rect;
+    json!({
+        "rect": [r.x, r.y, r.width, r.height],
+        "view": [c.view.offset[0], c.view.offset[1], c.view.size[0], c.view.size[1]],
+    })
+}
+
+/// Bytes as lower-case hexadecimal text.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    out
+}
+
 impl Service {
     /// Creates the service from the initial configuration (`config_error` is set if loading it
     /// failed and defaults are used).
     #[must_use]
     pub fn new(config: &Config, config_path: PathBuf, config_error: Option<String>, search: SearchFn) -> Self {
-        let mut service = Self {
+        let service = Self {
             wallpaper: config.wallpaper.clone(),
             widgets: config.wallpaper.widgets.iter().cloned().map(Arc::new).collect(),
             rgb: Arc::new(config.rgb.clone()),
@@ -284,7 +376,12 @@ impl Service {
             search,
             wallpapers: Registry::builtin_only(PackageKind::Wallpaper),
             effects: Registry::builtin_only(PackageKind::Effect),
+            scanned: crate::offload::builtin_programs(),
             programs: HashMap::new(),
+            scanner: None,
+            scanned_once: false,
+            scan_generation: 0,
+            versions: FileVersions::direct(),
             overrides: Overrides::default(),
             raw_monitors: Vec::new(),
             monitors: Vec::new(),
@@ -305,8 +402,40 @@ impl Service {
             wake: None,
             locked_keys: Vec::new(),
         };
-        service.rescan();
+        // The packages are scanned before the first decision: on the scanner thread with
+        // `work_in_background`, otherwise on the first input.
         service
+    }
+
+    /// From now on the file system work of the service runs on helper threads, so that the
+    /// controller never waits for a file or directory on a network drive that is away
+    /// ([`crate::offload`]): package scans (with the watch for hot reload) and the versions of
+    /// image and video files. Their results come back as inputs through `post`. Without a
+    /// helper thread (it cannot be started) the work stays on the caller.
+    pub fn work_in_background(&mut self, post: impl Fn(Input) + Send + Sync + 'static) {
+        if self.scanner.is_some() {
+            return;
+        }
+        let post = Arc::new(post);
+        let (done, changed, files) = (Arc::clone(&post), Arc::clone(&post), post);
+        match FileVersions::spawn(crate::offload::modified_time, move || files(Input::FilesChanged)) {
+            Ok(v) => self.versions = v,
+            Err(e) => tracing::warn!("cannot start the file version helper: {e}"),
+        }
+        let changed = move || changed(Input::PackagesChanged);
+        match PackageScanner::spawn(
+            Arc::clone(&self.search),
+            move |scan| done(Input::Packages(Box::new(scan))),
+            changed,
+        ) {
+            Ok(scanner) => {
+                // The scanner watches the package directories itself.
+                self.watch_dirs.clear();
+                self.scanner = Some(scanner);
+                self.rescan();
+            }
+            Err(e) => tracing::warn!("cannot start the package scanner: {e}"),
+        }
     }
 
     /// Sets the keys the machine policy locks (requests that change them are refused).
@@ -333,13 +462,47 @@ impl Service {
         self.wake
     }
 
-    /// The outputs for the initial state (everything is "changed").
+    /// The outputs for the initial state (everything is "changed"). With the scanner nothing is
+    /// emitted until its first scan arrived.
     pub fn start(&mut self) -> Outputs {
+        self.ensure_scanned();
         self.emit(Vec::new())
+    }
+
+    /// Without the scanner thread the packages are scanned before the first decision, here.
+    fn ensure_scanned(&mut self) {
+        if !self.scanned_once && self.scanner.is_none() {
+            self.rescan();
+        }
+    }
+
+    /// For a request that names or lists packages (`fx wallpapers`, `fx effects`, `wallpaper
+    /// set`, `effect set`) with the scanner thread: asks it for a scan and returns its number.
+    /// The answer should wait until that scan arrived ([`Service::has_scan`]), so that a
+    /// package installed just before is found; the controller waits a short while at most.
+    pub fn scan_for(&mut self, request: &FxRequest) -> Option<u64> {
+        let names_packages = matches!(
+            request,
+            FxRequest::ListWallpapers
+                | FxRequest::ListEffects
+                | FxRequest::SetWallpaper { .. }
+                | FxRequest::SetEffect { .. }
+        );
+        // A request the machine policy refuses is answered at once.
+        let refused = tessera_config::policy::locked_setting_among(settings_changed_by(request), &self.locked_keys);
+        let directories = self.wallpaper.directories.clone();
+        self.scanner.as_mut().filter(|_| names_packages && refused.is_none()).map(|s| s.request(directories))
+    }
+
+    /// Whether the scan `generation` (or a later one) was applied.
+    #[must_use]
+    pub const fn has_scan(&self, generation: u64) -> bool {
+        self.scan_generation >= generation
     }
 
     /// Handles an input.
     pub fn handle(&mut self, input: Input, now: Instant) -> Outputs {
+        self.ensure_scanned();
         let mut notes = Vec::new();
         match input {
             Input::Monitors(monitors) => {
@@ -382,8 +545,15 @@ impl Service {
                     notes.push(n);
                 }
             }
+            Input::Media(notice) => {
+                let path = notice.path.display().to_string();
+                notes.push(notification("media-error", json!({ "path": path, "message": notice.error })));
+            }
             Input::Audio(status) => self.audio_status = status,
             Input::PackagesChanged => self.rescan(),
+            Input::Packages(scan) => self.apply_scan(*scan),
+            // The plan below takes the new version.
+            Input::FilesChanged => {}
             Input::Config(Ok(config)) => self.apply_config(*config),
             Input::Config(Err(e)) => {
                 tracing::warn!("configuration not applied: {e}");
@@ -465,23 +635,47 @@ impl Service {
         }
     }
 
-    /// Re-reads the package directories and the sources of the active programs.
+    /// Re-reads the package directories and the sources of every package: on the scanner
+    /// thread when there is one (the result arrives as [`Input::Packages`]; until then the last
+    /// scan stays), otherwise right here.
     fn rescan(&mut self) {
-        let wallpaper_dirs = (self.search)(PackageKind::Wallpaper, &self.wallpaper.directories);
-        let effect_dirs = (self.search)(PackageKind::Effect, &[]);
-        let mut watch: Vec<PathBuf> = wallpaper_dirs.iter().chain(&effect_dirs).map(|d| d.path.clone()).collect();
-        watch.sort();
-        watch.dedup();
-        self.watch_dirs = watch;
-        self.wallpapers = Registry::scan(PackageKind::Wallpaper, &wallpaper_dirs);
-        self.effects = Registry::scan(PackageKind::Effect, &effect_dirs);
+        match &mut self.scanner {
+            Some(scanner) => {
+                let _ = scanner.request(self.wallpaper.directories.clone());
+            }
+            None => {
+                let scan = scan_packages(&self.search, &self.wallpaper.directories);
+                self.apply_scan(scan);
+            }
+        }
+    }
+
+    /// The packages as they are now, for a request that names or lists them: scanned here
+    /// without the scanner thread; with it the controller waited for the scan it asked for
+    /// ([`Service::scan_for`]).
+    fn rescan_for_request(&mut self) {
+        if self.scanner.is_none() {
+            self.rescan();
+        }
+    }
+
+    /// Takes over a scan: the registries, and the programs in use that changed.
+    fn apply_scan(&mut self, scan: PackageScan) {
+        self.scanned_once = true;
+        self.scan_generation = self.scan_generation.max(scan.generation);
+        self.wallpapers = scan.wallpapers;
+        self.effects = scan.effects;
+        self.scanned = scan.programs;
+        if self.scanner.is_none() {
+            self.watch_dirs = scan.watch;
+        }
         let keys: Vec<(PackageKind, String)> = self.programs.keys().cloned().collect();
         for key in keys {
             let fresh = self.build_program(key.0, &key.1);
             if let Some(old) = self.programs.get_mut(&key)
                 && old.hash != fresh.hash
             {
-                *old = Arc::new(fresh);
+                *old = fresh;
             }
         }
     }
@@ -493,10 +687,11 @@ impl Service {
         }
     }
 
-    fn build_program(&self, kind: PackageKind, name: &str) -> Program {
-        match self.registry(kind).get(name) {
-            Some(pkg) => pkg.program(),
-            None => Program::unavailable(kind, name, format!("there is no {} named '{name}'", kind.as_str())),
+    /// The program of a package from the last scan (no file is read here).
+    fn build_program(&self, kind: PackageKind, name: &str) -> Arc<Program> {
+        match self.scanned.get(&(kind, name.to_owned())) {
+            Some(p) => Arc::clone(p),
+            None => Arc::new(Program::unavailable(kind, name, format!("there is no {} named '{name}'", kind.as_str()))),
         }
     }
 
@@ -504,7 +699,7 @@ impl Service {
         if let Some(p) = self.programs.get(&(kind, name.to_owned())) {
             return Arc::clone(p);
         }
-        let p = Arc::new(self.build_program(kind, name));
+        let p = self.build_program(kind, name);
         self.programs.insert((kind, name.to_owned()), Arc::clone(&p));
         p
     }
@@ -528,24 +723,30 @@ impl Service {
         if let Some((entry, name)) = playlist::pick(&self.wallpaper.schedule, index, self.local.wall) {
             return Choice { name: name.trim().to_owned(), schedule: Some(entry) };
         }
+        // An entry without a wallpaper (one that only sets `span`) leaves the choice to `default`.
         let name = self
             .wallpaper
             .monitors
             .iter()
-            .find(|m| m.monitor == index)
+            .find(|m| m.monitor == index && !m.wallpaper.trim().is_empty())
             .map_or_else(|| self.wallpaper.default.clone(), |e| e.wallpaper.clone());
         Choice { name, schedule: None }
     }
 
     /// The wallpaper choice of monitor `index`, its scene (if the name is one), the package
-    /// that is rendered (the scene's background) and the parameter layers of that package.
-    fn wallpaper_for(&self, index: usize) -> (Choice, Option<&WallpaperScene>, String, Layers<'_>) {
+    /// that is rendered (the scene's background package or the fallback of its image or video;
+    /// `None` for an image or video without one) and the parameter layers of that package.
+    fn wallpaper_for(&self, index: usize) -> (Choice, Option<&WallpaperScene>, Option<String>, Layers<'_>) {
         let entry = self.wallpaper.monitors.iter().find(|m| m.monitor == index);
         let choice = self.choice_for(index);
         let name = choice.name.clone();
         let scene = self.wallpaper.scenes.get(&name);
-        let package = scene.map_or_else(|| name.clone(), |s| s.background.trim().to_owned());
+        let package = match scene {
+            Some(s) => s.background.package().map(str::to_owned),
+            None => Some(name.clone()),
+        };
         let mut layers = Vec::new();
+        let Some(package) = package else { return (choice, scene, None, layers) };
         if let Some(global) = self.wallpaper.params.get(&package) {
             layers.push((format!("wallpaper.params.{package}"), global));
         }
@@ -557,7 +758,17 @@ impl Service {
         if let Some(e) = entry.filter(|e| e.wallpaper == name) {
             layers.push((format!("wallpaper.monitors[monitor = {index}].params"), &e.params));
         }
-        (choice, scene, package, layers)
+        (choice, scene, Some(package), layers)
+    }
+
+    /// The image or video of a scene's background, with its absolute path (`None` if it names
+    /// neither).
+    fn media_plan(&self, media: &MediaBackground) -> Option<Arc<MediaPlan>> {
+        let (kind, path) = media.resolve(&self.config_dir())?;
+        // A replaced file gets a new plan (and is loaded again); the version is found out
+        // without waiting for the file (see `FileVersions`).
+        let version = self.versions.version(&path);
+        Some(Arc::new(MediaPlan { kind, key: (path, version), fit: media.fit, color: media.color.to_f32() }))
     }
 
     /// The directory relative image paths of scenes are resolved against: the directory of
@@ -580,8 +791,8 @@ impl Service {
             .take(MAX_SCENE_LAYERS)
             .map(|l| WallpaperLayer { image: l.resolve_image(&base), ..l.clone() })
             .collect();
-        // A replaced image file gets a new plan (and is loaded again) at the next decision.
-        let modified = layers.iter().map(|l| std::fs::metadata(&l.image).and_then(|m| m.modified()).ok()).collect();
+        // A replaced image file gets a new plan (and is loaded again), as in `media_plan`.
+        let modified = layers.iter().map(|l| self.versions.version(&l.image)).collect();
         (!layers.is_empty()).then(|| {
             Arc::new(LayerPlan {
                 scene: name.to_owned(),
@@ -629,6 +840,7 @@ impl Service {
         let size = |r: &tessera_core::Rect| {
             [u32::try_from(r.width).unwrap_or(1).max(1), u32::try_from(r.height).unwrap_or(1).max(1)]
         };
+        let window_span = self.wallpaper.span == WallpaperSpan::Window;
         #[allow(clippy::type_complexity)]
         let targets: Vec<(
             usize,
@@ -637,7 +849,7 @@ impl Service {
             Option<PauseReason>,
             WorkspaceInputs,
             [u32; 2],
-        )> = if self.wallpaper.span {
+        )> = if window_span {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             vec![(0, SurfaceKey::Span, None, decision.span(), self.focused_workspace_inputs(), size(&bbox))]
         } else {
@@ -651,16 +863,36 @@ impl Service {
                 })
                 .collect()
         };
-        let span_box = self.wallpaper.span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let span_box = window_span.then(|| bounding_box(self.monitors.iter().map(|m| m.info.rect)));
+        let canvas = self.desktop_canvas();
         targets
             .into_iter()
             .map(|(index, key, monitor, pause, workspace, size)| {
+                let canvas = monitor
+                    .as_ref()
+                    .filter(|m| self.wallpaper.monitor_span(m.index) == WallpaperSpan::Desktop)
+                    .map(|m| CanvasPlacement::new(canvas, m.info.rect));
                 let widgets = self.widget_plans(monitor.as_ref(), span_box);
                 let (choice, scene, package, layers) = self.wallpaper_for(index);
                 let image_layers = scene.and_then(|s| self.layer_plan(&choice.name, s));
-                let resolved = self.resolve_params(PackageKind::Wallpaper, &package, &layers);
-                let program = self.program(PackageKind::Wallpaper, &package);
-                let fps = program.fps.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
+                let media = scene.and_then(|s| s.background.media()).and_then(|m| self.media_plan(m));
+                let resolved = package
+                    .as_deref()
+                    .map(|p| self.resolve_params(PackageKind::Wallpaper, p, &layers))
+                    .unwrap_or_default();
+                let program = match package {
+                    Some(p) => Some(self.program(PackageKind::Wallpaper, &p)),
+                    None if media.is_none() => Some(Arc::new(Program::unavailable(
+                        PackageKind::Wallpaper,
+                        &choice.name,
+                        format!("the background of scene '{}' names no image, video or package", choice.name),
+                    ))),
+                    None => None,
+                };
+                // An image or video draws at most at `[wallpaper] fps` (a video at its own rate,
+                // see the renderer); a package at its own cap.
+                let cap = program.as_ref().filter(|_| media.is_none()).and_then(|p| p.fps);
+                let fps = cap.map_or(self.wallpaper.fps, |cap| cap.min(self.wallpaper.fps)).max(1);
                 Assignment {
                     index,
                     key,
@@ -668,6 +900,7 @@ impl Service {
                     params: resolved.packed(),
                     warnings: resolved.warnings,
                     program,
+                    media,
                     layers: image_layers,
                     fps,
                     pause,
@@ -675,9 +908,18 @@ impl Service {
                     workspace,
                     size,
                     widgets,
+                    canvas,
+                    name: choice.name,
                 }
             })
             .collect()
+    }
+
+    /// The desktop canvas: the bounding box of the monitors that take part in it
+    /// (`span = "desktop"`, or their `[[wallpaper.monitors]]` entry says so). It follows the
+    /// monitors: hot-plug, resolution and arrangement changes arrive as [`Input::Monitors`].
+    fn desktop_canvas(&self) -> DesktopCanvas {
+        self.wallpaper.desktop_canvas(self.monitors.iter().map(|m| (m.index, m.info.rect)))
     }
 
     /// The widgets of a surface: those of `monitor`, or of every monitor in its area of the
@@ -732,13 +974,78 @@ impl Service {
             return None;
         }
         let (monitor, note) = self.sample_monitor()?;
-        if self.wallpaper.span {
+        if self.wallpaper.span == WallpaperSpan::Window {
             let bbox = bounding_box(self.monitors.iter().map(|m| m.info.rect));
             assignments.iter().find(|a| a.key == SurfaceKey::Span)?;
-            return Some((SurfaceKey::Span, region_in(&monitor.info.rect, &bbox), note));
+            // Devices placed on the desktop sample the whole spanned wallpaper (see
+            // `rgb_frame`); canvas coordinates alone refer to the sampled monitor's part.
+            let region =
+                if rgb_frame::uses_desktop(&self.rgb) { FULL_REGION } else { region_in(&monitor.info.rect, &bbox) };
+            return Some((SurfaceKey::Span, region, note));
         }
         let a = assignments.iter().find(|a| a.index == monitor.index)?;
         Some((a.key.clone(), FULL_REGION, note))
+    }
+
+    /// The monitor rectangles in desktop coordinates, in window manager order.
+    fn monitor_rects(&self) -> Vec<DesktopRect> {
+        self.monitors.iter().map(|m| DesktopRect::from_rect(&m.info.rect)).collect()
+    }
+
+    /// What the RGB canvas shows, for its frame on the desktop.
+    fn shows(canvas: &CanvasSource) -> Shows {
+        match canvas {
+            CanvasSource::Effect { .. } => Shows::Effect,
+            CanvasSource::Wallpaper { key: SurfaceKey::Span, .. } => Shows::Span,
+            CanvasSource::Proxy(proxy) if proxy.key == SurfaceKey::Span => Shows::Span,
+            CanvasSource::Wallpaper { .. } | CanvasSource::Proxy(_) | CanvasSource::Screen { .. } => Shows::Monitor,
+        }
+    }
+
+    /// Where the RGB canvas lies on the desktop (`None` while every device uses canvas
+    /// coordinates, see [`rgb_frame`]).
+    fn rgb_frame(&self, canvas: Option<&CanvasSource>) -> Option<CanvasFrame> {
+        let sampled = self.sample_monitor().map(|(m, _)| DesktopRect::from_rect(&m.info.rect));
+        rgb_frame::canvas_frame(&self.rgb, &self.monitor_rects(), sampled, Self::shows(canvas?))
+    }
+
+    /// The answer to `rgb-preview`: the monitors, where the canvas lies on the desktop (also
+    /// for canvas coordinates alone), the last canvas image and the devices with their LED
+    /// geometry. The settings app samples the image at the LED positions it edits.
+    fn rgb_preview(&self, info: &RuntimeInfo) -> Value {
+        let rgb = self.emitted.plan.as_ref().and_then(|p| p.rgb.as_ref());
+        let canvas = rgb.and_then(|r| r.canvas.as_ref());
+        let sampled = self.sample_monitor().map(|(m, _)| DesktopRect::from_rect(&m.info.rect));
+        let shows = canvas.map_or(Shows::Effect, Self::shows);
+        let frame = rgb_frame::preview_frame(rgb.and_then(|r| r.frame.as_ref()), sampled, shows);
+        let image = info
+            .telemetry
+            .canvas_image
+            .as_ref()
+            .filter(|_| canvas.is_some())
+            .map(|image| json!({ "width": image.width(), "height": image.height(), "rgb": hex(&image.to_rgb8()) }));
+        let monitors: Vec<Value> = self
+            .monitors
+            .iter()
+            .map(|m| {
+                let r = m.info.rect;
+                json!({
+                    "index": m.index,
+                    "id": m.info.id,
+                    "name": m.info.name,
+                    "primary": m.info.primary,
+                    "rect": [r.x, r.y, r.width, r.height],
+                })
+            })
+            .collect();
+        json!({
+            "enabled": self.rgb.enabled,
+            "sample_monitor": self.sample_monitor().map(|(m, _)| m.index),
+            "monitors": monitors,
+            "frame": frame,
+            "image": image,
+            "devices": devices_json(&info.telemetry),
+        })
     }
 
     /// The RGB canvas (or `None` = LEDs off), the reason it is off and a note for the status.
@@ -772,17 +1079,22 @@ impl Service {
             && let Some((key, region, note)) = self.wallpaper_sample(assignments)
         {
             // A paused surface shows a still frame; the LEDs keep following the wallpaper by
-            // rendering it into the canvas itself (a few thousand pixels).
-            if let Some(a) = assignments.iter().find(|a| a.key == key && a.pause.is_some()) {
+            // rendering it into the canvas itself (a few thousand pixels). An image or video
+            // background is not rendered twice: the LEDs keep its last frame.
+            let paused = assignments.iter().find(|a| a.key == key && a.pause.is_some());
+            if let Some((a, program)) =
+                paused.and_then(|a| a.program.as_ref().filter(|_| a.media.is_none()).map(|p| (a, p)))
+            {
                 let proxy = ProxyPlan {
                     key,
-                    program: Arc::clone(&a.program),
+                    program: Arc::clone(program),
                     params: a.params,
                     fps: self.rgb.fps.min(a.fps).max(1),
                     monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
                     surface: a.size,
                     region,
                     workspace: a.workspace,
+                    canvas: a.canvas,
                 };
                 return (Some(CanvasSource::Proxy(Box::new(proxy))), Value::Null, note);
             }
@@ -806,8 +1118,64 @@ impl Service {
         (Some(CanvasSource::Effect { program, params: Box::new(resolved.packed()), fps, workspace }), Value::Null, note)
     }
 
+    /// The outputs before the first package scan (on the scanner thread; with a package
+    /// directory on a drive that is away it takes about 20 seconds). No wallpaper yet: a plan now
+    /// would show the user's packages as missing, so the desktop keeps its wallpaper. The LEDs
+    /// start at once when they need no package of the user: with `source = "screen"` or a
+    /// built-in effect (a user package of the same name replaces it when the scan arrives). An
+    /// effect of the user and `source = "wallpaper"` wait for the scan. A configuration that
+    /// turns early LEDs off, or to a source that waits, reaches them too: they go off until the
+    /// scan arrives (`rgb` without a canvas, or no `rgb` when RGB is disabled).
+    fn emit_before_scan(&mut self, notifications: Vec<Notification>) -> Outputs {
+        let mut out = Outputs { notifications, ..Outputs::default() };
+        let effect = self.effective_effect();
+        let builtin = crate::package::builtin::of_kind(PackageKind::Effect).iter().any(|b| b.name == effect);
+        let early = self.rgb.enabled
+            && match self.rgb.source {
+                RgbSource::Screen => true,
+                RgbSource::Effect => builtin,
+                RgbSource::Wallpaper | RgbSource::Off => false,
+            };
+        // Nothing was planned yet and nothing may start early: no plan until the scan.
+        if !early && self.emitted.plan.is_none() {
+            return out;
+        }
+        self.local = self.clock.now();
+        let canvas = if early {
+            let decision = self.pause_decision();
+            self.rgb_canvas(&decision, &[]).0
+        } else {
+            None
+        };
+        let audio =
+            self.wallpaper.audio && matches!(&canvas, Some(CanvasSource::Effect { program, .. }) if program.audio);
+        let rgb = self.rgb.enabled.then(|| {
+            let frame = self.rgb_frame(canvas.as_ref());
+            RgbPlan { config: Arc::clone(&self.rgb), canvas, fps: self.rgb.fps.max(1), flash: self.flash, frame }
+        });
+        let plan = RenderPlan {
+            render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
+            max_render_height: self.wallpaper.max_render_height,
+            surfaces: Vec::new(),
+            rgb,
+            gpu_epoch: self.gpu_epoch,
+        };
+        if self.emitted.plan.as_ref() != Some(&plan) {
+            self.emitted.plan = Some(plan.clone());
+            out.plan = Some(plan);
+        }
+        if self.emitted.audio != Some(audio) {
+            self.emitted.audio = Some(audio);
+            out.audio = Some(audio);
+        }
+        out
+    }
+
     /// Computes the desired outputs and emits what changed.
     fn emit(&mut self, mut notifications: Vec<Notification>) -> Outputs {
+        if !self.scanned_once {
+            return self.emit_before_scan(notifications);
+        }
         self.local = self.clock.now();
         let decision = self.pause_decision();
         let assignments = self.assignments(&decision);
@@ -821,7 +1189,8 @@ impl Service {
             .map(|a| SurfacePlan {
                 key: a.key.clone(),
                 monitor_index: u32::try_from(a.index).unwrap_or(u32::MAX),
-                program: Arc::clone(&a.program),
+                program: a.program.clone(),
+                media: a.media.clone(),
                 layers: a.layers.clone(),
                 params: a.params,
                 fps: a.fps,
@@ -830,13 +1199,17 @@ impl Service {
                 workspace: a.workspace,
                 widgets: a.widgets.clone(),
                 widget_fps: self.wallpaper.fps.max(1),
+                widget_audio: self.wallpaper.audio,
+                canvas: a.canvas,
             })
             .collect();
+        let frame = self.rgb_frame(canvas.as_ref());
         let rgb = self.rgb.enabled.then(|| RgbPlan {
             config: Arc::clone(&self.rgb),
             canvas,
             fps: self.rgb.fps.max(1),
             flash: self.flash,
+            frame,
         });
         let plan = RenderPlan {
             render_scale: self.wallpaper.render_scale.clamp(0.1, 1.0),
@@ -847,8 +1220,12 @@ impl Service {
         };
 
         // Only programs in use stay cached.
-        let mut used: Vec<(PackageKind, String)> =
-            plan.surfaces.iter().map(|s| (PackageKind::Wallpaper, s.program.name.clone())).collect();
+        let mut used: Vec<(PackageKind, String)> = plan
+            .surfaces
+            .iter()
+            .filter_map(|s| s.program.as_ref())
+            .map(|p| (PackageKind::Wallpaper, p.name.clone()))
+            .collect();
         if let Some(CanvasSource::Effect { program, .. }) = plan.canvas() {
             used.push((PackageKind::Effect, program.name.clone()));
         }
@@ -867,7 +1244,7 @@ impl Service {
             && (plan
                 .surfaces
                 .iter()
-                .any(|s| !s.paused && (s.program.audio || s.widgets.iter().any(|w| w.widget.uses_audio())))
+                .any(|s| !s.paused && (shows_audio_program(s) || s.widgets.iter().any(|w| w.widget.uses_audio())))
                 || canvas_audio);
 
         let watch = self.watch_dirs.clone();
@@ -887,14 +1264,15 @@ impl Service {
         let enabled = self.wallpaper.enabled && self.gpu_disabled.is_none();
         let windows = WindowConfig {
             enabled,
-            span: self.wallpaper.span,
+            span: self.wallpaper.span == WallpaperSpan::Window,
             poll_coverage: enabled && self.wallpaper.pause_when_covered && self.daemon.is_none(),
             track_fullscreen: enabled && self.wallpaper.pause_on_fullscreen,
         };
 
-        let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.program.name.clone())).collect();
+        let wallpapers: Vec<(usize, String)> = assignments.iter().map(|a| (a.index, a.shown_name())).collect();
         if self.emitted.wallpapers.as_ref().is_some_and(|w| *w != wallpapers) {
             let list: Vec<Value> = wallpapers.iter().map(|(i, n)| json!({ "monitor": i, "name": n })).collect();
+            // `span` is written like in the file: false, true or "desktop".
             notifications
                 .push(notification("wallpaper-changed", json!({ "span": self.wallpaper.span, "monitors": list })));
         }
@@ -967,6 +1345,7 @@ impl Service {
     /// Handles an IPC request. `Subscribe` and `Ping` are answered by the transport and only
     /// handled here for completeness.
     pub fn request(&mut self, request: FxRequest, info: &RuntimeInfo) -> (Response, Outputs) {
+        self.ensure_scanned();
         if let Some(key) =
             tessera_config::policy::locked_setting_among(settings_changed_by(&request), &self.locked_keys)
         {
@@ -1001,7 +1380,7 @@ impl Service {
                 Response::Ok { message: Some(message) }
             }
             FxRequest::ListWallpapers => {
-                self.rescan();
+                self.rescan_for_request();
                 let in_use: Vec<(usize, String)> = self.emitted.wallpapers.clone().unwrap_or_default();
                 Response::Json {
                     value: self.wallpapers.list_json(|name| {
@@ -1010,13 +1389,14 @@ impl Service {
                 }
             }
             FxRequest::ListEffects => {
-                self.rescan();
+                self.rescan_for_request();
                 let active = self.emitted.effect.clone().flatten();
                 Response::Json {
                     value: self.effects.list_json(|name| json!(active.as_deref() == Some(name) && self.rgb.enabled)),
                 }
             }
             FxRequest::ListDevices => Response::Json { value: devices_json(&info.telemetry) },
+            FxRequest::RgbPreview => Response::Json { value: self.rgb_preview(info) },
             FxRequest::Status => Response::Json { value: self.status(info) },
             FxRequest::Ping => Response::pong(),
             FxRequest::Subscribe => Response::error("subscribe is handled by the IPC transport"),
@@ -1030,7 +1410,7 @@ impl Service {
     }
 
     fn set_wallpaper(&mut self, monitor: Option<usize>, name: &str) -> Response {
-        self.rescan();
+        self.rescan_for_request();
         if !self.wallpaper.scenes.contains_key(name) {
             let Some(pkg) = self.wallpapers.get(name) else {
                 let mut known = Self::known_names(&self.wallpapers);
@@ -1044,7 +1424,7 @@ impl Service {
             }
         }
         let target = match monitor {
-            Some(_) if self.wallpaper.span => {
+            Some(_) if self.wallpaper.span == WallpaperSpan::Window => {
                 return Response::error("span mode shows a single wallpaper on all monitors; omit --monitor");
             }
             Some(i) if !self.monitors.is_empty() && i >= self.monitors.len() => {
@@ -1069,12 +1449,15 @@ impl Service {
         );
         if !self.wallpaper.enabled {
             message.push_str("; note: wallpapers are disabled ([wallpaper] enabled = false)");
+        } else if !self.scanned_once {
+            // The scan of the package directories is still on its way (a drive that is away).
+            message.push_str("; it appears once the package directories are scanned");
         }
         Response::Ok { message: Some(message) }
     }
 
     fn set_effect(&mut self, name: &str) -> Response {
-        self.rescan();
+        self.rescan_for_request();
         let Some(pkg) = self.effects.get(name) else {
             return Response::error(format!(
                 "there is no effect named '{name}' (available: {})",
@@ -1132,6 +1515,20 @@ impl Service {
             .or_else(|| self.shader_errors.get(&(program.kind, program.name.clone())).map(|(_, m)| m.clone()))
     }
 
+    /// Why a surface does not show what it should: its image or video cannot be shown (and why
+    /// its fallback package cannot run either), or its program cannot run.
+    fn surface_error(&self, a: &Assignment, t: Option<&crate::plan::SurfaceTelemetry>) -> Option<String> {
+        let program = a.program.as_ref().and_then(|p| self.program_error(p));
+        if a.media.is_none() {
+            return program;
+        }
+        let media = t.and_then(|t| t.media.as_ref()).and_then(|m| m.error.clone())?;
+        Some(match program {
+            Some(p) => format!("{media}; the fallback cannot run either: {p}"),
+            None => media,
+        })
+    }
+
     /// The `Status` response.
     #[must_use]
     pub fn status(&mut self, info: &RuntimeInfo) -> Value {
@@ -1148,9 +1545,11 @@ impl Service {
                     "id": a.monitor.as_ref().map(|m| m.info.id.clone()),
                     "name": a.monitor.as_ref().map(|m| m.info.name.clone()),
                     "span": a.key == SurfaceKey::Span,
-                    "wallpaper": a.program.name,
-                    "scene": a.layers.as_ref().map(|l| l.scene.clone()),
-                    "origin": a.program.origin,
+                    "canvas": a.canvas.map(|c| canvas_json(&c)),
+                    "wallpaper": a.program.as_ref().map(|p| p.name.clone()),
+                    "scene": a.layers.as_ref().map(|l| l.scene.clone()).or_else(|| a.media.as_ref().map(|_| a.name.clone())),
+                    "background": a.media.as_ref().map(|m| media_json(m, t.and_then(|t| t.media.as_ref()))),
+                    "origin": a.program.as_ref().and_then(|p| p.origin),
                     "schedule": a.schedule,
                     "workspace": (a.workspace.count > 0).then_some(a.workspace.index),
                     "paused": a.pause.is_some(),
@@ -1161,7 +1560,7 @@ impl Service {
                     "gpu_ms": t.and_then(|t| t.gpu_ms),
                     "resolution": t.map(|t| [t.width, t.height]),
                     "frames": t.map(|t| t.frames),
-                    "error": self.program_error(&a.program),
+                    "error": self.surface_error(a, t),
                     "layer_errors": t.map(|t| t.layer_errors.clone()).unwrap_or_default(),
                     "param_warnings": a.warnings,
                     "widgets": self.widget_status(a, t),
@@ -1178,6 +1577,7 @@ impl Service {
             Some(CanvasSource::Screen { .. }) => ("screen", None),
             None => ("off", None),
         };
+        let frame = self.rgb_frame(canvas.as_ref());
         let next_change = self.wake.map(|d| d.as_secs());
         let mut gpu = serde_json::to_value(&telemetry.gpu).unwrap_or(Value::Null);
         if let (Some(reason), Some(g)) = (&self.gpu_disabled, gpu.as_object_mut()) {
@@ -1210,6 +1610,7 @@ impl Service {
                 "fps": self.rgb.fps,
                 "measured_fps": telemetry.rgb_fps,
                 "canvas": telemetry.canvas,
+                "frame": frame,
                 "capture": telemetry.capture,
                 "brightness": self.rgb.brightness,
                 "devices": telemetry.devices,

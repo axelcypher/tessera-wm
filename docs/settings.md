@@ -37,10 +37,11 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
 ## The window
 
 * **Toolbar**: the File menu (open the configuration folder, open the log folder,
-  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit), **Save** (Ctrl+S, see
-  [Saving](#saving)), **Discard changes** (also drops text typed into the text editor),
+  [import from komorebi or yasb](#import-from-komorebi-or-yasb), reload from disk, quit),
   **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y). On the right: whether Tessera is running (and its
-  version) with **Start** and **Stop**.
+  version) with **Start** and **Stop**, and, only while there is something to save,
+  **Discard changes** (also drops text typed into the text editor) and **Save** (Ctrl+S, also
+  when the button is hidden; see [Saving](#saving)).
 * **Reload from disk** reads `tessera.toml` and the machine configuration files (defaults and
   policy) again, for example to see new settings of your administrator. With unsaved changes,
   or text typed into the text editor and not applied, it asks first, because reloading drops
@@ -55,7 +56,8 @@ opening every page). With a hardware OpenGL driver the amount depends on the dri
   without asking. Text typed into the text editor and not applied is not part of the undo
   history.
 * **Sidebar**: the search box and the pages in four groups (Windows, Look, System, Whole file).
-  A page with problems shows their number (⛔ errors, ⚠ warnings).
+  The open page is highlighted in the accent colour. A page with problems shows their number in
+  a pill (red: errors, amber: warnings).
 * **Search** (Ctrl+F): type a few letters of a setting's label, its key in the file
   (`resize_delta`, also `resize delta`) or a word of its description; plurals find the singular
   too ("gaps" finds "Gap around each window"). The sidebar lists the matching pages and settings
@@ -78,6 +80,150 @@ a label in everyday words and a short help line below it (for example *Float win
 size* for `general.float_non_resizable`). Hover the label of a setting for its full description
 (the same text as in the configuration reference) and its key in the file, e.g.
 `general.resize_delta`.
+
+Values with a fixed set of values are choices, on every page and in every list (also on
+**All settings**): the values the configuration allows (for example `[wallpaper] span` or a font
+weight by name) and the values Tessera knows:
+
+| Field | Values offered |
+|---|---|
+| Wallpaper of `[wallpaper]`, of a monitor, of a schedule or playlist | The scenes of the file and the installed wallpaper packages (only the built-in ones until the package lists are read) |
+| Background and fallback of a scene | The wallpaper packages |
+| `rgb.effect` | The effect packages |
+| `monitor` of a rule, the monitors of the bar and of a wallpaper widget | The names of the `[[monitors]]` entries and the connected monitors (index and name) |
+| `rgb.sample_monitor`, the monitor of `[[wallpaper.monitors]]`, of a schedule, `match.index` | The connected monitors |
+| `match.name` and `match.id` of a `[[monitors]]` entry | The names and device ids of the connected monitors |
+| `workspace` of a rule | The workspaces of the configuration and of the running Tessera |
+| `stack` of a rule | The stack groups the rules use |
+| The widgets of the bar's sections | The built-in widgets and those of `[bar.widgets]` |
+| Font families of the bar, its widgets and the stackbar | Fonts that come with Windows (any installed font can be typed) |
+| `community_rules.exclude` | The entries of the downloaded community rules |
+| `match` of an OpenRGB device | The controllers the FX service added by itself |
+| `match` of a USB RGB device (QMK, Roccat, Corsair Hydro, HyperX, Gigabyte Fusion 2) | The devices of its backend recognised on this PC, as `vid:pid` with the model, e.g. `1b1c:0c17 (Corsair Hydro H115i Platinum)` (the same list as `tesserac fx usb-devices`; it is read again whenever the RGB page is opened. Listing sends no report and nothing reaches the lights, but it asks every HID device for its manufacturer and product name (its USB string descriptors), which wakes a device that sleeps). *Not set* uses the first suitable device |
+| `zone` of a Gigabyte Fusion 2 device | `D_LED1`–`D_LED4` and `LED1`–`LED8` (*not set*: the board's fixed zones together) |
+| `from` and `to` of a wallpaper schedule | Every half hour from `00:00` to `24:00` (any other time can be typed) |
+| `[wallpaper] max_render_height` | No limit, 720, 1080 (the default), 1440 and 2160 pixels |
+| A new application entry of a hotkey, a new entry of `[wallpaper.params]` | The executables of the open windows, the wallpaper packages (the ▾ button next to the name) |
+| The executable and the window class of a rule's conditions | The executables and classes of the open windows (the ▾ button next to the text) |
+| `path` of a disk widget | The drives of this PC (any folder can be typed) |
+| A new entry of a widget's `icons` | The layouts (for `layout`) or the workspaces (for `workspaces`) |
+
+A choice that your file does not set shows *Default (x)*, where x is the value Tessera uses (the
+built-in or the administrator's default); picking *Default (x)* removes the value from the file,
+picking x itself writes it. Where other values are allowed, **Other value…** shows a text field,
+and **Back to list** hides it again. A value that is not in the list is shown and kept. ⓘ next to a field says where its values come from; without them (Tessera
+or the FX service does not run) the field is a text field, and ⓘ says how to get the list.
+Numbers and sliders stop at the range the configuration allows (the sliders of the Wallpaper and
+RGB pages cover all of it, sizes and speeds on a logarithmic scale); a value outside it in the
+file stays as it is until you change it (the problems list reports it). The parameter values of
+wallpapers, scenes and effects get the slider, switch or colour their package declares, also on
+**All settings** (inline TOML when the package is not known). A list of fixed values (for
+example the `options` of a rule) offers under **➕ Add** only the values it does not contain
+yet. The name field of a new entry says what it names (*layout name*, *mode name*, …).
+
+Fields that do not apply to an entry are not shown: an RGB device shows the fields of its
+backend, a bar widget the options of its type, a wallpaper schedule entry the interval and
+shuffling only for a playlist of two or more wallpapers. Such fields that are set anyway are
+listed below as *Set, but not used* with the reason and **Remove** (`tesserac check` warns about
+them too). A value in another spelling that Tessera reads the same (the zone `d_led1` of a
+Gigabyte board is `D_LED1`) is shown as that choice and kept as it is written. A number that is
+not set shows the value Tessera uses for it (an unset rotation is 0°).
+
+A length (the size and position of a rule's `geometry`, the size of the scratchpad) is a number
+with its unit next to it: **px** (pixels, written as a bare number such as `800` or with the
+unit, `"800px"`) or **%** (percent of the work area, written as `"50%"`). The number is shown
+and written as it is in the file (`"33.3%"` stays 33.3). Switching the unit keeps the number and
+changes how it is written; it does not convert: `99` becomes `"99%"`, and switching to px writes
+`"99px"` (pixels meant explicitly). Pixels are whole numbers: switching `"12.5%"` to px writes
+`"13px"` and shows *rounded from 12.5*; switching back to % (or Undo) brings `"12.5%"` back. A
+number typed with its unit (`50%`, `400px`) takes that unit; text that is no length (`inf`,
+`1e12`, a fraction of a pixel, more than the pixel range) is not written. A rule geometry so
+small that percent was probably meant (for example `width = 99, height = 99`) gets a warning that
+suggests the percentages; pixels written with their unit (`"99px"`) do not.
+
+Every list of monitors (which monitors show the bar, the monitors of a bar override and of a
+wallpaper widget, also on **All settings**) is the same editor: *every monitor*, *the primary
+monitor*, or *these:* with a check box per monitor Tessera knows (the `[[monitors]]` names and the
+connected monitors; without Tessera only the names, no monitor is made up), the other entries of
+the list (a model name, `"primary"`, a monitor that is not connected) with ✖, and **➕ Add** for
+the primary monitor, a model name or a typed index or name (`primary` in any case is the primary
+monitor). Switching one monitor keeps all other entries; switching to every or the primary
+monitor and back to *these:* brings the list back.
+
+Text, hints, ⓘ, the colours of errors, warnings and success, and disabled fields have a contrast
+of at least 4.5:1 against their background in the light and in the dark theme (3:1 for disabled
+fields); combo boxes, text fields, number fields, sliders, check boxes and buttons have the same
+height.
+
+### Look
+
+The settings look like those of Scry (its design tokens in `ui/src/styles/base.css` and
+`ui/src/settings/settings.css`), but more compact: the same colours, accent, font, corner radii
+and kinds of controls, with less space. The colours and the sizes of the controls and of the
+spaces between them are defined in `crates/settings/src/ui/theme.rs`; the form elements (text
+fields, combo boxes, buttons, check boxes) are one block there. Only the previews (scene,
+widgets, device layout) draw their content with colours of their own.
+
+* **Font**: Segoe UI Variable Text (else Segoe UI), titles in Segoe UI Semibold, monospace text
+  (the text editor, commands, keys) in Cascadia Mono. The fonts are read once at the start from
+  the Windows font folder and are not part of Tessera; without them egui's built-in fonts are
+  used. A font file that egui cannot read (for example damaged) is skipped: it is checked with
+  the parser egui uses and tried on a separate drawing context first, so it never stops the
+  window.
+* **Rows**: label left in a column of 200 px, the field right, a help line below the field in
+  small text, a line between rows. A row is 32 px high, a row with a help line at most 48 px:
+  the help line stays on one line (up to 560 px wide; a longer one ends in "…" and shows in full
+  when you point at it). Lists (RGB devices, bar widgets, rules, monitors, bindings) are cards
+  with the actions at the right end of their header; nested tables are groups with an edge.
+  *More options* is folded below a line; *Set, but not used* is a box with a dashed edge.
+* **Controls**: opaque combo boxes with an arrow, opaque text fields, check boxes and radio
+  buttons in the accent colour for true/false settings and choices, **Save** in the accent
+  colour, **Discard changes** without a fill, and the buttons that drop changes (*Close without
+  saving*, *Reload (discard my changes)*) with red text. The control with the keyboard focus has
+  a 2 px outline in the accent colour.
+
+| Scry token | Scry (dark / light) | Tessera (dark / light) | Note |
+|---|---|---|---|
+| `--bg-solid` (window, sidebar) | `#1c1c20` / `#fafafc` | the same | sidebar separated by a 1 px line |
+| `--surface` (cards) | white 5 % / black 4 % | `#27272b` / `#f0f0f2` | mixed over the window |
+| `--surface-hover` | white 8 % / black 6 % | `#2e2e32` / `#ebebed` | |
+| `--selected` (open page, selected entry) | accent 22 % / 16 % | `#312a51` / `#e6e1fc` | |
+| `--border` | white 9 % / black 9 % | `#303034` / `#e4e4e5` | |
+| `--text` | `#f2f2f5` / `#18181b` | the same | |
+| `--text-dim` (hints, weak text) | 62 % of the text | `#a1a1a4` / `#6d6d6f` | light: one step darker, 4.5:1 on a card |
+| `--text-faint` (placeholders, disabled) | 40 % / 42 % | placeholders: `--text-dim`; disabled: opacity 0.5 | 40 % has 3.1:1 / 2.8:1 on a field; 4.5:1 needs 57 % / 63 %, practically `--text-dim` |
+| `--accent` | `#7c5cff` (Windows accent) | `#7c5cff` (fixed) | the Windows accent colour is not read: the shades below are tested for contrast against this accent |
+| accent as text and outline | — | `#a996ff` / `#5b3ae0` | links, focus, selected text: the accent has 3.5:1 / 4.3:1 on a field |
+| `button.primary` | accent, white text | `#6a4bf0`, under the pointer `#7354f7` | white on `#7c5cff` is 4.35:1 |
+| `--ok` | `#4ade80` / `#16a34a` | `#4ade80` / `#117e39` | light: 2.9:1 on a card |
+| `--info` | `#60a5fa` / `#2563eb` | the same | |
+| `--warning` | `#fbbf24` / `#b45309` | `#fbbf24` / `#b15209` | light: 4.4:1 on a card |
+| `--error` | `#f87171` / `#dc2626` | `#f87171` / `#d42525` | light: 4.2:1 on a card |
+| `--field` (fields, lists of combo boxes) | `#26262b` / `#ffffff` | the same | opaque |
+| `--field-border` | white 14 % / black 16 % | `#444449` / `#d6d6d6` | |
+| `--field-border-hover` | white 26 % / black 30 % | `#5e5e62` / `#b2b2b2` | |
+| `--chevron` | `#c8c8d0` / `#52525b` | the same | |
+| focus | 2 px accent, 1 px gap | 2 px accent shade | on the edge of text fields, buttons and combo boxes (egui); 1 px outside check boxes, radio buttons and **Save**; inside a navigation entry |
+| `--shadow` | `0 18px 48px`, black 45 % / 18 % | dialogs `0 10px 28px`, menus `0 6px 16px` | weaker |
+| `--radius` / `--radius-sm` | 12 px / 8 px | the same | dialogs / widgets, cards, navigation |
+| `--font` | Segoe UI Variable Text, 14 px | the same | labels at regular weight (Scry 500): egui draws only the default instance of a variable font |
+| `--font-mono` | Cascadia Mono | the same | |
+| page title / section | 1.3 em, 600 / 1.05 em | 18 px Segoe UI Semibold / 15 px | |
+| help line / badges | 0.82 em / 0.75 em | 11.5 px / 10.5 px | |
+| check box, radio button | native, 18 px, accent | 18 px, accent | empty: the edge in `--text-dim` (3:1 against the page) |
+| problems in the navigation | `.count`, white on `--error` | count on the error or warning colour, dark or white text, whichever has more contrast | white on the dark theme's `#f87171` is 2.8:1 |
+| a page with errors in the navigation | — | text in the error colour, under the pointer normal text | the light error colour has 4.3:1 on the hover fill |
+| **compact** | | | |
+| height of fields, combo boxes, buttons | 32 px | 26 px | |
+| padding of fields / buttons | 0 × 10 px / 4 × 10 px | 2 × 10 px / 3 × 10 px | |
+| `--row-height` (a row of fields) | 52 px (8 px above and below) | 32 px (3 px above and below) | with a help line at most 48 px |
+| `--gap` (between widgets) | 8 px | 6 × 4 px | |
+| space between groups | 24 px | 12 px | |
+| content margin | 18 × 28 px | 10 × 14 px | |
+| label column | 240 px | 200 px | |
+| sidebar | 220 px | 200 px | |
+| navigation entry | 8 × 12 px padding | 5 × 10 px (28 px high) | no icons |
+| card | 10–16 px padding | 5 × 8 px | |
 
 Lists, rules, bindings and other entries have a **⋯** button at the end of their row. It opens
 a menu with the actions of that entry, each with its name: *Move up*, *Move down*, *Duplicate*,
@@ -106,15 +252,15 @@ your file.
 | Page | What it edits |
 |---|---|
 | **General** | `[general]` in groups: *Focus and mouse* (focus follows mouse, mouse follows focus, following windows that activate themselves, switching back with the same workspace key), *New windows* (tile or stack, position, monitor), *Floating windows*, *Moving, resizing and hiding*; folded under *More options*: the space kept free on every monitor, the delay for slow-starting applications, window commands while a dialog has the focus, and settings newer than the page. The default workspace names are on **Monitors & workspaces** (a link leads there). |
-| **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom column layouts (`[layouts.<name>]`) and the scratchpad size. |
-| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id), work area offset and a table of workspaces (name, layout, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
+| **Layout & gaps** | `[layout]` (default layout, gaps, smart gaps, the layout cycle), custom layouts (`[layouts.<name>]`: a choice of *Columns* or *Rows*, then the list of columns with their width or of rows with their height) and the scratchpad size. |
+| **Monitors & workspaces** | The monitors connected right now (from the running Tessera: index, name, device id, resolution, scaling, workspaces), the default workspace names and the `[[monitors]]` entries. Per monitor: its name, how it is matched (pick a connected monitor to match it by device id; *Now:* says which connected monitor the entry is for with the values shown, assigned like Tessera does), work area offset and a table of workspaces (name, layout — the built-in and the custom layouts, *not set* for the default —, tiling, paddings; layout rules and mirroring below). **Add the connected monitors** creates one entry per connected monitor; monitors of the same model get distinct names (`dell-u2720q`, `dell-u2720q-2`). |
 | **App rules** | The fixed places of applications (`[[rules]]`) and the community rules (`[community_rules]`), see [Rules](#rules). |
 | **Hotkeys** | Key bindings, application specific bindings and binding modes, see [Hotkeys](#hotkeys). |
 | **Borders & effects** | `[border]` (including the colours), `[transparency]`, `[animation]` and `[stackbar]`. |
-| **Bar** | Whether and where the bar is shown, on which monitors, the widgets of the left, center and right section (add, remove, reorder, move between sections), the options of each widget (select it) and new custom widgets; the appearance (colours, fonts, sizes) is folded below. |
-| **Wallpaper** | Animated wallpapers, on four tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), a different wallpaper per monitor and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, span mode, schedules and additional package folders. |
-| **RGB lighting** | `[rgb]`: on/off, source, the effect (from the installed effect packages) and its parameters, brightness, workspace colours, the OpenRGB connection and the devices. |
-| **Daemon** | `[daemon]` (log level and retention, session restore, configuration watching, tray icon, starting the bar and the FX service, notifications), Start/Stop, the log folder and which machine files apply. |
+| **Bar** | Whether and where the bar is shown and on which monitors (the list of monitors described above). Then the widgets of the left, center and right section (add, remove, reorder, move between sections) and **New widget** with its type (for example a second clock `clock2` of type `clock`). Select a widget to edit its options: only the options of its type are shown ([which ones](bar.md#widgets)); its **⋯** menu removes its options. *Mouse actions* offers per button the built-in behaviour, *nothing*, the bar actions that do something on this type (`popup`, `toggle-mute`, …) or **Commands…** (checked like hotkeys, with ⏷). *Per monitor* holds the `[[bar.overrides]]`: the monitors (chosen as above) and the options that differ there. The appearance (colours, fonts, sizes) is folded below. |
+| **Wallpaper** | Animated wallpapers and the desktop icons, on five tabs. **Wallpaper**: on/off, the wallpaper (an installed package or a scene), how several monitors are covered (a wallpaper per monitor, one canvas over the desktop, or one window over all monitors), a different wallpaper per monitor (the monitor is chosen from the connected monitors; **Add monitor assignment** takes the first one without an assignment; or only a different span: a monitor with a picture of its own or as part of the desktop canvas) and the parameters of each wallpaper (sliders, colours, switches as declared by the package). **Scenes (parallax)**: the scene editor, see below. **Widgets**: widgets over the wallpaper, see below. **Options**: frame rate, resolution, pause conditions, schedules and additional package folders. **Desktop icons**: see below. |
+| **RGB lighting** | `[rgb]` on two tabs. **Lighting**: on/off, source, the effect (from the installed effect packages) and its parameters (both only with the source *effect*), brightness, workspace colours, the OpenRGB connection and the devices. **New device** asks for the backend first (and a name, the backend's name if none is typed), then **Add device** adds it and opens it. Each device shows the fields of its backend (`host` and `port` for WLED, `match` for the USB devices, `razer_device` for Razer, …), of its LED layout and of its placement; keys that it does not use but that are set are listed under *Set, but not used* with the reason and **Remove** (`tesserac check` warns about them too). A QMK keyboard's layout file has **Browse…**. When a device uses OpenRGB, the page asks the FX service once for the controllers it found, so that `match` offers them. **Device layout**: the devices on a canvas of the monitors, see below. |
+| **Daemon** | Start/Stop, the log folder, *Startup* (the switch **Start Tessera when I sign in**, see [Start at sign-in](#start-at-sign-in)), `[daemon]` in groups (*Logs*: level and retention; *Session*: session restore, configuration watching; *Tray and notifications*; *Companion programs*: starting the bar and the FX service) and which machine files apply. |
 | **Other settings** | Shown only when the configuration has sections without a dedicated page (for example after an update). |
 | **All settings** | Every key of the file, generated from the configuration schema. Nothing is missing here, even keys that are newer than the pages above. |
 | **Advanced (TOML)** | The complete file as text, see [Text editor](#text-editor). |
@@ -126,7 +272,7 @@ the package folders are scanned instead; built-in packages are then listed by na
 ### Scene editor
 
 The **Scenes (parallax)** tab of the Wallpaper page composes a wallpaper from a background (an
-installed wallpaper package) and up to four images on top of it that move with the mouse
+installed wallpaper package, an image or a video) and up to four images on top of it that move with the mouse
 ([wallpapers.md](wallpapers.md#scenes-image-layers-with-parallax)).
 
 * **Scene**: pick a scene, or type a name and press **Add scene**. **Use as the default
@@ -136,9 +282,20 @@ installed wallpaper package) and up to four images on top of it that move with t
   same parallax code as the renderer), including the smoothing. The background is a stand-in in
   the colours of the package (the real shader only runs on the desktop); the grid shows how the
   layers move against it.
-* **Background** and its parameters, **Parallax** (strength in percent of the screen size,
-  smoothing in seconds, direction, horizontal/vertical) and **Layers** (image path, depth,
-  opacity, size, position; reorder or remove a layer with its ⋯ menu).
+* **Background**: a wallpaper package (with its parameters), an image or a video
+  ([wallpapers.md](wallpapers.md#image-and-video-backgrounds)). For an image or video: the file
+  (type it, or **Browse…** for the Windows file dialog), how it fills the screen (**Fit**:
+  cover, contain, stretch, center, tile), the **Colour** around it and a **Fallback** package
+  for when the file cannot be shown. Switching between the kinds keeps what fits: a package
+  becomes the fallback of an image or video, and comes back from it. The preview shows an image
+  with its fit (PNG, JPEG and BMP; other formats only on the desktop) in the size of the
+  desktop canvas when monitors take part in it (`span = "desktop"`, also only through
+  `[[wallpaper.monitors]]` entries, without the monitors that keep their own picture), otherwise
+  of the first monitor; a video is shown as a stand-in.
+* **Parallax** (strength in percent of the screen size, smoothing in seconds, direction,
+  horizontal/vertical) and **Layers** (image path with **Browse…**, depth, opacity, size,
+  position; reorder or
+  remove a layer with its ⋯ menu).
 * **Images**: type the path of a PNG or JPEG file (absolute, or relative to the folder of
   `tessera.toml`) into the **New layer** row and press **Add layer** (or Enter), or drop image
   files onto the window: each dropped file becomes a new layer. A layer is only added with an
@@ -162,13 +319,103 @@ monitor ([wallpapers.md](wallpapers.md#widgets-an-audio-trace-like-a-heart-monit
   with the widget, driven by a made-up beat: 9 seconds of music at 112 beats per minute, then 9
   seconds of silence, so the line goes flat, stops after the timeout and runs out. It runs the
   same simulation as the wallpaper service and shows the phase (drawing, silent, stopped, idle).
-  Click or drag in it to place the dot. It animates while it is visible and the window has the
-  focus.
-* **Settings** with sliders and short explanations: name, show, monitors (every monitor, or
-  check single monitors; names and `"primary"` from the file are kept), dot position, direction
+  Line, glow and dot are as large relative to the monitor as on its wallpaper: they grow with
+  the monitor's DPI scale like in the renderer (100 % without a running window manager) and
+  shrink with the preview. Click or drag in it to place the dot. It animates while it is
+  visible and the window has the focus.
+* **Warnings** above the preview: wallpapers are off (`[wallpaper] enabled = false`), or audio
+  capture is off (`[wallpaper] audio = false`, the audio trace never draws a line).
+* **Settings** with sliders and short explanations: name, show, monitors (the list of monitors
+  described under [The window](#the-window); the connected monitors come from the window manager,
+  or else the FX service), dot position, direction
   (left, right, up, down or an angle), speed, height, colour, thickness, glow, dot size,
   opacity, and what it reacts to (beat or loudness), sensitivity, jitter, the silence threshold,
-  the timeout and what the dot does after it.
+  the timeout and what the dot does after it (only asked with a dot, a dot size above 0). The
+  monitor of the **New widget** row lists the connected monitors only. The explanation of
+  **Reacts to** suggests the
+  loudness for music whose pulses do not match the beat (trap, trance with an off-beat bass).
+
+### Desktop icons
+
+The **Desktop icons** tab of the Wallpaper page edits `[desktop_icons]`
+([configuration.md](configuration.md#desktop_icons)): a slider for the **opacity** (10–100 %),
+switches to **hide the icons** while Tessera runs and for **auto-hide**, a slider for the
+**auto-hide delay** (1 second to an hour, only while auto-hide is on) and one for the **fade**
+(0–2 seconds), each with a short help line. **Hide / show now** and **Show now** run
+`toggle-desktop-icons` and `show-desktop-icons` on the running Tessera to try it out (disabled
+while the machine policy locks the commands). A status line below them shows what the running
+Tessera does with the icons (shown, at which opacity, hidden, faded out by auto-hide, paused),
+whether the opacity is not available on the system and why. It is asked for again every two
+seconds while the tab is shown, and at once after saving or a button, so it follows auto-hide,
+hotkeys and `tesserac`. Windows' own *Show desktop icons* setting is not changed.
+
+### Device layout
+
+The **Device layout** tab of the RGB page places the RGB devices where they are in front of you,
+so that the lighting continues the effect or the wallpaper beyond the screens
+([rgb.md](rgb.md#placing-devices-on-the-desktop)). The canvas shows every monitor with its size
+in pixels and its place (as arranged in Windows: monitors left of or above the primary one,
+portrait monitors, any number of them; with mixed scaling a 4K monitor is drawn twice as large as
+a 1080p monitor of the same physical size, see
+[rgb.md](rgb.md#placing-devices-on-the-desktop)) with its number and name, the primary and the
+sampled monitor marked, and the devices on and around them as shapes with their LEDs as dots;
+the first LED of a device is ringed, so its direction shows.
+
+* **List** (left): the devices on the canvas, and below them the devices *not placed yet*: those
+  with canvas coordinates (drawn dashed where they sample now, on the sampled monitor) and the
+  OpenRGB controllers the FX service added by itself. Click a device to select it; drag one onto
+  the canvas, or press **Place** to put it on the desktop where it samples now. A dropped device
+  gets the default shape of its kind (a keyboard, a mouse, a strip, a microphone…) at a size that
+  fits the monitor next to it. A dropped OpenRGB controller becomes a new device of your file.
+* **Canvas**: drag a device to move it, its corner handles to resize it (Shift keeps the
+  proportions), and the round handle above it to turn it. Edges and centres snap to the edges of
+  the monitors and of other devices (a line shows where), otherwise the corner snaps to the grid;
+  rotation snaps to multiples of 15°. Hold Alt to place freely. Ctrl + mouse wheel zooms, dragging
+  the background (or with the middle button) pans, **Fit** shows everything, and the arrow keys
+  move the selected device by a pixel (with Shift by the grid step) while the pointer is over
+  the canvas.
+* **Inspector** (below): the exact position and size in desktop pixels, the rotation, mirroring
+  (left ↔ right, top ↕ bottom), the LED shape (as on the device, line, ring, circle, matrix with
+  its columns, one point, custom), the LED order, and which monitor the device is near. Below,
+  for every device (also one not placed yet), the fields of its backend and no others, as on the
+  Lighting tab and with the same choices: the controller of an OpenRGB device, the USB device of
+  a QMK, Roccat, Corsair, HyperX or Fusion 2 device (the devices recognised on this PC), the zone
+  (OpenRGB; the headers and fixed zones of a Gigabyte board, also before one is set), the LED
+  count (not for a fixed zone of a board), the address of a network device, the layout file of a
+  QMK keyboard (with **Browse…**); keys of another backend that are set are listed as not used,
+  with **Remove**. **Duplicate for another zone** (⋯ menu, OpenRGB and Fusion 2) copies the device
+  with its own name for the same controller, so the zones of a graphics card or a mainboard and
+  two identical RAM sticks are placed one by one. **Remove from the canvas** returns a device to
+  canvas coordinates.
+* **Live colours**: while the FX service runs with RGB on, every LED shows the colour the service
+  gives it, from its current canvas image, sampled exactly like the devices are, and the canvas
+  image is shown faintly where it lies on the desktop. A device moved but not saved yet shows the
+  colour of the current canvas at its new place (after saving, an effect's canvas also grows to
+  cover devices beyond the monitors). The image is asked for once a second while the tab is shown
+  and the window has the focus (the window then redraws once a second; every five seconds while
+  the service shows no colours or **Live colours** is unticked); untick **Live colours** for a
+  static preview. Without the
+  service, the LEDs are grey and the device's configured shape is shown (its LED count, or eight
+  LEDs); the shapes of connected devices (the keys of a keyboard, the LEDs of a mouse or a cooler)
+  come from the service.
+
+Every drag, every **Place** and every value is one undo step (Ctrl+Z, Ctrl+Y; a series of
+arrow-key moves is one step as well, and a drag right after them is a step of its own). If the
+file is reloaded during a drag (another program changed it while nothing was unsaved) and the
+dragged device is no longer where it was, the drag ends instead of changing another device.
+**Save** writes `position`, `size`, `rotation` and the other keys of the device into
+`tessera.toml` and keeps the rest of the file as it is.
+
+The monitors are those the FX service reports with every answer, named like in the window
+manager (with their aliases, matched by the monitor's id, so a name stays with its monitor when
+two monitors of the same size change places); the FX service follows every change of the
+arrangement, so the canvas does too: monitors moved in Windows, another primary monitor, a
+monitor plugged in or out (the view is fitted to the new arrangement; during a drag, once the
+drag ends). Without the FX service they come from the window manager, unless the monitors
+Windows reports show that its list is out of date, and else from Windows directly. The window
+manager is asked again when the tab is opened, on **Refresh**, when the arrangement changes, and
+at most every five seconds while its list does not fit the FX service's monitors (a monitor it
+does not know yet, or monitors that changed places).
 
 ### Rules
 
@@ -180,15 +427,20 @@ menu of a rule moves it up or down (this changes the order), duplicates it or re
 **Create a rule from an open window**: press **Refresh** to get the windows Tessera manages
 right now (Tessera must be running), select one, choose what to match (the executable, the
 window class, both, or the executable and a part of the title), the action, the monitor and the
-workspace (the workspace the window is on now is preselected), whether the window is moved back
+workspace (the same values as in a rule of the list; the workspace the window is on now is
+preselected, and the monitor and workspace it is on are marked), whether the window is moved back
 whenever it shows up elsewhere (`enforce = "always"`) and whether Tessera switches to the
 workspace when the window opens (`follow`). The form shows the resulting rule and how many of
 the open windows it matches. **Add rule** appends it to the list.
 
 Each rule of the list opens into an editor: name, the conditions (an operator — is, contains,
-starts with, ends with, matches regex — the text, *not* and case sensitivity), and all other
-options of the rule. Below, the editor lists the open windows the rule matches (refresh the
-window list first). Conditions that combine several matchers are edited as TOML text.
+starts with, ends with, matches regex — the text, *not* and case sensitivity; ▾ next to the
+executable and the class offers those of the open windows), and all other options of the rule
+with labels in everyday words; the stack group is a choice of the groups in use or another
+name. ➕ after a condition adds another condition on the same property: all of them must
+match, and each has its own row with a **⋯** menu (move, remove). Below, the editor lists the
+open windows the rule matches (refresh the window list first). Only conditions that are nested
+deeper are edited as TOML text.
 
 Windows that Tessera does not manage (for example because a rule ignores them) are not in the
 window list; type their executable or class instead.
@@ -202,7 +454,13 @@ red, the last good version stays in use). *Download settings and exclusions* hol
 the address and the `exclude` list. The list of community entries is read-only and searchable
 (application name, conditions or action); the **⋯** menu of an entry excludes it or includes it
 again (it edits `community_rules.exclude`; save to apply). Excluded entries and rules are struck
-through. While the machine policy sets these keys, they are shown as locked.
+through; rules that your own rules override are shown in italics, and their tooltip names your
+rule (the status lists them too). Community `ignore`s that still keep some windows of a rule of
+yours ignored (your rule does not look at their class, say) are shown in the warning colour; the
+tooltip, a line of the status and the editor of your rule say which condition to add. After
+saving, the status follows the change. A cache that was
+downloaded from another address than the configured one is not listed (it is not in use). While
+the machine policy sets these keys, they are shown as locked.
 
 ### Hotkeys
 
@@ -234,7 +492,8 @@ the other actions of the binding.
 * *Different commands per application* (⋯ menu) turns a binding into an application specific
   one: a command for all other applications (or *receive the key*: those applications get the
   key combination) and entries per executable that either run other commands or let the
-  application receive the key (remove one with its ⋯ menu). *Same command in all applications*
+  application receive the key (remove one with its ⋯ menu; ▾ next to the name of a new entry
+  offers the executables of the open windows that have none yet). *Same command in all applications*
   turns it back into the command for all other applications; it is available when the binding
   has such a command (untick *receive the key* first).
 * *Remove binding* (⋯ menu) removes a binding of your file. If your file changes a binding of
@@ -243,7 +502,9 @@ the other actions of the binding.
 * A binding the policy sets is locked as a whole (🔒), with its default and all its application
   entries: the daemon uses the policy's binding and ignores yours for the same keys.
 * **Modes**: each mode has the combination that enters it, the combinations that leave it, the
-  *oneshot* option and its own bindings.
+  *oneshot* option and its own bindings; its **⋯** menu removes it. **New mode** below the
+  modes takes the name and the combination that enters it (typed or recorded with ⏺); **Add
+  mode** adds the mode, left with Escape or Enter, once both are valid.
 
 ### Text editor
 
@@ -273,7 +534,8 @@ the syntax error is fixed.
 **File → Import from komorebi / yasb…** converts a komorebi configuration and/or a yasb bar
 with the same migration as `tesserac migrate` (see [migration.md](migration.md)). The dialog
 finds `komorebi.json`, `applications.json`, `whkdrc` or `komorebi.ahk` and `komorebi.bar.json`
-in their usual locations (or next to a `komorebi.json` you enter).
+in their usual locations (or next to a `komorebi.json` you enter); **Browse…** next to each field
+chooses a file.
 
 To import a yasb bar ([what is converted](migration.md#yasb)), enter its `config.yaml` (yasb
 keeps it in `%USERPROFILE%\.config\yasb`). Its stylesheet is taken from `styles.css` next to `config.yaml`
@@ -390,6 +652,15 @@ Other details:
   it and say so; Undo goes back to your version (saving that is a conflict, see above). With
   unsaved changes a message offers reload, merge or keep editing.
 * Closing the window with unsaved changes asks whether to save them.
+* When an installer needs the program's files (an upgrade with the MSI), the window closes by
+  itself and opens again after the installation, unless closing the window yourself would ask
+  first: unsaved changes, text typed into the TOML editor and not applied, a key combination
+  typed into a field that still has the focus, or a complete new binding that was not added
+  yet. Then it stays open and says so; save or discard them, close the window and retry in the
+  installer (see [installation.md](installation.md#upgrading-with-the-installer)). The window
+  checks again right before it closes, so a change made while the installer asks is kept as
+  well. Only a forced shutdown (`MSIRMSHUTDOWN=1`) ends the program anyway, after about 30
+  seconds.
 
 ### Backups
 
@@ -419,10 +690,52 @@ that changes nothing writes no backup.
 
 ## Starting and stopping Tessera
 
-The toolbar shows whether Tessera is running (checked every few seconds). **Start** runs
+The toolbar shows whether Tessera is running: checked every four seconds, also while a tab asks
+Tessera for its status, and at once when a request finds Tessera gone. **Start** runs
 `tessera.exe` from the folder of the settings application in the background, with the same
 `--config` as the settings; **Stop** asks Tessera to stop (all windows are restored), like
 `tesserac start` and `tesserac stop`.
+
+### Start at sign-in
+
+The *Startup* group of the **Daemon** page has the switch **Start Tessera when I sign in**. It
+manages the same login entry as `tesserac autostart enable` / `disable` (the value `Tessera`
+under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`): only for your user account, no
+administrator rights needed. It is a Windows setting, not part of `tessera.toml`: it takes
+effect at once (a notice confirms it, or shows why the registry refused it) and does not need
+**Save**; Undo and Discard do not touch it.
+
+* The entry starts the `tessera.exe` in the folder of the settings application. When the
+  settings edit another file than the default one (`--config`), the entry passes that file
+  with `--config`; the help line under the switch says so.
+* The line below shows the entry. When it starts another `tessera.exe` (an old install
+  location, a launcher of another tool) or another configuration file than the one being
+  edited, it says what differs and **Fix** rewrites the entry for this installation and file.
+  Entries written by hand or by other tools are understood (unquoted paths with spaces,
+  `--config=<file>`, `-c <file>`, the long path forms `\\?\C:\…` and `\\?\UNC\server\share\…`,
+  and environment variables such as `%LOCALAPPDATA%`, which Windows replaces when it runs the
+  entry; in a plain `REG_SZ` value that is observed behaviour, not verified at a sign-in; the
+  line shows the entry as stored).
+* A configuration file whose path contains `%NAME%` of a defined environment variable (e.g. a
+  folder named `%USERNAME%`) cannot be registered: Windows would replace it at sign-in and
+  start another file. The notice says so; rename the folder or use another path.
+* The entry is read again whenever you open the Daemon page, so changes made with `tesserac`
+  meanwhile show up there.
+* **Elevated scheduled task:** when you open the Daemon page, the settings application also
+  looks (in the background, read only) for a scheduled task that starts Tessera with the
+  highest privileges at sign-in, as described in
+  [Running elevated](installation.md#running-elevated): a task in the root folder of the Task
+  Scheduler named `Tessera` or starting a `tessera.exe`. If there is one, a note below the
+  status says to leave the switch off, and warns when it is on: with both, two instances start
+  at sign-in, and if the one from the Run key is first, Tessera runs without administrator
+  rights and cannot manage elevated windows. Turn the switch off then; the task is not changed.
+  Should the Task Scheduler list tasks in that folder which your account may not read (one that
+  another administrator account created, for example), the note names them as well: one of them
+  might start Tessera. Whether Windows lists such tasks to your account at all has not been
+  verified.
+* On other systems than Windows the switch is greyed out ("Only on Windows").
+* An entry in the machine's Run key (`HKLM`, set up by an administrator for all users) is not
+  shown here (see [installation.md](installation.md#start-at-login)).
 
 ## Troubleshooting
 
@@ -437,6 +750,8 @@ The toolbar shows whether Tessera is running (checked every few seconds). **Star
 | A setting is greyed out with 🔒 | Your administrator locked it in the machine policy. |
 | Monitors or open windows are missing | Tessera must be running; press **Refresh**. |
 | A key combination cannot be recorded | It is registered by Tessera or another program; type it. |
+| "Cannot write the sign-in entry: …" | Windows refused to change the Run key (for example a policy of your administrator); `tesserac autostart enable` reports the same. "Windows would replace %…% in the path": the path of the configuration file (or of the installation) contains the name of an environment variable between `%` signs; use a path without it. |
+| "The scheduled task … starts Tessera elevated" under the switch | Tessera is started elevated by a scheduled task ([Running elevated](installation.md#running-elevated)); leave the switch off. |
 | The wallpaper/effect list shows only names | The FX service is not running; enable wallpapers or RGB, save, and press **Refresh** once it started. |
 
 The settings application logs to the Tessera log folder (`tessera-settings.<date>.log`; File →

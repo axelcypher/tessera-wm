@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
 use toml::{Table, Value};
 
+use crate::choices::{self, Source};
 use crate::community::{Exclusion, exclude_positions};
 use crate::keypath::KeyPath;
 use crate::rules::{self, MatchBy, MatchOp, RuleDraft, SimpleMatcher};
@@ -13,6 +14,7 @@ use crate::value;
 use crate::worker::Job;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx, MenuItem, NoticeKind};
 
 fn rules_path() -> KeyPath {
@@ -64,6 +66,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let now = unix_now();
     let status = ctx.live.community.clone();
     let checking = ctx.live.community_updating || status.as_ref().is_some_and(|s| s.checking);
+    let preparing = status.as_ref().is_some_and(|s| s.preparing);
     ui.horizontal(|ui| {
         let reason = if !ctx.live.running() {
             Some(s::NEEDS_DAEMON)
@@ -81,7 +84,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         if button.clicked() {
             ctx.act(Action::Job(Job::UpdateCommunityRules));
         }
-        if checking {
+        if checking || preparing {
             ui.spinner();
         }
         let text = match (&status, &ctx.live.community_error) {
@@ -97,7 +100,7 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let when = s.last_error_at.map(|t| format!(" ({})", relative_time(t, now))).unwrap_or_default();
         ui.label(
             RichText::new(format!("The last check failed{when}: {e}. The last good version stays in use."))
-                .color(widgets::ERROR),
+                .color(widgets::error()),
         );
     }
     if !s.skipped.is_empty() {
@@ -105,6 +108,39 @@ fn community_status(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui.label(RichText::new(format!("{n} community rule(s) could not be converted (hover for details).")).weak())
             .on_hover_text(s.skipped.join("\n"));
     }
+    if !s.overridden.is_empty() {
+        let n = s.overridden.len();
+        let details: Vec<String> = s
+            .overridden
+            .iter()
+            .map(|o| format!("{}: {} -> {}; your rule {} -> {}", o.entry, o.conditions, o.effect, o.by, o.instead))
+            .collect();
+        ui.label(RichText::new(format!("Your rules override {n} community rule(s) (hover for details).")).weak())
+            .on_hover_text(details.join("\n"));
+    }
+    if !s.uncovered.is_empty() {
+        let n = s.uncovered.len();
+        let details: Vec<String> = s.uncovered.iter().map(uncovered_text).collect();
+        ui.label(
+            RichText::new(format!(
+                "{n} community ignore rule(s) still apply to some windows of your rules (hover for details)."
+            ))
+            .color(widgets::warning()),
+        )
+        .on_hover_text(details.join("\n"));
+    }
+}
+
+/// One community `ignore` that still applies to some windows of a rule of yours.
+fn uncovered_text(u: &tessera_config::community::Uncovered) -> String {
+    format!(
+        "{}: {} -> ignore still applies to windows of your rule {}: it does not look at the {}. Add that condition \
+         to your rule to manage these windows.",
+        u.entry,
+        u.conditions,
+        u.by,
+        u.missing.join(" and ")
+    )
 }
 
 /// One line about the community rules in use.
@@ -113,6 +149,9 @@ fn status_text(s: &CommunityStatus, now: u64) -> String {
         return if s.locked { "Switched off by the machine policy." } else { "Switched off." }.to_owned();
     }
     let mut parts = vec![format!("{} rules from {} applications in use", s.rules, s.entries)];
+    if s.preparing {
+        parts.push("being updated".to_owned());
+    }
     if s.excluded > 0 {
         parts.push(format!("{} excluded", s.excluded));
     }
@@ -149,17 +188,36 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         widgets::hint(ui, text);
         return;
     };
+    // A cache of another address is not in use (the daemon downloads the configured one).
+    let url = ctx
+        .doc
+        .effective_value(&community_path().key("url"))
+        .and_then(Value::as_str)
+        .unwrap_or(tessera_config::community::DEFAULT_URL);
+    if list.source != url {
+        widgets::hint(
+            ui,
+            &format!(
+                "The cached community rules come from {}, not from the configured address; they are not in use. \
+                 Tessera downloads the configured file shortly after you save.",
+                list.source
+            ),
+        );
+        return;
+    }
+    let overridden = ctx.live.community.as_ref().map(|s| s.overridden.as_slice()).unwrap_or_default();
+    let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
     let exclude_path = community_path().key("exclude");
     let strings = |v: Vec<Value>| -> Vec<String> { v.iter().filter_map(Value::as_str).map(str::to_owned).collect() };
     let effective = ctx.doc.effective_value(&exclude_path).and_then(Value::as_array).cloned().unwrap_or_default();
     let exclude = strings(effective);
     let own = strings(ctx.doc.own_items(&exclude_path));
     let locked = ctx.locked(&exclude_path);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.horizontal(|ui| {
         let title = format!("Community entries ({} applications, {} rules)", list.entries.len(), list.rule_count());
         ui.label(RichText::new(title).strong());
-        ui.add(egui::TextEdit::singleline(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
+        ui.add(widgets::field(&mut ctx.state.community_filter).hint_text("search").desired_width(180.0));
     });
     widgets::hint(
         ui,
@@ -167,8 +225,9 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     );
     let filter = ctx.state.community_filter.clone();
     let mut chosen: Option<(String, ExcludeOp)> = None;
-    egui::ScrollArea::vertical().id_salt("community-list").max_height(320.0).show(ui, |ui| {
-        egui::Grid::new("community-grid").striped(true).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+    egui::ScrollArea::both().id_salt("community-list").max_height(420.0).show(ui, |ui| {
+        let grid = egui::Grid::new("community-grid").striped(true).num_columns(3).spacing([16.0, 2.0]);
+        grid.min_col_width(160.0).show(ui, |ui| {
             for entry in list.entries.iter().filter(|e| e.matches(&filter)) {
                 let exclusion = entry.exclusion(&exclude);
                 let mut name = RichText::new(&entry.name);
@@ -176,7 +235,7 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                     name = name.strikethrough().weak();
                 }
                 ui.vertical(|ui| {
-                    ui.label(name);
+                    ui.add(egui::Label::new(name).wrap_mode(egui::TextWrapMode::Extend));
                     match exclusion {
                         Exclusion::Entry => ui.label(RichText::new("excluded").small().weak()),
                         Exclusion::Partly(n) => ui.label(RichText::new(format!("{n} rule(s) excluded")).small().weak()),
@@ -185,12 +244,30 @@ fn community_list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 });
                 ui.vertical(|ui| {
                     for rule in &entry.rules {
+                        // Plain ASCII: the monospace font has no arrow glyph.
                         let mut text =
-                            RichText::new(format!("{} → {}", rule.conditions, rule.effect)).monospace().small();
+                            RichText::new(format!("{} -> {}", rule.conditions, rule.effect)).monospace().small();
+                        let by = overridden
+                            .iter()
+                            .find(|o| o.entry == entry.name && o.conditions == rule.conditions)
+                            .map(|o| format!("Overridden by your rule {} ({})", o.by, o.instead));
+                        let still: Vec<String> = uncovered
+                            .iter()
+                            .filter(|u| u.entry == entry.name && u.conditions == rule.conditions)
+                            .map(uncovered_text)
+                            .collect();
                         if entry.rule_excluded(rule, &exclude) {
                             text = text.strikethrough().weak();
+                        } else if !still.is_empty() {
+                            text = text.color(widgets::warning());
+                        } else if by.is_some() {
+                            text = text.italics().weak();
                         }
-                        ui.label(text);
+                        let label = ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                        let hover: Vec<String> = by.into_iter().chain(still).collect();
+                        if !hover.is_empty() {
+                            label.on_hover_text(hover.join("\n"));
+                        }
                     }
                 });
                 let by_name = exclude_positions(&own, &entry.name);
@@ -244,7 +321,7 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
                 if ctx.live.snapshot_pending {
                     ui.spinner();
                 }
-                ui.add(egui::TextEdit::singleline(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
+                ui.add(widgets::field(&mut ctx.state.rule_filter).hint_text("filter").desired_width(180.0));
             });
             if ctx.live.windows.is_empty() {
                 widgets::hint(ui, ctx.live.snapshot_error.as_deref().unwrap_or(s::NEEDS_DAEMON));
@@ -292,7 +369,7 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             match rules::matching_windows(&table, &ctx.live.windows) {
                 Ok(m) => widgets::hint(ui, &format!("Matches {} of the open windows.", m.len())),
                 Err(e) => {
-                    ui.label(RichText::new(e).color(widgets::ERROR));
+                    ui.label(RichText::new(e).color(widgets::error()));
                 }
             }
             if ui.button(format!("{} rule", s::ADD)).clicked() {
@@ -311,8 +388,10 @@ fn builder(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 }
 
 fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft: &mut RuleDraft) {
-    let workspaces = rules::workspace_names(ctx.doc.effective(), ctx.live.snapshot.as_ref());
-    let monitors = rules::monitor_choices(ctx.doc.effective(), ctx.live.snapshot.as_ref());
+    // The same values as the monitor and workspace of a rule in the list (nothing made up).
+    let rule = KeyPath::parse("rules[0]");
+    let workspaces = choices::choices(Source::Workspaces, &rule.key("workspace"), &ctx.known());
+    let monitors = choices::choices(Source::Monitors, &rule.key("monitor"), &ctx.known());
     let schema = ctx.doc.schema_arc();
     let actions: Vec<String> = schema
         .node_at(&KeyPath::parse("rules[0].action"), None)
@@ -320,7 +399,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         .unwrap_or_default();
     egui::Grid::new("rule-draft").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Match");
-        egui::ComboBox::from_id_salt("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
+        widgets::combo("draft-match").selected_text(draft.match_by.label()).show_ui(ui, |ui| {
             for m in MatchBy::ALL {
                 ui.selectable_value(&mut draft.match_by, m, m.label());
             }
@@ -333,7 +412,7 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         }
         ui.label("Action");
         let shown = draft.action.clone().unwrap_or_else(|| s::DEFAULT_SUFFIX.to_owned());
-        egui::ComboBox::from_id_salt("draft-action").selected_text(shown).show_ui(ui, |ui| {
+        widgets::combo("draft-action").selected_text(shown).show_ui(ui, |ui| {
             ui.selectable_value(&mut draft.action, None, s::DEFAULT_SUFFIX);
             for a in &actions {
                 ui.selectable_value(&mut draft.action, Some(a.clone()), a);
@@ -341,39 +420,56 @@ fn draft_form(ui: &mut Ui, ctx: &mut Ctx<'_>, window: &rules::OpenWindow, draft:
         });
         ui.end_row();
         ui.label("Monitor");
-        let shown = draft
-            .monitor
-            .as_ref()
-            .and_then(|m| monitors.iter().find(|(v, _)| v == m).map(|(_, l)| l.clone()))
-            .unwrap_or_else(|| "any".to_owned());
-        egui::ComboBox::from_id_salt("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.monitor, None, "any");
-            for (v, label) in &monitors {
-                ui.selectable_value(&mut draft.monitor, Some(v.clone()), label);
-            }
+        ui.horizontal(|ui| {
+            let shown = draft
+                .monitor
+                .as_ref()
+                .map(|m| monitors.find(m).map_or_else(|| value::display_short(m), |c| c.label.clone()))
+                .unwrap_or_else(|| "any".to_owned());
+            widgets::combo("draft-monitor").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.monitor, None, "any");
+                for c in &monitors.items {
+                    let here = c.value.as_integer().and_then(|i| usize::try_from(i).ok()) == window.monitor;
+                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
+                    ui.selectable_value(&mut draft.monitor, Some(c.value.clone()), label);
+                }
+            });
+            note(ui, &monitors);
         });
         ui.end_row();
         ui.label("Workspace");
-        let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
-        egui::ComboBox::from_id_salt("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut draft.workspace, None, "any");
-            for name in &workspaces {
-                let here = window.workspace.as_deref() == Some(name.as_str());
-                let label = if here { format!("{name} (where it is now)") } else { name.clone() };
-                ui.selectable_value(&mut draft.workspace, Some(Value::String(name.clone())), label);
-            }
+        ui.horizontal(|ui| {
+            let shown = draft.workspace.as_ref().map_or_else(|| "any".to_owned(), value::display_short);
+            widgets::combo("draft-workspace").selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.workspace, None, "any");
+                for c in &workspaces.items {
+                    let here = window.workspace.as_deref() == c.value.as_str();
+                    let label = if here { format!("{} (where it is now)", c.label) } else { c.label.clone() };
+                    ui.selectable_value(&mut draft.workspace, Some(c.value.clone()), label);
+                }
+            });
+            note(ui, &workspaces);
         });
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.enforce_always, "Move it back whenever it shows up elsewhere (enforce = \"always\")");
+        widgets::checkbox(
+            ui,
+            &mut draft.enforce_always,
+            "Move it back whenever it shows up elsewhere (enforce = \"always\")",
+        );
         ui.end_row();
         ui.label("");
-        ui.checkbox(&mut draft.follow, "Switch to the workspace when the window opens (follow)");
+        widgets::checkbox(ui, &mut draft.follow, "Switch to the workspace when the window opens (follow)");
         ui.end_row();
         ui.label("Name (optional)");
         ui.text_edit_singleline(&mut draft.name);
         ui.end_row();
     });
+}
+
+/// Where the values of a choice come from, or why there are none (ⓘ with a tooltip).
+fn note(ui: &mut Ui, c: &choices::Choices) {
+    widgets::note_icon(ui, c.note.as_deref());
 }
 
 fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -391,10 +487,7 @@ fn list(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         let p = path.index(i);
         let summary = rule.as_table().map(rules::summary).unwrap_or_default();
         let mut title = RichText::new(format!("{}. {summary}", i + 1));
-        if let Some(sev) = ctx.doc.worst_under(&p) {
-            title =
-                title.color(if sev == crate::validation::Severity::Error { widgets::ERROR } else { widgets::WARNING });
-        }
+        title = widgets::marked(title, ctx.doc.worst_under(&p));
         let action = generic::collapsing_with_menu(
             ui,
             ctx,
@@ -461,7 +554,9 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
             });
         }
     });
-    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path"]);
+    generic::section(ui, ctx, p, &["name", "exe", "class", "title", "path", "stack"]);
+    // The stack group: a choice of the groups in use, or another name ("Other value…").
+    generic::fields(ui, ctx, p, &["stack"]);
     if let Some(rule) = ctx.doc.effective_value(p).and_then(Value::as_table).cloned() {
         match rules::matching_windows(&rule, &ctx.live.windows) {
             Ok(m) if ctx.live.windows.is_empty() => {
@@ -482,52 +577,141 @@ fn rule_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, p: &KeyPath) {
                 widgets::hint(ui, &text);
             }
             Err(e) => {
-                ui.label(RichText::new(e).color(widgets::ERROR));
+                ui.label(RichText::new(e).color(widgets::error()));
             }
+        }
+        // Windows of the rule that a community `ignore` keeps ignored (as Tessera reports it for
+        // the saved rules; the ignored windows are not in the window list).
+        let uncovered = ctx.live.community.as_ref().map(|s| s.uncovered.as_slice()).unwrap_or_default();
+        for u in rules::uncovered_for(&rule, uncovered) {
+            ui.label(RichText::new(uncovered_text(u)).color(widgets::warning()));
         }
     }
 }
 
-/// Editor of a window condition: operator, text, "not" and case sensitivity. Lists of
-/// conditions are edited as TOML text.
-pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
-    let simple = current.map(rules::simple_matcher);
-    if let Some(None) = simple {
-        widgets::edit_inline_toml(ui, ctx, path, current);
-        return;
+/// The open windows' values offered for a condition on `key` (`exe` or `class`; none for the
+/// title and the path).
+fn condition_source(key: Option<&str>) -> Option<Source> {
+    match key {
+        Some("exe") => Some(Source::OpenExes),
+        Some("class") => Some(Source::OpenClasses),
+        _ => None,
     }
-    let m = simple.flatten();
-    let shown = m.as_ref().map_or("any", |m| m.op.label());
+}
+
+/// Editor of a window condition: operator, text (with the values of the open windows for the
+/// executable and the class), "not" and case sensitivity. Several conditions that must all match
+/// are a list of such rows; conditions that are nested deeper are edited as TOML text.
+pub(crate) fn matcher_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: Option<&Value>) {
+    let key = path.last_key().map(str::to_owned);
+    let source = condition_source(key.as_deref());
+    match current {
+        Some(Value::Array(items)) => {
+            let simple: Option<Vec<SimpleMatcher>> = items.iter().map(rules::simple_matcher).collect();
+            match simple {
+                Some(list) if !list.is_empty() => condition_list(ui, ctx, path, &list, source),
+                _ => widgets::edit_inline_toml(ui, ctx, path, current),
+            }
+        }
+        Some(v) if rules::simple_matcher(v).is_none() => widgets::edit_inline_toml(ui, ctx, path, current),
+        _ => {
+            let m = current.and_then(rules::simple_matcher);
+            ui.horizontal(|ui| {
+                condition_row(ui, ctx, path, m.as_ref(), source, true);
+                if let Some(v) = current
+                    && ui.small_button("➕").on_hover_text(s::ADD_CONDITION_HINT).clicked()
+                {
+                    ctx.set(path, Value::Array(vec![v.clone(), Value::String(String::new())]));
+                }
+            });
+        }
+    }
+}
+
+/// Conditions that must all match: one row each with a "⋯" menu (move, remove) and a button
+/// that adds another one.
+fn condition_list(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, list: &[SimpleMatcher], source: Option<Source>) {
+    let len = list.len();
+    ui.vertical(|ui| {
+        for (i, m) in list.iter().enumerate() {
+            let p = path.index(i);
+            ui.horizontal(|ui| {
+                condition_row(ui, ctx, &p, Some(m), source, false);
+                widgets::problem_icon(ui, ctx, &p);
+                if let Some(op) = widgets::menu(ui, &widgets::element_items(i, len, "Remove this condition")) {
+                    if op == widgets::ElementOp::Remove && len == 2 {
+                        // Back to a single condition.
+                        ctx.set(path, rules::matcher_value(&list[1 - i]));
+                    } else {
+                        widgets::apply_element_op(ctx, path, i, op);
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button(s::ADD).on_hover_text(s::ADD_CONDITION_HINT).clicked() {
+                ctx.insert(path, len, Value::String(String::new()));
+            }
+            widgets::hint(ui, "All conditions must match.");
+        });
+    });
+}
+
+/// One condition at `path`: operator ("any" removes it, where offered), text, the values of
+/// `source`, "not" and case sensitivity.
+fn condition_row(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    path: &KeyPath,
+    m: Option<&SimpleMatcher>,
+    source: Option<Source>,
+    any: bool,
+) {
+    let shown = m.map_or("any", |m| m.op.label());
     let mut chosen: Option<Option<MatchOp>> = None;
-    egui::ComboBox::from_id_salt((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
-        if ui.selectable_label(m.is_none(), "any").clicked() {
+    widgets::combo((path, "op")).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+        if any && ui.selectable_label(m.is_none(), "any").clicked() {
             chosen = Some(None);
         }
         for op in MatchOp::ALL {
-            if ui.selectable_label(m.as_ref().is_some_and(|m| m.op == op), op.label()).clicked() {
+            if ui.selectable_label(m.is_some_and(|m| m.op == op), op.label()).clicked() {
                 chosen = Some(Some(op));
             }
         }
     });
+    let empty = SimpleMatcher { op: MatchOp::Equals, text: String::new(), negate: false, case_sensitive: false };
     match chosen {
         Some(None) => ctx.reset(path),
         Some(Some(op)) => {
-            let mut new =
-                m.clone().unwrap_or(SimpleMatcher { op, text: String::new(), negate: false, case_sensitive: false });
-            new.op = op;
+            let new = SimpleMatcher { op, ..m.cloned().unwrap_or_else(|| empty.clone()) };
             ctx.set(path, rules::matcher_value(&new));
         }
         None => {}
     }
-    let Some(mut m) = m else { return };
-    let before = m.clone();
-    let resp = ui.add(egui::TextEdit::singleline(&mut m.text).desired_width(200.0));
-    ui.toggle_value(&mut m.negate, "not").on_hover_text("Invert the condition");
-    ui.toggle_value(&mut m.case_sensitive, "Aa").on_hover_text("Case-sensitive");
-    if m != before {
-        ctx.set(path, rules::matcher_value(&m));
+    let mut edited = m.cloned();
+    let resp = edited.as_mut().map(|e| ui.add(widgets::field(&mut e.text).desired_width(200.0)));
+    // The executables or classes of the open windows (also for "any": picking one sets it).
+    let picked = source.and_then(|src| {
+        let found = choices::choices(src, path, &ctx.known());
+        widgets::suggestions(ui, (path, "open"), &found)
+    });
+    if let Some(e) = edited.as_mut() {
+        ui.toggle_value(&mut e.negate, "not").on_hover_text("Invert the condition");
+        ui.toggle_value(&mut e.case_sensitive, "Aa").on_hover_text("Case-sensitive");
     }
-    if resp.lost_focus() {
+    if let Some(Value::String(text)) = picked {
+        let new = SimpleMatcher { text, ..edited.unwrap_or(empty) };
+        ctx.doc.end_edit();
+        ctx.set(path, rules::matcher_value(&new));
+        ctx.doc.end_edit();
+        return;
+    }
+    if let (Some(e), Some(m)) = (&edited, m)
+        && e != m
+    {
+        ctx.set(path, rules::matcher_value(e));
+    }
+    if resp.is_some_and(|r| r.lost_focus()) {
         ctx.doc.end_edit();
     }
 }
@@ -590,17 +774,35 @@ mod tests {
             last_error: Some("timed out".into()),
             last_error_at: Some(1_700_000_100),
             skipped: vec!["Odd.weird: unknown category".into()],
+            overridden: vec![tessera_config::community::Overridden {
+                entry: "Zoom".into(),
+                conditions: "exe = \"Zoom.exe\"".into(),
+                effect: "float".into(),
+                by: "exe = \"zoom.exe\"".into(),
+                instead: "tile".into(),
+            }],
+            uncovered: vec![tessera_config::community::Uncovered {
+                entry: "Steam".into(),
+                conditions: "exe = \"steam.exe\"".into(),
+                by: "steam.exe".into(),
+                missing: vec!["class".into()],
+            }],
+            preparing: true,
             ..CommunityStatus::default()
         };
+        let mut other = list();
+        other.source = "https://mirror.example/apps.json".into();
         let states = [
             (Some(DaemonStatus::Running { version: "1".into() }), Some(status.clone()), Some(list())),
             (Some(DaemonStatus::NotRunning), None, Some(list())),
             (None, None, None),
             (
                 Some(DaemonStatus::Running { version: "1".into() }),
-                Some(CommunityStatus { enabled: false, locked: true, ..status }),
+                Some(CommunityStatus { enabled: false, locked: true, ..status.clone() }),
                 None,
             ),
+            // The cache of another address.
+            (Some(DaemonStatus::Running { version: "1".into() }), Some(status), Some(other)),
         ];
         for (daemon, community, list) in states {
             let mut d = doc("[community_rules]\nexclude = [\"Steam\"]\n");
@@ -615,6 +817,127 @@ mod tests {
             });
             assert!(!d.is_dirty(), "rendering changes nothing");
         }
+    }
+
+    /// The rule editor with the stack group field renders for rules with, without and with a
+    /// blank group, and changes nothing by rendering.
+    #[test]
+    fn the_rule_editor_with_a_stack_group_renders() {
+        let mut d = doc("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"Telegram.exe\"\n\
+             [[rules]]\nexe = \"x.exe\"\nstack = \" \"\n[[rules]]\nexe = \"Spotify.exe\"\nstack = \"media\"\n");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let egui_ctx = egui::Context::default();
+        for i in 0..4 {
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
+                });
+            });
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        assert_eq!(rules::stack_groups(d.effective()), ["chat", "media"]);
+    }
+
+    /// B11: the stack group is the generic choice of the groups in use (with "Other value…",
+    /// emptying it removes the key); rendering it, also with the text field open, changes nothing.
+    #[test]
+    fn the_stack_group_is_a_choice_of_the_groups_in_use() {
+        let mut d = doc("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"Telegram.exe\"\n");
+        let kp = KeyPath::parse("rules[1].stack");
+        let schema = d.schema_arc();
+        let node = schema.node_at(&kp, Some(d.user())).unwrap();
+        let generic::Editor::Choice(spec) = generic::editor_for(node, &kp) else { panic!("a choice") };
+        assert!(spec.optional && spec.source == Some(Source::StackGroups) && spec.other.is_some());
+        let groups = choices::choices(Source::StackGroups, &kp, &choices::Known::config(d.effective()));
+        assert_eq!(groups.items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["chat"]);
+        let mut state = UiState::default();
+        state.custom_values.insert(kp.clone());
+        let live = Live::default();
+        let egui_ctx = egui::Context::default();
+        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                rule_editor(ui, &mut ctx, &KeyPath::parse("rules[1]"));
+            });
+        });
+        assert!(!d.is_dirty(), "rendering changes nothing");
+    }
+
+    fn window(id: u64, exe: &str, class: &str, monitor: Option<usize>, workspace: Option<&str>) -> rules::OpenWindow {
+        rules::OpenWindow {
+            id,
+            exe: exe.into(),
+            class: class.into(),
+            title: "Title".into(),
+            location: String::new(),
+            monitor,
+            workspace: workspace.map(str::to_owned),
+            floating: false,
+        }
+    }
+
+    /// B9: the form for a rule from an open window offers the monitors and workspaces Tessera
+    /// knows, without made-up monitors when the window manager reports none.
+    #[test]
+    fn the_rule_builder_offers_only_known_monitors() {
+        let windows = vec![window(1, "firefox.exe", "MozillaWindowClass", Some(0), Some("web"))];
+        let text = "[[monitors]]\nname = \"side\"\n[general]\ndefault_workspaces = [\"1\", \"web\"]\n";
+        let empty = Table::new();
+        let at = KeyPath::parse("rules[0].monitor");
+        let none = choices::choices(Source::Monitors, &at, &choices::Known::config(&empty));
+        assert!(none.items.is_empty(), "no 'Monitor 0-2' without Tessera");
+        let snapshot = tessera_core::StateSnapshot::default();
+        for live in [
+            Live { windows: windows.clone(), ..Live::default() },
+            Live { windows: windows.clone(), snapshot: Some(snapshot.clone()), ..Live::default() },
+        ] {
+            let mut d = doc(text);
+            let draft = RuleDraft::for_window(&windows[0]);
+            let mut state = UiState { rule_window: Some(1), rule_draft: Some(draft), ..UiState::default() };
+            let egui_ctx = egui::Context::default();
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    let offered = choices::choices(Source::Monitors, &at, &ctx.known());
+                    let values: Vec<Value> = offered.items.iter().map(|c| c.value.clone()).collect();
+                    assert_eq!(values, [Value::String("side".into())], "only the configured name");
+                    page(ui, &mut ctx);
+                });
+            });
+            assert!(!d.is_dirty(), "rendering changes nothing");
+        }
+    }
+
+    /// B10, B12: conditions offer the executables and classes of the open windows; several
+    /// conditions that must all match are a list of simple rows (TOML only for nested ones).
+    #[test]
+    fn conditions_with_suggestions_and_lists() {
+        assert_eq!(condition_source(Some("exe")), Some(Source::OpenExes));
+        assert_eq!(condition_source(Some("class")), Some(Source::OpenClasses));
+        assert_eq!(condition_source(Some("title")), None);
+        let mut d = doc(
+            "[[rules]]\nexe = [\"code.exe\", { contains = \"x\", negate = true }]\nclass = \"Chrome_WidgetWin_1\"\n\
+             title = [[\"a\"], \"b\"]\n[[rules]]\nexe = \"a.exe\"\n",
+        );
+        let live = Live { windows: vec![window(1, "Code.exe", "Chrome_WidgetWin_1", None, None)], ..Live::default() };
+        let mut state = UiState::default();
+        let egui_ctx = egui::Context::default();
+        for i in 0..2 {
+            let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+                egui::CentralPanel::default().show(c, |ui| {
+                    let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                    rule_editor(ui, &mut ctx, &KeyPath::parse(&format!("rules[{i}]")));
+                });
+            });
+        }
+        assert!(!d.is_dirty(), "rendering changes nothing");
+        let exe = d.user_value(&KeyPath::parse("rules[0].exe")).cloned().unwrap();
+        let list: Option<Vec<SimpleMatcher>> = exe.as_array().unwrap().iter().map(rules::simple_matcher).collect();
+        assert_eq!(list.map(|l| l.len()), Some(2), "a list of simple conditions");
+        let nested = d.user_value(&KeyPath::parse("rules[0].title")).cloned().unwrap();
+        assert!(nested.as_array().unwrap().iter().any(|v| rules::simple_matcher(v).is_none()), "edited as TOML");
     }
 
     #[test]

@@ -1,4 +1,7 @@
 //! Tests of the Windows named pipe transport (run on Windows, e.g. in CI on `windows-latest`).
+//!
+//! Every endpoint here is in a namespace of its own ([`isolate`]): a Tessera that runs on the same
+//! machine is never reached.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -7,7 +10,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::time::{Duration, Instant};
 
 use tessera_ipc::{
-    Client, ClientError, Notification, Peer, Reply, Request, Response, ServeOptions, endpoint, serve_with_options,
+    Client, ClientError, Notification, Peer, Reply, Request, Response, ServeOptions, endpoint, isolate,
+    serve_with_options,
 };
 use tokio::sync::broadcast;
 
@@ -25,6 +29,7 @@ impl Drop for Server {
 }
 
 fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Notification>) -> Server {
+    assert!(isolate().is_some());
     let service = format!("wintest-{name}-{}", std::process::id());
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
     let svc = service.clone();
@@ -40,9 +45,10 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
                         text: format!("{:?}|{:?}|{:?}", peer.pid, peer.elevated.is_some(), peer.integrity.is_some()),
                     }),
                     Request::Command { command } => Reply::Response(Response::Text { text: command }),
-                    Request::Query { .. } | Request::CommunityRules | Request::UpdateCommunityRules => {
-                        Reply::Response(Response::error("unsupported"))
-                    }
+                    Request::Query { .. }
+                    | Request::CommunityRules
+                    | Request::UpdateCommunityRules
+                    | Request::DesktopIcons => Reply::Response(Response::error("unsupported")),
                 }
             },
             notifications,
@@ -79,8 +85,9 @@ fn raw(server: &Server) -> std::fs::File {
 
 #[test]
 fn pipe_name_contains_session_and_user() {
+    let namespace = isolate().unwrap();
     let name = endpoint("wm");
-    assert!(name.starts_with(r"\\.\pipe\tessera-wm-"), "{name}");
+    assert!(name.starts_with(&format!(r"\\.\pipe\tessera-{namespace}.wm-")), "{name}");
     assert!(name.contains("-S-1-5-"), "the user SID is part of the name: {name}");
 }
 
@@ -110,6 +117,7 @@ fn requests_peer_identity_and_subscriptions() {
 #[test]
 fn client_requests_time_out() {
     // A pipe server that accepts connections but never answers.
+    assert!(isolate().is_some());
     let service = format!("wintest-mute-{}", std::process::id());
     let name = endpoint(&service);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(1).build().unwrap();

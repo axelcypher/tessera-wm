@@ -2,7 +2,7 @@
 //
 // Included by tests.rs (the tests use its private Harness and the rv3_ helpers). Run them with
 // `cargo test -p tessera-core rv4_`; the property tests with `PROPTEST_CASES=100000 cargo test
-// --release -p tessera-core rv4_random_sessions -- --ignored`.
+// --release -p tessera-core rv4_random_sessions` (CI and the nightly run include them).
 //
 // Each of these failed on 9378d26 and confirms a finding of docs/reviews/phase-1-attempt-4.md;
 // all of them pass since the fixes of attempt 5:
@@ -527,7 +527,7 @@ fn rv4_reload_keeps_workspace_of_parked_window() {
     assert_eq!(rv3_name_of(&h, b), "x");
     rv4_cloak(&mut h, b);
     h.tick();
-    h.wm.update_settings(settings()).unwrap();
+    h.wm.update_settings(settings(), h.now).unwrap();
     h.settle();
     rv4_uncloak(&mut h, b);
     assert_eq!(rv3_name_of(&h, b), "x", "the workspace of the parked window was removed by the reload");
@@ -683,7 +683,7 @@ const fn rv4_user_op_target(op: &Op3) -> Option<u8> {
 }
 
 fn rv4_assert_app_hidden_stay_hidden(h: &Harness) {
-    for id in &h.app_hidden {
+    for id in h.app_hidden.difference(&h.ambiguous_app_hidden) {
         if let Some(o) = h.os.get(id) {
             assert!(!o.visible, "window {id} was hidden by its application but Tessera showed it");
         }
@@ -736,6 +736,7 @@ fn rv4_spawn_batched(h: &mut Harness, n: u8) {
     h.deliver_pending_for(id);
     h.app_hidden.remove(&id);
     h.user_minimized.remove(&id);
+    h.forget_executor_state(id);
     let exe = format!("app{n}.exe");
     let info = WindowInfo {
         id,
@@ -775,6 +776,22 @@ fn rv4_report_state_changes(h: &mut Harness) {
     }
 }
 
+/// Before the user changes the state of a window (maximizes or restores it), the daemon has
+/// reported the state it is in now (`LocationChanged`, see `rv4_report_state_changes`): an
+/// earlier change, such as Tessera's own unmaximize, reaches the core first. With delayed
+/// echoes `rv4_report_state_changes` does not run after every operation.
+fn report_state_before_user_change(h: &mut Harness, id: WindowId) {
+    let Some(o) = h.os.get(&id) else { return };
+    if !o.visible || o.minimized || o.info.flags.cloaked {
+        return;
+    }
+    let now = (o.info.flags.maximized, o.info.flags.fullscreen);
+    if h.wm.window_info(id).is_some_and(|i| (i.flags.maximized, i.flags.fullscreen) != now) {
+        let info = h.info(id);
+        h.event(Event::WindowStateChanged(info));
+    }
+}
+
 /// Exclusion switches to look for further failures once the known ones are confirmed:
 /// RV4_NO_ICONIC (no iconic reports), RV4_NO_RESTART, RV4_NO_CLOAK (no cloak ops and no desktop
 /// round trips), RV4_NO_PARKED_APPHIDE (applications do not hide parked windows),
@@ -783,7 +800,20 @@ fn rv4_off(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
 
+/// `run_ops4_with` without delayed echoes, unless `RV4_DELAYS` is set.
 fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
+    run_ops4_with(hiding, ops, rv4_off("RV4_DELAYS"));
+}
+
+/// `run_ops4_with` with delayed echoes, batched spawns and time jumps, whatever the environment
+/// says (the regression tests of cases found with delays).
+fn run_ops4_delays(hiding: HidingBehaviour, ops: &[Op4]) {
+    run_ops4_with(hiding, ops, true);
+}
+
+/// The extended property test; `delays`: `Op::Delay`, `Op::TimeJump` and `Op::SpawnBatched`
+/// take effect (otherwise they are left out).
+fn run_ops4_with(hiding: HidingBehaviour, ops: &[Op4], delays: bool) {
     let s = property_settings(hiding);
     let mut h = Harness::new(s, vec![monitor("A", 0, 1000, 800), monitor("B", 1000, 1000, 800)]);
     let mut tessera_hidden: BTreeSet<WindowId> = BTreeSet::new();
@@ -815,19 +845,21 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     continue;
                 }
                 match ext {
-                    Op3::Base(Op::Delay(immediate)) if rv4_off("RV4_DELAYS") => {
+                    Op3::Base(Op::Delay(immediate)) if delays => {
                         if *immediate {
                             h.flush();
                         }
                         h.immediate = *immediate;
                     }
-                    Op3::Base(Op::TimeJump) if rv4_off("RV4_DELAYS") => h.now += 3_000,
-                    Op3::Base(Op::SpawnBatched(n)) if rv4_off("RV4_DELAYS") => rv4_spawn_batched(&mut h, *n),
+                    Op3::Base(Op::TimeJump) if delays => h.now += 3_000,
+                    Op3::Base(Op::SpawnBatched(n)) if delays => rv4_spawn_batched(&mut h, *n),
                     Op3::Base(Op::Delay(_) | Op::TimeJump | Op::SpawnBatched(_)) => {}
                     Op3::Base(base) => run_one(&mut h, base),
                     Op3::NativeMaximize(n) => {
                         let id = w(u64::from(*n) + 1);
-                        if h.os_visible(id) && !h.os[&id].info.flags.maximized {
+                        // A fullscreen window has no title bar to maximize it with.
+                        if h.os_visible(id) && !h.os[&id].info.flags.maximized && !h.os[&id].info.flags.fullscreen {
+                            report_state_before_user_change(&mut h, id);
                             let r = h.rect(id);
                             let m = rv3_monitor_rect_of(&h, &r)
                                 .or_else(|| h.wm.monitors().iter().find(|m| m.info.primary).map(|m| m.info.rect))
@@ -843,6 +875,7 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     Op3::NativeRestore(n) => {
                         let id = w(u64::from(*n) + 1);
                         if h.os_visible(id) && h.os[&id].info.flags.maximized {
+                            report_state_before_user_change(&mut h, id);
                             h.os.get_mut(&id).unwrap().info.flags.maximized = false;
                             let info = h.info(id);
                             h.event(Event::WindowStateChanged(info));
@@ -850,7 +883,7 @@ fn run_ops4(hiding: HidingBehaviour, ops: &[Op4]) {
                     }
                     Op3::Reload => {
                         h.tick();
-                        h.wm.update_settings(property_settings(hiding)).unwrap();
+                        h.wm.update_settings(property_settings(hiding), h.now).unwrap();
                         h.settle();
                     }
                     Op3::Restart => rv3_restart(&mut h, hiding, &tessera_hidden),
@@ -926,14 +959,24 @@ proptest! {
     })]
 
     #[test]
-    #[ignore = "open rare cases at 50 000+ cases, see docs/reviews/README.md (Offene Punkte)"]
     fn rv4_random_sessions_ext_hide(ops in proptest::collection::vec(op4(), 1..60)) {
         run_ops4(HidingBehaviour::Hide, &ops);
     }
 
     #[test]
-    #[ignore = "open rare cases at 50 000+ cases, see docs/reviews/README.md (Offene Punkte)"]
     fn rv4_random_sessions_ext_minimize(ops in proptest::collection::vec(op4(), 1..60)) {
         run_ops4(HidingBehaviour::Minimize, &ops);
+    }
+
+    /// With delayed echoes, batched spawns and time jumps (what `RV4_DELAYS` switches on for the
+    /// two tests above), in every run.
+    #[test]
+    fn rv4_random_sessions_delays_hide(ops in proptest::collection::vec(op4(), 1..60)) {
+        run_ops4_delays(HidingBehaviour::Hide, &ops);
+    }
+
+    #[test]
+    fn rv4_random_sessions_delays_minimize(ops in proptest::collection::vec(op4(), 1..60)) {
+        run_ops4_delays(HidingBehaviour::Minimize, &ops);
     }
 }

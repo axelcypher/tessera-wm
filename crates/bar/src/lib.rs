@@ -21,7 +21,8 @@
 //! | [`widget`] | the widget model: views, change detection, thresholds, tooltips, actions |
 //! | [`model`] | the widgets of one bar, selective refresh, clock resolution |
 //! | [`layout`] | bar window geometry (position, height, margins, DPI, AppBar bands), cell layout, hit testing |
-//! | [`scene`] | the drawing operations of a frame (colours, pills, highlights, text boxes) |
+//! | [`scene`] | the drawing operations of a frame (colours, pills, highlights, text boxes, icons) |
+//! | [`taskbar`] | the taskbar's windows: stable order, buttons per program, scopes, clicks |
 //! | [`input`] | click matching and wheel accumulation |
 //! | [`monitors`] | display ↔ window manager monitor matching and bar selection |
 //! | [`mailbox`] | the hand-over from the worker threads to the UI thread (coalescing) |
@@ -66,6 +67,9 @@
 //!   callbacks and default-device tracking.
 //! * **Media thread** (only with a `media` widget) — the WinRT media session, event driven, with
 //!   timeouts on every asynchronous call.
+//! * **Taskbar icon thread** (only with a `taskbar` widget) — reads the program icons of the
+//!   taskbar buttons (class icon or executable icon). The window list itself is read on the UI
+//!   thread after WinEvents, with calls that send the windows no message.
 //! * **Config watcher**, **parent watcher** (`--parent-pid`) and the console control handler.
 //!
 //! Every producer hands its data to one mailbox, which keeps only the newest value per kind
@@ -104,6 +108,7 @@ pub mod schedule;
 pub mod shell;
 pub mod sources;
 pub mod stats;
+pub mod taskbar;
 pub mod text;
 pub mod weather;
 pub mod widget;

@@ -1,4 +1,4 @@
-#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json
+#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json
 #
 # Tessera configuration
 # =====================
@@ -266,6 +266,16 @@ audio = true
 # kind = "audio-trace"
 # monitors = [0]
 # direction = "left"
+
+# Desktop icons: translucent, hidden on request, or faded out while the mouse is elsewhere.
+# The shell's own "Show desktop icons" setting is never changed (see docs/daemon.md).
+#
+# [desktop_icons]
+# opacity = 40                # percent (10-100)
+# hidden = false              # start hidden; toggle-desktop-icons shows them
+# auto_hide = true            # fade out after auto_hide_delay seconds without mouse activity
+# auto_hide_delay = 5.0
+# fade = 0.2                  # seconds
 
 [rgb]
 enabled = false               # RGB device control (see docs/rgb.md)

@@ -7,7 +7,7 @@ commands, and able to migrate a komorebi setup in one step.
 ## Features
 
 * **Tiling:** BSP, columns, rows, vertical/horizontal stacks, ultrawide, grid, scrolling
-  (PaperWM style) and custom column layouts; stacks with tab bars, monocle, floating windows,
+  (PaperWM style) and custom layouts of columns or rows; stacks with tab bars, monocle, floating windows,
   sticky windows, a scratchpad, workspaces per monitor, layout rules by window count.
 * **Built-in hotkeys** with binding modes — no whkd or AutoHotkey needed.
 * **Window rules** by executable, class, title or path (equals, contains, prefix, suffix,
@@ -20,13 +20,13 @@ commands, and able to migrate a komorebi setup in one step.
 * **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always
   restored, the configuration is validated (with line numbers and "did you mean" hints) and
   hot-reloaded, an invalid configuration is never applied.
-* **Status bar** (`tessera-bar`): workspaces, layout, window title, clock, CPU, GPU, memory,
-  disk, network, Wi-Fi, Bluetooth, battery, power menu, volume, microphone, brightness, media,
-  weather, keyboard layout, uptime, notification area, custom commands, text and separators;
-  mouse actions, popups and different bars per monitor.
-* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, span
-  mode across monitors, *scenes*: up to four image layers over a wallpaper that move with
-  the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
+* **Status bar** (`tessera-bar`): workspaces, layout, window title, a taskbar of program icons,
+  clock, CPU, GPU, memory, disk, network, Wi-Fi, Bluetooth, battery, power menu, volume,
+  microphone, brightness, media, weather, keyboard layout, uptime, notification area, custom
+  commands, text and separators; mouse actions, popups and different bars per monitor.
+* **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, one
+  seamless canvas across all monitors, *scenes*: an image or a video (or a shader) as background
+  with up to four image layers over it that move with the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with
   the music like a heart monitor:
 
   ```toml
@@ -36,11 +36,16 @@ commands, and able to migrate a komorebi setup in one step.
   direction = "left"     # the line travels left and out over the edge
   silence_timeout = 4.0  # flat in silence, stops after 4 s
   ```
+* **Desktop icons:** translucent (say 40 %), hidden with a hotkey without touching Windows' own
+  "Show desktop icons" setting, or faded out after a few seconds without activity over the
+  desktop and back as soon as the mouse moves over it (`[desktop_icons]`); given back when
+  Tessera stops, also after a crash.
 * **RGB lighting** (`tessera-fx`), synchronized with an effect, the wallpaper or the screen:
   native drivers for **WLED** controllers, **QMK** keyboards (with Tessera's firmware module or
-  SignalRGB's), **Roccat Kone Aimo** mice and **Corsair Hydro** Platinum / Pro XT / Elite RGB
-  coolers, everything **OpenRGB** supports (e.g. mainboards and RAM), and Razer Chroma, Nanoleaf
-  and Govee.
+  SignalRGB's), **Roccat Kone Aimo** mice, **Corsair Hydro** Platinum / Pro XT / Elite RGB
+  coolers, **HyperX QuadCast S / DuoCast / QuadCast 2 S** microphones and **Gigabyte RGB Fusion
+  2** mainboards, everything **OpenRGB** supports (e.g. RAM and graphics cards; side by side
+  with the native drivers), and Razer Chroma, Nanoleaf and Govee.
 * **Settings application** (`tessera-settings`): every setting with a search over all pages
   (Ctrl+F), editors for rules, hotkeys, scenes and wallpaper widgets (with live previews), import from komorebi and yasb, and a text
   editor; it keeps the comments and formatting of `tessera.toml` and shows what the machine
@@ -52,7 +57,9 @@ commands, and able to migrate a komorebi setup in one step.
   their file (also not per workspace); runtime commands and wallpaper/RGB requests that would
   change a locked setting are refused (every command and request is classified). Machine files
   are only read when only administrators can change them, and a policy that cannot be applied —
-  also one users may not read, or one deployed while Tessera runs — fails closed.
+  also a policy file users may not read, or one deployed while Tessera runs — fails closed. (A
+  machine folder whose own permissions users may not read cannot be verified and is ignored; see
+  docs/configuration.md.)
 * **Scriptable:** line based JSON over a per-user named pipe, with state subscriptions.
 
 ## Quick start
@@ -99,6 +106,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | [docs/wallpapers.md](docs/wallpapers.md) | Animated wallpapers, scenes with parallax, widgets |
 | [docs/rgb.md](docs/rgb.md) | RGB device control: WLED, QMK, Roccat, Corsair Hydro, OpenRGB and more |
 | [docs/effects.md](docs/effects.md) | RGB effects and their parameters |
+| [docs/releasing.md](docs/releasing.md) | For maintainers: branches, making a release, code signing |
 
 ## Command line
 
@@ -112,7 +120,7 @@ configuration file (or machine defaults with hotkeys) Tessera binds no keys.
 | `tesserac migrate` | Convert a komorebi (and yasb) configuration |
 | `tesserac monitor-information` | Monitor ids and serial numbers for `[monitors.match]` |
 | `tesserac log [-n N] [--follow] [--app bar]` | Logs (of the daemon, or of the bar, FX service or settings) |
-| `tesserac enable-autostart` / `disable-autostart` | Start at login |
+| `tesserac autostart enable\|disable\|status` (komorebic: `enable-autostart` / `disable-autostart`) | Start at login (also a switch in the settings application) |
 | `tesserac fx ...` | Wallpapers and RGB |
 
 Exit codes: 0 success, 1 error, 2 usage error, 3 Tessera is not running. [docs/cli.md](docs/cli.md) describes every subcommand and option.
@@ -126,7 +134,8 @@ cargo test
 
 The workspace targets Rust 1.89 (edition 2024). The platform independent crates
 (`tessera-core`, `tessera-config`, `tessera-ipc`, and `tesserac` without a running daemon) build
-and test on Linux and macOS as well.
+and test on Linux and macOS as well. On Windows the build embeds a version resource and the
+icon into every program with `rc.exe` of the Windows SDK, which the MSVC toolchain needs anyway.
 
 | Crate | Purpose |
 |---|---|
@@ -137,6 +146,7 @@ and test on Linux and macOS as well.
 | `crates/daemon` | `tessera.exe` |
 | `crates/cli` | `tesserac.exe` |
 | `crates/bar`, `crates/fx`, `crates/rgb`, `crates/settings` | Status bar, wallpapers/RGB service, RGB device backends, settings application |
+| `crates/build` | Build script helper: the Windows version resource and icon of the programs |
 
 ## Changes, security, license
 

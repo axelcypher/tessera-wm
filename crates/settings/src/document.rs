@@ -739,8 +739,10 @@ impl Document {
             self.problems = Problems::new(items);
             return;
         }
-        let structural = self.schema.check(&self.edited);
-        if structural.is_empty() {
+        // Numbers outside their range do not stop the validation (it reports them as well, and
+        // its other findings stay visible); other structural problems do.
+        let found = self.schema.check_parts(&self.edited);
+        if found.structure.is_empty() {
             if let Some(msg) = adapter::structure_error(&self.edited) {
                 items.push(Problem::error(KeyPath::root(), msg));
             } else {
@@ -749,7 +751,8 @@ impl Document {
         }
         // Findings of the user layer use the file's spelling of key combinations; the pages
         // show the effective configuration.
-        items.extend(structural.into_iter().map(|p| Problem { path: self.effective_path(&p.path), ..p }));
+        let structural = found.structure.into_iter().chain(found.ranges);
+        items.extend(structural.map(|p| Problem { path: self.effective_path(&p.path), ..p }));
         self.problems = Problems::new(items);
     }
 
@@ -1115,7 +1118,7 @@ workspace = "chat"
         assert!(out.contains("default = \"lake\"   # calm"), "{out}");
         let cfg = tessera_config::parse_str(&out, "test").unwrap();
         let lake = &cfg.wallpaper.scenes["lake"];
-        assert_eq!(lake.background, "aurora");
+        assert_eq!(lake.background, "aurora".into());
         assert!(lake.parallax.invert && (lake.parallax.strength - 0.05).abs() < 1e-6, "{out}");
         assert_eq!(lake.layers[0].image, std::path::PathBuf::from("C:\\Pictures\\fg.png"));
         assert_eq!((lake.layers[0].depth, lake.layers[0].offset), (-0.5, [0.1, 0.0]));

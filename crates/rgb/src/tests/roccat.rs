@@ -3,7 +3,7 @@
 
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -11,9 +11,9 @@ use super::support::*;
 use crate::ConnectionState;
 use crate::color::Rgb;
 use crate::hid::HidDevice;
-use crate::roccat::LED_COUNT;
+use crate::roccat::{KEEPALIVE, LED_COUNT};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 /// The lighting state of a simulated mouse.
 #[derive(Debug, Default)]
@@ -24,6 +24,8 @@ struct Mouse {
     /// Control reports received (`true`: host control).
     controls: Vec<bool>,
     led_reports: usize,
+    /// When the last LED report came.
+    last_report: Option<Instant>,
     /// LED reports received while the mouse showed its own effect.
     ignored: usize,
     /// Refuses every report (another program holds the mouse).
@@ -63,6 +65,7 @@ impl SimDevice for Mouse {
                     assert_eq!(data[5 + i * 4], 0);
                 }
                 self.led_reports += 1;
+                self.last_report = Some(Instant::now());
             }
             id => panic!("unexpected feature report {id:#04x}"),
         }
@@ -165,12 +168,26 @@ fn unchanged_frames_wait_for_the_keepalive() {
         (mouse.lock().unwrap().led_reports > 0).then_some(())
     });
     std::thread::sleep(Duration::from_millis(50));
-    let before = mouse.lock().unwrap().led_reports;
+    let (before, last) = {
+        let s = mouse.lock().unwrap();
+        (s.led_reports, s.last_report)
+    };
     for _ in 0..20 {
         m.render(&solid, 1.0);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(mouse.lock().unwrap().led_reports, before, "identical frames were sent again");
+    let added = mouse.lock().unwrap().led_reports - before;
+    // The worker restarts the keepalive after its last report went out, so none is due before
+    // KEEPALIVE after the mouse got that report. On a loaded machine the loop above may take
+    // longer: then at most one report per KEEPALIVE since may have come (as for QMK).
+    let since = last.map_or(Duration::ZERO, |t| t.elapsed());
+    if since < KEEPALIVE {
+        assert_eq!(added, 0, "identical frames were sent again");
+    } else {
+        let most = (since.as_millis() / KEEPALIVE.as_millis()) as usize;
+        assert!(added <= most, "{added} reports in {since:?}: identical frames were sent again");
+    }
+    let before = before + added;
     wait_for("the keepalive", Duration::from_millis(1600), || {
         (mouse.lock().unwrap().led_reports > before).then_some(())
     });
@@ -299,4 +316,83 @@ fn a_mouse_is_driven_by_one_device_only() {
     let error = failed.error.unwrap_or_default();
     assert!(error.contains("is already driven by device '"), "{error}");
     m.shutdown();
+}
+
+/// P5v4-N2: a mouse is owned by the session that opened it (told apart by its device path), not
+/// by the name of a configured device: two devices of the same name whose `match` texts both
+/// select it do not both drive it, and a device whose `match` changes takes the mouse over only
+/// after its old worker handed it back.
+#[test]
+fn one_mouse_is_driven_by_one_session() {
+    let place = |name: &str, matcher: Option<&str>, x: f32| {
+        let mut d = json!({ "name": name, "backend": "roccat", "x": x, "y": 0.0, "width": 0.5, "height": 1.0 });
+        if let Some(m) = matcher {
+            d["match"] = json!(m);
+        }
+        d
+    };
+    let rgb = |devices: serde_json::Value| {
+        config(json!({ "enabled": true, "fps": 120, "openrgb": { "enabled": false }, "devices": devices }))
+    };
+    let manager = |bus: SimBus, devices: serde_json::Value| {
+        let mut timing = fast_timing();
+        timing.hid_bus = crate::hid::BusHandle(Arc::new(bus));
+        crate::DeviceManager::with_timing(&rgb(devices), timing)
+    };
+
+    // Two devices called "Mouse".
+    let mut bus = SimBus::default();
+    let (mouse, _other) = mouse_on(&mut bus, 0x2E2C);
+    let mut m = manager(bus, json!([place("Mouse", Some("1e7d:2e2c"), 0.0), place("Mouse", Some("kone aimo"), 0.5)]));
+    show_frames(&mut m, &mouse);
+    let failed = wait_for("the second device to fail", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+        m.devices().into_iter().find(|d| d.state == ConnectionState::Failed)
+    });
+    assert!(failed.error.unwrap_or_default().contains("is already driven by device 'Mouse'"));
+    m.shutdown();
+    assert_eq!(mouse.lock().unwrap().controls, [true, false], "two sessions drove the mouse");
+
+    // A `match` added while running.
+    let mut bus = SimBus::default();
+    let (mouse, _other) = mouse_on(&mut bus, 0x2E2C);
+    let mut m = manager(bus, json!([place("Mouse", None, 0.0)]));
+    show_frames(&mut m, &mouse);
+    m.update_config(&rgb(json!([place("Mouse", Some("1e7d:2e2c"), 0.0)])));
+    wait_for("the new session", T, || {
+        m.render(&gradient, 1.0);
+        std::thread::sleep(Duration::from_millis(5));
+        (mouse.lock().unwrap().controls.len() == 3).then_some(())
+    });
+    m.shutdown();
+    let controls = mouse.lock().unwrap().controls.clone();
+    assert_eq!(controls, [true, false, true, false], "handed back before it was taken over again");
+}
+
+/// P5v5-M2: when the PC wakes up, the mouse may have been reset to its own effect (it powers
+/// down in standby): the worker opens it anew, takes host control again and sends the last
+/// frame, also while the picture does not change. It is not handed back in between.
+#[test]
+fn the_mouse_is_taken_over_again_when_the_pc_wakes_up() {
+    let mut bus = SimBus::default();
+    let (mouse, _other) = mouse_on(&mut bus, 0x2E2C);
+    let mut m = hid_manager(bus, "roccat", json!({}));
+    show_frames(&mut m, &mouse);
+    // Standby: the mouse loses host control.
+    let reports = {
+        let mut s = mouse.lock().unwrap();
+        s.host = false;
+        s.colors = [[0; 3]; LED_COUNT];
+        s.led_reports
+    };
+    m.resumed();
+    wait_for("the frame again", T, || {
+        let s = mouse.lock().unwrap();
+        (s.host && s.led_reports > reports && s.colors.iter().any(|c| *c != [0; 3])).then_some(())
+    });
+    assert_eq!(mouse.lock().unwrap().controls, [true, true], "taken over again, not handed back in between");
+    assert_eq!(status(&m, "Device").state, ConnectionState::Connected);
+    m.shutdown();
+    assert_eq!(mouse.lock().unwrap().ignored, 0);
 }

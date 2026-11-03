@@ -6,6 +6,7 @@ use crate::keypath::KeyPath;
 use crate::strings as s;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, Action, Ctx};
 use crate::worker::Job;
 
@@ -103,9 +104,11 @@ impl Page {
             Self::Hotkeys => "keyboard shortcuts bindings keys commands modes",
             Self::Appearance => "borders colours colors transparency animation stackbar tabs",
             Self::Bar => "status bar widgets clock tray",
-            Self::Wallpaper => "animated wallpapers shaders scenes parallax layers images",
+            Self::Wallpaper => {
+                "animated wallpapers shaders scenes parallax layers images desktop icons transparent hide"
+            }
             Self::Rgb => "keyboard mouse lighting effects openrgb",
-            Self::Daemon => "logs logging session tray icon startup notifications",
+            Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications",
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -122,7 +125,7 @@ impl Page {
             Self::Hotkeys => &["hotkeys"],
             Self::Appearance => &["border", "transparency", "animation", "stackbar"],
             Self::Bar => &["bar"],
-            Self::Wallpaper => &["wallpaper"],
+            Self::Wallpaper => &["wallpaper", "desktop_icons"],
             Self::Rgb => &["rgb"],
             Self::Daemon => &["daemon"],
             Self::Other | Self::All => &[],
@@ -202,7 +205,9 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     let mut skip: Vec<&str> = GENERAL_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
     skip.extend(GENERAL_ELSEWHERE);
     let rest: Vec<KeyPath> = generic::section_keys(ctx, &general, &skip).into_iter().map(|k| general.key(k)).collect();
-    ui.add_space(10.0);
+    // Folded, below a line (Scry's `details.advanced`; the arrow turns by 90°).
+    ui.add_space(theme::GAP_M);
+    ui.separator();
     let open = rest.iter().any(|p| ctx.highlight_inside(p)).then_some(true);
     eframe::egui::CollapsingHeader::new(RichText::new(s::MORE_OPTIONS).strong().size(widgets::SECTION_SIZE))
         .id_salt("general-more")
@@ -211,7 +216,7 @@ pub(crate) fn general(ui: &mut Ui, ctx: &mut Ctx<'_>) {
             widgets::hint(ui, "Rarely changed options.");
             generic::section(ui, ctx, &general, &skip);
         });
-    ui.add_space(10.0);
+    ui.add_space(theme::GROUP_GAP);
     ui.horizontal(|ui| {
         widgets::hint(ui, "The default workspace names are edited on the");
         if ui.link(s::PAGE_MONITORS).clicked() {
@@ -229,7 +234,9 @@ pub(crate) fn layout(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ui,
         Some((ctx, &layouts)),
         "Custom layouts",
-        Some("Column layouts referenced as custom:<name> (komorebi compatible). Add one by name below."),
+        Some(
+            "Layouts of columns or rows, referenced as custom:<name> (columns as in komorebi). Add one by name below.",
+        ),
     );
     generic::section(ui, ctx, &layouts, &[]);
     let scratchpad = KeyPath::parse("scratchpad");
@@ -254,7 +261,28 @@ pub(crate) fn appearance(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     }
 }
 
-pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::path::Path>) {
+/// The Daemon page in groups: logs, the session, how Tessera tells you about itself, and the
+/// programs it starts. Keys of `[daemon]` that no group lists are shown below.
+pub(crate) const DAEMON_GROUPS: [Group; 4] = [
+    Group { title: "Logs", intro: None, keys: &["log_level", "log_retention_days"] },
+    Group { title: "Session", intro: None, keys: &["restore_session", "watch_config"] },
+    Group { title: "Tray and notifications", intro: None, keys: &["tray_icon", "notify_errors"] },
+    Group {
+        title: "Companion programs",
+        intro: Some(
+            "Tessera starts these programs and restarts them when they stop. The bar runs only with [bar] \
+             enabled, the wallpaper and RGB service only while the wallpaper or the RGB lighting is on.",
+        ),
+        keys: &["start_bar", "start_fx"],
+    },
+];
+
+pub(crate) fn daemon(
+    ui: &mut Ui,
+    ctx: &mut Ctx<'_>,
+    config_arg: Option<&std::path::Path>,
+    autostart: &crate::autostart::Autostart,
+) {
     widgets::page_title(
         ui,
         s::PAGE_DAEMON,
@@ -275,8 +303,18 @@ pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::pa
             }
         });
     });
-    ui.add_space(6.0);
-    generic::section(ui, ctx, &KeyPath::parse("daemon"), &[]);
+    super::startup::section(ui, ctx, autostart);
+    let daemon = KeyPath::parse("daemon");
+    for group in &DAEMON_GROUPS {
+        widgets::section_title(ui, group.title, group.intro);
+        generic::fields(ui, ctx, &daemon, group.keys);
+    }
+    // Settings newer than this page.
+    let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+    if !generic::section_keys(ctx, &daemon, &listed).is_empty() {
+        widgets::section_title(ui, s::MORE_OPTIONS, None);
+        generic::section(ui, ctx, &daemon, &listed);
+    }
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
         widgets::section_title(ui, "Machine configuration", None);
@@ -287,7 +325,7 @@ pub(crate) fn daemon(ui: &mut Ui, ctx: &mut Ctx<'_>, config_arg: Option<&std::pa
             ui.label(format!("{} Policy: {} ({} locked values)", s::LOCKED, p.display(), layers.locked.len()));
         }
         for n in &layers.notes {
-            ui.label(RichText::new(n).color(widgets::WARNING));
+            ui.label(RichText::new(n).color(widgets::warning()));
         }
     }
 }
@@ -317,6 +355,22 @@ pub(crate) fn all(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 mod tests {
     use super::*;
 
+    /// B20: every key of `[daemon]` is in one group of the Daemon page.
+    #[test]
+    fn daemon_groups_cover_the_section() {
+        let schema = crate::schema::Schema::new(crate::backend::config::schema_json());
+        let Some(crate::schema::Kind::Object { fields, .. }) =
+            schema.node_at(&KeyPath::parse("daemon"), None).map(|n| n.non_null().kind())
+        else {
+            panic!("[daemon] is a table");
+        };
+        let listed: Vec<&str> = DAEMON_GROUPS.iter().flat_map(|g| g.keys.iter().copied()).collect();
+        for (name, _) in &fields {
+            assert_eq!(listed.iter().filter(|k| *k == name).count(), 1, "daemon.{name}");
+        }
+        assert_eq!(listed.len(), fields.len(), "{listed:?}");
+    }
+
     #[test]
     fn page_names_and_paths() {
         for p in Page::ALL {
@@ -328,6 +382,7 @@ mod tests {
         assert_eq!(Page::for_path(&KeyPath::parse("border.colors.single")), Page::Appearance);
         assert_eq!(Page::for_path(&KeyPath::parse("general.default_workspaces[1]")), Page::Monitors);
         assert_eq!(Page::for_path(&KeyPath::parse("general.resize_delta")), Page::General);
+        assert_eq!(Page::for_path(&KeyPath::parse("desktop_icons.opacity")), Page::Wallpaper);
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
     }

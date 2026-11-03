@@ -11,7 +11,7 @@ use tessera_core::layout::Layout;
 use tessera_core::rules::{MonitorRef, RuleSet, WorkspaceRef};
 
 use crate::Config;
-use crate::bar::WidgetKind;
+use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
 use crate::fx::RgbBackend;
 use crate::hotkey::{Binding, Hotkey, app_key};
 
@@ -45,9 +45,16 @@ impl fmt::Display for Diagnostic {
     }
 }
 
-#[derive(Default)]
 struct Checker {
     out: Vec<Diagnostic>,
+    /// Look for the files the configuration names (see [`validate_with`]).
+    check_files: bool,
+}
+
+impl Default for Checker {
+    fn default() -> Self {
+        Self { out: Vec::new(), check_files: true }
+    }
 }
 
 impl Checker {
@@ -91,7 +98,15 @@ fn number(v: f64) -> String {
 /// Validates a configuration. Errors make the configuration unusable; warnings are reported.
 #[must_use]
 pub fn validate(cfg: &Config) -> Vec<Diagnostic> {
-    let mut c = Checker::default();
+    validate_with(cfg, true)
+}
+
+/// Validates a configuration like [`validate`]; `check_files` warns about image and video files
+/// the configuration names that do not exist (reading a file on a network drive that is away can
+/// take about 20 seconds; the start of the FX service does without).
+#[must_use]
+pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
+    let mut c = Checker { check_files, ..Checker::default() };
     general(&mut c, cfg);
     layouts(&mut c, cfg);
     monitors(&mut c, cfg);
@@ -101,6 +116,7 @@ pub fn validate(cfg: &Config) -> Vec<Diagnostic> {
     hotkeys(&mut c, cfg);
     bar(&mut c, cfg);
     fx(&mut c, cfg);
+    desktop_icons(&mut c, cfg);
     c.out
 }
 
@@ -233,6 +249,103 @@ fn rules(c: &mut Checker, cfg: &Config) {
                 "geometry only applies to floating windows; it is ignored with action = \"tile\"",
             );
         }
+        if let Some(hint) = r.geometry.as_ref().and_then(percent_meant) {
+            c.warn(format!("{path}.geometry"), hint);
+        }
+        stack_group(c, &path, r);
+        scratchpad(c, &path, r);
+    }
+}
+
+/// `scratchpad = true` with settings that do not apply to a window in the scratchpad: it is not
+/// on a workspace (shown on the focused monitor), not sticky, and it floats.
+fn scratchpad(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
+    use tessera_core::rules::RuleAction;
+    if r.scratchpad != Some(true) {
+        return;
+    }
+    match r.action {
+        Some(RuleAction::Ignore) => {
+            c.warn(format!("{path}.scratchpad"), "the window is ignored; it is not sent to the scratchpad");
+            return;
+        }
+        Some(RuleAction::Tile) => c.warn(
+            format!("{path}.action"),
+            "windows in the scratchpad float; action = \"tile\" has no effect with scratchpad = true",
+        ),
+        _ => {}
+    }
+    let unused = [
+        ("workspace", r.workspace.is_some()),
+        ("monitor", r.monitor.is_some()),
+        ("slot", r.slot.is_some()),
+        ("follow", r.follow.is_some()),
+        ("sticky", r.sticky.is_some()),
+        ("enforce", r.enforce != tessera_core::rules::Enforce::Initial),
+    ];
+    for (key, set) in unused {
+        if set {
+            c.warn(
+                format!("{path}.{key}"),
+                format!("the window goes to the scratchpad (shown on the focused monitor); {key} has no effect"),
+            );
+        }
+    }
+}
+
+/// A rule geometry in pixels so small that percent was probably meant: every value at most
+/// 100 px and the window under 150 × 150 px (`width = 99, height = 99` is a window of 99 × 99
+/// pixels; percent is written `"99%"`). The hint names the values in percent. Pixels written
+/// with their unit (`"99px"`, [`tessera_core::rules::Length::ExplicitPx`]) are meant so: no
+/// warning.
+fn percent_meant(g: &tessera_core::rules::Geometry) -> Option<String> {
+    use tessera_core::rules::Length;
+    let px = |l: Length| match l {
+        Length::Px(v) => Some(v),
+        Length::ExplicitPx(_) | Length::Percent(_) => None,
+    };
+    let (width, height) = (px(g.width)?, px(g.height)?);
+    let mut values = vec![("width", width), ("height", height)];
+    for (name, l) in [("x", g.x), ("y", g.y)] {
+        if let Some(l) = l {
+            values.push((name, px(l)?));
+        }
+    }
+    let small = width < 150 && height < 150 && values.iter().all(|(_, v)| (0..=100).contains(v));
+    small.then(|| {
+        let as_percent: Vec<String> = values.iter().map(|(name, v)| format!("{name} = \"{v}%\"")).collect();
+        format!(
+            "the window would be {width} × {height} pixels: numbers are pixels; did you mean percent of the \
+             work area ({})? If the small window is meant, write the pixels with their unit \
+             (width = \"{width}px\").",
+            as_percent.join(", ")
+        )
+    })
+}
+
+/// `stack` of a rule: a blank group name, or a group for windows that are never stacked.
+fn stack_group(c: &mut Checker, path: &str, r: &tessera_core::rules::Rule) {
+    use tessera_core::rules::RuleAction;
+    if r.stack.is_some() && r.stack_group().is_none() {
+        c.warn(format!("{path}.stack"), "the stack group name is empty; the rule sets no stack group");
+        return;
+    }
+    if r.stack_group().is_none() {
+        return;
+    }
+    let reason = if r.action == Some(RuleAction::Ignore) {
+        Some("ignored windows")
+    } else if r.scratchpad == Some(true) {
+        Some("windows in the scratchpad")
+    } else if r.sticky == Some(true) {
+        Some("sticky windows")
+    } else if r.effective_action() == Some(RuleAction::Float) {
+        Some(if r.action.is_none() { "floating windows (the rule's geometry floats them)" } else { "floating windows" })
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        c.warn(format!("{path}.stack"), format!("{reason} are not stacked; the stack group has no effect"));
     }
 }
 
@@ -247,6 +360,8 @@ fn decorations(c: &mut Checker, cfg: &Config) {
     c.range_i("stackbar.height", i64::from(cfg.stackbar.height), 8, 200);
     c.range_i("stackbar.tab_width", i64::from(cfg.stackbar.tab_width), 20, 2000);
     c.range_f("stackbar.font_size", f64::from(cfg.stackbar.font_size), 4.0, 72.0);
+    c.range_i("stackbar.gap", i64::from(cfg.stackbar.gap), 0, 100);
+    c.range_f("stackbar.corner_radius", f64::from(cfg.stackbar.corner_radius), 0.0, 100.0);
 }
 
 /// Entries of a per-application binding that name the same application (`"Code"` and
@@ -412,6 +527,15 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 }
             }
         }
+        if let Some(size) = w.icon_size {
+            let sizes = crate::bar::TASKBAR_ICON_SIZES;
+            c.range_i(
+                &format!("{base}.icon_size"),
+                i64::from(size),
+                i64::from(*sizes.start()),
+                i64::from(*sizes.end()),
+            );
+        }
         if let Some(ms) = w.interval_ms {
             let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
@@ -461,9 +585,7 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 ),
             }
         }
-        if w.menu.is_some() && kind != WidgetKind::Power {
-            c.warn(format!("{base}.menu"), "only the power widget has a menu; this option is ignored");
-        }
+        unused_widget_keys(c, &base, kind, w);
         if w.font_family.as_deref().is_some_and(|f| f.trim().is_empty()) {
             c.error(format!("{base}.font_family"), "must not be empty (remove it to use bar.font_family)");
         }
@@ -473,35 +595,273 @@ fn bar(c: &mut Checker, cfg: &Config) {
     }
 }
 
+/// The keys of a bar widget that its kind does not read ([`WidgetKind::fields`]).
+fn unused_widget_keys(c: &mut Checker, base: &str, kind: WidgetKind, w: &crate::bar::WidgetConfig) {
+    let set = [
+        ("interval_ms", w.interval_ms.is_some()),
+        ("tooltip", w.tooltip.is_some()),
+        ("label", w.label.is_some()),
+        ("command", w.command.is_some()),
+        ("warning", w.warning.is_some()),
+        ("critical", w.critical.is_some()),
+        ("hide_empty", w.hide_empty.is_some()),
+        ("path", w.path.is_some()),
+        ("interface", w.interface.is_some()),
+        ("active_format", w.active_format.is_some()),
+        ("populated_format", w.populated_format.is_some()),
+        ("empty_format", w.empty_format.is_some()),
+        ("icons", w.icons.is_some()),
+        ("offline_label", w.offline_label.is_some()),
+        ("week_start", w.week_start.is_some()),
+        ("week_numbers", w.week_numbers.is_some()),
+        ("step", w.step.is_some()),
+        ("menu", w.menu.is_some()),
+        ("latitude", w.latitude.is_some()),
+        ("longitude", w.longitude.is_some()),
+        ("location", w.location.is_some()),
+        ("units", w.units.is_some()),
+        ("scope", w.scope.is_some()),
+        ("icon_size", w.icon_size.is_some()),
+    ];
+    debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::bar::WIDGET_KIND_KEYS), "every kind key is checked");
+    for (key, _) in set.iter().filter(|(key, set)| *set && !kind.uses(key)) {
+        let message = match *key {
+            "menu" => "only the power widget has a menu; this option is ignored".to_owned(),
+            _ => format!("{key} is not used by {} widgets; this option is ignored", kind.name()),
+        };
+        c.warn(format!("{base}.{key}"), message);
+    }
+}
+
 /// A bar with `reserve_space = false` floats above the windows: Windows does not shrink the work
-/// area for it, so only a work area offset keeps tiled windows clear of it. Warns when no monitor
-/// has an offset at the bar's edge that is at least as large as the bar.
+/// area for it, so only a work area offset keeps tiled windows clear of it. Checked per monitor
+/// (P4v4-N2): the monitor of `[[monitors]]` entry `i` has the index `i` and the global offset
+/// plus its own; the monitors without an entry have the global offset (they are looked at when
+/// there are no entries, or when the bar or an override names an index beyond them). On a monitor
+/// the bar is `[bar]` with the `[[bar.overrides]]` entries that select it applied in order. A
+/// selection that cannot be decided without the hardware (`"primary"`, a model name) only warns
+/// when every monitor it might select lacks the space. With `layout.scale_with_dpi = false` the
+/// offsets are physical pixels while the bar's height is logical, so the offset must cover the
+/// bar on scaled monitors, too.
 fn floating_bar(c: &mut Checker, cfg: &Config) {
     let b = &cfg.bar;
     if !b.enabled || b.reserve_space {
         return;
     }
-    let band = i64::from(b.height) + i64::from(b.margin.top.max(0)) + i64::from(b.margin.bottom.max(0));
-    let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match b.position {
+    let entries = cfg.monitors.len();
+    let beyond = |sel: &BarMonitors| match sel {
+        BarMonitors::List(list) => list.iter().any(|m| matches!(m, BarMonitor::Index(k) if *k >= entries)),
+        BarMonitors::Keyword(_) => false,
+    };
+    let mut slots: Vec<BarSlot<'_>> = cfg
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| BarSlot { entry: Some(i), alias: m.name.as_deref(), offset: Some(&m.work_area_offset) })
+        .collect();
+    if entries == 0 || beyond(&b.monitors) || b.overrides.iter().any(|o| beyond(&o.monitors)) {
+        slots.push(BarSlot { entry: None, alias: None, offset: None });
+    }
+    let aliases: Vec<Option<&str>> = cfg.monitors.iter().map(|m| m.name.as_deref()).collect();
+    let mut found = Found::default();
+    for slot in &slots {
+        let shown = slot.pick(&b.monitors, &aliases);
+        if shown == Pick::No {
+            continue;
+        }
+        // The bar itself: on a monitor of an entry with every override that selects it; on the
+        // monitors without an entry with the overrides for all monitors (the others select only
+        // some of them and are looked at by themselves below).
+        let mut bar = b.clone();
+        let mut path = "bar.reserve_space".to_owned();
+        let mut applied = Vec::new();
+        let mut alone = Vec::new();
+        for (i, o) in b.overrides.iter().enumerate() {
+            let pick = slot.pick(&o.monitors, &aliases);
+            let everywhere = slot.entry.is_some() || matches!(o.monitors, BarMonitors::Keyword(BarMonitorKeyword::All));
+            match pick {
+                Pick::Yes if everywhere => {
+                    o.apply(&mut bar);
+                    applied.push(i);
+                    if moves(o) {
+                        path = format!("bar.overrides[{i}]");
+                    }
+                }
+                Pick::No => {}
+                Pick::Yes | Pick::Maybe => alone.push((i, pick)),
+            }
+        }
+        let sure = shown == Pick::Yes && (slot.entry.is_some() || entries == 0 || beyond(&b.monitors));
+        found.add(path, sure, floating_bar_gap(cfg, &bar, slot));
+        for (i, pick) in alone {
+            if !b.overrides.get(i).is_some_and(moves) {
+                continue;
+            }
+            // In file order, as at run time: a later override that applies wins over this one
+            // (P4v5-N1).
+            let mut with = b.clone();
+            for (j, o) in b.overrides.iter().enumerate() {
+                if j == i || applied.contains(&j) {
+                    o.apply(&mut with);
+                }
+            }
+            let gap = floating_bar_gap(cfg, &with, slot).map(|g| format!("on the monitors of this entry: {g}"));
+            found.add(format!("bar.overrides[{i}]"), shown == Pick::Yes && pick == Pick::Yes, gap);
+        }
+    }
+    for (path, message) in found.warnings() {
+        c.warn(path, message);
+    }
+}
+
+/// Whether an override changes what the floating bar covers.
+fn moves(o: &crate::bar::BarOverride) -> bool {
+    o.position.is_some() || o.height.is_some() || o.margin.is_some()
+}
+
+/// Whether a selection of monitors selects the monitors of a [`BarSlot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Yes,
+    No,
+    /// Not known without the hardware.
+    Maybe,
+}
+
+/// A monitor as far as the configuration knows it: the one of a `[[monitors]]` entry (its index
+/// is the monitor index), or the monitors without an entry (`entry: None`, all with the global
+/// offset).
+struct BarSlot<'a> {
+    entry: Option<usize>,
+    alias: Option<&'a str>,
+    offset: Option<&'a tessera_core::Sides>,
+}
+
+impl BarSlot<'_> {
+    /// Whether `sel` selects this monitor; for the monitors without an entry, whether it
+    /// selects one of them. `aliases`: the names of all entries (a name of another entry does
+    /// not select this monitor).
+    fn pick(&self, sel: &BarMonitors, aliases: &[Option<&str>]) -> Pick {
+        let entries = aliases.len();
+        let alias_of = |a: Option<&str>, name: &str| {
+            a.is_some_and(|a| !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(name.trim()))
+        };
+        let one = |m: &BarMonitor| match (m, self.entry) {
+            (BarMonitor::Index(k), Some(i)) => {
+                if *k == i {
+                    Pick::Yes
+                } else {
+                    Pick::No
+                }
+            }
+            (BarMonitor::Index(k), None) => {
+                if *k >= entries {
+                    Pick::Yes
+                } else {
+                    Pick::No
+                }
+            }
+            (BarMonitor::Primary, None) if entries == 0 => Pick::Yes,
+            (BarMonitor::Name(name), Some(_)) if alias_of(self.alias, name) => Pick::Yes,
+            (BarMonitor::Name(name), _) if aliases.iter().any(|a| alias_of(*a, name)) => Pick::No,
+            (BarMonitor::Primary | BarMonitor::Name(_), _) => Pick::Maybe,
+        };
+        let picks: Vec<Pick> = match sel {
+            BarMonitors::Keyword(BarMonitorKeyword::All) => return Pick::Yes,
+            BarMonitors::Keyword(BarMonitorKeyword::Primary) => vec![one(&BarMonitor::Primary)],
+            BarMonitors::List(list) => list.iter().map(one).collect(),
+        };
+        if picks.contains(&Pick::Yes) {
+            Pick::Yes
+        } else if picks.contains(&Pick::Maybe) {
+            Pick::Maybe
+        } else {
+            Pick::No
+        }
+    }
+}
+
+/// The problems found: the sure ones, and for each path the possible ones with the number of
+/// monitors they were looked for on.
+#[derive(Default)]
+struct Found {
+    sure: Vec<(String, String)>,
+    possible: BTreeMap<String, (usize, Vec<String>)>,
+}
+
+impl Found {
+    fn add(&mut self, path: String, sure: bool, gap: Option<String>) {
+        if sure {
+            if let Some(message) = gap {
+                self.sure.push((path, message));
+            }
+        } else {
+            let (looked, gaps) = self.possible.entry(path).or_default();
+            *looked += 1;
+            gaps.extend(gap);
+        }
+    }
+
+    /// The sure problems, and a possible one where every monitor it might be on lacks the space;
+    /// each once.
+    fn warnings(self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let possible = self.possible.into_iter().filter_map(|(path, (looked, gaps))| {
+            let all = gaps.len() == looked;
+            gaps.into_iter().next().filter(|_| all).map(|message| (path, message))
+        });
+        for warning in self.sure.into_iter().chain(possible) {
+            if !out.contains(&warning) {
+                out.push(warning);
+            }
+        }
+        out
+    }
+}
+
+/// What is wrong with the work area offset of `slot` for a floating bar with the options of
+/// `bar`.
+fn floating_bar_gap(cfg: &Config, bar: &crate::bar::BarConfig, slot: &BarSlot<'_>) -> Option<String> {
+    let band = i64::from(bar.height) + i64::from(bar.margin.top.max(0)) + i64::from(bar.margin.bottom.max(0));
+    let (edge, global, of): (&str, i32, fn(&tessera_core::Sides) -> i32) = match bar.position {
         crate::bar::BarPosition::Top => ("top", cfg.general.global_work_area_offset.top, |s| s.top),
         crate::bar::BarPosition::Bottom => ("bottom", cfg.general.global_work_area_offset.bottom, |s| s.bottom),
     };
-    let largest = cfg
-        .monitors
-        .iter()
-        .map(|m| i64::from(global) + i64::from(of(&m.work_area_offset)))
-        .fold(i64::from(global), i64::max);
-    if largest < band {
-        c.warn(
-            "bar.reserve_space",
+    let offset = i64::from(global) + slot.offset.map_or(0, |s| i64::from(of(s)));
+    let (on, fix) = match slot.entry {
+        Some(i) => (
+            format!("on monitor {i} ([[monitors]] entry {i}) "),
             format!(
-                "the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
-                 work area offset is {largest} px: tiled windows reach under the bar. Set \
-                 general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset), or \
-                 reserve_space = true"
+                "the work_area_offset.{edge} of that entry to {} (it adds to the global offset)",
+                band - i64::from(global)
             ),
-        );
+        ),
+        None if cfg.monitors.is_empty() => (
+            String::new(),
+            format!("general.global_work_area_offset.{edge} = {band} (or a [[monitors]] work_area_offset)"),
+        ),
+        None => (
+            "on the monitors without a [[monitors]] entry ".to_owned(),
+            format!("general.global_work_area_offset.{edge} = {band}"),
+        ),
+    };
+    if offset < band {
+        return Some(format!(
+            "{on}the bar does not reserve space and floats above the {edge} {band} px of the windows, but the {edge} \
+             work area offset is {offset} px: tiled windows reach under the bar. Set {fix}, or reserve_space = true"
+        ));
     }
+    if !cfg.layout.scale_with_dpi && offset < band * 2 {
+        return Some(format!(
+            "{on}the bar does not reserve space and floats above the {edge} {band} logical px of the windows, but \
+             with layout.scale_with_dpi = false the {edge} work area offset of {offset} px is in physical pixels: on \
+             a monitor scaled to 150 % the bar covers {} px, at 200 % {} px, and tiled windows reach under it. Set \
+             layout.scale_with_dpi = true, a larger {edge} offset, or reserve_space = true",
+            (band * 3 + 1) / 2,
+            band * 2
+        ));
+    }
+    None
 }
 
 fn community_rules(c: &mut Checker, cfg: &Config) {
@@ -523,6 +883,26 @@ fn community_rules(c: &mut Checker, cfg: &Config) {
     }
 }
 
+fn desktop_icons(c: &mut Checker, cfg: &Config) {
+    use crate::desktop_icons::{AUTO_HIDE_DELAY_RANGE, FADE_RANGE, MIN_OPACITY};
+    let d = &cfg.desktop_icons;
+    if d.opacity < MIN_OPACITY || d.opacity > 100 {
+        c.error(
+            "desktop_icons.opacity",
+            format!(
+                "must be between {MIN_OPACITY} and 100 percent (is {}); to make the icons invisible, hide them \
+                 (hidden = true)",
+                d.opacity
+            ),
+        );
+    }
+    c.range_f("desktop_icons.auto_hide_delay", d.auto_hide_delay, AUTO_HIDE_DELAY_RANGE.0, AUTO_HIDE_DELAY_RANGE.1);
+    c.range_f("desktop_icons.fade", d.fade, FADE_RANGE.0, FADE_RANGE.1);
+    if d.hidden && d.auto_hide {
+        c.warn("desktop_icons.auto_hide", "has no effect while the icons are hidden (hidden = true)");
+    }
+}
+
 fn fx(c: &mut Checker, cfg: &Config) {
     let w = &cfg.wallpaper;
     c.range_i("wallpaper.fps", i64::from(w.fps), 1, 240);
@@ -535,8 +915,19 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     let mut seen = BTreeSet::new();
     for (i, m) in w.monitors.iter().enumerate() {
+        let base = format!("wallpaper.monitors[{i}]");
         if !seen.insert(m.monitor) {
-            c.error(format!("wallpaper.monitors[{i}].monitor"), format!("monitor {} is assigned twice", m.monitor));
+            c.error(format!("{base}.monitor"), format!("monitor {} is assigned twice", m.monitor));
+        }
+        wallpaper_monitor_span(c, w, m, &base);
+        let unnamed = m.wallpaper.trim().is_empty();
+        if unnamed && !m.params.is_empty() {
+            c.warn(
+                format!("{base}.params"),
+                "parameters belong to the wallpaper of the entry; without wallpaper they are ignored",
+            );
+        } else if unnamed && m.span.is_none() {
+            c.warn(&base, "changes nothing: set wallpaper or span");
         }
     }
     wallpaper_schedule(c, w);
@@ -553,6 +944,27 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
     for (i, d) in r.devices.iter().enumerate() {
         let base = format!("rgb.devices[{i}]");
+        if r.devices[..i].iter().any(|o| o.name.trim() == d.name.trim()) {
+            c.warn(
+                format!("{base}.name"),
+                format!(
+                    "another RGB device is called '{}' too: `tesserac fx devices` cannot tell them apart",
+                    d.name.trim()
+                ),
+            );
+        }
+        if d.backend == RgbBackend::Openrgb
+            && let Some(fixed) = crate::openrgb::plain_match_of_a_copy(d)
+        {
+            c.warn(
+                format!("{base}.match"),
+                format!(
+                    "binds the first free controller called '{}', not the one listed as '{fixed}' (an earlier \
+                     device layout wrote it so); set match = \"{fixed}\" (see docs/rgb.md)",
+                    d.matcher.as_deref().unwrap_or_default().trim()
+                ),
+            );
+        }
         let no_host = d.host.as_deref().is_none_or(|h| h.trim().is_empty());
         match d.backend {
             RgbBackend::Wled | RgbBackend::Nanoleaf | RgbBackend::Govee if no_host => {
@@ -570,18 +982,9 @@ fn fx(c: &mut Checker, cfg: &Config) {
                  POST http://<host>:16021/api/v1/new; see docs/rgb.md)",
             );
         }
-        if d.layout_file.is_some() && d.backend != RgbBackend::Qmk {
-            c.warn(format!("{base}.layout_file"), "layout_file is only used by QMK keyboards");
-        }
-        if matches!(d.backend, RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro) {
-            let name = backend_name(d.backend);
-            let unused = [("host", d.host.is_some()), ("port", d.port.is_some()), ("led_count", d.led_count.is_some())];
-            for (key, _) in unused.iter().filter(|(_, set)| *set) {
-                c.warn(
-                    format!("{base}.{key}"),
-                    format!("{key} is not used by {name} devices (USB; the LED count comes from the device)"),
-                );
-            }
+        unused_backend_keys(c, &base, d);
+        if d.backend == RgbBackend::GigabyteFusion2 {
+            fusion2_device(c, &base, d);
         }
         if d.layout == crate::fx::LedLayout::Custom && d.leds.is_empty() {
             c.error(format!("{base}.leds"), "layout = \"custom\" needs the LED positions in leds = [[x, y], ...]");
@@ -594,12 +997,7 @@ fn fx(c: &mut Checker, cfg: &Config) {
             c.range_f(&format!("{base}.leds[{j}][1]"), f64::from(*y), -1.0, 2.0);
         }
         c.range_f(&format!("{base}.rotation"), f64::from(d.rotation), -360.0, 360.0);
-        for (k, v) in [("x", d.x), ("y", d.y)] {
-            c.range_f(&format!("{base}.{k}"), f64::from(v), -1.0, 2.0);
-        }
-        for (k, v) in [("width", d.width), ("height", d.height)] {
-            c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 4.0);
-        }
+        rgb_device_place(c, &base, d);
         c.range_f(&format!("{base}.brightness"), f64::from(d.brightness), 0.0, 1.0);
         c.range_f(&format!("{base}.gamma"), f64::from(d.gamma), 0.1, 5.0);
         if let Some(n) = d.led_count {
@@ -608,16 +1006,129 @@ fn fx(c: &mut Checker, cfg: &Config) {
     }
 }
 
+/// The `span` of a `[[wallpaper.monitors]]` entry.
+fn wallpaper_monitor_span(
+    c: &mut Checker,
+    w: &crate::fx::WallpaperConfig,
+    m: &crate::fx::WallpaperMonitor,
+    base: &str,
+) {
+    use crate::fx::WallpaperSpan;
+    match (m.span, w.span) {
+        (Some(WallpaperSpan::Window), _) => c.error(
+            format!("{base}.span"),
+            "true (one window over all monitors) can only be set in [wallpaper] span; use \"desktop\" or \"monitor\"",
+        ),
+        (Some(_), WallpaperSpan::Window) => {
+            c.warn(format!("{base}.span"), "has no effect while [wallpaper] span = true (one window over all monitors)")
+        }
+        _ => {}
+    }
+}
+
+/// Largest desktop coordinate of an RGB device, in pixels (far beyond any monitor arrangement).
+const MAX_DESKTOP_PX: f64 = 100_000.0;
+
+/// Where an RGB device is placed: canvas coordinates (`x`, `y`, `width`, `height`), or desktop
+/// pixels (`position`, `size`), and the matrix columns.
+fn rgb_device_place(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    match (d.position, d.size) {
+        (Some(position), size) => {
+            for (i, v) in position.into_iter().enumerate() {
+                c.range_f(&format!("{base}.position[{i}]"), f64::from(v), -MAX_DESKTOP_PX, MAX_DESKTOP_PX);
+            }
+            match size {
+                Some(size) => {
+                    for (i, v) in size.into_iter().enumerate() {
+                        c.range_f(&format!("{base}.size[{i}]"), f64::from(v), 1.0, MAX_DESKTOP_PX);
+                    }
+                }
+                None => c.error(
+                    format!("{base}.size"),
+                    "position needs the size of the device in desktop pixels: size = [width, height]",
+                ),
+            }
+        }
+        (None, size) => {
+            if size.is_some() {
+                c.warn(format!("{base}.size"), "size is only used together with position (desktop pixels)");
+            }
+            for (k, v) in [("x", d.x), ("y", d.y)] {
+                c.range_f(&format!("{base}.{k}"), f64::from(v), -1.0, 2.0);
+            }
+            for (k, v) in [("width", d.width), ("height", d.height)] {
+                c.range_f(&format!("{base}.{k}"), f64::from(v), 0.0, 4.0);
+            }
+        }
+    }
+    if let Some(n) = d.columns {
+        c.range_i(&format!("{base}.columns"), i64::from(n), 1, 10_000);
+        if d.layout != crate::fx::LedLayout::Matrix {
+            c.warn(format!("{base}.columns"), "columns is only used with layout = \"matrix\"");
+        }
+    }
+}
+
 const fn backend_name(backend: RgbBackend) -> &'static str {
-    match backend {
-        RgbBackend::Openrgb => "OpenRGB",
-        RgbBackend::Wled => "WLED",
-        RgbBackend::Razer => "Razer",
-        RgbBackend::Nanoleaf => "Nanoleaf",
-        RgbBackend::Govee => "Govee",
-        RgbBackend::Qmk => "QMK",
-        RgbBackend::Roccat => "Roccat",
-        RgbBackend::CorsairHydro => "Corsair Hydro",
+    backend.label()
+}
+
+/// The keys of an RGB device that its backend does not read ([`RgbBackend::fields`]).
+fn unused_backend_keys(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    let set = [
+        ("host", d.host.is_some()),
+        ("port", d.port.is_some()),
+        ("token", d.token.is_some()),
+        ("layout_file", d.layout_file.is_some()),
+        ("match", d.matcher.is_some()),
+        ("zone", d.zone.is_some()),
+        ("led_count", d.led_count.is_some()),
+        ("razer_device", d.razer_device.is_some()),
+    ];
+    debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::fx::RGB_BACKEND_KEYS), "every backend key is checked");
+    let name = backend_name(d.backend);
+    for (key, _) in set.iter().filter(|(key, set)| *set && !d.backend.uses(key)) {
+        let message = match *key {
+            "layout_file" => "layout_file is only used by QMK keyboards".to_owned(),
+            "led_count" if d.backend.is_usb() => {
+                format!("led_count is not used by {name} devices (USB; the LED count comes from the device)")
+            }
+            "led_count" => format!("led_count is not used by {name} devices (the LED count comes from the device)"),
+            "host" | "port" if d.backend.is_usb() => format!("{key} is not used by {name} devices (USB)"),
+            _ => format!("{key} is not used by {name} devices"),
+        };
+        c.warn(format!("{base}.{key}"), message);
+    }
+}
+
+/// `zone` and `led_count` of a Gigabyte RGB Fusion 2 device.
+fn fusion2_device(c: &mut Checker, base: &str, d: &crate::fx::RgbDevice) {
+    use crate::fx::{FUSION2_MAX_LEDS, Fusion2Zone};
+    let zone = d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty());
+    match zone.map(|z| (z, Fusion2Zone::parse(z))) {
+        Some((z, None)) => c.error(
+            format!("{base}.zone"),
+            format!("unknown zone '{z}': D_LED1–D_LED4 (addressable headers) or LED1–LED8 (fixed zones)"),
+        ),
+        Some((_, Some(Fusion2Zone::Strip(_)))) => match d.led_count {
+            Some(n) if n > FUSION2_MAX_LEDS => c.error(
+                format!("{base}.led_count"),
+                format!(
+                    "a D_LED header drives at most {FUSION2_MAX_LEDS} LEDs (is {n}); the ITE 5702, 5711 and 8950 \
+                     drive at most 256"
+                ),
+            ),
+            Some(_) => {}
+            None => c.warn(
+                format!("{base}.led_count"),
+                "set led_count to the number of LEDs on the strip (only some boards' layouts know it)",
+            ),
+        },
+        _ if d.led_count.is_some() => c.warn(
+            format!("{base}.led_count"),
+            "led_count is only used by D_LED zones; the fixed zones of a board have one colour each",
+        ),
+        _ => {}
     }
 }
 
@@ -679,6 +1190,51 @@ fn wallpaper_widgets(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
     }
 }
 
+/// The wallpaper package of a scene (`path` names it in messages): a package, not a scene.
+fn scene_package(c: &mut Checker, w: &crate::fx::WallpaperConfig, name: &str, path: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        c.error(path, "must name a wallpaper package");
+    } else if w.scenes.contains_key(name) {
+        c.error(path, format!("'{name}' is a scene; the background must be a wallpaper package"));
+    }
+}
+
+/// An image or video background (`base` is its path); files relative to `config_dir`.
+fn scene_media(
+    c: &mut Checker,
+    w: &crate::fx::WallpaperConfig,
+    media: &crate::fx::MediaBackground,
+    base: &str,
+    config_dir: &std::path::Path,
+) {
+    use crate::fx::MediaKind;
+    use crate::media::{IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
+    let named = |p: &Option<std::path::PathBuf>| p.as_ref().is_some_and(|p| !p.as_os_str().is_empty());
+    match (named(&media.image), named(&media.video)) {
+        (true, true) => c.error(base, "set either image or video, not both"),
+        (false, false) => c.error(base, "needs an image or a video: { image = \"…\" } or { video = \"…\" }"),
+        _ => {}
+    }
+    if let Some((kind, path)) = media.resolve(config_dir) {
+        let (key, known) = match kind {
+            MediaKind::Image => ("image", IMAGE_EXTENSIONS),
+            MediaKind::Video => ("video", VIDEO_EXTENSIONS),
+        };
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if !ext.as_deref().is_some_and(|e| known.contains(&e)) {
+            c.warn(format!("{base}.{key}"), format!("not a known {key} type (expected .{})", known.join(", .")));
+        }
+        if c.check_files && !path.is_file() {
+            let instead = media.fallback_package().map_or_else(|| "color".to_owned(), |f| format!("'{f}'"));
+            c.warn(format!("{base}.{key}"), format!("{} does not exist; {instead} is shown instead", path.display()));
+        }
+    }
+    if let Some(fallback) = &media.fallback {
+        scene_package(c, w, fallback, &format!("{base}.fallback"));
+    }
+}
+
 /// `[wallpaper.scenes.*]`; relative image paths are relative to `config_dir`.
 fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir: &std::path::Path) {
     use crate::fx::MAX_SCENE_LAYERS;
@@ -698,14 +1254,19 @@ fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir:
                 ),
             );
         }
-        let background = scene.background.trim();
-        if background.is_empty() {
-            c.error(format!("{base}.background"), "must name a wallpaper package");
-        } else if w.scenes.contains_key(background) {
-            c.error(
-                format!("{base}.background"),
-                format!("'{background}' is a scene; the background must be a wallpaper package"),
-            );
+        match &scene.background {
+            crate::fx::SceneBackground::Package(background) => {
+                scene_package(c, w, background, &format!("{base}.background"));
+            }
+            crate::fx::SceneBackground::Media(media) => {
+                scene_media(c, w, media, &format!("{base}.background"), config_dir);
+                if media.fallback_package().is_none() && !scene.params.is_empty() {
+                    c.warn(
+                        format!("{base}.params"),
+                        "an image or video has no parameters; they only apply to a fallback package",
+                    );
+                }
+            }
         }
         let p = &scene.parallax;
         c.range_f(&format!("{base}.parallax.strength"), f64::from(p.strength), 0.0, f64::from(MAX_STRENGTH));
@@ -723,7 +1284,7 @@ fn wallpaper_scenes(c: &mut Checker, w: &crate::fx::WallpaperConfig, config_dir:
                 if !matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg")) {
                     c.warn(format!("{lb}.image"), "expected a .png or .jpg file (PNG keeps transparency)");
                 }
-                if !path.is_file() {
+                if c.check_files && !path.is_file() {
                     c.warn(format!("{lb}.image"), format!("{} does not exist; the layer is not shown", path.display()));
                 }
             }
@@ -789,7 +1350,7 @@ fn wallpaper_schedule(c: &mut Checker, w: &crate::fx::WallpaperConfig) {
         if s.shuffle && s.playlist.len() < 2 {
             c.warn(format!("{base}.shuffle"), "only used by a playlist with two or more wallpapers");
         }
-        if w.span && s.monitor.is_some_and(|m| m != 0) {
+        if w.span == crate::fx::WallpaperSpan::Window && s.monitor.is_some_and(|m| m != 0) {
             c.warn(format!("{base}.monitor"), "in span mode the wallpaper follows the entries for monitor 0");
         }
         // An earlier entry without a time range for the same monitors always matches first.
@@ -820,6 +1381,22 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         assert!(validate(&Config::default()).is_empty());
+    }
+
+    #[test]
+    fn desktop_icons_are_checked() {
+        assert!(
+            errors("[desktop_icons]\nopacity = 40\nauto_hide = true\nauto_hide_delay = 2.5\nfade = 0\n").is_empty()
+        );
+        let e = errors("[desktop_icons]\nopacity = 0\nauto_hide_delay = 0.5\nfade = 3\n");
+        assert_eq!(e.len(), 3, "{e:?}");
+        assert!(e[0].contains("desktop_icons.opacity") && e[0].contains("hidden = true"), "{e:?}");
+        assert!(e[1].contains("desktop_icons.auto_hide_delay") && e[1].contains("between 1 and 3600"), "{e:?}");
+        assert!(e[2].contains("desktop_icons.fade") && e[2].contains("between 0 and 2"), "{e:?}");
+        assert!(errors("[desktop_icons]\nopacity = 101\n")[0].contains("between 10 and 100"));
+        assert!(parse_str("[desktop_icons]\nopacity = 300\n", "test").is_err(), "not a percentage at all");
+        let w = warnings("[desktop_icons]\nhidden = true\nauto_hide = true\n");
+        assert!(w[0].contains("desktop_icons.auto_hide"), "{w:?}");
     }
 
     #[test]
@@ -884,6 +1461,26 @@ mod tests {
         assert!(errors(ok).is_empty());
         let bad = "[layouts.bad]\ncolumns = [{ kind = \"secondary\" }]";
         assert!(errors(bad)[0].contains("primary"));
+        // Rows: the example of docs/configuration.md, and the same rules with the axes swapped.
+        let tall = "[layouts.tall]\nrows = [\n  { kind = \"primary\", height = 50 },\n  \
+                    { kind = \"secondary\", height = 25, capacity = 2, split = \"vertical\" },\n  \
+                    { kind = \"tertiary\" },\n]\n[layout]\ndefault = \"custom:tall\"";
+        assert!(errors(tall).is_empty(), "{:?}", errors(tall));
+        let e = errors("[layouts.bad]\nrows = [{ kind = \"secondary\" }]");
+        assert!(e[0].contains("exactly one primary row"), "{e:?}");
+        let e =
+            errors("[layouts.bad]\nrows = [{ kind = \"primary\", height = 80 }, { kind = \"tertiary\", height = 30 }]");
+        assert!(e[0].contains("row heights add up to more than 100 percent"), "{e:?}");
+        let e = errors("[layouts.bad]\nrows = [{ kind = \"primary\", height = 0 }]");
+        assert!(e[0].contains("row 0 has an invalid height"), "{e:?}");
+        let both = "[layouts.both]\ncolumns = [{ kind = \"primary\" }]\nrows = [{ kind = \"primary\" }]";
+        assert!(errors(both)[0].contains("either columns or rows"), "{:?}", errors(both));
+        let e = errors("[layouts.empty]");
+        assert!(e[0].contains("at least one column or row"), "{e:?}");
+        assert!(
+            parse_str("[layouts.bad]\nrows = [{ kind = \"primary\", width = 50 }]", "test").is_err(),
+            "width is a column key"
+        );
     }
 
     #[test]
@@ -909,6 +1506,87 @@ mod tests {
         assert!(e[2].contains("rules[3]") && e[2].contains("rule 3 (x)"), "{e:?}");
         let w = warnings("[[rules]]\nexe = \"x.exe\"\nworkspace = \"nowhere\"");
         assert!(w[0].contains("nowhere"));
+    }
+
+    #[test]
+    fn stack_groups_are_checked() {
+        assert!(warnings("[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"").is_empty());
+        assert!(warnings("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\naction = \"tile\"").is_empty());
+        let w = warnings("[[rules]]\nexe = \"a.exe\"\nstack = \"  \"");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("rules[0].stack") && w[0].contains("empty"), "{w:?}");
+        for (setting, what) in [
+            ("action = \"float\"", "floating windows are not stacked"),
+            ("action = \"ignore\"", "ignored windows are not stacked"),
+            ("sticky = true", "sticky windows are not stacked"),
+            ("scratchpad = true", "windows in the scratchpad are not stacked"),
+            ("geometry = { width = 800, height = 600 }", "geometry floats them"),
+        ] {
+            let w = warnings(&format!("[[rules]]\nexe = \"a.exe\"\nstack = \"chat\"\n{setting}"));
+            assert_eq!(w.len(), 1, "{setting}: {w:?}");
+            assert!(w[0].contains("rules[0].stack") && w[0].contains(what), "{setting}: {w:?}");
+        }
+    }
+
+    #[test]
+    fn scratchpad_rules_are_checked() {
+        let rule = |extra: &str| {
+            warnings(&format!(
+                "[[rules]]
+exe = \"term.exe\"
+scratchpad = true
+{extra}"
+            ))
+        };
+        assert!(rule("").is_empty());
+        assert!(rule("geometry = { width = \"60%\", height = \"50%\" }").is_empty());
+        assert!(rule("action = \"manage\"").is_empty());
+        let w = rule("action = \"ignore\"");
+        assert!(w.len() == 1 && w[0].contains("rules[0].scratchpad") && w[0].contains("ignored"), "{w:?}");
+        let w = rule("action = \"tile\"");
+        assert!(w.len() == 1 && w[0].contains("rules[0].action") && w[0].contains("float"), "{w:?}");
+        for key in
+            ["workspace = \"1\"", "monitor = 0", "slot = 0", "follow = true", "sticky = true", "enforce = \"always\""]
+        {
+            let w = rule(key);
+            let name = key.split(' ').next().unwrap_or_default();
+            assert!(w.len() == 1 && w[0].contains(&format!("rules[0].{name}")), "{key}: {w:?}");
+        }
+        assert!(
+            warnings(
+                "[[rules]]
+exe = \"a.exe\"
+scratchpad = false
+workspace = 0"
+            )
+            .is_empty()
+        );
+    }
+
+    /// A rule geometry in pixels so small that percent was probably meant (`99` instead of
+    /// `"99%"`) is pointed out with the values in percent; real pixel sizes, percentages and
+    /// small offsets of a real window are not.
+    #[test]
+    fn a_tiny_geometry_probably_meant_percent() {
+        let rule = |g: &str| format!("[[rules]]\nexe = \"chrome.exe\"\ngeometry = {{ {g} }}");
+        let w = warnings(&rule("width = 99, height = 99, x = 1, y = 1"));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("rules[0].geometry") && w[0].contains("99 × 99 pixels"), "{w:?}");
+        assert!(w[0].contains(r#"width = "99%", height = "99%", x = "1%", y = "1%""#), "{w:?}");
+        assert!(w[0].contains(r#"width = "99px""#), "the warning names the way out: {w:?}");
+        assert_eq!(warnings(&rule("width = 50, height = 80")).len(), 1);
+        for fine in [
+            r#"width = "99%", height = "99%", x = "1%", y = "1%""#,
+            "width = 800, height = 600, x = 10, y = 10",
+            "width = 120, height = 400",
+            "width = 99, height = 99, x = 1500, y = 10",
+            r#"width = 99, height = "50%""#,
+            // P6v11-N3: pixels written with their unit are meant so.
+            r#"width = "99px", height = "99px", x = 1, y = 1"#,
+            r#"width = "100px", height = "56px""#,
+        ] {
+            assert!(warnings(&rule(fine)).is_empty(), "{fine}: {:?}", warnings(&rule(fine)));
+        }
     }
 
     #[test]
@@ -984,6 +1662,39 @@ mod tests {
         // Style options have ranges.
         let e = errors("[bar.widgets.clock]\nfont_size = 2\nmargin = -1\nborder_width = 30\nfont_family = \" \"");
         assert_eq!(e.len(), 4, "{e:?}");
+        // Options the widget's kind does not read (the kind from `type` or the name).
+        let w = warnings(
+            "[bar.widgets.clock]\nmenu = [\"lock\"]\ninterval_ms = 500\nweek_numbers = true\n\
+             [bar.widgets.cpu2]\ntype = \"cpu\"\npath = \"D:\\\\\"\nwarning = 80.0\n[bar]\nleft = [\"cpu2\"]",
+        );
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(w[0].contains("bar.widgets.clock.interval_ms") && w[0].contains("not used by clock widgets"), "{w:?}");
+        assert!(w[1].contains("bar.widgets.clock.menu") && w[1].contains("only the power widget"), "{w:?}");
+        assert!(w[2].contains("bar.widgets.cpu2.path") && w[2].contains("not used by cpu widgets"), "{w:?}");
+        // Taskbar: the icon size has a range, `scope` belongs to the taskbar only.
+        let text = "[bar.widgets.taskbar]
+scope = \"workspace\"
+icon_size = 4
+tooltip = \"x\"
+                    [bar.widgets.cpu]
+scope = \"monitor\"
+[bar]
+left = [\"taskbar\", \"cpu\"]";
+        let e = errors(text);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("bar.widgets.taskbar.icon_size"), "{e:?}");
+        let w = warnings(text);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("bar.widgets.cpu.scope") && w[1].contains("bar.widgets.taskbar.tooltip"), "{w:?}");
+        assert!(
+            errors(
+                "[bar]
+left = [\"taskbar\"]
+[bar.widgets.taskbar]
+icon_size = 64"
+            )
+            .is_empty()
+        );
     }
 
     /// V2-N5: a weather or custom widget placed by its kind's name without a table can never
@@ -1028,6 +1739,36 @@ mod tests {
         assert!(warnings("[bar]\nreserve_space = false\nenabled = false").is_empty());
     }
 
+    /// V3-N3: the check looks at the overrides of the bar (an override that moves the bar to
+    /// the other edge, makes it taller or gives it a margin) ...
+    #[test]
+    fn floating_bar_overrides_are_checked() {
+        let base = "[general]\nglobal_work_area_offset = { top = 40 }\n[bar]\nreserve_space = false\nheight = 32\n";
+        assert!(warnings(base).is_empty(), "the base case is fine");
+        for (case, extra) in [
+            ("bottom", "[[bar.overrides]]\nmonitors = [1]\nposition = \"bottom\"\n"),
+            ("taller", "[[bar.overrides]]\nmonitors = [2]\nheight = 60\n"),
+            ("margin", "[[bar.overrides]]\nmonitors = \"primary\"\nmargin = { top = 20 }\n"),
+        ] {
+            let w = warnings(&format!("{base}{extra}"));
+            assert_eq!(w.len(), 1, "{case}: {w:?}");
+            assert!(w[0].contains("bar.overrides[0]"), "{case}: {w:?}");
+        }
+        // An override that changes only the widgets adds nothing.
+        assert!(warnings(&format!("{base}[[bar.overrides]]\nmonitors = [1]\nleft = []\n")).is_empty());
+    }
+
+    /// ... and the units: with `layout.scale_with_dpi = false` the work area offsets are physical
+    /// pixels, the bar's height logical ones.
+    #[test]
+    fn floating_bar_with_unscaled_offsets() {
+        let unscaled = "[layout]\nscale_with_dpi = false\n[bar]\nreserve_space = false\nheight = 32\n";
+        let w = warnings(&format!("[general]\nglobal_work_area_offset = {{ top = 32 }}\n{unscaled}"));
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("physical pixels") && w[0].contains("150 % the bar covers 48 px"), "{w:?}");
+        assert!(warnings(&format!("[general]\nglobal_work_area_offset = {{ top = 64 }}\n{unscaled}")).is_empty());
+    }
+
     #[test]
     fn rgb_devices() {
         let e = errors("[[rgb.devices]]\nname = \"strip\"\nbackend = \"wled\"");
@@ -1048,7 +1789,7 @@ mod tests {
 
     #[test]
     fn usb_rgb_devices() {
-        for backend in ["roccat", "corsair-hydro", "qmk"] {
+        for backend in ["roccat", "corsair-hydro", "qmk", "hyperx-mic"] {
             let device = format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{backend}\"\n");
             assert!(errors(&device).is_empty() && warnings(&device).is_empty(), "{backend}");
             let matched = format!("{device}match = \"1e7d:2e27\"\n");
@@ -1064,6 +1805,83 @@ mod tests {
         assert!(unknown.is_err(), "unknown backends are refused");
     }
 
+    /// Every key a backend does not read is reported, for every backend ([`RgbBackend::fields`]).
+    #[test]
+    fn keys_other_backends_read() {
+        let all = "host = \"10.0.0.2\"\nport = 1\ntoken = \"abc\"\nlayout_file = \"k.json\"\nmatch = \"x\"\n\
+                   zone = \"D_LED1\"\nled_count = 12\nrazer_device = \"mouse\"\n";
+        for backend in RgbBackend::ALL {
+            let name = serde_json::to_value(backend).unwrap().as_str().unwrap().to_owned();
+            let w = warnings(&format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"{name}\"\n{all}"));
+            for key in crate::fx::RGB_BACKEND_KEYS {
+                let warned = w.iter().any(|m| m.contains(&format!("rgb.devices[0].{key}:")) && m.contains("used by"));
+                assert_eq!(warned, !backend.uses(key), "{name}.{key}: {w:?}");
+            }
+        }
+        let w = warnings("[[rgb.devices]]\nname = \"ram\"\nbackend = \"openrgb\"\nled_count = 8\n");
+        assert!(w[0].contains("led_count is not used by OpenRGB devices"), "{w:?}");
+    }
+
+    #[test]
+    fn fusion2_rgb_devices() {
+        let device = |extra: &str| format!("[[rgb.devices]]\nname = \"d\"\nbackend = \"gigabyte-fusion2\"\n{extra}");
+        for ok in
+            ["", "zone = \"LED4\"\n", "zone = \"D_LED1\"\nled_count = 30\n", "zone = \"d_led4\"\nled_count = 1024\n"]
+        {
+            let text = device(ok);
+            assert!(errors(&text).is_empty() && warnings(&text).is_empty(), "{text}");
+        }
+        let e = errors(&device("zone = \"ARGB_1\"\n"));
+        assert!(e[0].contains(".zone") && e[0].contains("unknown zone 'ARGB_1'"), "{e:?}");
+        let e = errors(&device("zone = \"D_LED2\"\nled_count = 1025\n"));
+        assert!(e[0].contains("at most 1024 LEDs"), "{e:?}");
+        let w = warnings(&device("zone = \"D_LED2\"\n"));
+        assert!(w[0].contains(".led_count") && w[0].contains("number of LEDs on the strip"), "{w:?}");
+        let w = warnings(&device("zone = \"LED1\"\nled_count = 3\nport = 1\n"));
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains(".port") && w[1].contains("only used by D_LED zones"), "{w:?}");
+        assert!(warnings(&device("led_count = 3\n"))[0].contains("only used by D_LED zones"));
+        let twice = format!("{}{}", device(""), device("zone = \"LED1\"\n"));
+        let w = warnings(&twice);
+        assert!(w.len() == 1 && w[0].contains("rgb.devices[1].name") && w[0].contains("called 'd' too"), "{w:?}");
+    }
+
+    /// P12v3-N1: a device an earlier device layout wrote for "Name #2" (plain `match`) binds the
+    /// first free controller; the warning names the `match` that binds the second.
+    #[test]
+    fn openrgb_copies_with_a_plain_match() {
+        let device = |name: &str, matcher: &str| {
+            format!("[[rgb.devices]]\nname = \"{name}\"\nbackend = \"openrgb\"\nmatch = \"{matcher}\"\n")
+        };
+        let old = device("G.Skill Trident Z Neo #2", "G.Skill Trident Z Neo");
+        assert!(errors(&old).is_empty());
+        let w = warnings(&old);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("rgb.devices[0].match")
+                && w[0].contains("not the one listed as 'G.Skill Trident Z Neo #2'")
+                && w[0].contains("set match = \"G.Skill Trident Z Neo #2\""),
+            "{w:?}"
+        );
+        for fine in [
+            device("G.Skill Trident Z Neo #2", "G.Skill Trident Z Neo #2"),
+            device("G.Skill Trident Z Neo 2", "G.Skill Trident Z Neo"),
+            device("Left", "G.Skill Trident Z Neo"),
+        ] {
+            assert!(warnings(&fine).is_empty(), "{fine}");
+        }
+        let wled = "[[rgb.devices]]\nname = \"Strip #2\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\nmatch = \"Strip\"\n";
+        assert!(warnings(wled).iter().all(|w| !w.contains("listed as")), "only OpenRGB");
+        // P12v4-N1: one controller split into zones by hand ("#1", "#2") is no device of the
+        // earlier layout; `match = "Desk Strip #2"` would break it.
+        let split = format!(
+            "{}zone = \"Left\"\n{}zone = \"Right\"\n",
+            device("Desk Strip #1", "Desk Strip"),
+            device("Desk Strip #2", "Desk Strip")
+        );
+        assert!(warnings(&split).is_empty(), "{:?}", warnings(&split));
+    }
+
     #[test]
     fn rgb_layouts() {
         let device = "[[rgb.devices]]\nname = \"fan\"\nbackend = \"openrgb\"\n";
@@ -1076,6 +1894,53 @@ mod tests {
         let w = warnings(&format!("{device}layout = \"circle\"\nleds = [[0.5, 0.5]]"));
         assert!(w[0].contains("only used with layout = \"custom\""), "{w:?}");
         assert!(errors(&format!("{device}layout = \"circle\"\nrotation = -90")).is_empty());
+    }
+
+    /// Desktop placement (`position`, `size`): pixels instead of canvas fractions, the canvas
+    /// ranges no longer apply; matrix columns.
+    #[test]
+    fn rgb_desktop_placement() {
+        let device = "[[rgb.devices]]\nname = \"kb\"\nbackend = \"qmk\"\n";
+        let placed = format!("{device}position = [-1700, 1200]\nsize = [1200, 400]\nrotation = 15\nflip_x = true\n");
+        assert!(errors(&placed).is_empty() && warnings(&placed).is_empty(), "{:?}", errors(&placed));
+        let e = errors(&format!("{device}position = [100, 200]\n"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains(".size") && e[0].contains("size = [width, height]"), "{e:?}");
+        let e = errors(&format!("{device}position = [200000, 0]\nsize = [0, 10]\n"));
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("position[0]") && e[1].contains("size[0]"), "{e:?}");
+        let w = warnings(&format!("{device}size = [100, 20]\n"));
+        assert!(w[0].contains("only used together with position"), "{w:?}");
+        let matrix = format!("{device}layout = \"matrix\"\ncolumns = 16\n");
+        assert!(errors(&matrix).is_empty() && warnings(&matrix).is_empty());
+        assert!(errors(&format!("{device}layout = \"matrix\"\ncolumns = 0\n"))[0].contains("columns"));
+        let w = warnings(&format!("{device}layout = \"point\"\ncolumns = 4\n"));
+        assert!(w[0].contains("only used with layout = \"matrix\""), "{w:?}");
+    }
+
+    /// Configurations written before desktop placement existed load and validate exactly as
+    /// before: canvas coordinates, layouts, rotation and reverse are read unchanged.
+    #[test]
+    fn rgb_canvas_coordinates_still_work() {
+        let text = "[wallpaper]\nenabled = true\n\n[rgb]\nenabled = true\nsource = \"wallpaper\"\n\n[[rgb.devices]]\nname = \"Keyboard\"\n\
+                    backend = \"qmk\"\nlayout_file = 'C:\\qmk\\keyboard.json'\nx = 0.15\ny = 0.55\nwidth = 0.7\n\
+                    height = 0.35\n\n[[rgb.devices]]\nname = \"Fan\"\nbackend = \"openrgb\"\nmatch = \"fan 1\"\n\
+                    x = 0.85\ny = 0.1\nwidth = 0.1\nheight = 0.178\nlayout = \"circle\"\nrotation = 90\nreverse = true\n";
+        assert!(errors(text).is_empty() && warnings(text).is_empty(), "{:?}", warnings(text));
+        let cfg = parse_str(text, "test").unwrap();
+        let fan = &cfg.rgb.devices[1];
+        assert_eq!((fan.x, fan.y, fan.width, fan.height, fan.rotation), (0.85, 0.1, 0.1, 0.178, 90.0));
+        assert_eq!((fan.layout, fan.reverse, fan.position, fan.size), (crate::fx::LedLayout::Circle, true, None, None));
+        assert!(!fan.flip_x && !fan.flip_y && fan.columns.is_none());
+        let p = crate::rgb_layout::Placement::from_device(fan);
+        assert!(!p.desktop);
+        // Written back, such a device gets none of the new keys.
+        let written = toml::to_string(fan).unwrap();
+        for key in ["position", "size", "flip_x", "flip_y", "columns"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
+        // Out-of-range canvas coordinates are still refused.
+        assert!(errors("[[rgb.devices]]\nname = \"s\"\nbackend = \"openrgb\"\nx = 3\n")[0].contains(".x"));
     }
 
     #[test]
@@ -1118,6 +1983,7 @@ mod tests {
     #[test]
     fn scenes_are_validated() {
         let dir = std::env::temp_dir().join(format!("tessera-scene-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("fg.png"), b"not really a png").unwrap();
         let ok = "[wallpaper]\ndefault = \"lake\"\n[wallpaper.scenes.lake]\nbackground = \"aurora\"\n\
@@ -1213,5 +2079,116 @@ mod tests {
         );
         assert_eq!(w.len(), 3, "{w:#?}");
         assert!(w[0].contains("shuffle") && w[1].contains("span mode") && w[2].contains("never applies"), "{w:#?}");
+    }
+
+    #[test]
+    fn media_backgrounds_are_validated() {
+        use crate::fx::{MediaFit, SceneBackground};
+        let dir = std::env::temp_dir().join(format!("tessera-media-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lake.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("sea.mp4"), b"x").unwrap();
+        let ok = "[wallpaper.scenes.lake]\nbackground = { image = \"lake.jpg\", fit = \"contain\", color = \"#102030\" }\n\
+                  [wallpaper.scenes.sea]\nbackground = { video = \"sea.mp4\", fit = \"fill\", fallback = \"aurora\" }\n\
+                  params = { speed = 2 }\n";
+        let cfg = crate::parse_str(ok, "test").unwrap();
+        let SceneBackground::Media(lake) = &cfg.wallpaper.scenes["lake"].background else { panic!() };
+        assert_eq!((lake.fit, lake.color.to_hex()), (MediaFit::Contain, "#102030".to_owned()));
+        let sea = cfg.wallpaper.scenes["sea"].background.media().unwrap();
+        assert_eq!((sea.fit, sea.fallback_package()), (MediaFit::Cover, Some("aurora")), "fill is cover");
+        assert_eq!(cfg.wallpaper.scenes["sea"].background.package(), Some("aurora"));
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir);
+        assert!(c.out.is_empty(), "{:?}", c.out);
+        // Missing files are warnings: the colour or the fallback is shown.
+        let mut c = Checker::default();
+        super::wallpaper_scenes(&mut c, &cfg.wallpaper, &dir.join("elsewhere"));
+        let w: Vec<String> = c.out.iter().map(ToString::to_string).collect();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(
+            w[0].starts_with("warning: wallpaper.scenes.lake.background.image: ")
+                && w[0].ends_with("color is shown instead")
+        );
+        assert!(
+            w[1].starts_with("warning: wallpaper.scenes.sea.background.video: ")
+                && w[1].ends_with("'aurora' is shown instead")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let bad = "[wallpaper.scenes.a]\nbackground = { image = \"a.png\", video = \"a.mp4\" }\n\
+                   [wallpaper.scenes.b]\nbackground = { fit = \"tile\" }\n\
+                   [wallpaper.scenes.c]\nbackground = { image = \"c.png\", fallback = \"a\" }\n\
+                   [wallpaper.scenes.d]\nbackground = { video = \"d.mp4\", fallback = \" \" }\n";
+        let e = errors(bad);
+        assert_eq!(
+            e,
+            [
+                "error: wallpaper.scenes.a.background: set either image or video, not both",
+                "error: wallpaper.scenes.b.background: needs an image or a video: { image = \"…\" } or { video = \"…\" }",
+                "error: wallpaper.scenes.c.background.fallback: 'a' is a scene; the background must be a wallpaper package",
+                "error: wallpaper.scenes.d.background.fallback: must name a wallpaper package",
+            ]
+        );
+        let w = warnings("[wallpaper.scenes.s]\nbackground = { image = \"s.txt\" }\nparams = { speed = 1 }\n");
+        assert!(
+            w.iter().any(|x| x.contains("s.background.image: not a known image type (expected .png, .jpg")),
+            "{w:?}"
+        );
+        assert!(w.iter().any(|x| x.contains("s.params: an image or video has no parameters")), "{w:?}");
+        let w = warnings("[wallpaper.scenes.s]\nbackground = { video = \"s.gif\" }\n");
+        assert!(w.iter().any(|x| x.contains("not a known video type (expected .mp4")), "{w:?}");
+        // Unknown keys and values are named.
+        let e =
+            crate::parse_str("[wallpaper.scenes.s]\nbackground = { image = \"a.png\", zoom = 2 }\n", "t").unwrap_err();
+        assert!(e.to_string().contains("zoom"), "{e}");
+        let e = crate::parse_str("[wallpaper.scenes.s]\nbackground = { image = \"a.png\", fit = \"crop\" }\n", "t");
+        assert!(e.unwrap_err().to_string().contains("crop"));
+        let e = crate::parse_str("[wallpaper.scenes.s]\nbackground = 3\n", "t").unwrap_err().to_string();
+        assert!(e.contains("the name of a wallpaper package, or a table with image or video"), "{e}");
+    }
+
+    #[test]
+    fn span_modes_and_monitor_overrides() {
+        // The desktop canvas with one monitor keeping its own picture; an entry may set span alone.
+        let ok = "[wallpaper]\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 2\nspan = \"monitor\"\n\
+                  [[wallpaper.monitors]]\nmonitor = 0\nwallpaper = \"plasma\"\nparams = { speed = 2 }\n";
+        assert!(errors(ok).is_empty() && warnings(ok).is_empty(), "{:?} {:?}", errors(ok), warnings(ok));
+        let cfg = parse_str(ok, "test").unwrap();
+        assert_eq!(cfg.wallpaper.span, crate::fx::WallpaperSpan::Desktop);
+        assert_eq!(cfg.wallpaper.monitors[0].wallpaper, "", "the wallpaper of an entry is optional");
+        // Per-monitor schedules apply in the desktop canvas (every monitor has its surface).
+        let desktop_schedule =
+            "[wallpaper]\nspan = \"desktop\"\n[[wallpaper.schedule]]\nmonitor = 2\nwallpaper = \"a\"\n";
+        assert!(warnings(desktop_schedule).is_empty());
+        // `true` per monitor is refused; overrides do nothing under `span = true`.
+        let e = errors("[[wallpaper.monitors]]\nmonitor = 1\nspan = true\n");
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].starts_with("error: wallpaper.monitors[0].span: true (one window over all monitors)"), "{e:?}");
+        let w = warnings("[wallpaper]\nspan = true\n[[wallpaper.monitors]]\nmonitor = 1\nspan = \"monitor\"\n");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("wallpaper.monitors[0].span: has no effect while [wallpaper] span = true"), "{w:?}");
+        // Entries without a wallpaper: parameters have nothing to apply to, nothing at all changes nothing.
+        let w = warnings(
+            "[[wallpaper.monitors]]\nmonitor = 1\nparams = { speed = 1 }\n[[wallpaper.monitors]]\nmonitor = 2\n",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("wallpaper.monitors[0].params: parameters belong to the wallpaper"), "{w:?}");
+        assert!(w[1].contains("wallpaper.monitors[1]: changes nothing"), "{w:?}");
+        let e = crate::parse_str("[wallpaper]\nspan = \"everywhere\"\n", "test").unwrap_err().to_string();
+        assert!(e.contains("unknown span 'everywhere'"), "{e}");
+    }
+
+    /// Without file checks (the start of the FX service) the image and video files are not
+    /// looked for: no warning about a missing one, the rest is checked as usual.
+    #[test]
+    fn file_checks_can_be_left_out() {
+        let text = "[wallpaper.scenes.sea]\nbackground = { video = 'C:/nowhere/sea.mp4' }\n\
+                    [wallpaper.scenes.lake]\nbackground = \"aurora\"\nlayers = [{ image = 'C:/nowhere/lake.png' }]\n";
+        let cfg = crate::parse_str(text, "test").unwrap();
+        let missing = |d: &[Diagnostic]| d.iter().filter(|d| d.message.contains("does not exist")).count();
+        assert_eq!(missing(&validate(&cfg)), 2, "{:?}", validate(&cfg));
+        assert_eq!(missing(&validate_with(&cfg, false)), 0);
+        assert_eq!(validate_with(&cfg, false).len(), validate(&cfg).len() - 2);
     }
 }

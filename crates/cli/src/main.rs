@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
+use tessera_common::autostart;
 use tessera_config::community::CommunityStatus;
 use tessera_config::migrate::{
     MigrationInput, ReportLevel, applications_paths, discover, discover_near, migrate, read_custom_layouts,
@@ -172,7 +173,7 @@ enum Sub {
         #[command(subcommand)]
         action: AutostartAction,
     },
-    /// Start Tessera automatically at login (komorebic compatible).
+    /// Start Tessera automatically at login: `autostart enable` under its komorebic name.
     EnableAutostart {
         /// Start with this configuration file.
         #[arg(long, short)]
@@ -183,7 +184,7 @@ enum Sub {
         #[command(flatten)]
         compat: CompatFlags,
     },
-    /// Do not start Tessera at login (komorebic compatible).
+    /// Do not start Tessera at login: `autostart disable` under its komorebic name.
     DisableAutostart,
     /// Print the connected monitors with the identifiers used by `[monitors.match]`. Works without
     /// a running Tessera.
@@ -203,6 +204,14 @@ enum Sub {
     Rules {
         #[command(subcommand)]
         action: RulesAction,
+    },
+    /// Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the
+    /// opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and
+    /// `hide-desktop-icons` change it.
+    DesktopIcons {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Print configuration and data paths.
     Paths,
@@ -251,7 +260,11 @@ struct MigrateArgs {
 #[derive(Debug, Subcommand)]
 enum AutostartAction {
     /// Start Tessera at login.
-    Enable,
+    Enable {
+        /// Start with this configuration file.
+        #[arg(long, short)]
+        config: Option<PathBuf>,
+    },
     /// Do not start Tessera at login.
     Disable,
     /// Show whether Tessera starts at login.
@@ -262,7 +275,8 @@ enum AutostartAction {
 enum RulesAction {
     /// Show the status of the community application rules: whether they are enabled, the last
     /// and the next check, the number of applications and rules, entries that could not be
-    /// converted and the last error.
+    /// converted, community rules your own rules override, community `ignore`s that still apply
+    /// to some windows of your rules and the last error.
     Community {
         /// Print JSON.
         #[arg(long)]
@@ -323,7 +337,17 @@ struct NotRunning(String);
 
 impl std::fmt::Display for NotRunning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} is not running (start it with `tesserac start`)", self.0)
+        match tessera_ipc::current_namespace() {
+            None => write!(f, "{} is not running (start it with `tesserac start`)", self.0),
+            // `tesserac start` would not help: a Tessera started without the variable may well
+            // run, outside this namespace.
+            Some(_) => write!(
+                f,
+                "{} is not running{}; unset the variable to reach a Tessera started without it",
+                self.0,
+                tessera_ipc::namespace_note()
+            ),
+        }
     }
 }
 
@@ -388,6 +412,52 @@ fn cmd_fx_devices(leds: bool, positions: bool) -> Result<()> {
     Ok(())
 }
 
+/// `tesserac desktop-icons`.
+fn cmd_desktop_icons(json: bool) -> Result<()> {
+    let value = match send(&Request::DesktopIcons)? {
+        Response::Json { value } => value,
+        other => {
+            expect_ok(other)?;
+            bail!("unexpected answer from Tessera")
+        }
+    };
+    if json {
+        outln!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        out!("{}", format::desktop_icons_status(&serde_json::from_value(value)?));
+    }
+    Ok(())
+}
+
+/// What the recovery list says Tessera changed on the desktop icons (field `desktop_icons`, in
+/// the format the daemon writes and reads, see [`tessera_common::desktop::IconChanges`]).
+fn listed_icon_changes(recovery: &serde_json::Value) -> tessera_common::desktop::IconChanges {
+    recovery.get("desktop_icons").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+
+/// `tesserac stop` while Tessera does not run: undoes what an instance which crashed (or was
+/// killed) changed on the desktop icons (translucent, hidden), as its recovery list says. Its
+/// windows are restored by the next start.
+fn restore_left_desktop_icons() {
+    let Ok(text) = std::fs::read_to_string(paths::recovery_file()) else { return };
+    let changes = serde_json::from_str::<serde_json::Value>(&text).map(|v| listed_icon_changes(&v)).unwrap_or_default();
+    #[cfg(not(windows))]
+    let _ = changes;
+    #[cfg(windows)]
+    if changes.any() {
+        use tessera_common::desktop::{RestoreOutcome, restore_icon_view};
+        match restore_icon_view(1000, changes) {
+            RestoreOutcome::Restored { .. } => {
+                errln!("note: gave the desktop icons back their normal look (Tessera had stopped without doing so)")
+            }
+            RestoreOutcome::NotResponding => {
+                errln!("note: Explorer does not respond; the desktop icons are restored when Tessera starts")
+            }
+            RestoreOutcome::Unchanged | RestoreOutcome::NotFound => {}
+        }
+    }
+}
+
 /// The daemon's status of the community rules.
 fn community_status() -> Result<CommunityStatus> {
     match send(&Request::CommunityRules)? {
@@ -409,8 +479,8 @@ fn cmd_rules_community(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// How long `tesserac rules update` waits for the check (WinHTTP's timeouts are 30 seconds per
-/// step).
+/// How long `tesserac rules update` waits for the check (a request ends after at most two
+/// minutes: a deadline of 90 seconds plus the timeout of one step).
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(150);
 
 fn cmd_rules_update() -> Result<()> {
@@ -422,7 +492,7 @@ fn cmd_rules_update() -> Result<()> {
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let status = community_status()?;
-        if status.checks > before && !status.checking {
+        if status.checks > before && !status.checking && !status.preparing {
             if let Some(e) = &status.last_error {
                 bail!("the check failed: {e} (the last good version stays in use)");
             }
@@ -569,7 +639,20 @@ fn cmd_start(config: Option<PathBuf>, ffm: bool, clean: bool, compat: &CompatFla
             return Ok(());
         }
     }
+    if tessera_ipc::current_namespace().is_some() {
+        bail!("{}", start_failed_in_namespace(&tessera_ipc::namespace_note()))
+    }
     bail!("Tessera did not respond after starting; see the log (`tesserac log -n 50`)")
+}
+
+/// The message of a `tesserac start` in an IPC namespace (`note` names it) that got no answer.
+/// Only one Tessera runs per user: one started without the variable keeps the new one from
+/// starting.
+fn start_failed_in_namespace(note: &str) -> String {
+    format!(
+        "Tessera did not respond after starting{note}; one started without the variable may be running \
+         already (only one runs per user), see the log (`tesserac log -n 50`)"
+    )
 }
 
 fn cmd_check(config: Option<PathBuf>) -> Result<()> {
@@ -830,7 +913,7 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
     let (config, report) = migrate(&input);
     let body = config.to_minimal_toml().context("cannot serialize the migrated configuration")?;
     let text = format!(
-        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/main/schema/tessera.schema.json\n\
+        "#:schema https://raw.githubusercontent.com/axelcypher/windowmanager/HEAD/schema/tessera.schema.json\n\
          # Migrated from {origin} by `tesserac migrate`. Values not listed here use Tessera's defaults\n\
          # (see `tesserac init --output tessera.example.toml` for a fully commented file).\n\n{body}"
     );
@@ -895,12 +978,92 @@ fn cmd_migrate(args: &MigrateArgs) -> Result<()> {
 }
 
 fn cmd_autostart_enable(config: Option<PathBuf>) -> Result<()> {
-    let exe = tessera_common::process::companion_path("tessera");
-    let config = explicit_config(config)?.map(|c| std::path::absolute(&c).unwrap_or(c).display().to_string());
-    let args: Vec<&str> = config.as_deref().map(|c| vec!["--config", c]).unwrap_or_default();
-    tessera_common::autostart::enable_with_args(&exe, &args)?;
-    outln!("Tessera starts at login ({})", exe.display());
+    let config = explicit_config(config)?;
+    let target = autostart::Target::this_installation(config.as_deref());
+    autostart::enable(&autostart::RegistryRunKey::run(), &target)?;
+    outln!("Tessera starts at login ({})", target.exe.display());
+    note_elevated_task();
     Ok(())
+}
+
+/// `autostart status`: the entry as stored; on stderr, whether it starts another `tessera.exe`
+/// than the one of this installation (an old install location, compared like the switch of the
+/// settings application) and the elevated scheduled task.
+fn cmd_autostart_status() -> Result<()> {
+    let target = autostart::Target::this_installation(None);
+    match autostart::status(&autostart::RegistryRunKey::run(), &target)? {
+        autostart::Status::Disabled => outln!("disabled"),
+        autostart::Status::Enabled(entry) => {
+            outln!("enabled: {}", entry.command_line);
+            note_elevated_task();
+        }
+        autostart::Status::Different(entry, mismatches) => {
+            outln!("enabled: {}", entry.command_line);
+            if let Some(line) = other_program_note(&entry, &mismatches, &target) {
+                errln!("{line}");
+            }
+            note_elevated_task();
+        }
+    }
+    Ok(())
+}
+
+/// The note about an entry that starts another program than `tessera.exe` of this installation.
+/// Another configuration file is not pointed out: `autostart enable --config` registers one on
+/// purpose.
+fn other_program_note(
+    entry: &autostart::Entry,
+    mismatches: &[autostart::Mismatch],
+    target: &autostart::Target,
+) -> Option<String> {
+    let program = mismatches.iter().find_map(|m| match m {
+        autostart::Mismatch::Program(program) => Some(program),
+        autostart::Mismatch::Config(_) => None,
+    })?;
+    let enable = match entry.config() {
+        Some(config) => {
+            format!("tesserac autostart enable --config {}", tessera_common::process::quote_argument(config))
+        }
+        None => "tesserac autostart enable".to_owned(),
+    };
+    Some(format!(
+        "note: the entry starts {program} (an old install location?), not this installation ({}); `{enable}` updates it",
+        target.exe.display()
+    ))
+}
+
+/// Points out the scheduled task of "Running elevated" (docs/installation.md) next to the login
+/// entry; the Task Scheduler is only read. With both, a second Tessera starts at sign-in, and
+/// whichever starts first stays, possibly without administrator rights.
+fn note_elevated_task() {
+    match autostart::find_elevated_task() {
+        Ok(search) => {
+            if let Some(line) = elevated_task_note(&search) {
+                errln!("{line}");
+            }
+        }
+        Err(e) => errln!("note: cannot look for a scheduled task that starts Tessera elevated: {e}"),
+    }
+}
+
+/// The note about the elevated scheduled task while the login entry exists.
+fn elevated_task_note(search: &autostart::TaskSearch) -> Option<String> {
+    const ADVICE: &str = "remove the login entry with `tesserac autostart disable`";
+    if let Some(task) = &search.elevated {
+        return Some(format!(
+            "note: the scheduled task {} also starts Tessera elevated when you sign in; with both, Tessera may start \
+             without administrator rights: {ADVICE}",
+            task.path
+        ));
+    }
+    let unknown = search.unknown();
+    (!unknown.is_empty()).then(|| {
+        format!(
+            "note: scheduled tasks that cannot be read: {}; if one of them starts Tessera elevated when you sign in, \
+             {ADVICE}",
+            unknown.join(", ")
+        )
+    })
 }
 
 fn cmd_monitor_information(json: bool) -> Result<()> {
@@ -961,10 +1124,15 @@ fn run(cli: Cli) -> Result<()> {
             }
             cmd_start(config, ffm, clean_state, &compat)
         }
-        Sub::Stop { compat: _ } => {
-            print_opt(expect_ok(send(&Request::Command { command: "stop".into() })?)?)?;
-            Ok(())
-        }
+        Sub::Stop { compat: _ } => match send(&Request::Command { command: "stop".into() }) {
+            Ok(response) => print_opt(expect_ok(response)?),
+            Err(e) => {
+                if e.downcast_ref::<NotRunning>().is_some() {
+                    restore_left_desktop_icons();
+                }
+                Err(e)
+            }
+        },
         Sub::Ping => {
             print_opt(expect_ok(send(&Request::Ping)?)?)?;
             Ok(())
@@ -1021,15 +1189,12 @@ fn run(cli: Cli) -> Result<()> {
         Sub::Log { lines, follow, app } => log::cmd_log(lines, follow, app),
         Sub::Autostart { action } => {
             match action {
-                AutostartAction::Enable => cmd_autostart_enable(None)?,
+                AutostartAction::Enable { config } => cmd_autostart_enable(config)?,
                 AutostartAction::Disable => {
-                    tessera_common::autostart::disable()?;
+                    autostart::disable(&autostart::RegistryRunKey::run())?;
                     outln!("autostart disabled");
                 }
-                AutostartAction::Status => match tessera_common::autostart::current() {
-                    Some(cmd) => outln!("enabled: {cmd}"),
-                    None => outln!("disabled"),
-                },
+                AutostartAction::Status => cmd_autostart_status()?,
             }
             Ok(())
         }
@@ -1041,7 +1206,7 @@ fn run(cli: Cli) -> Result<()> {
             cmd_autostart_enable(config)
         }
         Sub::DisableAutostart => {
-            tessera_common::autostart::disable()?;
+            autostart::disable(&autostart::RegistryRunKey::run())?;
             outln!("autostart disabled");
             Ok(())
         }
@@ -1065,6 +1230,7 @@ fn run(cli: Cli) -> Result<()> {
             RulesAction::Community { json } => cmd_rules_community(json),
             RulesAction::Update => cmd_rules_update(),
         },
+        Sub::DesktopIcons { json } => cmd_desktop_icons(json),
         Sub::Paths => {
             outln!("config:   {}", paths::config_file().display());
             outln!("data:     {}", paths::data_dir().display());
@@ -1112,6 +1278,27 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    /// P2v6-N1 (adopted from `review-tests/phase-2-attempt-6-cli.rs`, which checked the source
+    /// text): the message of a failed start in a namespace has no run of spaces.
+    #[test]
+    fn the_start_message_in_a_namespace_has_no_run_of_spaces() {
+        let message = start_failed_in_namespace(" (IPC namespace \"dev\")");
+        assert!(!message.contains("  "), "{message}");
+        assert!(message.contains("(only one runs per user)"), "{message}");
+    }
+
+    #[test]
+    fn the_listed_desktop_icon_changes_are_read_in_both_formats() {
+        use tessera_common::desktop::IconChanges;
+        let read = |text: &str| listed_icon_changes(&serde_json::from_str(text).unwrap());
+        assert_eq!(read(r#"{"version":1,"hidden":[]}"#), IconChanges::default());
+        assert_eq!(read(r#"{"version":1,"desktop_icons":true}"#), IconChanges::ALL);
+        assert_eq!(
+            read(r#"{"version":1,"desktop_icons":{"layered":false,"hidden":true}}"#),
+            IconChanges { layered: false, hidden: true }
+        );
+    }
+
     #[test]
     fn external_commands_are_parsed() {
         let cli = Cli::try_parse_from(["tesserac", "focus", "left"]).unwrap();
@@ -1130,6 +1317,7 @@ mod tests {
             &["tesserac", "stop", "--whkd", "--bar"],
             &["tesserac", "enable-autostart", "--config", "x.toml", "--whkd", "--bar", "--ffm"],
             &["tesserac", "disable-autostart"],
+            &["tesserac", "autostart", "enable", "-c", "x.toml"],
             &["tesserac", "quickstart"],
             &["tesserac", "static-config-schema"],
             &["tesserac", "monitor-information"],
@@ -1168,6 +1356,50 @@ mod tests {
         let text = parse_command("retil").unwrap_err().to_string();
         assert!(text.contains("did you mean 'retile'"), "{text}");
         assert_eq!(edit_distance("chek", "check"), 1);
+    }
+
+    /// P6v7-N1: `autostart status` compares the entry with this installation, like the switch of
+    /// the settings application: another program is pointed out (with the command that updates
+    /// it, keeping the configuration file), another configuration file is not.
+    #[test]
+    fn an_entry_of_another_installation_is_pointed_out() {
+        use autostart::{MemoryRunKey, Status, Target, VALUE_NAME};
+        let target = Target {
+            exe: r"C:\Program Files\Tessera\tessera.exe".into(),
+            config: None,
+            default_config: r"C:\Users\me\.config\tessera\tessera.toml".into(),
+        };
+        let status = |line: &str| autostart::status(&MemoryRunKey::with(VALUE_NAME, line), &target).unwrap();
+        let note = |line: &str| match status(line) {
+            Status::Different(entry, mismatches) => other_program_note(&entry, &mismatches, &target),
+            _ => None,
+        };
+        assert!(matches!(status(r#""C:\Program Files\Tessera\tessera.exe""#), Status::Enabled(_)));
+        assert_eq!(note(r#""C:\Program Files\Tessera\tessera.exe" --config D:\t.toml"#), None, "a chosen file");
+        assert_eq!(
+            note(r#""C:\Old\tessera.exe""#).as_deref(),
+            Some(
+                r"note: the entry starts C:\Old\tessera.exe (an old install location?), not this installation (C:\Program Files\Tessera\tessera.exe); `tesserac autostart enable` updates it"
+            )
+        );
+        let line = note(r#""C:\Old\tessera.exe" --config "D:\My Files\t.toml""#).unwrap_or_default();
+        assert!(line.ends_with(r#"`tesserac autostart enable --config "D:\My Files\t.toml"` updates it"#), "{line}");
+    }
+
+    /// P6v6-N2: `autostart enable` and `status` point out the elevated scheduled task, and tasks
+    /// that cannot be read, like the switch of the settings application.
+    #[test]
+    fn the_elevated_task_is_pointed_out() {
+        use autostart::{ScheduledTask, TaskSearch};
+        assert_eq!(elevated_task_note(&TaskSearch::default()), None);
+        let task = ScheduledTask { path: r"\Tessera".into(), ..ScheduledTask::default() };
+        let unreadable = vec![r"\Other".to_owned()];
+        let note = elevated_task_note(&TaskSearch { elevated: Some(task), unreadable: unreadable.clone() });
+        let note = note.unwrap_or_default();
+        assert!(note.starts_with(r"note: the scheduled task \Tessera also starts Tessera elevated"), "{note}");
+        assert!(note.ends_with("`tesserac autostart disable`") && !note.contains(r"\Other"), "{note}");
+        let note = elevated_task_note(&TaskSearch { elevated: None, unreadable }).unwrap_or_default();
+        assert!(note.starts_with(r"note: scheduled tasks that cannot be read: \Other; if one of them"), "{note}");
     }
 
     #[test]

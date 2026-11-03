@@ -16,6 +16,7 @@ use crate::strings as s;
 use crate::value;
 
 use super::generic;
+use super::theme;
 use super::widgets::{self, BindingDraft, Capture, CaptureTarget, Ctx, MenuItem, PaletteTarget};
 
 pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -36,12 +37,10 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
         ),
     );
     new_binding_row(ui, ctx, &bindings_path);
-    ui.add_space(6.0);
+    ui.add_space(theme::GAP_M);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Filter").weak());
-        ui.add(
-            egui::TextEdit::singleline(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0),
-        );
+        ui.add(widgets::field(&mut ctx.state.hotkey_filter).hint_text("key or command").desired_width(200.0));
     });
     bindings(ui, ctx, &bindings_path);
     let modes_path = KeyPath::parse("hotkeys.modes");
@@ -58,9 +57,9 @@ pub(crate) fn page(ui: &mut Ui, ctx: &mut Ctx<'_>) {
 fn key_field(ui: &mut Ui, ctx: &mut Ctx<'_>, target: CaptureTarget, current: &str, buffer_key: &KeyPath) {
     let mut text = ctx.state.buffers.get(buffer_key).cloned().unwrap_or_else(|| current.to_owned());
     let parsed = parse_hotkey(&text);
-    let mut edit = egui::TextEdit::singleline(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
+    let mut edit = widgets::field(&mut text).desired_width(175.0).font(egui::TextStyle::Monospace);
     if parsed.is_err() {
-        edit = edit.text_color(widgets::ERROR);
+        edit = edit.text_color(widgets::error());
     }
     let resp = ui.add(edit);
     let resp = match &parsed {
@@ -100,6 +99,7 @@ fn store_key(ctx: &mut Ctx<'_>, target: &CaptureTarget, text: &str) -> bool {
             ctx.state.new_bindings.entry(table.clone()).or_default().keys = new;
         }
         (CaptureTarget::Value(path), Ok(new)) => ctx.set(path, Value::String(new)),
+        (CaptureTarget::NewMode, Ok(new)) => ctx.state.new_mode_keys = new,
     }
     true
 }
@@ -138,6 +138,15 @@ pub(crate) fn commit_typed_keys(ctx: &mut Ctx<'_>) -> bool {
     invalid
 }
 
+/// Whether [`commit_typed_keys`] has something to store: a key combination typed into a field
+/// that still has the focus (also an invalid one, which closing asks about), or a complete and
+/// valid new binding that was not added yet. Changes nothing (it is checked after every frame,
+/// see [`super::unsaved_input`]).
+pub(crate) fn has_uncommitted_keys(doc: &Document, state: &widgets::UiState) -> bool {
+    state.typed_keys.iter().any(|(key, (_, current))| state.buffers.get(key).is_some_and(|text| text != current))
+        || state.new_bindings.iter().any(|(table, draft)| check_draft(doc, table, draft).is_ok())
+}
+
 /// The binding a "New binding" row would add (key combination as Tessera writes it, command), or
 /// why it cannot be added yet.
 pub(crate) fn check_draft(doc: &Document, table: &KeyPath, draft: &BindingDraft) -> Result<(String, String), String> {
@@ -166,27 +175,27 @@ fn new_binding_row(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
     let mut draft = ctx.state.new_bindings.get(table).cloned().unwrap_or_default();
     let check = check_draft(ctx.doc, table, &draft);
     let mut add = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(s::NEW_BINDING);
             let keys_ok = draft.keys.trim().is_empty() || parse_hotkey(&draft.keys).is_ok();
-            let mut keys = egui::TextEdit::singleline(&mut draft.keys)
+            let mut keys = widgets::field(&mut draft.keys)
                 .hint_text(s::NEW_BINDING_KEYS)
                 .desired_width(175.0)
                 .font(egui::TextStyle::Monospace);
             if !keys_ok {
-                keys = keys.text_color(widgets::ERROR);
+                keys = keys.text_color(widgets::error());
             }
             let keys = ui.add(keys);
             let current = draft.keys.clone();
             record_button(ui, ctx, CaptureTarget::NewBinding(table.clone()), &current);
             let command_ok = draft.command.trim().is_empty() || hotkeys::check_command(&draft.command).is_ok();
-            let mut command = egui::TextEdit::singleline(&mut draft.command)
+            let mut command = widgets::field(&mut draft.command)
                 .hint_text("command, e.g. focus left")
                 .desired_width(240.0)
                 .font(egui::TextStyle::Monospace);
             if !command_ok {
-                command = command.text_color(widgets::ERROR);
+                command = command.text_color(widgets::error());
             }
             let command = ui.add(command);
             if ui.small_button(s::CHOOSE_COMMAND).on_hover_text(s::CHOOSE_COMMAND_HINT).clicked() {
@@ -339,7 +348,7 @@ fn bindings(ui: &mut Ui, ctx: &mut Ctx<'_>, table: &KeyPath) {
                 let nested: Vec<String> =
                     ctx.doc.problems().under(&kp).filter(|p| p.path != kp).map(|p| p.message.clone()).collect();
                 if !nested.is_empty() {
-                    ui.label(RichText::new("⛔").color(widgets::ERROR)).on_hover_text(nested.join("\n"));
+                    ui.label(RichText::new("⛔").color(widgets::error())).on_hover_text(nested.join("\n"));
                 }
             });
             ui.add_enabled_ui(whole, |ui| {
@@ -370,7 +379,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                     ui.add_enabled_ui(!ctx.locked(&default_path), |ui| {
                         ui.label("Other applications:");
                         let mut pass = default.is_none();
-                        if ui.checkbox(&mut pass, "receive the key").changed() {
+                        if widgets::checkbox(ui, &mut pass, "receive the key").changed() {
                             if pass {
                                 ctx.reset(&default_path);
                             } else {
@@ -393,7 +402,7 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                         ui.add_enabled_ui(!ctx.locked(&ap), |ui| {
                             ui.label(RichText::new(exe).monospace());
                             let mut pass = *entry == AppEntry::Pass;
-                            if ui.checkbox(&mut pass, "receives the key").changed() {
+                            if widgets::checkbox(ui, &mut pass, "receives the key").changed() {
                                 ctx.set(
                                     &ap,
                                     if pass { Value::String("pass".into()) } else { Value::String("retile".into()) },
@@ -413,19 +422,133 @@ fn binding_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, kp: &KeyPath, value: &Value) {
                         });
                     });
                 }
-                ui.horizontal(|ui| {
-                    let name = ctx.state.new_keys.entry(apps_path.clone()).or_default();
-                    ui.add(egui::TextEdit::singleline(name).hint_text("application.exe").desired_width(150.0));
-                    let name = name.trim().to_owned();
-                    if ui.add_enabled(!name.is_empty(), egui::Button::new(s::ADD).small()).clicked() {
-                        ctx.set(&apps_path.key(name), Value::String("pass".into()));
-                        ctx.state.new_keys.remove(&apps_path);
-                    }
-                });
+                new_app_row(ui, ctx, &apps_path, &apps);
             });
         }
         None => widgets::edit_inline_toml(ui, ctx, kp, Some(value)),
     }
+}
+
+/// The applications a binding (whose entries are `apps`) can get an entry for: the executables
+/// of the open windows that have none yet (names ignore case, like Tessera).
+pub(crate) fn offered_apps(found: crate::choices::Choices, apps: &[(String, AppEntry)]) -> crate::choices::Choices {
+    let items = found
+        .items
+        .into_iter()
+        .filter(|c| c.value.as_str().is_none_or(|exe| !apps.iter().any(|(a, _)| a.eq_ignore_ascii_case(exe))))
+        .collect();
+    crate::choices::Choices { items, ..found }
+}
+
+/// The row that adds an application entry to the binding at `apps_path`: the executable, typed
+/// or picked from the open windows (▾), and **Add**.
+fn new_app_row(ui: &mut Ui, ctx: &mut Ctx<'_>, apps_path: &KeyPath, apps: &[(String, AppEntry)]) {
+    let found = crate::choices::choices(crate::choices::Source::OpenExes, apps_path, &ctx.known());
+    let offered = offered_apps(found, apps);
+    ui.horizontal(|ui| {
+        let name = ctx.state.new_keys.entry(apps_path.clone()).or_default();
+        ui.add(widgets::field(name).hint_text("application.exe").desired_width(150.0));
+        if let Some(Value::String(picked)) = widgets::suggestions(ui, (apps_path, "apps"), &offered) {
+            *name = picked;
+        }
+        let name = name.trim().to_owned();
+        let exists = apps.iter().any(|(a, _)| a.eq_ignore_ascii_case(&name));
+        let reason = if name.is_empty() {
+            Some("Type or pick an executable.")
+        } else if exists {
+            Some("This application has an entry already.")
+        } else {
+            None
+        };
+        let button = ui.add_enabled(reason.is_none(), egui::Button::new(s::ADD).small());
+        if button.on_disabled_hover_text(reason.unwrap_or_default()).clicked() {
+            ctx.set(&apps_path.key(name), Value::String("pass".into()));
+            ctx.state.new_keys.remove(apps_path);
+        }
+    });
+}
+
+/// The mode a "New mode" row would add (name, key combination as Tessera writes it), or why it
+/// cannot be added yet: a mode needs a name of its own and a valid combination that enters it
+/// (without one it would be an error right away).
+pub(crate) fn check_new_mode(doc: &Document, name: &str, keys: &str) -> Result<(String, String), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Type a name for the mode.".to_owned());
+    }
+    let modes = KeyPath::parse("hotkeys.modes");
+    if doc.effective_value(&modes.key(name)).is_some() {
+        return Err(format!("A mode \"{name}\" exists already."));
+    }
+    let keys = keys.trim();
+    if keys.is_empty() {
+        return Err("Type or record the key combination that enters the mode.".to_owned());
+    }
+    let combo = parse_hotkey(keys).map_err(|e| format!("{keys}: {e}"))?;
+    Ok((name.to_owned(), combo))
+}
+
+/// The table of a new mode entered with `combo` (left with Escape or Enter).
+pub(crate) fn new_mode(combo: &str) -> Table {
+    let mut t = Table::new();
+    t.insert("enter".into(), Value::String(combo.to_owned()));
+    t.insert("exit".into(), Value::Array(vec![Value::String("escape".into()), Value::String("enter".into())]));
+    t
+}
+
+/// The "New mode" row: name, the key combination that enters it (typed or recorded) and
+/// **Add mode**, which adds the mode once both are valid.
+fn new_mode_row(ui: &mut Ui, ctx: &mut Ctx<'_>, modes_path: &KeyPath) {
+    let name = ctx.state.new_keys.get(modes_path).cloned().unwrap_or_default();
+    let keys = ctx.state.new_mode_keys.clone();
+    let check = check_new_mode(ctx.doc, &name, &keys);
+    widgets::card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("New mode:");
+            let name = ctx.state.new_keys.entry(modes_path.clone()).or_default();
+            ui.add(widgets::field(name).hint_text("name, e.g. resize").desired_width(150.0));
+            ui.label("entered with");
+            let keys_ok = keys.trim().is_empty() || parse_hotkey(&keys).is_ok();
+            let mut edit = widgets::field(&mut ctx.state.new_mode_keys)
+                .hint_text(s::NEW_BINDING_KEYS)
+                .desired_width(175.0)
+                .font(egui::TextStyle::Monospace);
+            if !keys_ok {
+                edit = edit.text_color(widgets::error());
+            }
+            ui.add(edit);
+            record_button(ui, ctx, CaptureTarget::NewMode, &keys);
+            let button = ui.add_enabled(check.is_ok(), egui::Button::new("Add mode"));
+            let button = match &check {
+                Err(reason) => button.on_disabled_hover_text(reason),
+                Ok(_) => button,
+            };
+            if button.clicked()
+                && let Ok((name, combo)) = &check
+            {
+                ctx.set(&modes_path.key(name.clone()), Value::Table(new_mode(combo)));
+                ctx.doc.end_edit();
+                ctx.state.new_keys.remove(modes_path);
+                ctx.state.new_mode_keys.clear();
+            }
+        });
+        let line = match &check {
+            Err(_) if name.is_empty() && keys.is_empty() => {
+                "Type a name and the key combination that enters the mode, then Add mode.".to_owned()
+            }
+            Err(reason) => reason.clone(),
+            Ok((name, combo)) => {
+                format!("Adds the mode \"{name}\", entered with {combo} and left with Escape or Enter.")
+            }
+        };
+        ui.add(egui::Label::new(RichText::new(line).small().weak()).truncate());
+    });
+}
+
+/// An action of the "⋯" menu of a mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModeAction {
+    Remove,
 }
 
 fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
@@ -439,67 +562,79 @@ fn modes(ui: &mut Ui, ctx: &mut Ctx<'_>) {
     for name in &names {
         let mp = modes_path.key(name.clone());
         let locked = ctx.locked(&mp);
-        let header = egui::CollapsingHeader::new(RichText::new(format!("Mode \"{name}\"")).strong())
-            .id_salt(&mp)
-            .open(ctx.highlight_inside(&mp).then_some(true));
-        header.show(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                egui::Grid::new((&mp, "mode")).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Enter with");
-                    ui.horizontal(|ui| {
-                        let enter =
-                            ctx.value(&mp.key("enter")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-                        key_field(ui, ctx, CaptureTarget::Value(mp.key("enter")), &enter, &mp.key("enter"));
-                        widgets::problem_icon(ui, ctx, &mp.key("enter"));
-                    });
-                    ui.end_row();
-                    ui.label("Leave with");
-                    ui.vertical(|ui| {
-                        let exits = ctx.doc.own_items(&mp.key("exit"));
-                        let len = exits.len();
-                        for (i, e) in exits.iter().enumerate() {
-                            let ep = mp.key("exit").index(i);
-                            ui.horizontal(|ui| {
-                                let text = e.as_str().unwrap_or_default().to_owned();
-                                key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
-                                widgets::problem_icon(ui, ctx, &ep);
-                                if let Some(op) = widgets::element_menu(ui, i, len) {
-                                    widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
-                                }
-                            });
-                        }
-                        if ui.small_button(s::ADD).clicked() {
-                            ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
-                        }
-                    });
-                    ui.end_row();
-                });
-                generic::fields(ui, ctx, &mp, &["oneshot"]);
-                ui.label(RichText::new("Bindings in this mode").strong());
-                let mode_bindings = mp.key("bindings");
-                new_binding_row(ui, ctx, &mode_bindings);
-                bindings(ui, ctx, &mode_bindings);
-                ui.add_space(4.0);
-                if ui.button(format!("Remove mode \"{name}\"")).clicked() {
-                    ctx.reset(&mp);
-                }
-            });
-        });
+        let mut title = RichText::new(format!("Mode \"{name}\"")).strong();
+        title = widgets::marked(title, ctx.doc.worst_under(&mp));
+        let in_file = ctx.doc.user_value(&mp).is_some();
+        let remove = generic::collapsing_with_menu(
+            ui,
+            ctx,
+            &mp,
+            title,
+            false,
+            |ui, ctx| {
+                let label = match ctx.doc.inherited_value(&mp) {
+                    None => format!("Remove mode \"{name}\""),
+                    Some(_) => format!("Restore the default of mode \"{name}\""),
+                };
+                let reason = if locked {
+                    Some(s::LOCKED_HINT)
+                } else if !in_file {
+                    Some("The mode comes from the machine defaults, not from your file.")
+                } else {
+                    None
+                };
+                let items = [MenuItem::new(ModeAction::Remove, label).disabled_if(reason)];
+                widgets::menu(ui, &items) == Some(ModeAction::Remove)
+            },
+            |ui, ctx| mode_body(ui, ctx, &mp, locked),
+        );
+        if remove {
+            ctx.reset(&mp);
+        }
     }
     if ctx.locked(&modes_path) {
         return;
     }
-    ui.horizontal(|ui| {
-        let name = ctx.state.new_keys.entry(modes_path.clone()).or_default();
-        ui.add(egui::TextEdit::singleline(name).hint_text("new mode name").desired_width(150.0));
-        let name = name.trim().to_owned();
-        if ui.add_enabled(!name.is_empty() && !names.contains(&name), egui::Button::new("Add mode")).clicked() {
-            let mut t = Table::new();
-            t.insert("enter".into(), Value::String(String::new()));
-            t.insert("exit".into(), Value::Array(vec![Value::String("escape".into()), Value::String("enter".into())]));
-            ctx.set(&modes_path.key(name), Value::Table(t));
-            ctx.state.new_keys.remove(&modes_path);
-        }
+    new_mode_row(ui, ctx, &modes_path);
+}
+
+/// The settings and bindings of the mode at `mp`.
+fn mode_body(ui: &mut Ui, ctx: &mut Ctx<'_>, mp: &KeyPath, locked: bool) {
+    ui.add_enabled_ui(!locked, |ui| {
+        egui::Grid::new((mp, "mode")).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label("Enter with");
+            ui.horizontal(|ui| {
+                let enter = ctx.value(&mp.key("enter")).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+                key_field(ui, ctx, CaptureTarget::Value(mp.key("enter")), &enter, &mp.key("enter"));
+                widgets::problem_icon(ui, ctx, &mp.key("enter"));
+            });
+            ui.end_row();
+            ui.label("Leave with");
+            ui.vertical(|ui| {
+                let exits = ctx.doc.own_items(&mp.key("exit"));
+                let len = exits.len();
+                for (i, e) in exits.iter().enumerate() {
+                    let ep = mp.key("exit").index(i);
+                    ui.horizontal(|ui| {
+                        let text = e.as_str().unwrap_or_default().to_owned();
+                        key_field(ui, ctx, CaptureTarget::Value(ep.clone()), &text, &ep);
+                        widgets::problem_icon(ui, ctx, &ep);
+                        if let Some(op) = widgets::element_menu(ui, i, len) {
+                            widgets::apply_element_op(ctx, &mp.key("exit"), i, op);
+                        }
+                    });
+                }
+                if ui.small_button(s::ADD).clicked() {
+                    ctx.insert(&mp.key("exit"), len, Value::String("escape".into()));
+                }
+            });
+            ui.end_row();
+        });
+        generic::fields(ui, ctx, mp, &["oneshot"]);
+        ui.label(RichText::new("Bindings in this mode").strong());
+        let mode_bindings = mp.key("bindings");
+        new_binding_row(ui, ctx, &mode_bindings);
+        bindings(ui, ctx, &mode_bindings);
     });
 }
 
@@ -516,6 +651,7 @@ pub(crate) fn apply_capture(ctx: &mut Ctx<'_>, capture: &Capture, combo: &str) {
             ctx.state.new_bindings.entry(table.clone()).or_default().keys = combo.to_owned();
         }
         CaptureTarget::Value(path) => ctx.set(path, Value::String(combo.to_owned())),
+        CaptureTarget::NewMode => combo.clone_into(&mut ctx.state.new_mode_keys),
     }
 }
 
@@ -549,7 +685,7 @@ pub(crate) fn capture_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
         .show(egui_ctx, |ui| {
             ui.label("Press the key combination now (with Ctrl, Alt and Shift as needed).");
             let mut win = capture.win;
-            if ui.checkbox(&mut win, "Add the Windows key").changed()
+            if widgets::checkbox(ui, &mut win, "Add the Windows key").changed()
                 && let Some(c) = ctx.state.capture.as_mut()
             {
                 c.win = win;
@@ -570,17 +706,13 @@ pub(crate) fn palette_window(egui_ctx: &egui::Context, ctx: &mut Ctx<'_>) {
     let mut open = true;
     let mut picked: Option<String> = None;
     egui::Window::new("Commands").open(&mut open).default_size([520.0, 480.0]).show(egui_ctx, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut ctx.state.palette_query)
-                .hint_text("search commands")
-                .desired_width(f32::INFINITY),
-        );
+        ui.add(widgets::field(&mut ctx.state.palette_query).hint_text("search commands").desired_width(f32::INFINITY));
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut category = "";
             for spec in hotkeys::search(&ctx.state.palette_query) {
                 if ctx.state.palette_query.is_empty() && spec.category != category {
                     category = spec.category;
-                    ui.add_space(4.0);
+                    ui.add_space(theme::GAP_S);
                     ui.label(RichText::new(category).strong());
                 }
                 ui.horizontal(|ui| {
@@ -766,6 +898,68 @@ mod tests {
         // Per application: back to one command, if there is one for the other applications.
         assert_eq!(labels("alt+p"), [enabled(s::SAME_EVERYWHERE), enabled(s::REMOVE_BINDING)]);
         assert_eq!(labels("alt+q"), [(s::SAME_EVERYWHERE.to_owned(), false), enabled(s::REMOVE_BINDING)]);
+    }
+
+    /// B14: a mode is added only with a name of its own and a valid combination that enters it
+    /// (before, "Add mode" wrote `enter = ""`, an error right away); recording fills the row.
+    #[test]
+    fn a_new_mode_needs_a_name_and_a_key_combination() {
+        let d = doc("[hotkeys.modes.resize]\nenter = \"alt+r\"\n");
+        assert!(check_new_mode(&d, " ", "alt+m").is_err());
+        assert!(check_new_mode(&d, "resize", "alt+m").is_err_and(|e| e.contains("exists already")));
+        assert!(check_new_mode(&d, "move", "").is_err_and(|e| e.contains("key combination")));
+        assert!(check_new_mode(&d, "move", "alt+").is_err());
+        assert_eq!(check_new_mode(&d, " move ", "Alt+M"), Ok(("move".to_owned(), "alt+m".to_owned())));
+        let t = new_mode("alt+m");
+        assert_eq!(t.get("enter").and_then(Value::as_str), Some("alt+m"));
+        let mut d = doc("");
+        let mut state = UiState::default();
+        let live = Live::default();
+        let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+        apply_capture(&mut ctx, &Capture { target: CaptureTarget::NewMode, win: false }, "alt+shift+m");
+        assert_eq!(ctx.state.new_mode_keys, "alt+shift+m");
+        assert!(!ctx.doc.is_dirty(), "recording adds nothing yet");
+        let mode = KeyPath::parse("hotkeys.modes.move");
+        ctx.set(&mode, Value::Table(new_mode("alt+m")));
+        let problems: Vec<String> = ctx.doc.problems().under(&mode).map(|p| p.message.clone()).collect();
+        assert!(problems.is_empty(), "a new mode is valid: {problems:?}");
+    }
+
+    /// B13, B15: application entries offer the executables of the open windows that have no entry
+    /// yet; the mode's ⋯ menu removes it. Rendering changes nothing.
+    #[test]
+    fn application_entries_and_modes_render() {
+        let window = |exe: &str| crate::rules::OpenWindow {
+            id: 1,
+            exe: exe.into(),
+            class: "C".into(),
+            title: "T".into(),
+            location: String::new(),
+            monitor: None,
+            workspace: None,
+            floating: false,
+        };
+        let windows = vec![window("Code.exe"), window("firefox.exe")];
+        let empty = toml::Table::new();
+        let known = crate::choices::Known { windows: &windows, ..crate::choices::Known::config(&empty) };
+        let path = KeyPath::parse("hotkeys.bindings.\"alt+p\".apps");
+        let found = crate::choices::choices(crate::choices::Source::OpenExes, &path, &known);
+        let offered = offered_apps(found, &[("code.exe".to_owned(), AppEntry::Pass)]);
+        let values: Vec<&str> = offered.items.iter().filter_map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["firefox.exe"], "code.exe has an entry (names ignore case)");
+        let mut d = doc("[hotkeys.bindings.\"alt+p\"]\ndefault = \"retile\"\napps = { \"code.exe\" = \"pass\" }\n\
+             [hotkeys.modes.resize]\nenter = \"alt+r\"\n[hotkeys.modes.resize.bindings]\nh = \"resize left\"\n");
+        let mut state = UiState { new_mode_keys: "alt+".into(), ..UiState::default() };
+        state.new_keys.insert(KeyPath::parse("hotkeys.modes"), "move".into());
+        let live = Live { windows, ..Live::default() };
+        let egui_ctx = egui::Context::default();
+        let _ = egui_ctx.run(egui::RawInput::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                let mut ctx = Ctx { doc: &mut d, state: &mut state, live: &live };
+                page(ui, &mut ctx);
+            });
+        });
+        assert!(!d.is_dirty(), "rendering changes nothing");
     }
 
     #[test]

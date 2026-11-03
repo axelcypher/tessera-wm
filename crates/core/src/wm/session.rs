@@ -93,15 +93,24 @@ impl WindowManager {
             .map(|m| SessionMonitor {
                 id: m.info.id.clone(),
                 focused_workspace: m.focused_workspace,
-                workspaces: m.workspaces.iter().map(Self::workspace_blueprint).collect(),
+                workspaces: m.workspaces.iter().map(|ws| self.blueprint_with_parked(ws)).collect(),
             })
             .collect();
         monitors.extend(self.detached.iter().map(|d| d.blueprint.clone()));
+        // Windows on another virtual desktop keep their place (they are parked again when the
+        // session is restored, see `restore_session`).
+        let parked = |place: fn(&MinimizedFrom) -> bool| {
+            self.windows.iter().filter(move |(_, m)| m.parked.as_ref().is_some_and(place)).map(|(w, _)| *w)
+        };
+        let mut sticky = self.sticky.clone();
+        sticky.extend(parked(|p| matches!(p, MinimizedFrom::Sticky)));
+        let mut scratchpad = self.scratchpad.clone();
+        scratchpad.extend(parked(|p| matches!(p, MinimizedFrom::Scratchpad { .. })));
         SessionState {
             version: SessionState::VERSION,
             monitors,
-            sticky: self.sticky.clone(),
-            scratchpad: self.scratchpad.clone(),
+            sticky,
+            scratchpad,
             hidden: self.hidden_windows().collect(),
             windows: self.windows.values().map(|m| SessionWindow::of(&m.info)).collect(),
             minimized: self
@@ -111,6 +120,7 @@ impl WindowManager {
                     m.minimized.as_ref().map(|from| SessionMinimized { id: *w, place: self.place_of(from) })
                 })
                 .collect(),
+            app_hidden: self.app_hidden.iter().copied().collect(),
         }
     }
 
@@ -243,6 +253,30 @@ impl WindowManager {
                 self.adopt_minimized(&info, &entry.place);
             }
         }
+        // Windows on another virtual desktop (cloaked by the shell) keep their place for when
+        // they come back.
+        let cloaked: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, m)| m.minimized.is_none() && m.info.flags.cloaked && m.info.flags.visible)
+            .map(|(w, _)| *w)
+            .collect();
+        for w in cloaked {
+            self.park(w);
+        }
+        // Windows the previous instance kept out of view by minimizing and whose application hid
+        // them on top stay so: released when they would come into view, not shown (the platform
+        // does not show an invisible window it hid by minimizing). Without this a window the user
+        // restored meanwhile (invisible, not minimized) would be taken for one hidden with
+        // `SW_HIDE`.
+        for w in &state.app_hidden {
+            let still_hidden = self.windows.get(w).is_some_and(|m| !m.info.flags.visible && m.minimized.is_none())
+                && self.known_visible.get(w) == Some(&false);
+            if still_hidden {
+                self.app_hidden.insert(*w);
+                self.self_hidden.insert(*w, HidingBehaviour::Minimize);
+            }
+        }
         // Windows the user maximized natively stay maximized (their workspace stops positioning
         // them), as they were before the restart.
         let maximized: Vec<WindowInfo> = self
@@ -272,6 +306,8 @@ impl WindowManager {
         let mut probe = info.clone();
         probe.flags.visible = true;
         probe.flags.minimized = false;
+        // Minimized on another virtual desktop: judged as it looks when it comes back.
+        probe.flags.cloaked = false;
         let opts = crate::rules::ClassifyOptions {
             float_override: self.float_override,
             float_non_resizable: self.settings.general.float_non_resizable,
@@ -323,6 +359,8 @@ impl WindowManager {
         // minimize-hiding the previous instance hid them by minimizing.
         let mut probe = info.clone();
         probe.flags.visible = true;
+        // A window on another virtual desktop is parked once the session is restored.
+        probe.flags.cloaked = false;
         if hidden_before {
             probe.flags.minimized = false;
         }

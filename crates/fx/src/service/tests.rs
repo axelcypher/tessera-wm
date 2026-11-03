@@ -7,8 +7,8 @@ use tessera_core::{MonitorInfo, Rect, StateSnapshot};
 use tessera_ipc::{FxRequest, Response};
 
 use super::*;
-use crate::package::Origin;
 use crate::package::files::testutil::TempDir;
+use crate::package::{Origin, SearchDir};
 use crate::plan::{SurfaceTelemetry, Telemetry};
 
 const SHADER: &str = "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return 1; }";
@@ -40,7 +40,7 @@ impl Fixture {
         let tmp = TempDir::new("service");
         let user = tmp.path().join("user");
         let search: SearchFn =
-            Box::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
+            Arc::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
         let service = Service::new(&config(config_text), PathBuf::from("tessera.toml"), None, search);
         let mut f = Self { service, tmp, now: Instant::now() };
         let _ = f.service.start();
@@ -74,7 +74,7 @@ impl Fixture {
     }
 
     fn names(&self) -> Vec<String> {
-        self.plan().surfaces.iter().map(|s| s.program.name.clone()).collect()
+        self.plan().surfaces.iter().map(|s| s.program.as_ref().map(|p| p.name.clone()).unwrap_or_default()).collect()
     }
 
     fn status(&mut self) -> Value {
@@ -89,6 +89,11 @@ impl Fixture {
 }
 
 const ENABLED: &str = "[wallpaper]\nenabled = true\n";
+
+/// The program of a surface that shows one.
+fn program(s: &SurfacePlan) -> &Arc<Program> {
+    s.program.as_ref().expect("a program")
+}
 
 fn events(outputs: &Outputs) -> Vec<&str> {
     outputs.notifications.iter().map(|n| n.event.as_str()).collect()
@@ -174,12 +179,144 @@ fn span_mode() {
     assert!(e.contains("span"), "{e}");
     f.ok(FxRequest::SetWallpaper { monitor: None, name: "waves".into() });
     assert_eq!(f.names(), ["waves"]);
+    assert_eq!(f.plan().surfaces[0].canvas, None, "one window is its own canvas");
+    assert!(f.service.emitted.windows.unwrap().span);
     // The span surface pauses only when every monitor is paused.
     let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
     assert!(!f.plan().surfaces[0].paused);
     let _ =
         f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into(), "B".into()], ..DesktopState::default() }));
     assert!(f.plan().surfaces[0].paused);
+}
+
+/// `span = "desktop"`: a surface per monitor, each with its part of one canvas over all of
+/// them; per-monitor pausing and per-monitor wallpapers keep working.
+#[test]
+fn desktop_canvas_gives_every_monitor_its_part() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"plasma\"\n",
+    );
+    let plan = f.plan().clone();
+    assert_eq!(plan.surfaces.len(), 2, "one window per monitor");
+    assert_eq!(f.names(), ["aurora", "plasma"], "per-monitor wallpapers apply");
+    let canvas = tessera_config::desktop_space::DesktopCanvas::new(Rect::new(0, 0, 3840, 1080));
+    let views: Vec<Option<CanvasPlacement>> = plan.surfaces.iter().map(|s| s.canvas).collect();
+    assert_eq!(
+        views,
+        [
+            Some(CanvasPlacement::new(canvas, Rect::new(0, 0, 1920, 1080))),
+            Some(CanvasPlacement::new(canvas, Rect::new(1920, 0, 1920, 1080)))
+        ]
+    );
+    assert_eq!(views[1].unwrap().view.offset, [1920.0, 0.0]);
+    assert!(!f.service.emitted.windows.unwrap().span, "no window over the bounding box");
+    // Pausing stays per monitor.
+    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
+    let paused: Vec<bool> = f.plan().surfaces.iter().map(|s| s.paused).collect();
+    assert_eq!(paused, [true, false]);
+    // `--monitor` works (each monitor has its own surface).
+    f.ok(FxRequest::SetWallpaper { monitor: Some(0), name: "waves".into() });
+    assert_eq!(f.names(), ["waves", "plasma"]);
+    let status = f.status();
+    assert_eq!(status["wallpaper"]["span"], "desktop");
+    assert_eq!(status["wallpaper"]["monitors"][1]["canvas"]["rect"], json!([0, 0, 3840, 1080]));
+    assert_eq!(status["wallpaper"]["monitors"][1]["canvas"]["view"], json!([1920.0, 0.0, 1920.0, 1080.0]));
+}
+
+/// The canvas follows hot-plug and arrangement changes, includes negative coordinates and only
+/// the monitors that take part in it.
+#[test]
+fn desktop_canvas_follows_the_monitors_and_overrides() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\nspan = \"desktop\"\n[[wallpaper.monitors]]\nmonitor = 2\nspan = \"monitor\"\n",
+    );
+    // A portrait monitor left of the primary one, one to the right, and a third further right
+    // that keeps a picture of its own.
+    let portrait = MonitorInfo { rect: Rect::new(-1080, -420, 1080, 1920), ..monitor("P", -1080) };
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), portrait, monitor("C", 1920)]));
+    let plan = f.plan().clone();
+    let keys: Vec<SurfaceKey> = plan.surfaces.iter().map(|s| s.key.clone()).collect();
+    assert_eq!(
+        keys,
+        [SurfaceKey::Monitor("P".into()), SurfaceKey::Monitor("A".into()), SurfaceKey::Monitor("C".into())]
+    );
+    let canvas = tessera_config::desktop_space::DesktopCanvas::new(Rect::new(-1080, -420, 3000, 1920));
+    assert_eq!(plan.surfaces[0].canvas, Some(CanvasPlacement::new(canvas, Rect::new(-1080, -420, 1080, 1920))));
+    assert_eq!(plan.surfaces[1].canvas.unwrap().view.offset, [1080.0, 420.0], "the primary monitor inside the canvas");
+    assert_eq!(plan.surfaces[2].canvas, None, "monitor 2 keeps its own picture");
+    assert_eq!(f.names(), ["aurora", "aurora", "aurora"], "an entry may set span alone");
+    // Unplugging the portrait monitor: C becomes monitor 1 (the entry for monitor 2 no longer
+    // applies), and the canvas covers A and C.
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), monitor("C", 1920)]));
+    let plan = f.plan();
+    let wide = tessera_config::desktop_space::DesktopCanvas::new(Rect::new(0, 0, 3840, 1080));
+    assert_eq!(plan.surfaces[1].canvas, Some(CanvasPlacement::new(wide, Rect::new(1920, 0, 1920, 1080))));
+    // A canvas of a single monitor is that monitor.
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0)]));
+    assert!(f.plan().surfaces[0].canvas.unwrap().view.is_whole());
+    let _ = f.input(Input::Monitors(vec![monitor("A", 0), monitor("C", 1920)]));
+    // Without "desktop" nothing changes for existing configurations: no canvas at all.
+    let _ = f.input(Input::Config(Ok(Box::new(config(ENABLED)))));
+    assert!(f.plan().surfaces.iter().all(|s| s.canvas.is_none()));
+    // Single monitors can join a canvas while the rest keep their own pictures.
+    let _ = f.input(Input::Config(Ok(Box::new(config(
+        "[wallpaper]\nenabled = true\n[[wallpaper.monitors]]\nmonitor = 1\nspan = \"desktop\"\n",
+    )))));
+    let canvases: Vec<bool> = f.plan().surfaces.iter().map(|s| s.canvas.is_some()).collect();
+    assert_eq!(canvases, [false, true]);
+}
+
+/// Image and video backgrounds: the plan carries the file and its fit; a fallback package is
+/// prepared (but does not capture audio); the status describes the background; failures become
+/// `media-error` notifications; the LEDs of a paused picture keep its last frame.
+#[test]
+fn image_and_video_backgrounds() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"photo\"\nspan = \"desktop\"\n\
+         [wallpaper.scenes.photo]\nbackground = { image = \"pictures/lake.jpg\", fit = \"contain\", color = \"#102030\" }\n\
+         [wallpaper.scenes.clip]\nbackground = { video = 'C:\\clips\\sea.mp4', fallback = \"spectrum\" }\n\
+         [wallpaper.scenes.nothing]\nbackground = { fit = \"tile\" }\n\
+         [[wallpaper.monitors]]\nmonitor = 1\nwallpaper = \"clip\"\n\
+         [rgb]\nenabled = true\nsource = \"wallpaper\"\n",
+    );
+    let plan = f.plan().clone();
+    let (photo, clip) = (&plan.surfaces[0], &plan.surfaces[1]);
+    let image = photo.media.as_ref().expect("an image");
+    assert_eq!(image.kind, tessera_config::fx::MediaKind::Image);
+    assert_eq!(image.key.0, tessera_config::paths::config_dir().join("pictures").join("lake.jpg"));
+    assert_eq!(image.key.1, None, "the file does not exist (yet)");
+    assert_eq!(image.fit, tessera_config::fx::MediaFit::Contain);
+    assert_eq!(image.color, tessera_core::Color::rgb(0x10, 0x20, 0x30).to_f32());
+    assert!(photo.program.is_none(), "no fallback: nothing to compile");
+    assert_eq!(photo.fps, 30, "at most [wallpaper] fps");
+    assert!(photo.canvas.is_some(), "spanned over the desktop canvas like any background");
+    let video = clip.media.as_ref().expect("a video");
+    assert_eq!(video.kind, tessera_config::fx::MediaKind::Video);
+    assert_eq!(program(clip).name, "spectrum", "the fallback is prepared");
+    assert_eq!(f.service.emitted.audio, Some(false), "an audio fallback does not capture audio while the video plays");
+    // The status describes the backgrounds.
+    let status = f.status();
+    let m = &status["wallpaper"]["monitors"];
+    assert_eq!(m[0]["wallpaper"], Value::Null);
+    assert_eq!(m[0]["scene"], "photo");
+    assert_eq!(
+        (m[0]["background"]["kind"].as_str(), m[0]["background"]["fit"].as_str()),
+        (Some("image"), Some("contain"))
+    );
+    assert_eq!(m[1]["wallpaper"], "spectrum");
+    assert_eq!(m[1]["background"]["kind"], "video");
+    // A failure reported by the render thread is announced.
+    let out = f.input(Input::Media(MediaNotice { path: video.key.0.clone(), error: "no decoder".into() }));
+    assert_eq!(events(&out), ["media-error"]);
+    assert_eq!(out.notifications[0].data.as_ref().unwrap()["message"], "no decoder");
+    // A paused image is not rendered again for the LEDs: they keep its last frame.
+    let _ = f.input(Input::Desktop(DesktopState { fullscreen: vec!["A".into()], ..DesktopState::default() }));
+    assert!(matches!(f.plan().canvas(), Some(CanvasSource::Wallpaper { .. })), "{:?}", f.plan().canvas());
+    // A background that names neither image nor video shows why.
+    f.ok(FxRequest::SetWallpaper { monitor: Some(0), name: "nothing".into() });
+    let nothing = &f.plan().surfaces[0];
+    assert!(nothing.media.is_none());
+    assert!(program(nothing).error().unwrap().contains("names no image, video or package"));
 }
 
 #[test]
@@ -348,7 +485,7 @@ fn params_resolve_and_update_without_recompiling() {
     let out = f.input(Input::Config(Ok(Box::new(config(&text.replace("speed = 2.0", "speed = 0.5"))))));
     let new = out.plan.unwrap();
     assert_eq!(new.surfaces[0].params[0][0], 0.5);
-    assert!(Arc::ptr_eq(&new.surfaces[0].program, &plan.surfaces[0].program), "same program, no recompilation");
+    assert!(Arc::ptr_eq(program(&new.surfaces[0]), program(&plan.surfaces[0])), "same program, no recompilation");
 
     // A runtime switch to another wallpaper drops the per-monitor params of the old one.
     f.ok(FxRequest::SetWallpaper { monitor: Some(1), name: "plasma".into() });
@@ -405,10 +542,10 @@ fn config_reload_and_errors() {
 #[test]
 fn hot_reload_of_user_packages() {
     let mut f = Fixture::new("[wallpaper]\nenabled = true\ndefault = \"mine\"\n");
-    assert!(f.plan().surfaces[0].program.error().unwrap().contains("no wallpaper named 'mine'"));
+    assert!(program(&f.plan().surfaces[0]).error().unwrap().contains("no wallpaper named 'mine'"));
     f.write_package(PackageKind::Wallpaper, "mine", "", SHADER);
     let out = f.input(Input::PackagesChanged);
-    let first = out.plan.unwrap().surfaces[0].program.clone();
+    let first = program(&out.plan.unwrap().surfaces[0]).clone();
     assert!(first.error().is_none());
     assert_eq!(first.origin, Some(Origin::User));
     assert!(out.watch.is_none(), "the watched directories did not change");
@@ -417,7 +554,7 @@ fn hot_reload_of_user_packages() {
 
     f.write_package(PackageKind::Wallpaper, "mine", "", "// edited\n");
     let out = f.input(Input::PackagesChanged);
-    let second = out.plan.unwrap().surfaces[0].program.clone();
+    let second = program(&out.plan.unwrap().surfaces[0]).clone();
     assert_ne!(second.hash, first.hash);
     assert!(second.source.as_ref().unwrap().text.contains("// edited"));
 
@@ -428,7 +565,7 @@ fn hot_reload_of_user_packages() {
 #[test]
 fn shader_errors_are_reported_once_and_cleared() {
     let mut f = Fixture::new(ENABLED);
-    let hash = f.plan().surfaces[0].program.hash;
+    let hash = program(&f.plan().surfaces[0]).hash;
     let status = |error: Option<&str>, hash| {
         Input::Shader(ShaderStatus {
             kind: PackageKind::Wallpaper,
@@ -490,6 +627,7 @@ fn lists_status_and_devices() {
                 frames: 100,
                 layer_errors: vec!["layers[0]: cannot decode".into()],
                 widgets: Vec::new(),
+                media: None,
             }],
             ..Telemetry::default()
         },
@@ -515,6 +653,7 @@ fn lists_status_and_devices() {
         state: tessera_rgb::ConnectionState::Connected,
         led_count: Some(2),
         error: None,
+        controller: None,
     };
     let info = RuntimeInfo {
         telemetry: Telemetry {
@@ -526,6 +665,7 @@ fn lists_status_and_devices() {
                 name: "Strip".into(),
                 backend: tessera_config::fx::RgbBackend::Wled,
                 positions: vec![[0.25, 0.05], [0.333_333_34, 0.05]],
+                geometry: tessera_config::rgb_layout::AutoGeometry::grid(1, 2),
             }],
             ..Telemetry::default()
         },
@@ -535,7 +675,80 @@ fn lists_status_and_devices() {
     assert_eq!(value[0]["name"], "Strip");
     assert_eq!(value[0]["leds"], serde_json::json!([[0.25, 0.05], [0.3333, 0.05]]));
     assert_eq!(value[0]["led_count"], 2);
+    assert_eq!(value[0]["geometry"]["zones"][0]["leds"], 2, "the device geometry for the layout editor: {value}");
     assert!(value[1].get("leds").is_none(), "not known yet: {value}");
+}
+
+/// Devices placed in desktop coordinates get a canvas frame in the plan: an effect covers the
+/// monitors and the devices, a spanned wallpaper is sampled as a whole (so devices on other
+/// monitors sample their own monitor) and one monitor's wallpaper is its own frame. Without
+/// desktop placements the plan is unchanged (no frame, the sampled monitor's part of a span).
+#[test]
+fn desktop_placements_frame_the_rgb_canvas() {
+    const DEVICES: &str = "[[rgb.devices]]\nname = \"Mic\"\nbackend = \"wled\"\nhost = \"10.0.0.2\"\n\
+                           position = [-400, 100]\nsize = [200, 300]\n";
+    let frame = |f: &Fixture| f.plan().rgb.as_ref().unwrap().frame.clone();
+    let canvas = |f: &Fixture| f.plan().rgb.as_ref().unwrap().canvas.clone();
+    // Monitors: A at 0..1920, B at 1920..3840 (both 1080 high).
+    let mut f = Fixture::new(&format!("[rgb]\nenabled = true\n{DEVICES}"));
+    let effect = frame(&f).unwrap();
+    assert_eq!(effect.area, DesktopRect::new(-400.0, 0.0, 4240.0, 1080.0));
+    assert!(effect.visible.is_empty());
+    assert_eq!(effect.legacy, DesktopRect::new(0.0, 0.0, 1920.0, 1080.0), "sample_monitor = 0");
+    assert_eq!(f.status()["rgb"]["frame"]["area"]["x"], -400.0);
+
+    let span =
+        "[wallpaper]\nenabled = true\nspan = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n";
+    let _ = f.input(Input::Config(Ok(Box::new(config(&format!("{span}{DEVICES}"))))));
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: FULL_REGION }));
+    let spanned = frame(&f).unwrap();
+    assert_eq!(spanned.area, DesktopRect::new(0.0, 0.0, 3840.0, 1080.0));
+    assert_eq!(spanned.legacy, DesktopRect::new(1920.0, 0.0, 1920.0, 1080.0));
+    assert_eq!(spanned.visible.len(), 2);
+    // The paused span is rendered into the canvas as a whole as well.
+    f.ok(FxRequest::SetPaused { paused: true });
+    let Some(CanvasSource::Proxy(proxy)) = canvas(&f) else { panic!("{:?}", canvas(&f)) };
+    assert_eq!(proxy.region, FULL_REGION);
+    assert_eq!(frame(&f), Some(spanned));
+    f.ok(FxRequest::SetPaused { paused: false });
+
+    let one = "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n";
+    let _ = f.input(Input::Config(Ok(Box::new(config(&format!("{one}{DEVICES}"))))));
+    let b = DesktopRect::new(1920.0, 0.0, 1920.0, 1080.0);
+    assert_eq!(frame(&f), Some(CanvasFrame { area: b, legacy: b, visible: vec![b] }));
+
+    // Canvas coordinates only: no frame, and the span keeps sampling the monitor's part.
+    let _ = f.input(Input::Config(Ok(Box::new(config(span)))));
+    assert_eq!(frame(&f), None);
+    assert_eq!(canvas(&f), Some(CanvasSource::Wallpaper { key: SurfaceKey::Span, region: [0.5, 0.0, 0.5, 1.0] }));
+}
+
+/// `rgb-preview` gives the settings app the monitors, the frame (also without desktop
+/// placements: the sampled monitor), the last canvas image as hexadecimal RGB and the devices.
+#[test]
+fn rgb_preview_for_the_layout_editor() {
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\n[rgb]\nenabled = true\nsource = \"wallpaper\"\nsample_monitor = 1\n",
+    );
+    let mut image = crate::canvas::CpuImage::from_rgba8(2, 1, 8, &[255, 0, 16, 255, 0, 128, 255, 255]).unwrap();
+    let info = |image: &crate::canvas::CpuImage| RuntimeInfo {
+        telemetry: Telemetry { canvas_image: Some(image.clone()), ..Telemetry::default() },
+        ..RuntimeInfo::default()
+    };
+    let (Response::Json { value }, _) = f.service.request(FxRequest::RgbPreview, &info(&image)) else { panic!() };
+    assert_eq!(value["monitors"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["monitors"][1]["rect"], serde_json::json!([1920, 0, 1920, 1080]));
+    assert_eq!(value["sample_monitor"], 1);
+    assert_eq!(value["frame"]["area"], serde_json::json!({ "x": 1920.0, "y": 0.0, "width": 1920.0, "height": 1080.0 }));
+    assert_eq!(value["frame"]["visible"].as_array().map(Vec::len), Some(1));
+    assert_eq!(value["image"], serde_json::json!({ "width": 2, "height": 1, "rgb": "ff00100080ff" }));
+    assert_eq!(value["devices"], serde_json::json!([]));
+    // While the LEDs are off there is no image to show.
+    let _ = f.input(Input::System(SystemUpdate::Locked(true)));
+    image = crate::canvas::CpuImage::solid([1.0; 3]);
+    let (Response::Json { value }, _) = f.service.request(FxRequest::RgbPreview, &info(&image)) else { panic!() };
+    assert!(value["image"].is_null(), "{value}");
+    assert_eq!(hex(&[0, 9, 10, 255]), "00090aff");
 }
 
 #[test]
@@ -579,7 +792,7 @@ fn a_covered_sampled_wallpaper_is_rendered_into_the_canvas() {
     let surface = &plan.surfaces[1];
     assert!(surface.paused && !surface.rgb_sample, "the paused surface is not read back");
     assert_eq!(proxy.key, surface.key);
-    assert!(Arc::ptr_eq(&proxy.program, &surface.program), "the same program (compiled once)");
+    assert!(Arc::ptr_eq(&proxy.program, program(surface)), "the same program (compiled once)");
     assert_eq!(proxy.params, surface.params);
     // The wallpaper renders at its own rate (aurora caps it at 20 fps).
     assert_eq!((proxy.fps, proxy.monitor_index, proxy.surface, proxy.region), (20, 1, [1920, 1080], FULL_REGION));
@@ -839,7 +1052,7 @@ fn widgets_are_planned_on_their_monitors() {
     assert_eq!(on(1), [0, 1], "monitor B (matched by name) also shows the second; the disabled one nowhere");
     let w = &plan.surfaces[1].widgets[1];
     assert_eq!((w.monitor, w.area, w.scale), (1, [0.0, 0.0, 1920.0, 1080.0], 1.0));
-    assert_eq!(plan.surfaces[0].widget_fps, 30);
+    assert_eq!((plan.surfaces[0].widget_fps, plan.surfaces[0].widget_audio), (30, true));
     assert_eq!(f.service.emitted.audio, Some(true), "plasma is not audio reactive, the trace is");
 
     // The status lists them per monitor (the render thread reports their state).
@@ -866,6 +1079,7 @@ fn widgets_are_planned_on_their_monitors() {
                     state: tessera_config::trace::TraceState::Drawing,
                     samples: 400,
                 }],
+                media: None,
             }],
             ..Telemetry::default()
         },
@@ -916,4 +1130,97 @@ fn widgets_follow_configuration_changes() {
         "[wallpaper]\nenabled = true\naudio = false\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n",
     )))));
     assert_eq!(out.audio, Some(false), "audio = false turns capture off for widgets as well");
+    let plan = out.plan.expect("a new plan");
+    assert!(plan.surfaces.iter().all(|s| !s.widget_audio), "the widgets do not wait for audio either");
+    let status = f.status();
+    assert_eq!(
+        status["wallpaper"]["monitors"][0]["widgets"][0]["audio_problem"],
+        "audio capture is off ([wallpaper] audio = false)"
+    );
+}
+
+/// The controller never waits for an image or video file (P11v2-M1 on the controller): the
+/// version of a video on a network drive that is away is found out by a helper, here with a
+/// check that blocks until the test lets it go. The plan is decided at once; once the helper
+/// sees the file replaced, the next decision ([`Input::FilesChanged`]) gives it a new plan.
+#[test]
+fn deciding_never_waits_for_media_files() {
+    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime};
+
+    let mut f = Fixture::new(
+        "[wallpaper]\nenabled = true\ndefault = \"clip\"\n\
+         [wallpaper.scenes.clip]\nbackground = { video = '\\\\nas\\away\\sea.mp4' }\n",
+    );
+    let time = |s: u64| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
+    let mtime = Arc::new(Mutex::new(time(1)));
+    let current = Arc::clone(&mtime);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let (enter, entered) = mpsc::channel::<()>();
+    let enter = Mutex::new(enter);
+    let (changed, changes) = mpsc::channel::<()>();
+    let changed = Mutex::new(changed);
+    f.service.versions = FileVersions::spawn(
+        move |_| {
+            enter.lock().unwrap().send(()).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            *current.lock().unwrap()
+        },
+        move || changed.lock().unwrap().send(()).unwrap(),
+    )
+    .unwrap();
+    let key = |f: &Fixture| f.plan().surfaces[0].media.as_ref().map(|m| m.key.clone()).unwrap();
+    let t = Instant::now();
+    let _ = f.input(Input::Tick);
+    let _ = f.input(Input::Tick);
+    assert!(t.elapsed() < Duration::from_millis(200), "the decision waited {:?}", t.elapsed());
+    assert_eq!(key(&f), (PathBuf::from(r"\\nas\away\sea.mp4"), None));
+    // The first answer is no change; the file is replaced afterwards.
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    release.send(()).unwrap();
+    // The next decision asks again once the first check is done.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = f.input(Input::Tick);
+        if entered.recv_timeout(Duration::from_millis(20)).is_ok() || Instant::now() > deadline {
+            break;
+        }
+    }
+    assert!(changes.try_recv().is_err(), "the first check is no change");
+    *mtime.lock().unwrap() = time(2);
+    release.send(()).unwrap();
+    changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    let out = f.input(Input::FilesChanged);
+    assert!(out.plan.is_some(), "a replaced file gets a new plan");
+    assert_eq!(key(&f).1, time(2));
+}
+
+/// Only requests that name or list packages wait for a scan, and not when the machine policy
+/// refuses them anyway; before the first scan `wallpaper set` says that it appears later.
+#[test]
+fn only_requests_that_can_use_a_scan_wait_for_it() {
+    let tmp = TempDir::new("service-scan-for");
+    let user = tmp.path().join("user");
+    let search: SearchFn =
+        Arc::new(move |kind, _extra| vec![SearchDir { path: user.join(kind.dir_name()), origin: Origin::User }]);
+    let mut service =
+        Service::new(&config("[wallpaper]\nenabled = true\n"), PathBuf::from("tessera.toml"), None, search);
+    let (post, _inputs) = crossbeam_channel::unbounded::<Input>();
+    service.work_in_background(move |input| {
+        let _ = post.send(input);
+    });
+    let set = FxRequest::SetWallpaper { monitor: None, name: "plasma".into() };
+    assert!(service.scan_for(&FxRequest::ListWallpapers).is_some());
+    assert!(service.scan_for(&set).is_some());
+    assert!(service.scan_for(&FxRequest::Status).is_none());
+    let (response, _) = service.request(set.clone(), &RuntimeInfo::default());
+    match response {
+        Response::Ok { message: Some(m) } => assert!(m.contains("appears once the package directories"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    service.set_locked_keys(vec!["wallpaper".into()]);
+    assert!(service.scan_for(&set).is_none(), "a refused request is answered at once");
+    assert!(service.scan_for(&FxRequest::ListWallpapers).is_some());
 }

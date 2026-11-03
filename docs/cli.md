@@ -45,12 +45,13 @@
 | [`migrate`](#tesserac-migrate) | Convert a komorebi configuration (komorebi.json, applications.json, whkdrc/komorebi.ahk, komorebi.bar.json or a yasb bar) into tessera.toml. Files are auto-detected when not given. |
 | [`log`](#tesserac-log) | Show the log directory, the end of the newest log file, or follow it. |
 | [`autostart`](#tesserac-autostart) | Start Tessera automatically at login. |
-| [`enable-autostart`](#tesserac-enable-autostart) | Start Tessera automatically at login (komorebic compatible). |
-| [`disable-autostart`](#tesserac-disable-autostart) | Do not start Tessera at login (komorebic compatible). |
+| [`enable-autostart`](#tesserac-enable-autostart) | Start Tessera automatically at login: `autostart enable` under its komorebic name. |
+| [`disable-autostart`](#tesserac-disable-autostart) | Do not start Tessera at login: `autostart disable` under its komorebic name. |
 | [`monitor-information`](#tesserac-monitor-information) | Print the connected monitors with the identifiers used by `[monitors.match]`. Works without a running Tessera. |
 | [`visible-windows`](#tesserac-visible-windows) | Print the windows on the visible workspaces of every monitor as JSON. |
 | [`fx`](#tesserac-fx) | Control animated wallpapers and RGB devices. |
 | [`rules`](#tesserac-rules) | Window rules: the status and update of komorebi's community application rules. |
+| [`desktop-icons`](#tesserac-desktop-icons) | Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change it. |
 | [`paths`](#tesserac-paths) | Print configuration and data paths. |
 
 ## `tesserac start`
@@ -205,7 +206,11 @@ Usage: `tesserac autostart <COMMAND>`
 
 Start Tessera at login.
 
-Usage: `tesserac autostart enable`
+Usage: `tesserac autostart enable [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `-c, --config <CONFIG>` | Start with this configuration file. |
 
 ### `tesserac autostart disable`
 
@@ -221,7 +226,7 @@ Usage: `tesserac autostart status`
 
 ## `tesserac enable-autostart`
 
-Start Tessera automatically at login (komorebic compatible).
+Start Tessera automatically at login: `autostart enable` under its komorebic name.
 
 Usage: `tesserac enable-autostart [OPTIONS]`
 
@@ -236,7 +241,7 @@ Usage: `tesserac enable-autostart [OPTIONS]`
 
 ## `tesserac disable-autostart`
 
-Do not start Tessera at login (komorebic compatible).
+Do not start Tessera at login: `autostart disable` under its komorebic name.
 
 Usage: `tesserac disable-autostart`
 
@@ -342,7 +347,7 @@ Usage: `tesserac rules <COMMAND>`
 
 ### `tesserac rules community`
 
-Show the status of the community application rules: whether they are enabled, the last and the next check, the number of applications and rules, entries that could not be converted and the last error.
+Show the status of the community application rules: whether they are enabled, the last and the next check, the number of applications and rules, entries that could not be converted, community rules your own rules override, community `ignore`s that still apply to some windows of your rules and the last error.
 
 Usage: `tesserac rules community [OPTIONS]`
 
@@ -355,6 +360,16 @@ Usage: `tesserac rules community [OPTIONS]`
 Check for a new version of the community application rules now and wait for the result.
 
 Usage: `tesserac rules update`
+
+## `tesserac desktop-icons`
+
+Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change it.
+
+Usage: `tesserac desktop-icons [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON. |
 
 ## `tesserac paths`
 

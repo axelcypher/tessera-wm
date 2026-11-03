@@ -10,7 +10,7 @@ use tessera_config::fx::{RgbBackend, RgbSource};
 use tracing::{error, info};
 
 use crate::color::Calibration;
-use crate::mapping::{self, DEFAULT_ASPECT};
+use crate::mapping::{self, AutoGeometry, CanvasFrame, DEFAULT_ASPECT};
 use crate::spec::{self, DeviceSpec};
 use crate::worker::{Frame, Handle, Shared, StatusKey, Timing};
 use crate::{ConnectionState, DeviceStatus};
@@ -24,6 +24,10 @@ pub struct DeviceLeds {
     pub backend: RgbBackend,
     /// Canvas position (`[x, y]`, normalized, origin top-left) of every LED, in LED order.
     pub positions: Vec<[f32; 2]>,
+    /// The geometry the device reports for itself (`layout = "auto"`), so that a preview can
+    /// place its LEDs anywhere with the same code ([`tessera_config::rgb_layout`]).
+    #[serde(default)]
+    pub geometry: AutoGeometry,
 }
 
 /// A render target with precomputed LED positions.
@@ -32,19 +36,22 @@ struct Mapped {
     name: String,
     calibration: Calibration,
     positions: Vec<[f32; 2]>,
+    geometry: Arc<AutoGeometry>,
 }
 
-/// The render mapping of one worker, rebuilt when its targets or the canvas aspect change.
+/// The render mapping of one worker, rebuilt when its targets, the canvas aspect or the canvas
+/// frame change.
 #[derive(Debug, Default)]
 struct RenderMap {
     topo_gen: Option<u64>,
     aspect: f32,
+    frame_gen: u64,
     targets: Vec<Mapped>,
 }
 
 impl RenderMap {
-    fn sync(&mut self, shared: &Shared, aspect: f32) {
-        if self.topo_gen == Some(shared.topo_gen()) && self.aspect == aspect {
+    fn sync(&mut self, shared: &Shared, aspect: f32, frame: Option<&CanvasFrame>, frame_gen: u64) {
+        if self.topo_gen == Some(shared.topo_gen()) && self.aspect == aspect && self.frame_gen == frame_gen {
             return;
         }
         let (targets, generation) = shared.targets();
@@ -53,11 +60,13 @@ impl RenderMap {
             .map(|t| Mapped {
                 name: t.name.clone(),
                 calibration: t.calibration,
-                positions: mapping::positions(&t.placement, t.led_count, &t.geometry, aspect),
+                positions: mapping::sample_positions(&t.placement, t.led_count, &t.geometry, aspect, frame),
+                geometry: Arc::clone(&t.geometry),
             })
             .collect();
         self.topo_gen = Some(generation);
         self.aspect = aspect;
+        self.frame_gen = frame_gen;
     }
 }
 
@@ -81,6 +90,10 @@ pub struct DeviceManager {
     config: RgbConfig,
     timing: Timing,
     aspect: f32,
+    /// How the canvas lies on the desktop (`None` while every device uses canvas coordinates).
+    frame: Option<CanvasFrame>,
+    /// Changes with every new `frame`, so the render maps are rebuilt.
+    frame_gen: u64,
     workers: Vec<Worker>,
     /// Stopped workers that are still turning their LEDs off.
     retiring: Vec<Handle>,
@@ -110,6 +123,8 @@ impl DeviceManager {
             config: config.clone(),
             timing,
             aspect: DEFAULT_ASPECT,
+            frame: None,
+            frame_gen: 0,
             workers: Vec::new(),
             retiring: Vec::new(),
             statuses: Vec::new(),
@@ -131,8 +146,9 @@ impl DeviceManager {
     pub fn update_config(&mut self, config: &RgbConfig) {
         let plan = spec::plan(config);
         // Keep the workers whose connection is unchanged; retire the others first, so that a
-        // replacement talking to the same peer can wait for its predecessor to finish. A worker
-        // whose thread ended unexpectedly (it cannot, short of a bug) is replaced as well.
+        // replacement talking to the same peer (for USB devices: any worker of the backend) can
+        // wait for its predecessors to finish. A worker whose thread ended unexpectedly (it
+        // cannot, short of a bug) is replaced as well.
         let (kept, removed): (Vec<Worker>, Vec<Worker>) = std::mem::take(&mut self.workers)
             .into_iter()
             .partition(|w| !w.handle.is_finished() && plan.workers.iter().any(|p| p.key == *w.handle.key()));
@@ -154,9 +170,14 @@ impl DeviceManager {
                 self.workers.push(worker);
                 continue;
             }
-            let predecessor = self.retiring.iter().rev().find(|h| h.key().same_peer(&wp.key)).map(|h| h.shared.clone());
+            let predecessors: Vec<Arc<Shared>> = self
+                .retiring
+                .iter()
+                .filter(|h| !h.is_finished() && wp.key.waits_for(h.key()))
+                .map(|h| h.shared.clone())
+                .collect();
             let shared = Shared::new(wp.key.clone(), specs.clone(), wp.settings, self.off, self.counter.clone());
-            match Handle::spawn(shared, self.timing.clone(), predecessor) {
+            match Handle::spawn(shared, self.timing.clone(), predecessors) {
                 Ok(handle) => {
                     self.workers.push(Worker { handle, map: RenderMap::default(), frame: Frame::default() });
                 }
@@ -171,6 +192,7 @@ impl DeviceManager {
                                 state: ConnectionState::Failed,
                                 led_count: None,
                                 error: Some(format!("cannot start a worker thread: {e}")),
+                                controller: None,
                             },
                         )
                     }));
@@ -216,7 +238,7 @@ impl DeviceManager {
             if !shared.is_active() {
                 continue;
             }
-            worker.map.sync(shared, self.aspect);
+            worker.map.sync(shared, self.aspect, self.frame.as_ref(), self.frame_gen);
             if worker.map.targets.is_empty() {
                 continue;
             }
@@ -234,7 +256,8 @@ impl DeviceManager {
     }
 
     /// Current status of every device: the configured devices in configuration order, followed
-    /// by OpenRGB controllers that were added automatically.
+    /// by OpenRGB controllers that were added automatically and those left out because a native
+    /// backend drives the device (`disabled`, with a warning as the error).
     #[must_use]
     pub fn devices(&self) -> Vec<DeviceStatus> {
         let mut configured = self.statuses.clone();
@@ -243,7 +266,7 @@ impl DeviceManager {
             for entry in worker.handle.shared.statuses() {
                 match entry.key {
                     StatusKey::Configured(index) => configured.push((index, entry.status)),
-                    StatusKey::Auto(_) => automatic.push(entry.status),
+                    StatusKey::Auto(_) | StatusKey::Native(_) => automatic.push(entry.status),
                 }
             }
         }
@@ -280,6 +303,19 @@ impl DeviceManager {
         all
     }
 
+    /// Tells the devices that the PC woke up from standby. Controllers that may have been reset
+    /// meanwhile and then show their own lighting until they are set up again (USB devices:
+    /// QMK keyboards, Roccat mice, Corsair coolers, HyperX microphones, Gigabyte Fusion 2
+    /// controllers) are opened and set up anew, and get the last frame (or black, while the
+    /// LEDs are off) again. Network devices keep their connection. Never blocks.
+    pub fn resumed(&self) {
+        for worker in &self.workers {
+            if worker.handle.key().is_usb() {
+                worker.handle.shared.request_reopen();
+            }
+        }
+    }
+
     /// Turns all LEDs off, closes every connection (WLED gets a final frame that hands the
     /// strip back after one second, the Razer session is deleted) and joins the worker threads,
     /// waiting at most about three seconds in total. Dropping the manager does the same.
@@ -301,16 +337,29 @@ impl DeviceManager {
         self.aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.1, 10.0) } else { DEFAULT_ASPECT };
     }
 
+    /// Sets how the canvas `render` samples lies on the desktop, once a device is placed in
+    /// desktop coordinates (`position`): its desktop rectangle, the rectangle canvas
+    /// coordinates refer to and where it shows a picture. `None` (the default) keeps the
+    /// canvas coordinates of every device as they are. The LED positions are computed again
+    /// only when the frame changes.
+    pub fn set_canvas_frame(&mut self, frame: Option<&CanvasFrame>) {
+        if self.frame.as_ref() != frame {
+            self.frame = frame.cloned();
+            self.frame_gen = self.frame_gen.wrapping_add(1);
+        }
+    }
+
     /// The canvas position of every LED of every device that has a known LED count.
     pub fn led_positions(&mut self) -> Vec<DeviceLeds> {
         let mut out = Vec::new();
         for worker in &mut self.workers {
-            worker.map.sync(&worker.handle.shared, self.aspect);
+            worker.map.sync(&worker.handle.shared, self.aspect, self.frame.as_ref(), self.frame_gen);
             let backend = worker.handle.key().backend();
             out.extend(worker.map.targets.iter().map(|t| DeviceLeds {
                 name: t.name.clone(),
                 backend,
                 positions: t.positions.clone(),
+                geometry: (*t.geometry).clone(),
             }));
         }
         out

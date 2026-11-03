@@ -86,6 +86,13 @@ pub fn quicksave_file() -> PathBuf {
     data_dir().join("quicksave.json")
 }
 
+/// The crash recovery list of the daemon: what it changed on foreign windows and the desktop
+/// icons, undone by the next start.
+#[must_use]
+pub fn recovery_file() -> PathBuf {
+    data_dir().join("recovery.json")
+}
+
 /// The development override of the machine directory (`TESSERA_MACHINE_HOME`).
 ///
 /// Only debug builds honour it, and machine files found through it are applied without the

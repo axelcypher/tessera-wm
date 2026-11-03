@@ -26,8 +26,9 @@
 //! * [`layers`] — scenes: when a surface with image layers renders its background, composites
 //!   and looks at the cursor (the parallax math itself is `tessera_config::parallax`).
 //! * [`audio`] — FFT analysis (16 log bands, smoothing, auto gain, beat detection);
-//!   [`canvas`] — bilinear sampling of the RGB canvas and the workspace flash; [`schedule`] —
-//!   frame pacing and clocks.
+//!   [`canvas`] — bilinear sampling of the RGB canvas and the workspace flash; [`rgb_frame`] —
+//!   where the RGB canvas lies on the desktop for devices placed in desktop coordinates;
+//!   [`schedule`] — frame pacing and clocks.
 //! * [`widgets`] — widgets over the wallpaper (`[[wallpaper.widgets]]`): their placement per
 //!   monitor, their simulation per frame and their draw lists (the audio trace itself is
 //!   `tessera_config::trace`).
@@ -46,6 +47,8 @@
 //! | `fx-audio` | WASAPI loopback (MTA), only while needed | controller (status); shared analysis |
 //! | `fx-ipc` | tokio `current_thread` runtime with the named pipe server | controller |
 //! | `fx-daemon` | subscription to the window manager (0.5 s → 5 s reconnect) | controller |
+//! | `fx-config`, `fx-packages`, `fx-file-versions` | the file system work of the controller ([`offload`]): loading the configuration, scanning and watching the packages, the versions of image and video files | controller |
+//! | `fx-video` | Media Foundation decoding of one video, also every access to its file | render (frames) |
 //! | `fx-parent`, watchers | parent process wait, `notify` watchers | UI / controller |
 //!
 //! **Ownership choice.** Windows belong to the thread that creates them and their procedures run
@@ -80,10 +83,12 @@ pub mod gpu_guard;
 pub mod host;
 pub mod layers;
 pub mod monitors;
+pub mod offload;
 pub mod package;
 pub mod pause;
 pub mod plan;
 pub mod playlist;
+pub mod rgb_frame;
 pub mod schedule;
 pub mod service;
 pub mod shader;

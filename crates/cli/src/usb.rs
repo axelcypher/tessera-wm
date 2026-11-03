@@ -181,6 +181,44 @@ mod tests {
     }
 
     #[test]
+    fn hyperx_microphones_show_model_and_part() {
+        // A QuadCast S with HP ids as Windows lists it: the LED controller and the audio device.
+        let hid = |pid: u16, usage_page: u16, interface: u8, feature_len: u16| HidDevice {
+            vid: 0x03F0,
+            pid,
+            usage_page,
+            usage: 1,
+            interface: Some(interface),
+            manufacturer: "HP, Inc".into(),
+            product: "HyperX QuadCast S".into(),
+            feature_len,
+            ..HidDevice::default()
+        };
+        let hid = vec![hid(0x028C, 0xFF90, 0, 65), hid(0x028C, 0x000C, 1, 0), hid(0x0294, 0x000C, 3, 0)];
+        let usb = vec![
+            UsbDevice {
+                vid: 0x03F0,
+                pid: 0x0294,
+                interface: Some(0),
+                driver: "usbaudio".into(),
+                ..UsbDevice::default()
+            },
+            UsbDevice { vid: 0x0951, pid: 0x16DF, driver: "usbccgp".into(), ..UsbDevice::default() },
+        ];
+        let text = report(&hid, &usb);
+        let lines: Vec<&str> = text.lines().take(4).collect();
+        assert_eq!(
+            lines[1],
+            "  03f0:028c HyperX QuadCast S, LED controller: backend = \"hyperx-mic\" (2 LEDs: the upper and the lower \
+             zone)",
+            "{text}"
+        );
+        assert!(lines[2].starts_with("  03f0:0294 HyperX QuadCast S, audio device: no lights here; "), "{text}");
+        assert!(lines[3].starts_with("  0951:16df HyperX QuadCast: not controllable: "), "{text}");
+        assert_eq!(text.matches("03f0:028c HyperX").count(), 1, "listed once: {text}");
+    }
+
+    #[test]
     fn json_report() {
         let (hid, usb) = sample();
         let value = json(&hid, &usb);
@@ -195,5 +233,33 @@ mod tests {
         assert_eq!(value["hid"][0]["vid"], 0x046D);
         assert_eq!(value["hid"][3]["usage_page"], 0x0B);
         assert_eq!(value["usb"][0]["driver"], "WinUSB");
+    }
+
+    #[test]
+    fn fusion2_controllers_are_recognised() {
+        let hid = vec![HidDevice {
+            vid: 0x048D,
+            pid: 0x8297,
+            usage_page: 0xFF89,
+            usage: 0xCC,
+            product: "ITE Device(8595)".into(),
+            feature_len: 64,
+            ..HidDevice::default()
+        }];
+        let usb = vec![UsbDevice {
+            vid: 0x048D,
+            pid: 0x8297,
+            description: "USB Input Device".into(),
+            ..UsbDevice::default()
+        }];
+        let text = report(&hid, &usb);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[1],
+            "  048d:8297 Gigabyte RGB Fusion 2 controller (ITE 8297): backend = \"gigabyte-fusion2\" (zones D_LED1, \
+             D_LED2 and the board's fixed zones LED1–LED8; Tessera reads which board it is when it connects)",
+            "listed once: {text}"
+        );
+        assert!(text.contains("  048d:8297  ff89:00cc   -       0      0      64  ITE Device(8595)\n"), "{text}");
     }
 }

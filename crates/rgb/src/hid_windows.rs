@@ -2,7 +2,8 @@
 //! and writes with timeouts (a device that stops answering input or output reports does not
 //! block the worker), feature reports, and the list of all USB devices for the diagnostic.
 //!
-//! Feature reports (`HidD_SetFeature`, `HidD_GetFeature`, used for the Roccat mice) are
+//! Feature reports (`HidD_SetFeature`, `HidD_GetFeature`, used for the Roccat mice and the
+//! Gigabyte RGB Fusion 2 controllers) are
 //! synchronous and have no timeout of their own: a device that hangs in one blocks its worker
 //! until the system gives up. Shutting down is bounded all the same, since the manager joins
 //! the workers with a deadline.
@@ -22,12 +23,15 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
     HidD_GetFeature, HidD_GetHidGuid, HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
     HidD_SetFeature, HidP_GetCaps, PHIDP_PREPARSED_DATA,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_IO_PENDING, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     ReadFile, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::core::{GUID, HSTRING, PCWSTR, w};
 
@@ -238,6 +242,32 @@ pub(crate) fn usb_devices() -> io::Result<Vec<UsbDevice>> {
         });
     }
     Ok(out)
+}
+
+/// The mainboard's product name from the firmware (SMBIOS) tables, as Windows keeps it under
+/// `HKLM\HARDWARE\DESCRIPTION\System\BIOS` (only read).
+pub(crate) fn mainboard() -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut size = u32::try_from(size_of_val(&buf)).unwrap_or(0);
+    // SAFETY: key and value names are static NUL-terminated wide strings; the API writes at most
+    // `size` bytes into `buf` and stores the length it wrote in `size`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("HARDWARE\\DESCRIPTION\\System\\BIOS"),
+            w!("BaseBoardProduct"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&raw mut size),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    let name = String::from_utf16_lossy(&buf[..len]).trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 /// An open HID interface.

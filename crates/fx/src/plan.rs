@@ -11,7 +11,9 @@ use std::time::{Instant, SystemTime};
 
 use serde::Serialize;
 use tessera_config::RgbConfig;
-use tessera_config::fx::{Parallax, WallpaperLayer};
+use tessera_config::desktop_space::{CanvasView, DesktopCanvas};
+use tessera_config::fx::{MediaFit, MediaKind, Parallax, WallpaperLayer};
+use tessera_config::rgb_layout::CanvasFrame;
 use tessera_core::{MonitorInfo, Rect};
 use tessera_rgb::{DeviceLeds, DeviceStatus};
 
@@ -54,6 +56,26 @@ pub enum SurfaceKey {
     Span,
 }
 
+/// Where a surface lies in the desktop canvas (`span = "desktop"`, see
+/// [`tessera_config::desktop_space`]): its shaders get canvas coordinates, its scene layers are
+/// placed on the canvas and follow the cursor over the whole canvas, and it shares its time with
+/// the other surfaces of the canvas that show the same program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasPlacement {
+    /// The canvas: the bounding box of the monitors that share it (virtual desktop coordinates).
+    pub canvas: DesktopCanvas,
+    /// The part of the canvas this surface shows.
+    pub view: CanvasView,
+}
+
+impl CanvasPlacement {
+    /// The placement of a surface covering `area` (virtual desktop coordinates) in `canvas`.
+    #[must_use]
+    pub fn new(canvas: DesktopCanvas, area: Rect) -> Self {
+        Self { canvas, view: canvas.view(area) }
+    }
+}
+
 /// The image layers a surface draws over its program (a scene, see
 /// [`tessera_config::fx::WallpaperScene`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +103,21 @@ impl LayerPlan {
     }
 }
 
+/// An image or video as the background of a scene (see [`tessera_config::media`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaPlan {
+    /// Image or video.
+    pub kind: MediaKind,
+    /// The file (absolute) and its modification time when the plan was made, so that a replaced
+    /// file is loaded again.
+    pub key: ImageKey,
+    /// How the picture fills the surface (or, on the desktop canvas, the canvas).
+    pub fit: MediaFit,
+    /// The colour around the picture and behind transparent images (straight RGBA, 0..1); also
+    /// shown while the picture cannot be shown and there is no fallback program.
+    pub color: [f32; 4],
+}
+
 /// What one surface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfacePlan {
@@ -88,8 +125,12 @@ pub struct SurfacePlan {
     pub key: SurfaceKey,
     /// `monitor_index` passed to the shader.
     pub monitor_index: u32,
-    /// The program to run (the background of a scene).
-    pub program: Arc<Program>,
+    /// The program to run: the wallpaper, the background package of a scene, or the fallback of
+    /// an image or video. `None`: an image or video without a fallback.
+    pub program: Option<Arc<Program>>,
+    /// The image or video of the scene's background (shown instead of the program while it can
+    /// be shown).
+    pub media: Option<Arc<MediaPlan>>,
     /// Image layers over the program (`None` = the program alone).
     pub layers: Option<Arc<LayerPlan>>,
     /// Parameter values.
@@ -106,6 +147,11 @@ pub struct SurfacePlan {
     pub widgets: Vec<WidgetPlan>,
     /// Frame rate while a widget animates (`[wallpaper] fps`).
     pub widget_fps: u32,
+    /// Audio capture is on (`[wallpaper] audio`): audio widgets wait for audio. Without it they
+    /// do not look for it at all.
+    pub widget_audio: bool,
+    /// The surface's part of the desktop canvas (`None`: the surface is its own canvas).
+    pub canvas: Option<CanvasPlacement>,
 }
 
 /// A wallpaper program rendered straight into the RGB canvas (at a few thousand pixels),
@@ -129,6 +175,9 @@ pub struct ProxyPlan {
     pub region: [f32; 4],
     /// Workspace inputs of the shader.
     pub workspace: WorkspaceInputs,
+    /// The surface's part of the desktop canvas, so that the LEDs see the same picture and time
+    /// as the monitor.
+    pub canvas: Option<CanvasPlacement>,
 }
 
 /// What the RGB canvas shows.
@@ -191,6 +240,9 @@ pub struct RgbPlan {
     pub fps: u32,
     /// The latest workspace flash.
     pub flash: Option<FlashPlan>,
+    /// Where the canvas lies on the desktop, for devices placed in desktop coordinates
+    /// (`None` while every device uses canvas coordinates; see [`crate::rgb_frame`]).
+    pub frame: Option<CanvasFrame>,
 }
 
 /// The complete desired render state.
@@ -268,7 +320,8 @@ pub fn effective_scale(render_scale: f32, max_height: u32, height: u32) -> f32 {
 pub struct WindowConfig {
     /// Create wallpaper windows.
     pub enabled: bool,
-    /// One window spanning all monitors.
+    /// One window spanning all monitors (`span = true`; the desktop canvas uses a window per
+    /// monitor).
     pub span: bool,
     /// Poll window coverage once per second (fallback without the daemon).
     pub poll_coverage: bool,
@@ -353,6 +406,10 @@ pub struct Telemetry {
     /// The canvas position of every LED (from `DeviceManager::led_positions`, refreshed like
     /// `devices`), for `tesserac fx devices --leds`.
     pub leds: Vec<DeviceLeds>,
+    /// The last canvas image the devices were fed (refreshed like `devices`; `None` while the
+    /// LEDs are off), for the live preview of the settings app's device layout.
+    #[serde(skip)]
+    pub canvas_image: Option<crate::canvas::CpuImage>,
 }
 
 /// GPU state.
@@ -425,6 +482,34 @@ pub struct SurfaceTelemetry {
     pub layer_errors: Vec<String>,
     /// The widgets drawn on the surface.
     pub widgets: Vec<WidgetTelemetry>,
+    /// The image or video background.
+    pub media: Option<MediaTelemetry>,
+}
+
+/// The state of an image or video background.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MediaTelemetry {
+    /// `loading`, `shown` (an image), `playing` or `paused` (a video), or `failed` (the fallback
+    /// is shown).
+    pub state: &'static str,
+    /// The size of the picture in pixels, once known.
+    pub size: Option<[u32; 2]>,
+    /// The frame rate of a video.
+    pub fps: Option<f64>,
+    /// How a video is decoded: `hardware` (on the GPU) or `software`.
+    pub decoder: Option<&'static str>,
+    /// Why the picture cannot be shown.
+    pub error: Option<String>,
+}
+
+/// An image or video that cannot be shown (reported once per file version by the render
+/// thread, for the `media-error` notification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaNotice {
+    /// The file.
+    pub path: PathBuf,
+    /// Why.
+    pub error: String,
 }
 
 #[cfg(test)]

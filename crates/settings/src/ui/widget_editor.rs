@@ -9,15 +9,20 @@ use std::time::Duration;
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Pos2, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use serde::de::DeserializeOwned;
 use tessera_config::bar::BarMonitor;
-use tessera_config::trace::{Trace, TraceSettings, TraceState, simulated_input};
+use tessera_config::trace::{Trace, TraceSettings, TraceState, glow_radius, simulated_input};
 use tessera_config::widget::{
-    AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, SILENCE_TIMEOUT_RANGE, THICKNESS_RANGE,
-    TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
+    AMPLITUDE_RANGE, DOT_SIZE_RANGE, DotAfterSilence, MAX_WIDGETS, POSITION_RANGE, SILENCE_TIMEOUT_RANGE, SPEED_RANGE,
+    THICKNESS_RANGE, TraceDirection, TraceMode, WallpaperWidget, WidgetKind,
 };
+use tessera_core::snapshot::MonitorSnapshot;
 use toml::{Table, Value};
 
 use crate::keypath::{KeyPath, Seg};
 
+use crate::choices::Source;
+
+use super::monitor_list;
+use super::theme;
 use super::widgets::{self, Ctx, ElementOp, MenuItem};
 
 /// Width of the preview in points (at most).
@@ -106,18 +111,18 @@ const fn kind_label(kind: WidgetKind) -> &'static str {
     }
 }
 
-/// The monitors as a short text: "all monitors", "monitor 1", "monitors 0, primary".
+/// The monitors as a short text, as every monitor list shows it ([`monitor_list::summary`]):
+/// "all monitors", "monitor 1", "monitor 0, the primary monitor".
 fn monitors_text(monitors: &[BarMonitor]) -> String {
-    let one = |m: &BarMonitor| match m {
-        BarMonitor::Index(i) => i.to_string(),
-        BarMonitor::Primary => "primary".to_owned(),
-        BarMonitor::Name(n) => format!("\"{n}\""),
-    };
-    match monitors {
-        [] => "all monitors".to_owned(),
-        [m] => format!("monitor {}", one(m)),
-        many => format!("monitors {}", many.iter().map(one).collect::<Vec<_>>().join(", ")),
-    }
+    let values = monitors
+        .iter()
+        .map(|m| match m {
+            BarMonitor::Index(i) => Value::Integer(i64::try_from(*i).unwrap_or(i64::MAX)),
+            BarMonitor::Primary => Value::String("primary".into()),
+            BarMonitor::Name(n) => Value::String(n.clone()),
+        })
+        .collect();
+    monitor_list::summary(monitor_list::Form::List, Some(&Value::Array(values)))
 }
 
 /// A slider value as written to the file: rounded to `decimals`.
@@ -126,18 +131,20 @@ fn rounded(v: f32, decimals: i32) -> Value {
     Value::Float((f64::from(v) * k).round() / k)
 }
 
-/// A slider that stores its value at `path` (one undo step per drag).
-fn slider(
-    ui: &mut Ui,
-    ctx: &mut Ctx<'_>,
-    path: &KeyPath,
-    current: f32,
-    range: std::ops::RangeInclusive<f32>,
-    suffix: &str,
-) {
+/// A slider over a range of [`tessera_config::widget`] (the one the configuration allows) that
+/// stores its value at `path` (one undo step per drag). A value outside the range is shown as it
+/// is and only changed when the slider is used (the problems list reports it).
+fn slider(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: f32, range: (f32, f32), suffix: &str) {
     let mut v = current;
-    let resp = ui.add(egui::Slider::new(&mut v, range).max_decimals(2).suffix(suffix));
-    if resp.changed() {
+    // Ranges over orders of magnitude (speed 0.01–2, thickness 0.5–20) are logarithmic.
+    let logarithmic = range.0 > 0.0 && range.1 / range.0 >= 20.0;
+    let slider = egui::Slider::new(&mut v, range.0..=range.1)
+        .clamping(egui::SliderClamping::Edits)
+        .logarithmic(logarithmic)
+        .max_decimals(2)
+        .suffix(suffix);
+    let resp = ui.add(slider);
+    if resp.changed() && v.to_bits() != current.to_bits() {
         ctx.set(path, rounded(v, 3));
     }
     if resp.drag_stopped() || resp.lost_focus() {
@@ -145,10 +152,13 @@ fn slider(
     }
 }
 
+/// The range of the values from 0 to 1 (glow, opacity, sensitivity, jitter, silence threshold).
+const UNIT: (f32, f32) = (0.0, 1.0);
+
 /// A combo box of fixed choices stored as text.
 fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options: &[(&str, &str)]) {
     let shown = options.iter().find(|(v, _)| *v == current).map_or(current, |(_, label)| *label);
-    egui::ComboBox::from_id_salt(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+    widgets::combo(path).selected_text(shown).width(200.0).show_ui(ui, |ui| {
         for (value, label) in options {
             if ui.selectable_label(*value == current, *label).clicked() && *value != current {
                 ctx.set(path, Value::String((*value).to_owned()));
@@ -157,24 +167,17 @@ fn choice(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &str, options
     });
 }
 
-/// The monitors the window manager reports: index and name.
-fn known_monitors(ctx: &Ctx<'_>) -> Vec<(usize, String)> {
-    ctx.live
-        .snapshot
-        .as_ref()
-        .map(|s| s.monitors.iter().map(|m| (m.index, m.alias.clone().unwrap_or_else(|| m.name.clone()))).collect())
-        .unwrap_or_default()
-}
-
-/// The size of a monitor in pixels (the first one when `index` is not reported).
-fn monitor_size(ctx: &Ctx<'_>, index: Option<usize>) -> [f32; 2] {
-    let snapshot = ctx.live.snapshot.as_ref();
-    let monitors = snapshot.map(|s| s.monitors.as_slice()).unwrap_or_default();
+/// The size of a monitor in pixels and its DPI scale (1.0 = 96 DPI, clamped like the renderer
+/// does): the monitor `index`, else the first one reported, else 1920×1080 at 100 %.
+fn monitor_geometry(monitors: &[MonitorSnapshot], index: Option<usize>) -> ([f32; 2], f32) {
     index
         .and_then(|i| monitors.iter().find(|m| m.index == i))
         .or_else(|| monitors.first())
         .filter(|m| m.rect.width > 0 && m.rect.height > 0)
-        .map_or(PREVIEW_MONITOR, |m| [m.rect.width as f32, m.rect.height as f32])
+        .map_or((PREVIEW_MONITOR, 1.0), |m| {
+            let scale = if m.dpi > 0 { (m.dpi as f32 / 96.0).clamp(0.5, 4.0) } else { 1.0 };
+            ([m.rect.width as f32, m.rect.height as f32], scale)
+        })
 }
 
 /// What a "⋯" menu of a widget does.
@@ -276,52 +279,67 @@ fn editor_body(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor) {
             RichText::new(
                 "Wallpapers are off ([wallpaper] enabled = false): widgets are drawn over them, so they do not show.",
             )
-            .color(widgets::WARNING),
+            .color(widgets::warning()),
         );
     }
-    let size = monitor_size(
-        ctx,
+    if widget.uses_audio() && !ctx.value(&wp.key("audio")).and_then(|v| v.as_bool()).unwrap_or(true) {
+        ui.label(
+            RichText::new(
+                "Audio capture is off ([wallpaper] audio = false): this widget never draws a line and does not \
+                 look for audio.",
+            )
+            .color(widgets::warning()),
+        );
+    }
+    let monitors = ctx.live.snapshot.as_ref().map(|s| s.monitors.as_slice()).unwrap_or_default();
+    let monitor = monitor_geometry(
+        monitors,
         widget.monitors.iter().find_map(|m| match m {
             BarMonitor::Index(i) => Some(*i),
             _ => None,
         }),
     );
-    preview(ui, ctx, editor, index, &widget, &path, size);
+    preview(ui, ctx, editor, index, &widget, &path, monitor);
     ui.add_enabled_ui(!ctx.locked(&path), |ui| settings(ui, ctx, &path, &widget));
 }
 
 /// The "New widget" row: a kind, a monitor and **Add widget**.
 fn new_widget_row(ui: &mut Ui, ctx: &mut Ctx<'_>, editor: &mut WidgetEditor, list: &KeyPath, len: usize) {
-    let monitors = known_monitors(ctx);
+    // The connected monitors (from the window manager, else the FX service); none are made up.
+    let found = crate::choices::choices(Source::MonitorIndex, &list.index(len).key("monitors"), &ctx.known());
+    let monitors: Vec<(usize, String)> = found
+        .items
+        .iter()
+        .filter_map(|c| c.value.as_integer().and_then(|i| usize::try_from(i).ok()).map(|i| (i, c.label.clone())))
+        .collect();
     let mut add = false;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
+    widgets::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label("New widget:");
-            egui::ComboBox::from_id_salt("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(
-                ui,
-                |ui| {
-                    for kind in WidgetKind::ALL {
-                        ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
-                    }
-                },
-            );
+            widgets::combo("new-widget-kind").selected_text(kind_label(editor.new_kind)).show_ui(ui, |ui| {
+                for kind in WidgetKind::ALL {
+                    ui.selectable_value(&mut editor.new_kind, kind, kind_label(kind));
+                }
+            });
             ui.label("on");
             let shown = match editor.new_monitor {
                 None => "all monitors".to_owned(),
                 Some(i) => monitors
                     .iter()
                     .find(|(m, _)| *m == i)
-                    .map_or_else(|| format!("monitor {i}"), |(m, name)| format!("monitor {m}: {name}")),
+                    .map_or_else(|| format!("monitor {i}"), |(_, label)| format!("monitor {label}")),
             };
-            egui::ComboBox::from_id_salt("new-widget-monitor").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+            let combo = widgets::combo("new-widget-monitor").selected_text(shown).width(220.0);
+            let resp = combo.show_ui(ui, |ui| {
                 ui.selectable_value(&mut editor.new_monitor, None, "all monitors");
-                let choices: Vec<(usize, String)> =
-                    if monitors.is_empty() { (0..3).map(|i| (i, String::new())).collect() } else { monitors.clone() };
-                for (i, name) in choices {
-                    let label = if name.is_empty() { format!("monitor {i}") } else { format!("monitor {i}: {name}") };
-                    ui.selectable_value(&mut editor.new_monitor, Some(i), label);
+                for (i, label) in &monitors {
+                    ui.selectable_value(&mut editor.new_monitor, Some(*i), format!("monitor {label}"));
                 }
             });
+            if monitors.is_empty() {
+                // Single monitors are chosen below once the widget is added.
+                resp.response.on_hover_text(found.note.as_deref().unwrap_or(crate::strings::NEEDS_DAEMON));
+            }
             let full = len >= MAX_WIDGETS;
             let button = ui.add_enabled(!full, egui::Button::new("Add widget"));
             let button = if full {
@@ -372,7 +390,7 @@ fn preview(
     index: usize,
     widget: &WallpaperWidget,
     path: &KeyPath,
-    monitor: [f32; 2],
+    (monitor, dpi_scale): ([f32; 2], f32),
 ) {
     let width = ui.available_width().clamp(160.0, PREVIEW_WIDTH);
     let (rect, response) =
@@ -403,14 +421,19 @@ fn preview(
     preview.time += f64::from(dt);
     preview.trace.step(dt, &simulated_input(preview.time), monitor);
 
-    // Geometry in monitor pixels, scaled into the preview.
+    // Geometry in monitor pixels, scaled into the preview. The sizes given in pixels at 100 %
+    // (thickness, glow, dot) grow with the monitor's DPI scale as on the wallpaper, then shrink
+    // with the zoom of the preview.
     let k = rect.width() / monitor[0];
+    let scale = k * dpi_scale;
     let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
     let color = widget.color.to_f32();
     let opacity = widget.opacity.clamp(0.0, 1.0);
-    let half = (widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1) * k / 2.0).max(0.5);
+    let thickness = widget.thickness.clamp(THICKNESS_RANGE.0, THICKNESS_RANGE.1);
+    let half = (thickness * scale / 2.0).max(0.5);
     let glow = widget.glow.clamp(0.0, 1.0);
-    let glow_radius = (8.0 + widget.thickness) * k;
+    // The renderer's formula, at the scale of the preview.
+    let glow_radius = glow_radius(thickness, glow, scale);
     if widget.enabled && opacity > 0.0 {
         let mut segments = Vec::new();
         preview.trace.segments(monitor, &mut segments);
@@ -425,7 +448,7 @@ fn preview(
             }
             painter.add(Shape::line(points, Stroke::new(2.0 * half, color32(color, opacity))));
         }
-        let dot = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * k / 2.0;
+        let dot = widget.dot_size.clamp(DOT_SIZE_RANGE.0, DOT_SIZE_RANGE.1) * scale / 2.0;
         if dot > 0.0
             && let Some((p, alpha)) = preview.trace.dot(monitor)
         {
@@ -474,71 +497,10 @@ fn preview(
     }
 }
 
-/// The editor of the monitors a widget is shown on.
-fn monitors_editor(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, current: &[BarMonitor]) {
-    let known = known_monitors(ctx);
-    let indices: Vec<(usize, String)> =
-        if known.is_empty() { (0..3).map(|i| (i, String::new())).collect() } else { known };
-    let store = |ctx: &mut Ctx<'_>, list: &[BarMonitor]| {
-        if list.is_empty() {
-            ctx.reset(path);
-        } else {
-            let values = list
-                .iter()
-                .map(|m| match m {
-                    BarMonitor::Index(i) => Value::Integer(i64::try_from(*i).unwrap_or(0)),
-                    BarMonitor::Primary => Value::String("primary".into()),
-                    BarMonitor::Name(n) => Value::String(n.clone()),
-                })
-                .collect();
-            ctx.set(path, Value::Array(values));
-        }
-    };
-    ui.vertical(|ui| {
-        let mut all = current.is_empty();
-        if ui.checkbox(&mut all, "every monitor").changed() {
-            if all {
-                store(ctx, &[]);
-            } else {
-                store(ctx, &[BarMonitor::Index(indices.first().map_or(0, |(i, _)| *i))]);
-            }
-        }
-        if !all {
-            ui.horizontal_wrapped(|ui| {
-                for (i, name) in &indices {
-                    let mut on = current.contains(&BarMonitor::Index(*i));
-                    let label = if name.is_empty() { format!("{i}") } else { format!("{i}: {name}") };
-                    if ui.checkbox(&mut on, label).changed() {
-                        let mut list: Vec<BarMonitor> =
-                            current.iter().filter(|m| **m != BarMonitor::Index(*i)).cloned().collect();
-                        if on {
-                            list.push(BarMonitor::Index(*i));
-                        }
-                        // The last monitor stays (an empty list would mean every monitor).
-                        if !list.is_empty() {
-                            store(ctx, &list);
-                        }
-                    }
-                }
-            });
-            let named: Vec<&BarMonitor> = current.iter().filter(|m| !matches!(m, BarMonitor::Index(_))).collect();
-            if !named.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "Also by name: {}",
-                        named.iter().map(|m| monitors_text(std::slice::from_ref(*m))).collect::<Vec<_>>().join(", ")
-                    ))
-                    .weak(),
-                );
-            }
-        }
-    });
-}
-
 /// The settings of a widget.
 #[allow(clippy::too_many_lines)]
 fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget) {
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     widgets::grid(ui, (path, "widget"), |ui| {
         let p = path.key("name");
         widgets::row(
@@ -561,11 +523,11 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Monitors",
             Some("Where the widget is drawn."),
             Some("Monitor indices as in `tesserac state`; the file also takes \"primary\" and monitor names."),
-            |ui, ctx| monitors_editor(ui, ctx, &p, &w.monitors),
+            |ui, ctx| monitor_list::editor(ui, ctx, &p, monitor_list::Form::List),
         );
     });
 
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     ui.label(RichText::new("Line").strong());
     widgets::grid(ui, (path, "line"), |ui| {
         let p = path.key("position");
@@ -582,14 +544,17 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                 let mut stopped = false;
                 ui.horizontal(|ui| {
                     for (v, axis) in pos.iter_mut().zip(["x", "y"]) {
+                        let before = *v;
+                        // Outside 0–1 is off the monitor; a value outside the range stays until edited.
                         let resp = ui.add(
                             egui::DragValue::new(v)
-                                .range(0.0..=1.0)
+                                .range(POSITION_RANGE.0..=POSITION_RANGE.1)
+                                .clamp_existing_to_range(false)
                                 .speed(0.005)
                                 .max_decimals(3)
                                 .prefix(format!("{axis} ")),
                         );
-                        changed |= resp.changed();
+                        changed |= resp.changed() && v.to_bits() != before.to_bits();
                         stopped |= resp.drag_stopped() || resp.lost_focus();
                     }
                 });
@@ -612,7 +577,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             |ui, ctx| {
                 let named = w.direction.name();
                 let shown = named.map_or_else(|| format!("{}°", w.direction.degrees()), str::to_owned);
-                egui::ComboBox::from_id_salt((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
+                widgets::combo((path, "direction")).selected_text(shown).show_ui(ui, |ui| {
                     for name in ["left", "right", "up", "down"] {
                         if ui.selectable_label(named == Some(name), name).clicked() && named != Some(name) {
                             ctx.set(&p, Value::String(name.to_owned()));
@@ -623,9 +588,16 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
                     }
                 });
                 if let TraceDirection::Degrees(_) = w.direction {
-                    let mut deg = w.direction.degrees();
-                    let resp = ui.add(egui::DragValue::new(&mut deg).range(0.0..=359.0).speed(1.0).suffix("°"));
-                    if resp.changed() {
+                    let before = w.direction.degrees();
+                    let mut deg = before;
+                    let resp = ui.add(
+                        egui::DragValue::new(&mut deg)
+                            .range(0.0..=359.9)
+                            .clamp_existing_to_range(false)
+                            .speed(1.0)
+                            .suffix("°"),
+                    );
+                    if resp.changed() && deg.to_bits() != before.to_bits() {
                         ctx.set(&p, rounded(deg, 1));
                     }
                     if resp.drag_stopped() || resp.lost_focus() {
@@ -642,7 +614,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Speed",
             Some("Monitor widths per second: 0.2 crosses the screen in 5 seconds."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.speed, 0.02..=1.0, " widths/s"),
+            |ui, ctx| slider(ui, ctx, &p, w.speed, SPEED_RANGE, " widths/s"),
         );
         let p = path.key("amplitude");
         widgets::row_with_help(
@@ -652,26 +624,26 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Height",
             Some("How far the dot jumps at most, as a fraction of the monitor height."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE.0..=AMPLITUDE_RANGE.1, ""),
+            |ui, ctx| slider(ui, ctx, &p, w.amplitude, AMPLITUDE_RANGE, ""),
         );
         let p = path.key("color");
         let current = ctx.value(&p).or_else(|| Some(Value::String(w.color.to_hex())));
         widgets::row(ui, ctx, &p, "Colour", None, |ui, ctx| widgets::edit_color(ui, ctx, &p, current.as_ref()));
         let p = path.key("thickness");
         widgets::row(ui, ctx, &p, "Thickness", Some("Pixels at 100 % scaling."), |ui, ctx| {
-            slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE.0..=10.0, " px");
+            slider(ui, ctx, &p, w.thickness, THICKNESS_RANGE, " px");
         });
         let p = path.key("glow");
-        widgets::row(ui, ctx, &p, "Glow", Some("0 = no glow."), |ui, ctx| slider(ui, ctx, &p, w.glow, 0.0..=1.0, ""));
+        widgets::row(ui, ctx, &p, "Glow", Some("0 = no glow."), |ui, ctx| slider(ui, ctx, &p, w.glow, UNIT, ""));
         let p = path.key("dot_size");
         widgets::row(ui, ctx, &p, "Dot size", Some("Diameter in pixels at 100 % scaling; 0 = no dot."), |ui, ctx| {
-            slider(ui, ctx, &p, w.dot_size, DOT_SIZE_RANGE.0..=24.0, " px");
+            slider(ui, ctx, &p, w.dot_size, DOT_SIZE_RANGE, " px");
         });
         let p = path.key("opacity");
-        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, 0.0..=1.0, ""));
+        widgets::row(ui, ctx, &p, "Opacity", None, |ui, ctx| slider(ui, ctx, &p, w.opacity, UNIT, ""));
     });
 
-    ui.add_space(8.0);
+    ui.add_space(theme::GAP_L);
     ui.label(RichText::new("Music").strong());
     widgets::grid(ui, (path, "music"), |ui| {
         let p = path.key("mode");
@@ -684,7 +656,10 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             ctx,
             &p,
             "Reacts to",
-            Some("Beat: a heart beat pulse per beat. Level: the dot follows the loudness."),
+            Some(
+                "Beat: a heart beat pulse per beat. Loudness: the dot follows the loudness; better for music whose \
+                 pulses do not match the beat (trap, trance with an off-beat bass).",
+            ),
             None,
             |ui, ctx| choice(ui, ctx, &p, mode, &[("beat", "the beat (heart beats)"), ("level", "the loudness")]),
         );
@@ -696,7 +671,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Sensitivity",
             Some("Higher: weaker beats count and the pulses get taller."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.sensitivity, 0.0..=1.0, ""),
+            |ui, ctx| slider(ui, ctx, &p, w.sensitivity, UNIT, ""),
         );
         let p = path.key("jitter");
         widgets::row_with_help(
@@ -706,7 +681,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Jitter",
             Some("A little unrest of the line with the loudness between beats; 0 = flat."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.jitter, 0.0..=1.0, ""),
+            |ui, ctx| slider(ui, ctx, &p, w.jitter, UNIT, ""),
         );
         let p = path.key("silence_threshold");
         widgets::row_with_help(
@@ -716,7 +691,7 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Silence below",
             Some("Loudness under which it counts as silence (0.08 ≈ -55 dB)."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.silence_threshold, 0.0..=0.5, ""),
+            |ui, ctx| slider(ui, ctx, &p, w.silence_threshold, UNIT, ""),
         );
         let p = path.key("silence_timeout");
         widgets::row_with_help(
@@ -726,9 +701,13 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
             "Stop after",
             Some("Seconds of silence until no new line is drawn; the rest runs out. 3–5 s look best."),
             None,
-            |ui, ctx| slider(ui, ctx, &p, w.silence_timeout, SILENCE_TIMEOUT_RANGE.0..=10.0, " s"),
+            |ui, ctx| slider(ui, ctx, &p, w.silence_timeout, SILENCE_TIMEOUT_RANGE, " s"),
         );
+        // Only with a dot (dot size above 0), unless it is set anyway.
         let p = path.key("dot_after_silence");
+        if w.dot_size <= 0.0 && ctx.value(&p).is_none() {
+            return;
+        }
         let dot = match w.dot_after_silence {
             DotAfterSilence::Keep => "keep",
             DotAfterSilence::Fade => "fade",
@@ -742,7 +721,59 @@ fn settings(ui: &mut Ui, ctx: &mut Ctx<'_>, path: &KeyPath, w: &WallpaperWidget)
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+    use crate::ui::test_support::{doc, render, shows, snapshot};
+    use crate::ui::widgets::{Live, UiState};
+
+    /// C6/C12: the sliders cover the ranges the configuration allows and nothing is clamped by
+    /// showing it: allowed values beyond the old slider ends (speed 1.5, thickness 15, dot size
+    /// 30, timeout 20, threshold 0.8, position 1.4) and values outside the ranges stay.
+    #[test]
+    fn widget_values_are_kept_by_showing_them() {
+        for text in [
+            "speed = 1.5\nthickness = 15.0\ndot_size = 30.0\nsilence_timeout = 20.0\nsilence_threshold = 0.8\n\
+             position = [1.4, -0.3]\ndirection = 359.5\n",
+            "speed = 5.0\nthickness = 50.0\ndot_size = -1.0\nopacity = 2.0\nposition = [3.0, 0.5]\ndirection = 720.0\n",
+        ] {
+            let mut d =
+                doc(&format!("[wallpaper]\nenabled = true\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n{text}"));
+            let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+            assert!(shows(&texts, "Speed") && shows(&texts, "Dot position"), "{texts:?}");
+            assert!(!d.is_dirty(), "{text}");
+        }
+    }
+
+    /// C18, P6v9-N4: the monitors of a widget are the one monitor list editor: the `[[monitors]]`
+    /// names and the connected monitors, "primary" and the entries of the file; none are made up.
+    #[test]
+    fn widget_monitors_come_from_the_known_monitors() {
+        let text = "[[monitors]]\nname = \"left\"\n[[wallpaper.widgets]]\nkind = \"audio-trace\"\n\
+                    monitors = [1, \"primary\", \"tv\"]\n";
+        let mut d = doc(text);
+        let live = Live { snapshot: Some(snapshot(&["DELL", "LG"])), ..Live::default() };
+        let texts = render(&mut d, &mut UiState::default(), &live, editor);
+        for shown in ["left", "0: DELL", "1: LG", "the primary monitor", "\"tv\"", "these:"] {
+            assert!(shows(&texts, shown), "{shown}: {texts:?}");
+        }
+        let texts = render(&mut d, &mut UiState::default(), &Live::default(), editor);
+        assert!(!shows(&texts, "0: DELL") && !shows(&texts, "1: Monitor"), "no made-up indices: {texts:?}");
+        assert!(shows(&texts, "left") && shows(&texts, "monitor 1"), "{texts:?}");
+        assert!(!d.is_dirty());
+    }
+
+    /// What the dot does after the silence is only asked with a dot.
+    #[test]
+    fn the_dot_options_need_a_dot() {
+        let texts = |extra: &str| {
+            let mut d = doc(&format!("[[wallpaper.widgets]]\nkind = \"audio-trace\"\n{extra}"));
+            render(&mut d, &mut UiState::default(), &Live::default(), editor)
+        };
+        assert!(shows(&texts(""), "Dot after silence"));
+        assert!(!shows(&texts("dot_size = 0.0\n"), "Dot after silence"));
+        assert!(shows(&texts("dot_size = 0.0\ndot_after_silence = \"hide\"\n"), "Dot after silence"), "set anyway");
+    }
 
     #[test]
     fn widget_tables_are_read_with_defaults() {
@@ -760,7 +791,7 @@ mod tests {
         assert_eq!(w.glow, WallpaperWidget::default().glow, "unusable values fall back to the default");
         assert_eq!(w.dot_after_silence, DotAfterSilence::Fade);
         assert_eq!(widget_of(&Value::Table(Table::new())), WallpaperWidget::default());
-        assert_eq!(monitors_text(&w.monitors), "monitors 1, primary");
+        assert_eq!(monitors_text(&w.monitors), "monitor 1, the primary monitor");
         assert_eq!(monitors_text(&[]), "all monitors");
     }
 
@@ -777,6 +808,35 @@ mod tests {
         let segments = [[0.0, 0.0, 1.0, 0.0], [1.0, 0.0, 2.0, 1.0], [5.0, 5.0, 6.0, 5.0]];
         assert_eq!(polylines(&segments), [vec![[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]], vec![[5.0, 5.0], [6.0, 5.0]]]);
         assert!(polylines(&[]).is_empty());
+    }
+
+    /// The preview stands for the widget's monitor with its DPI scale (clamped like the
+    /// renderer's), so that line, glow and dot keep their size relative to the monitor.
+    #[test]
+    fn the_preview_uses_the_monitor_size_and_dpi() {
+        let monitor = |index: usize, width: i32, height: i32, dpi: u32| MonitorSnapshot {
+            index,
+            id: format!("M{index}"),
+            name: format!("Monitor {index}"),
+            alias: None,
+            rect: tessera_core::Rect::new(0, 0, width, height),
+            work_area: tessera_core::Rect::new(0, 0, width, height),
+            dpi,
+            focused_workspace: 0,
+            workspaces: Vec::new(),
+        };
+        let monitors = [monitor(0, 2560, 1440, 120), monitor(1, 3840, 2160, 192), monitor(2, 800, 600, 0)];
+        assert_eq!(monitor_geometry(&monitors, Some(1)), ([3840.0, 2160.0], 2.0));
+        assert_eq!(monitor_geometry(&monitors, Some(7)), ([2560.0, 1440.0], 1.25), "the first one");
+        assert_eq!(monitor_geometry(&monitors, None), ([2560.0, 1440.0], 1.25));
+        assert_eq!(monitor_geometry(&monitors, Some(2)), ([800.0, 600.0], 1.0), "no DPI reported");
+        assert_eq!(monitor_geometry(&[monitor(0, 1920, 1080, 960)], None).1, 4.0, "clamped");
+        assert_eq!(monitor_geometry(&[], Some(0)), (PREVIEW_MONITOR, 1.0), "no window manager");
+        // At 200 % the line of a 3840 px wide monitor in a 640 px wide preview: 2.5 px × 2 / 6.
+        let (size, dpi_scale) = monitor_geometry(&monitors, Some(1));
+        let scale = 640.0 / size[0] * dpi_scale;
+        assert!((2.5 * scale - 2.5 * 2.0 / 6.0).abs() < 1e-6);
+        assert!((glow_radius(2.5, 1.0, scale) - glow_radius(2.5, 1.0, 2.0) / 6.0).abs() < 1e-5);
     }
 
     /// The preview runs the renderer's simulation: with the made-up beat it draws a line.

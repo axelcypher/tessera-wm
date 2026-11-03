@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use tessera_config::community::{CommunityStatus, format_time, relative_time};
+use tessera_config::desktop_icons::DesktopIconsStatus;
 use tessera_core::StateSnapshot;
 use tessera_core::command::CommandSpec;
 use tessera_core::snapshot::WindowSnapshot;
@@ -94,6 +95,45 @@ pub fn time(t: u64, now: u64) -> String {
     format!("{} ({})", format_time(t), relative_time(t, now))
 }
 
+/// `tesserac desktop-icons`.
+#[must_use]
+pub fn desktop_icons_status(s: &DesktopIconsStatus) -> String {
+    let mut out = String::new();
+    let state = if s.paused {
+        "as Windows draws them (Tessera is paused)".to_owned()
+    } else if s.hidden {
+        "hidden (show-desktop-icons shows them)".to_owned()
+    } else if s.auto_hidden {
+        "faded out by auto-hide (move the mouse onto the desktop)".to_owned()
+    } else if s.opacity < 100 && s.opacity_supported {
+        format!("shown at {} %", s.opacity)
+    } else {
+        "shown".to_owned()
+    };
+    let _ = writeln!(out, "desktop icons: {state}");
+    let opacity = if s.opacity_supported {
+        format!("{} %", s.opacity)
+    } else {
+        format!("{} % configured, not available on this system (only shown and hidden)", s.opacity)
+    };
+    let _ = writeln!(out, "opacity:       {opacity}");
+    let auto = if s.auto_hide {
+        format!("after {} s without activity over the desktop", s.auto_hide_delay_ms as f64 / 1000.0)
+    } else {
+        "off".to_owned()
+    };
+    let _ = writeln!(out, "auto-hide:     {auto}");
+    let now = if s.visible { format!("shown, alpha {}", s.alpha) } else { "hidden".to_owned() };
+    let _ = writeln!(out, "requested:     {now}");
+    if let Some(p) = &s.problem {
+        let _ = writeln!(out, "problem:       {p}");
+    }
+    if s.locked {
+        let _ = writeln!(out, "policy:        desktop_icons.hidden is locked (the commands are refused)");
+    }
+    out
+}
+
 /// `tesserac rules community`.
 #[must_use]
 pub fn community_status(s: &CommunityStatus, now: u64) -> String {
@@ -106,7 +146,8 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
     let _ = writeln!(out, "community rules: {state}");
     let _ = writeln!(out, "source:          {}", s.url);
     let excluded = if s.excluded > 0 { format!(", {} excluded", s.excluded) } else { String::new() };
-    let _ = writeln!(out, "rules:           {} from {} applications{excluded}", s.rules, s.entries);
+    let preparing = if s.preparing { " (being updated)" } else { "" };
+    let _ = writeln!(out, "rules:           {} from {} applications{excluded}{preparing}", s.rules, s.entries);
     let never = || "never".to_owned();
     let _ = writeln!(out, "downloaded:      {}", s.downloaded_at.map_or_else(never, |t| time(t, now)));
     let _ = writeln!(out, "last check:      {}", s.last_check.map_or_else(never, |t| time(t, now)));
@@ -129,6 +170,26 @@ pub fn community_status(s: &CommunityStatus, now: u64) -> String {
             let _ = writeln!(out, "  - {line}");
         }
     }
+    if !s.overridden.is_empty() {
+        let _ = writeln!(out, "overridden:      {} (your rules win)", s.overridden.len());
+        for o in &s.overridden {
+            let _ =
+                writeln!(out, "  - {}: {} -> {}; your rule {} -> {}", o.entry, o.conditions, o.effect, o.by, o.instead);
+        }
+    }
+    if !s.uncovered.is_empty() {
+        let _ = writeln!(out, "still ignored:   {} (for some windows of your rules)", s.uncovered.len());
+        for u in &s.uncovered {
+            let _ = writeln!(
+                out,
+                "  - {}: {} -> ignore; your rule {} does not look at the {} (add it to manage these windows)",
+                u.entry,
+                u.conditions,
+                u.by,
+                u.missing.join(" and ")
+            );
+        }
+    }
     out
 }
 
@@ -145,6 +206,30 @@ mod tests {
     }
 
     #[test]
+    fn renders_the_desktop_icons_status() {
+        let mut s = DesktopIconsStatus {
+            opacity: 40,
+            auto_hide: true,
+            auto_hide_delay_ms: 5000,
+            visible: true,
+            alpha: 102,
+            opacity_supported: true,
+            ..DesktopIconsStatus::default()
+        };
+        let text = desktop_icons_status(&s);
+        assert!(text.starts_with("desktop icons: shown at 40 %\n"), "{text}");
+        assert!(text.contains("after 5 s without activity"), "{text}");
+        s.opacity_supported = false;
+        s.problem = Some("refused".into());
+        s.auto_hidden = true;
+        s.locked = true;
+        let text = desktop_icons_status(&s);
+        assert!(text.contains("faded out by auto-hide"), "{text}");
+        assert!(text.contains("not available on this system") && text.contains("problem:       refused"), "{text}");
+        assert!(text.contains("locked"), "{text}");
+    }
+
+    #[test]
     fn renders_the_community_status() {
         let now = 1_700_000_000;
         let s = CommunityStatus {
@@ -158,13 +243,40 @@ mod tests {
             rules: 360,
             excluded: 8,
             skipped: vec!["Odd.weird: unknown category".into()],
+            overridden: vec![tessera_config::community::Overridden {
+                entry: "Zoom".into(),
+                conditions: "exe = \"Zoom.exe\"".into(),
+                effect: "ignore".into(),
+                by: "exe = \"zoom.exe\"".into(),
+                instead: "manage".into(),
+            }],
+            uncovered: vec![tessera_config::community::Uncovered {
+                entry: "IntelliJ IDEA".into(),
+                conditions: "class = \"SunAwtDialog\"".into(),
+                by: "IDE".into(),
+                missing: vec!["class".into()],
+            }],
+            preparing: true,
             last_error: Some("timed out".into()),
             last_error_at: Some(now - 60),
             ..CommunityStatus::default()
         };
         let text = community_status(&s, now);
         assert!(text.starts_with("community rules: enabled\n"), "{text}");
-        assert!(text.contains("rules:           360 from 226 applications, 8 excluded"), "{text}");
+        assert!(text.contains("rules:           360 from 226 applications, 8 excluded (being updated)"), "{text}");
+        assert!(text.contains("overridden:      1 (your rules win)"), "{text}");
+        assert!(
+            text.contains("  - Zoom: exe = \"Zoom.exe\" -> ignore; your rule exe = \"zoom.exe\" -> manage"),
+            "{text}"
+        );
+        assert!(text.contains("still ignored:   1 (for some windows of your rules)"), "{text}");
+        assert!(
+            text.contains(
+                "  - IntelliJ IDEA: class = \"SunAwtDialog\" -> ignore; your rule IDE does not look at the class \
+                 (add it to manage these windows)"
+            ),
+            "{text}"
+        );
         assert!(text.contains("(3 h ago)") && text.contains("(2 days ago)") && text.contains("(in 21 h) (every 24 h)"));
         assert!(text.contains("last error:      timed out"), "{text}");
         assert!(text.contains("  - Odd.weird: unknown category"), "{text}");

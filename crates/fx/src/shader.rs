@@ -32,7 +32,7 @@ pub const PIXEL_TARGET: &str = "ps_5_0";
 pub const ENTRY_POINT: &str = "main";
 
 /// Bumped whenever the preamble or the cache format changes, invalidating cached bytecode.
-pub const CACHE_FORMAT_VERSION: u32 = 2;
+pub const CACHE_FORMAT_VERSION: u32 = 4;
 
 /// `workspace_changed` before the first observed workspace switch (and its upper bound): one
 /// day, i.e. "long ago" for any transition an author would animate.
@@ -91,6 +91,33 @@ pub struct FrameConstants {
     pub date: [u32; 4],
     /// Package parameters in declaration order.
     pub params: [[f32; 4]; 16],
+    /// This surface in the canvas: offset (`x`, `y`) and size (`z`, `w`) in canvas pixels (see
+    /// [`tessera_config::desktop_space`]). Appended after `params`, so the offsets of the older
+    /// members did not change.
+    pub canvas_rect: [f32; 4],
+    /// Size of the canvas in canvas pixels.
+    pub canvas_size: [f32; 2],
+    /// Padding to a full register.
+    pub _pad2: [f32; 2],
+}
+
+impl FrameConstants {
+    /// Sets the canvas inputs: `view` in the desktop canvas, or (`None`) the surface as its own
+    /// canvas of `resolution` pixels, so that `canvas_uv(uv) == uv` and
+    /// `canvas_pos(uv) == pos.xy` there.
+    pub fn set_canvas(&mut self, view: Option<&tessera_config::desktop_space::CanvasView>) {
+        match view {
+            Some(v) => {
+                self.canvas_rect = [v.offset[0] as f32, v.offset[1] as f32, v.size[0] as f32, v.size[1] as f32];
+                self.canvas_size = [v.canvas[0] as f32, v.canvas[1] as f32];
+            }
+            None => {
+                let [w, h] = self.resolution;
+                self.canvas_rect = [0.0, 0.0, w, h];
+                self.canvas_size = [w, h];
+            }
+        }
+    }
 }
 
 /// `time` wraps after this many seconds to keep `f32` precision (at 4 hours the resolution is
@@ -236,6 +263,45 @@ const FIELDS: &[Field] = &[
         offset: std::mem::offset_of!(FrameConstants, params),
         doc: "package parameters (use the #defines below)",
     },
+    Field {
+        ty: "float4",
+        name: "tessera_canvas_rect",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, canvas_rect),
+        doc: "this surface in the canvas: offset xy, size zw",
+    },
+    Field {
+        ty: "float2",
+        name: "tessera_canvas_size",
+        array: 0,
+        offset: std::mem::offset_of!(FrameConstants, canvas_size),
+        doc: "canvas size in pixels (span = \"desktop\": all monitors)",
+    },
+];
+
+/// Helper functions of the preamble (after the textures); their names are reserved like the
+/// constant buffer members.
+const HELPERS: &[(&str, &str)] = &[
+    ("audio_band", "float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }"),
+    (
+        "tessera_canvas_pos",
+        "float2 tessera_canvas_pos(float2 uv) { return tessera_canvas_rect.xy + uv * tessera_canvas_rect.zw; }",
+    ),
+    (
+        "tessera_canvas_uv",
+        "float2 tessera_canvas_uv(float2 uv) { return tessera_canvas_pos(uv) / max(tessera_canvas_size, 1.0); }",
+    ),
+];
+
+/// Short names of the canvas inputs (`#define`s after the helpers). The canvas inputs are newer
+/// than the rest of the preamble, so a shader written before them may use these names for its
+/// own helpers or globals: the preamble leaves out the short name a shader (or a parameter)
+/// declares itself, and the long name always works.
+const SHORT_NAMES: &[(&str, &str, &str)] = &[
+    ("canvas_rect", "tessera_canvas_rect", ""),
+    ("canvas_size", "tessera_canvas_size", ""),
+    ("canvas_pos", "tessera_canvas_pos", "canvas pixels of uv"),
+    ("canvas_uv", "tessera_canvas_uv", "0..1 over the canvas"),
 ];
 
 /// Compile time check that the declaration order of [`FIELDS`] matches the Rust layout.
@@ -262,15 +328,34 @@ fn write_static_preamble(out: &mut String) {
         let _ = writeln!(out, "Texture2D t{slot} : register(t{slot});");
     }
     out.push_str("SamplerState samp : register(s0);  // linear filtering, wrap addressing\n");
-    out.push_str("float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }\n");
+    for (_, helper) in HELPERS {
+        out.push_str(helper);
+        out.push('\n');
+    }
 }
 
 /// The generated preamble for a package with the given parameters, ending with a `#line`
 /// directive that maps the following line to line 1 of `entry`.
 #[must_use]
 pub fn preamble(params: &[ParamSpec], entry: &str) -> String {
+    preamble_for(params, entry, "")
+}
+
+/// The preamble in front of `user_source`: without the short canvas names that the shader or a
+/// parameter declares itself.
+fn preamble_for(params: &[ParamSpec], entry: &str, user_source: &str) -> String {
     let mut out = String::with_capacity(2048);
     write_static_preamble(&mut out);
+    for (short, long, doc) in SHORT_NAMES {
+        if params.iter().any(|p| p.id == *short) || declares(user_source, short) {
+            continue;
+        }
+        if doc.is_empty() {
+            let _ = writeln!(out, "#define {short} {long}");
+        } else {
+            let _ = writeln!(out, "#define {short} {long}  // {doc}");
+        }
+    }
     for (index, p) in params.iter().enumerate() {
         let _ = writeln!(out, "#define {} {}  // {}", p.id, p.ty.hlsl_expr(index), p.ty.hlsl_type());
     }
@@ -293,7 +378,7 @@ pub struct AssembledSource {
 /// Prepends the preamble to the author's shader.
 #[must_use]
 pub fn assemble(params: &[ParamSpec], entry: &str, user_source: &str) -> AssembledSource {
-    let pre = preamble(params, entry);
+    let pre = preamble_for(params, entry, user_source);
     let preamble_lines = pre.lines().count();
     let mut text = pre;
     text.push_str(user_source);
@@ -302,6 +387,61 @@ pub fn assemble(params: &[ParamSpec], entry: &str, user_source: &str) -> Assembl
     }
     let file_name = entry.rsplit('/').next().unwrap_or(entry).replace(['"', '\\'], "_");
     AssembledSource { text, preamble_lines, file_name }
+}
+
+/// Whether HLSL `source` declares `name` itself (a function, global, parameter, local, member or
+/// macro of that name) instead of only using it: `name` follows another identifier (a type, or
+/// `define`), as in `float2 canvas_uv(` or `#define canvas_size`. Comments and strings are
+/// skipped. Declarations in a list after a comma (`float2 a, canvas_size;`) are not recognised.
+fn declares(source: &str, name: &str) -> bool {
+    /// Identifiers that come before a name without declaring it.
+    const USES: &[&str] = &["return", "else", "case", "do", "ifdef", "ifndef", "defined", "undef", "elif", "if"];
+    let is_identifier = |t: &str| t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let mut previous: Option<&str> = None;
+    for token in hlsl_tokens(source) {
+        if token == name && previous.is_some_and(|p| is_identifier(p) && !USES.contains(&p)) {
+            return true;
+        }
+        previous = Some(token);
+    }
+    false
+}
+
+/// The tokens of HLSL source, roughly: identifiers, numbers and single punctuation characters,
+/// without comments, strings and white space.
+fn hlsl_tokens(source: &str) -> impl Iterator<Item = &str> {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let rest = bytes.get(i..)?;
+            let first = *rest.first()?;
+            let len = if first.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            } else if rest.starts_with(b"//") {
+                i += rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+                continue;
+            } else if rest.starts_with(b"/*") {
+                i += rest.windows(2).skip(2).position(|w| w == b"*/").map_or(rest.len(), |p| p + 4);
+                continue;
+            } else if first == b'"' {
+                i += rest.iter().skip(1).position(|b| *b == b'"').map_or(rest.len(), |p| p + 2);
+                continue;
+            } else if first.is_ascii_alphanumeric() || first == b'_' {
+                // Identifiers, and numbers such as `1.5e3f` (one token is enough for them).
+                let number = first.is_ascii_digit();
+                let part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || (number && *b == b'.');
+                rest.iter().position(|b| !part(b)).unwrap_or(rest.len())
+            } else {
+                // One character (a multi-byte character as a whole, keeping slices on boundaries).
+                source.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8)
+            };
+            let token = source.get(i..i + len)?;
+            i += len;
+            return Some(token);
+        }
+    })
 }
 
 /// Maximum number of lines kept from a compiler message.
@@ -601,6 +741,38 @@ impl DownsampleConstants {
     }
 }
 
+/// Draws an image or video background (`t0`, premultiplied RGBA) over its fill colour: the
+/// texture coordinates of the surface are `uv * transform.xy + transform.zw`
+/// (`tessera_config::media::texture_transform`). Outside 0..1 the fill colour shows, unless the
+/// picture is tiled (`flags.x`; the sampler then wraps). `flags.y` ignores the alpha channel (a
+/// video frame's is undefined).
+pub const MEDIA_PS: &str = r"
+cbuffer Media : register(b0) { float4 transform; float4 fill; float4 flags; };
+Texture2D picture : register(t0);
+SamplerState samp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 t = uv * transform.xy + transform.zw;
+    float inside = flags.x > 0.5 ? 1.0 : step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+    float4 c = picture.Sample(samp, t);
+    c.a = flags.y > 0.5 ? 1.0 : c.a;
+    c *= inside;
+    return float4(fill.rgb * (1.0 - c.a) + c.rgb, 1.0);
+}
+";
+
+/// Constants of [`MEDIA_PS`] (`cbuffer Media`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MediaConstants {
+    /// Surface `uv` to texture coordinates: `uv * [x, y] + [z, w]`.
+    pub transform: [f32; 4],
+    /// The colour around the picture (straight RGB; alpha unused).
+    pub fill: [f32; 4],
+    /// `x`: the picture repeats (tiles); `y`: ignore the picture's alpha.
+    pub flags: [f32; 4],
+}
+
 /// The most image layers [`COMPOSITE_PS`] draws.
 pub const MAX_LAYERS: usize = 4;
 
@@ -769,7 +941,7 @@ mod tests {
 
     #[test]
     fn cbuffer_layout_matches_hlsl_packing() {
-        assert_eq!(size_of::<FrameConstants>(), 416);
+        assert_eq!(size_of::<FrameConstants>(), 448);
         assert_eq!(size_of::<FrameConstants>() % 16, 0);
         let decls: Vec<(&str, usize)> = FIELDS.iter().map(|f| (f.ty, f.array)).collect();
         let (offsets, total) = hlsl_offsets(&decls);
@@ -791,15 +963,39 @@ mod tests {
         assert_eq!(offset_of!(FrameConstants, local_time), 132);
         assert_eq!(offset_of!(FrameConstants, date), 144, "a uint4 may not straddle a register");
         assert_eq!(offset_of!(FrameConstants, params), 160, "arrays start at a register boundary");
+        // The canvas inputs follow the parameters: the documented offsets above did not move.
+        assert_eq!(offset_of!(FrameConstants, canvas_rect), 416);
+        assert_eq!(offset_of!(FrameConstants, canvas_size), 432);
         // No implicit padding: every byte belongs to a member, so the struct can be copied
         // byte-wise to the GPU.
-        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 4, 4, 4, 4, 8, 16, 256].iter().sum();
+        let sum: usize = [4, 4, 4, 4, 8, 8, 4, 4, 4, 4, 64, 4, 4, 4, 4, 4, 4, 8, 16, 256, 16, 8, 8].iter().sum();
         assert_eq!(sum, size_of::<FrameConstants>());
+    }
+
+    /// Without a desktop canvas the surface is its own canvas (`canvas_uv(uv) == uv`); in the
+    /// desktop canvas the view is passed in canvas pixels.
+    #[test]
+    fn canvas_inputs() {
+        let mut c = FrameConstants { resolution: [960.0, 540.0], ..FrameConstants::default() };
+        c.set_canvas(None);
+        assert_eq!((c.canvas_rect, c.canvas_size), ([0.0, 0.0, 960.0, 540.0], [960.0, 540.0]));
+        let canvas = tessera_config::desktop_space::DesktopCanvas::bounding([
+            tessera_core::Rect::new(-1920, 0, 1920, 1080),
+            tessera_core::Rect::new(0, -200, 2560, 1440),
+        ]);
+        let view = canvas.view(tessera_core::Rect::new(0, -200, 2560, 1440));
+        c.set_canvas(Some(&view));
+        assert_eq!((c.canvas_rect, c.canvas_size), ([1920.0, 0.0, 2560.0, 1440.0], [4480.0, 1440.0]));
+        let text = preamble(&[], "shader.hlsl");
+        for (_, helper) in HELPERS {
+            assert!(text.contains(helper), "{helper}");
+        }
     }
 
     #[test]
     fn every_preamble_name_is_a_reserved_parameter_id() {
-        let names = FIELDS.iter().map(|f| f.name).chain(["audio_band", "samp", "main", "t0", "t1", "t2", "t3"]);
+        let helpers = HELPERS.iter().map(|(name, _)| *name);
+        let names = FIELDS.iter().map(|f| f.name).chain(helpers).chain(["samp", "main", "t0", "t1", "t2", "t3"]);
         for name in names {
             assert!(crate::package::manifest::validate_param_id(name).is_err(), "'{name}' is not reserved");
         }
@@ -836,6 +1032,49 @@ mod tests {
             docs.contains(&format!("```hlsl\n{generated}```")),
             "update the preamble in docs/wallpapers.md to:\n{generated}"
         );
+    }
+
+    /// The short canvas names are left out where a shader written before them declares the same
+    /// name (it would no longer compile: X3003); shaders that only use them get them.
+    #[test]
+    fn short_canvas_names_yield_to_own_declarations() {
+        let declared = [
+            "float2 canvas_uv(float2 uv) { return uv; }",
+            "static const float2 canvas_size = float2(4, 3);",
+            "float4 main() : SV_Target { float4 canvas_rect = 1; return canvas_rect; }",
+            "#define canvas_pos(p) (p)",
+            "struct S { float2 canvas_size; };",
+            "float f(in float2 canvas_uv) { return canvas_uv.x; }",
+        ];
+        for (source, name) in
+            declared.iter().zip(["canvas_uv", "canvas_size", "canvas_rect", "canvas_pos", "canvas_size", "canvas_uv"])
+        {
+            assert!(declares(source, name), "{source}");
+            assert!(!assemble(&[], "shader.hlsl", source).text.contains(&format!("#define {name} ")), "{source}");
+        }
+        let used = [
+            "float2 c = canvas_uv(uv);",
+            "return canvas_size.x / canvas_size.y;",
+            "if (canvas_rect.x > 0) return 1; else return canvas_rect.y;",
+            "float2 p = (canvas_pos(uv) - 0.5) * canvas_size;",
+            "#ifdef canvas_uv\n#endif",
+            "// float2 canvas_uv(float2 uv) in a comment\n/* float2 canvas_uv( */ \"float2 canvas_uv\"",
+            "float2 my_canvas_uv(float2 uv) { return canvas_uv(uv); }",
+            "float é canvas_uv",
+        ];
+        for source in used {
+            assert!(!declares(source, "canvas_uv") && !declares(source, "canvas_size"), "{source}");
+            assert!(!declares(source, "canvas_rect") && !declares(source, "canvas_pos"), "{source}");
+        }
+        let all = assemble(&[], "shader.hlsl", used[0]).text;
+        for (short, long, _) in SHORT_NAMES {
+            assert!(all.contains(&format!("#define {short} {long}")), "{short}");
+        }
+        // A parameter of that name (allowed again) takes the place of the short name.
+        let m = parse_manifest("[params.canvas_size]\ntype = \"float\"\ndefault = 1", "demo").unwrap();
+        let text = assemble(&m.params, "shader.hlsl", "").text;
+        assert!(text.contains("#define canvas_size params[0].x") && !text.contains("#define canvas_size tessera"));
+        assert!(crate::package::manifest::validate_param_id("tessera_glow").is_err(), "reserved prefix");
     }
 
     #[test]
@@ -925,6 +1164,18 @@ mod tests {
         assert_eq!(f.get(a), None, "the oldest entry is forgotten first");
         assert_eq!(f.get(0), Some("0"));
         assert_eq!(f.entries.len(), FAILURE_CACHE_SIZE);
+    }
+
+    #[test]
+    fn media_constants() {
+        assert_eq!(size_of::<MediaConstants>(), 48);
+        let (offsets, size) = hlsl_offsets(&[("float4", 0), ("float4", 0), ("float4", 0)]);
+        let rust = [
+            offset_of!(MediaConstants, transform),
+            offset_of!(MediaConstants, fill),
+            offset_of!(MediaConstants, flags),
+        ];
+        assert_eq!((offsets, size), (rust.to_vec(), 48));
     }
 
     #[test]

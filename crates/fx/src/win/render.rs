@@ -16,7 +16,7 @@
 //! at a time and stops GPU work for a while after repeated losses. On the software rasterizer
 //! wallpapers and the canvas are throttled, and a hardware GPU is looked for again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use tessera_config::RgbConfig;
-use tessera_config::parallax;
+use tessera_config::fx::MediaKind;
+use tessera_config::{media, parallax};
 use tessera_core::Rect;
 use tessera_rgb::DeviceManager;
 use windows::Win32::Foundation::{POINT, WAIT_FAILED};
@@ -41,6 +42,7 @@ use super::gpu::{
     SwapTarget, hardware_adapters,
 };
 use super::util::{Event, WaitableTimer, hwnd_from_isize, msg, post_to_ui};
+use super::video::{VideoPlayer, VideoStatus};
 use crate::audio::SharedAudio;
 use crate::canvas::{CANVAS_HEIGHT, CANVAS_WIDTH, CpuImage, Flash, blend_flash};
 use crate::control::ControlEvent;
@@ -49,16 +51,18 @@ use crate::layers::{LayerMotion, TickInputs, composite_constants, plan_tick};
 use crate::package::params::PackedParams;
 use crate::package::{Origin, PackageKind, Program};
 use crate::plan::{
-    CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, RenderPlan, ShaderStatus,
-    SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry, WorkspaceInputs, effective_scale, proxy_size,
+    CanvasPlacement, CanvasSource, CanvasTelemetry, GpuNotice, GpuTelemetry, ImageKey, LayerPlan, MediaNotice,
+    MediaPlan, MediaTelemetry, RenderPlan, ShaderStatus, SharedTelemetry, SurfaceKey, SurfacePlan, SurfaceTelemetry,
+    WorkspaceInputs, effective_scale, proxy_size,
 };
 use crate::playlist::{LocalClock, LocalTime, SystemClock};
 use crate::rgb_ext;
 use crate::schedule::{
-    DeviceState, FrameStats, Pacer, Retry, ShaderClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot, next_deadline,
+    DeviceState, FrameStats, Pacer, Retry, ShaderClock, SharedClock, Showing, Slot, SurfaceFrame, Wakeups, frame_slot,
+    next_deadline,
 };
 use crate::service::Input;
-use crate::shader::{FrameConstants, MAX_LAYERS};
+use crate::shader::{FrameConstants, MAX_LAYERS, MediaConstants};
 use crate::widgets::{Capsule, WidgetDraw, Widgets, overlay_layers};
 
 /// Shown by a wallpaper whose program cannot run (a calm dark grey, close to most themes).
@@ -85,6 +89,14 @@ const SUSPEND_OFF_TIMEOUT: Duration = Duration::from_millis(400);
 const PROXY_MAX: u32 = 1024;
 /// How long shutdown waits for RGB managers that were switched off earlier.
 const RGB_RETIRE_TIMEOUT: Duration = Duration::from_secs(3);
+/// First delay before a video that cannot be played is opened again (doubles up to
+/// [`VIDEO_RETRY_MAX`]): a decoder reset after a foreign GPU timeout, a network drive that was
+/// away.
+const VIDEO_RETRY: Duration = Duration::from_secs(2);
+const VIDEO_RETRY_MAX: Duration = Duration::from_secs(300);
+/// A video that played this long since it was opened again ends its series of retries: a later
+/// break waits [`VIDEO_RETRY`] again and is reported again.
+const VIDEO_STABLE: Duration = Duration::from_secs(60);
 
 /// A wallpaper window as reported by the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +274,249 @@ enum LayerImage {
     Failed(String),
 }
 
+/// What an image or video background shows on a surface.
+#[derive(Debug, Clone)]
+enum MediaShown {
+    /// The picture: its texture and size, whether it is a video, the video's frame counter, and
+    /// whether new frames come (`live`: a video that plays or pauses; not an image, not a video
+    /// that broke and holds its last frame).
+    Picture { srv: ID3D11ShaderResourceView, size: [u32; 2], video: bool, serial: u64, live: bool },
+    /// It cannot be shown and there is no fallback package: the background colour.
+    Fill([f32; 4]),
+}
+
+impl MediaShown {
+    /// Whether `other` is the same picture (a new video frame is not a new picture).
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Picture { srv: a, size: sa, video: va, .. }, Self::Picture { srv: b, size: sb, video: vb, .. }) => {
+                a == b && sa == sb && va == vb
+            }
+            (Self::Fill(a), Self::Fill(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The frame counter of a video (0 for anything else).
+    const fn serial(&self) -> u64 {
+        match self {
+            Self::Picture { video: true, serial, .. } => *serial,
+            _ => 0,
+        }
+    }
+
+    const fn is_video(&self) -> bool {
+        matches!(self, Self::Picture { video: true, .. })
+    }
+
+    /// A video that delivers frames: the surface is animated (a broken one stands still).
+    const fn is_moving(&self) -> bool {
+        matches!(self, Self::Picture { video: true, live: true, .. })
+    }
+}
+
+/// The state of a surface's image or video.
+enum MediaStatus {
+    /// Being decoded or opened.
+    Pending,
+    /// Ready to draw.
+    Ready(MediaShown),
+    /// It cannot be shown (the fallback is shown).
+    Failed,
+}
+
+/// The state of the image or video `plan` (`can_draw`: the device can draw media at all). While
+/// a replaced image loads, its previous version stays visible.
+fn media_status(
+    images: &HashMap<ImageKey, LayerImage>,
+    videos: &HashMap<ImageKey, VideoPlayer>,
+    plan: &MediaPlan,
+    can_draw: bool,
+) -> MediaStatus {
+    if !can_draw {
+        return MediaStatus::Failed;
+    }
+    match plan.kind {
+        MediaKind::Image => {
+            let ready = |image: &&LayerImage| matches!(image, LayerImage::Ready { .. });
+            let image = images
+                .get(&plan.key)
+                .filter(ready)
+                .or_else(|| images.iter().find(|(k, i)| k.0 == plan.key.0 && ready(i)).map(|(_, i)| i))
+                .or_else(|| images.get(&plan.key));
+            match image {
+                Some(LayerImage::Ready { srv, size }) => MediaStatus::Ready(MediaShown::Picture {
+                    srv: srv.clone(),
+                    size: *size,
+                    video: false,
+                    serial: 0,
+                    live: false,
+                }),
+                Some(LayerImage::Failed(_)) => MediaStatus::Failed,
+                Some(LayerImage::Pending) | None => MediaStatus::Pending,
+            }
+        }
+        MediaKind::Video => match videos.get(&plan.key).map(VideoPlayer::status) {
+            Some(VideoStatus::Ready { srv, size, serial, live }) => {
+                MediaStatus::Ready(MediaShown::Picture { srv, size, video: true, serial, live })
+            }
+            Some(VideoStatus::Failed) => MediaStatus::Failed,
+            Some(VideoStatus::Loading) | None => MediaStatus::Pending,
+        },
+    }
+}
+
+/// What a surface with an image or video background shows next.
+#[derive(Debug)]
+enum MediaChoice {
+    /// The picture, or the background colour.
+    Show(MediaShown),
+    /// The program: the fallback package of a picture that cannot be shown.
+    Program,
+    /// Nothing new: what the surface shows stays (the previous wallpaper while the picture
+    /// loads for the first time).
+    Keep,
+}
+
+/// Decides what a surface shows from the state of its picture (`status`), the picture it shows
+/// (`current`), whether there is a fallback package and whether the surface shows anything yet
+/// (a program or the fallback colour). The fallback package is only for a picture that cannot
+/// be shown: while it loads for the first time the surface keeps what it shows, or shows the
+/// background colour when it shows nothing yet.
+fn choose_media(
+    status: MediaStatus,
+    current: Option<&MediaShown>,
+    fallback: bool,
+    shows_something: bool,
+    color: [f32; 4],
+) -> MediaChoice {
+    match status {
+        MediaStatus::Ready(shown) => MediaChoice::Show(shown),
+        MediaStatus::Pending => match current {
+            Some(shown) => MediaChoice::Show(shown.clone()),
+            None if shows_something => MediaChoice::Keep,
+            None => MediaChoice::Show(MediaShown::Fill(color)),
+        },
+        MediaStatus::Failed if fallback => MediaChoice::Program,
+        MediaStatus::Failed => MediaChoice::Show(MediaShown::Fill(color)),
+    }
+}
+
+/// What [`VideoRetry::step`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VideoStep {
+    /// Nothing to do.
+    Wait,
+    /// The player failed (cannot play, or broke while playing): it is opened again after
+    /// `delay`. `first`: the first failure of a series (warn and report it; the others are
+    /// repeats).
+    Failed { delay: Duration, first: bool },
+    /// Open the video again now.
+    Reopen,
+    /// The video played long enough ([`VIDEO_STABLE`]): the series ended, a later break is a
+    /// new one (reported again, retried after [`VIDEO_RETRY`]).
+    Stable,
+}
+
+/// The retry schedule of one video. Every failure waits twice as long as the one before
+/// ([`VIDEO_RETRY`] up to [`VIDEO_RETRY_MAX`]), counted from the failure, also when the video
+/// opened and played a while before it broke again (a damaged part of the file breaks it at the
+/// same place every time). Only a video that played for [`VIDEO_STABLE`] starts a new series.
+#[derive(Debug)]
+struct VideoRetry {
+    retry: Retry,
+    /// The failure of the current player was counted (it waits for its attempt).
+    counted: bool,
+    /// Since when the current player plays (shows frames and more come).
+    playing_since: Option<Instant>,
+}
+
+impl VideoRetry {
+    fn new() -> Self {
+        Self { retry: Retry::new(VIDEO_RETRY, VIDEO_RETRY_MAX), counted: false, playing_since: None }
+    }
+
+    /// The next step for a player that `failed` or is `live` (delivers frames) at `now`.
+    fn step(&mut self, failed: bool, live: bool, now: Instant) -> VideoStep {
+        if live {
+            let since = *self.playing_since.get_or_insert(now);
+            if self.retry.next().is_some() && now.saturating_duration_since(since) >= VIDEO_STABLE {
+                self.retry.succeeded();
+                return VideoStep::Stable;
+            }
+            return VideoStep::Wait;
+        }
+        self.playing_since = None;
+        if !failed {
+            // Loading.
+            return VideoStep::Wait;
+        }
+        if !self.counted {
+            self.counted = true;
+            let (delay, first) = self.retry.failed(now);
+            return VideoStep::Failed { delay, first };
+        }
+        if self.retry.ready(now) {
+            self.counted = false;
+            return VideoStep::Reopen;
+        }
+        VideoStep::Wait
+    }
+
+    /// When the failed player is due to be opened again (`None`: nothing failed).
+    fn next(&self) -> Option<Instant> {
+        self.retry.next().filter(|_| self.counted)
+    }
+}
+
+/// The constants that draw `picture` (`size` pixels) with `plan`'s fit and colour on a surface
+/// of `surface` physical pixels, or its part `canvas` of the desktop canvas.
+pub(crate) fn media_constants(
+    plan: &MediaPlan,
+    size: [u32; 2],
+    surface: [u32; 2],
+    canvas: Option<&CanvasPlacement>,
+    video: bool,
+) -> MediaConstants {
+    let own = [f64::from(surface[0].max(1)), f64::from(surface[1].max(1))];
+    let (area, offset, shown) = match canvas {
+        Some(c) => (c.view.canvas, c.view.offset, c.view.size),
+        None => (own, [0.0; 2], own),
+    };
+    let rect = media::placement(plan.fit, [f64::from(size[0]), f64::from(size[1])], area);
+    let tiled = if media::tiled(plan.fit) { 1.0 } else { 0.0 };
+    MediaConstants {
+        transform: media::texture_transform(rect, offset, shown),
+        fill: plan.color,
+        flags: [tiled, if video { 1.0 } else { 0.0 }, 0.0, 0.0],
+    }
+}
+
+/// Draws a surface's image or video (or its colour) into `target` (`size` pixels; the
+/// surface itself is `surface` physical pixels).
+fn draw_media(
+    gpu: &Gpu,
+    shown: &MediaShown,
+    plan: Option<&SurfacePlan>,
+    surface: [u32; 2],
+    (target, size): (&ID3D11RenderTargetView, (u32, u32)),
+) -> Result<(), GpuError> {
+    match (shown, plan.and_then(|p| p.media.as_deref())) {
+        (MediaShown::Picture { srv, size: picture, video, .. }, Some(media)) => {
+            let canvas = plan.and_then(|p| p.canvas.as_ref());
+            gpu.draw_media(target, size, srv, &media_constants(media, *picture, surface, canvas, *video))
+        }
+        (MediaShown::Fill(color), _) => {
+            gpu.clear(target, *color);
+            Ok(())
+        }
+        (MediaShown::Picture { .. }, None) => {
+            gpu.clear(target, WALLPAPER_FALLBACK);
+            Ok(())
+        }
+    }
+}
+
 /// The image layers of a surface (a scene): the background program renders into `background`
 /// at its own rate, and the layers are composited over it at the window resolution
 /// ([`crate::layers`]).
@@ -330,6 +585,13 @@ struct Surface {
     offscreen: Option<RenderTexture>,
     shown: Option<Rc<GpuProgram>>,
     showing_fallback: bool,
+    /// The image or video background shown instead of the program (`None`: the program).
+    media: Option<MediaShown>,
+    /// The video frame (its counter) of the last drawn frame.
+    media_drawn: u64,
+    /// The surface holds what it shows while its picture loads for the first time: the previous
+    /// wallpaper stands still (it cannot be drawn with the inputs of the new scene).
+    holding: bool,
     clock: ShaderClock,
     pacer: Pacer,
     stats: FrameStats,
@@ -361,6 +623,9 @@ impl Surface {
             offscreen: None,
             shown: None,
             showing_fallback: false,
+            media: None,
+            media_drawn: 0,
+            holding: false,
             clock: ShaderClock::default(),
             pacer: Pacer::new(30),
             stats: FrameStats::default(),
@@ -378,9 +643,34 @@ impl Surface {
         }
     }
 
+    /// What the surface shows: its image or video, or its program.
+    fn showing(&self) -> Showing {
+        match &self.media {
+            Some(m) if m.is_moving() => Showing::Program,
+            Some(_) => Showing::Still,
+            None if self.holding => Showing::Still,
+            None => showing(self.shown.as_ref(), self.showing_fallback),
+        }
+    }
+
+    /// A frame must be drawn while the surface holds the previous wallpaper (a new size, new
+    /// layers): it shows `color` from now on until its picture is ready, instead of drawing the
+    /// previous program with the parameters and the time of the new scene.
+    fn stop_holding(&mut self, color: [f32; 4]) {
+        if self.holding {
+            self.holding = false;
+            self.media = Some(MediaShown::Fill(color));
+        }
+    }
+
+    /// Whether the background changes by itself (a program or a video).
+    fn animated(&self) -> bool {
+        self.showing() == Showing::Program
+    }
+
     fn frame(&self, paused: bool) -> SurfaceFrame {
         SurfaceFrame {
-            showing: showing(self.shown.as_ref(), self.showing_fallback),
+            showing: self.showing(),
             paused,
             needs_frame: self.needs_frame,
             has_swap_chain: self.swap.is_some(),
@@ -402,7 +692,8 @@ impl Surface {
     }
 
     /// Draws one frame into `backbuffer` (through the offscreen texture when scaling or when the
-    /// RGB canvas samples this surface).
+    /// RGB canvas samples this surface). `shared` is the time base of the program on the desktop
+    /// canvas.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
@@ -412,7 +703,31 @@ impl Surface {
         scale: f32,
         rgb: Option<(&mut Canvas, [f32; 4])>,
         inputs: &FrameInputs<'_>,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
+        let surface = [self.window.width, self.window.height];
+        if let Some(media) = self.media.clone() {
+            // An image or video at the monitor's resolution (no render scale: sampling a picture
+            // is cheap, and it stays sharp); through a texture only for the RGB canvas.
+            self.media_drawn = media.serial();
+            return match rgb {
+                Some((canvas, region)) => {
+                    if self.offscreen.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
+                        self.offscreen = Some(gpu.render_texture(width, height)?);
+                    }
+                    let Some(target) = self.offscreen.as_ref() else { return Ok(()) };
+                    draw_media(gpu, &media, Some(plan), surface, (&target.rtv, (width, height)))?;
+                    gpu.blit(target, backbuffer, width, height);
+                    gpu.downsample(target, &canvas.target, region)?;
+                    canvas.readback.copy_from(gpu, &canvas.target.texture);
+                    Ok(())
+                }
+                None => {
+                    self.offscreen = None;
+                    draw_media(gpu, &media, Some(plan), surface, (backbuffer, (width, height)))
+                }
+            };
+        }
         let Some(program) = self.shown.clone() else {
             gpu.clear(backbuffer, WALLPAPER_FALLBACK);
             self.offscreen = None;
@@ -428,13 +743,10 @@ impl Surface {
         }
         let (rw, rh) = self.offscreen.as_ref().map_or((width, height), |t| (t.width, t.height));
         let constants = frame_constants(
-            &mut self.clock,
+            ClockSource { own: &mut self.clock, shared },
             &program,
-            &plan.params,
-            plan.monitor_index,
+            &ShaderInputs::of(plan, Some(&self.window.screen)),
             (rw, rh),
-            plan.workspace,
-            Some(&self.window.screen),
             inputs,
         );
         match &self.offscreen {
@@ -466,6 +778,7 @@ impl Surface {
         inputs: &FrameInputs<'_>,
         images: &HashMap<ImageKey, LayerImage>,
         mut render_background: bool,
+        shared: Option<&mut SharedClock>,
     ) -> Result<(), GpuError> {
         self.offscreen = None;
         let Some(layers) = self.layers.as_mut() else { return Ok(()) };
@@ -476,21 +789,23 @@ impl Surface {
         }
         let Some(background) = layers.background.as_ref() else { return Ok(()) };
         if render_background {
-            match self.shown.as_ref() {
-                Some(program) => {
+            match (self.media.as_ref(), self.shown.as_ref()) {
+                (Some(media), _) => {
+                    let surface = [self.window.width, self.window.height];
+                    draw_media(gpu, media, Some(plan), surface, (&background.rtv, size))?;
+                    self.media_drawn = media.serial();
+                }
+                (None, Some(program)) => {
                     let constants = frame_constants(
-                        &mut self.clock,
+                        ClockSource { own: &mut self.clock, shared },
                         program,
-                        &plan.params,
-                        plan.monitor_index,
+                        &ShaderInputs::of(plan, Some(&self.window.screen)),
                         size,
-                        plan.workspace,
-                        Some(&self.window.screen),
                         inputs,
                     );
                     gpu.draw_program(&background.rtv, size.0, size.1, &program.ps, &program.textures, &constants)?;
                 }
-                None => gpu.clear(&background.rtv, WALLPAPER_FALLBACK),
+                (None, None) => gpu.clear(&background.rtv, WALLPAPER_FALLBACK),
             }
             layers.background_pacer.frame_done(inputs.now);
         }
@@ -512,7 +827,8 @@ impl Surface {
                 _ => sizes.push(None),
             }
         }
-        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position());
+        let view = plan.canvas.as_ref().map(|c| &c.view);
+        let constants = composite_constants(&layers.plan, &sizes, [width, height], layers.motion.position(), view);
         match rgb {
             Some((canvas, region)) => {
                 if layers.composite.as_ref().is_none_or(|t| (t.width, t.height) != (width, height)) {
@@ -594,6 +910,9 @@ impl Surface {
         self.drop_swap_chain();
         self.swap_retry.succeeded();
         self.shown = None;
+        self.media = None;
+        self.media_drawn = 0;
+        self.holding = false;
         self.timer = None;
         self.widget_targets = None;
         if let Some(layers) = self.layers.as_mut() {
@@ -724,6 +1043,17 @@ struct Renderer {
     local: LocalTime,
     published: Option<Instant>,
     telemetry_dirty: bool,
+    /// The grid the frames of the desktop canvas are rendered on (see [`Pacer::set_anchor`]).
+    epoch: Instant,
+    /// The time base of every program shown on the desktop canvas, by program name.
+    clocks: HashMap<String, SharedClock>,
+    /// One player per video in the plan (per file version), shared by its surfaces.
+    videos: HashMap<ImageKey, VideoPlayer>,
+    /// When a video that cannot be played is opened again (see [`VideoRetry`]).
+    video_retry: HashMap<ImageKey, VideoRetry>,
+    /// Images and videos whose failure was reported (once per file version; a video again once
+    /// it played for [`VIDEO_STABLE`] in between).
+    media_reported: HashSet<ImageKey>,
 }
 
 impl Renderer {
@@ -772,6 +1102,11 @@ impl Renderer {
             local: SystemClock.now(),
             published: None,
             telemetry_dirty: true,
+            epoch: Instant::now(),
+            clocks: HashMap::new(),
+            videos: HashMap::new(),
+            video_retry: HashMap::new(),
+            media_reported: HashSet::new(),
         }
     }
 
@@ -820,6 +1155,11 @@ impl Renderer {
             }
             RenderCommand::Resume => {
                 if let Some(rgb) = self.rgb.as_mut() {
+                    // Windows reports a resume twice (automatic, then by the user): the devices
+                    // are set up anew once.
+                    if rgb.suspended {
+                        rgb_ext::resumed(&rgb.manager);
+                    }
                     rgb.suspended = false;
                     rgb.pacer.reset();
                 }
@@ -908,14 +1248,32 @@ impl Renderer {
             self.shader.proxy_retry.succeeded();
         }
         self.plan = plan;
+        // The time of a program that left the desktop canvas starts again when it returns.
+        let shared: Vec<&str> = self
+            .plan
+            .surfaces
+            .iter()
+            .filter(|s| s.canvas.is_some())
+            .filter_map(|s| s.program.as_ref())
+            .map(|p| p.name.as_str())
+            .collect();
+        self.clocks.retain(|name, _| shared.contains(&name.as_str()));
         self.request_programs();
         self.evict_programs();
         self.request_images();
     }
 
-    /// Every version of an image file the plan's layers show.
+    /// Every version of an image file the plan's layers and image backgrounds show.
     fn wanted_images(&self) -> Vec<ImageKey> {
-        self.plan.surfaces.iter().filter_map(|s| s.layers.as_ref()).flat_map(|l| l.images()).collect()
+        let layers = self.plan.surfaces.iter().filter_map(|s| s.layers.as_ref()).flat_map(|l| l.images());
+        let backgrounds = self
+            .plan
+            .surfaces
+            .iter()
+            .filter_map(|s| s.media.as_ref())
+            .filter(|m| m.kind == MediaKind::Image)
+            .map(|m| m.key.clone());
+        layers.chain(backgrounds).collect()
     }
 
     /// Asks the worker for the layer images of the plan that are not known yet (only while a
@@ -1024,6 +1382,9 @@ impl Renderer {
             },
         }
         if let (Some(rgb), Some(r)) = (&mut self.rgb, &plan.rgb) {
+            // Devices placed in desktop coordinates: where the canvas lies on the desktop (the
+            // LED positions are computed again only when it changes).
+            rgb_ext::set_canvas_frame(&mut rgb.manager, r.frame.as_ref());
             if r.canvas.is_none() {
                 if !rgb.off {
                     rgb.manager.all_off();
@@ -1071,7 +1432,9 @@ impl Renderer {
     }
 
     fn all_programs(&self) -> Vec<Arc<Program>> {
-        let mut list: Vec<Arc<Program>> = self.plan.surfaces.iter().map(|s| Arc::clone(&s.program)).collect();
+        // The fallback package of an image or video is prepared too, so that it shows at once
+        // when the picture fails.
+        let mut list: Vec<Arc<Program>> = self.plan.surfaces.iter().filter_map(|s| s.program.clone()).collect();
         match self.plan.canvas() {
             Some(CanvasSource::Effect { program, .. }) => list.push(Arc::clone(program)),
             Some(CanvasSource::Proxy(proxy)) => list.push(Arc::clone(&proxy.program)),
@@ -1196,7 +1559,7 @@ impl Renderer {
             .plan
             .surfaces
             .iter()
-            .find(|s| s.program.hash == hash)
+            .find(|s| s.program.as_ref().is_some_and(|p| p.hash == hash))
             .map(|s| s.params)
             .or_else(|| match self.plan.canvas() {
                 Some(CanvasSource::Effect { program, params, .. }) if program.hash == hash => Some(**params),
@@ -1210,7 +1573,7 @@ impl Renderer {
                 self.windows.iter().map(|w| (w.width, w.height)).max_by_key(|(w, h)| w * h).unwrap_or((1920, 1080))
             }
         };
-        FrameConstants {
+        let mut constants = FrameConstants {
             time: 1.0,
             delta: 1.0 / 30.0,
             frame: 1,
@@ -1221,7 +1584,16 @@ impl Renderer {
             date: self.local.date(),
             params,
             ..FrameConstants::default()
-        }
+        };
+        // The canvas of the surface the program runs on (loops may depend on its size too).
+        let placement = self
+            .plan
+            .surfaces
+            .iter()
+            .find(|s| s.program.as_ref().is_some_and(|p| p.hash == hash))
+            .and_then(|s| s.canvas);
+        constants.set_canvas(placement.as_ref().map(|p| &p.view));
+        constants
     }
 
     fn prepared(&mut self, prepared: Prepared) {
@@ -1253,11 +1625,9 @@ impl Renderer {
             Ok(_) if !gpu_guard::may_run(gpu.software, builtin) => Outcome::Failed(gpu_guard::SOFTWARE_REFUSED.into()),
             Ok(p) => match gpu.pixel_shader(&p.bytecode) {
                 Err(GpuError::Failed(e)) if p.from_cache.is_some() && !recompiled => {
-                    // A damaged or foreign cache entry: drop it and compile again.
+                    // A damaged or foreign cache entry: the worker drops it and compiles again
+                    // (the render thread does not touch the file system).
                     tracing::warn!(name = %prepared.name, "cached shader rejected ({e}); recompiling");
-                    if let Some(path) = &p.from_cache {
-                        ShaderCache::invalidate(path);
-                    }
                     if let Some(entry) = self.programs.get_mut(&prepared.hash) {
                         entry.recompiled = true;
                     }
@@ -1434,6 +1804,11 @@ impl Renderer {
         for s in &mut self.surfaces {
             s.release();
         }
+        // The decoders use the device: they are told to stop (without waiting for them; a
+        // decoder may hold the old device until its current read returns), and a new device
+        // starts them again.
+        self.videos.clear();
+        self.video_retry.clear();
         self.canvas = None;
         self.canvas_retry.succeeded();
         self.shader.release();
@@ -1588,10 +1963,89 @@ impl Renderer {
             }
         }
         self.update_canvas_target(now)?;
+        self.update_media(now)?;
         for i in 0..self.surfaces.len() {
             contain(self.render_surface(i, now))?;
         }
         contain(self.render_canvas(now))
+    }
+
+    /// Keeps one player per video of the plan (per file version; a video spanned over several
+    /// monitors is decoded once), plays it while any surface that shows it is not paused, and
+    /// reports images and videos that cannot be shown (once per file version).
+    fn update_media(&mut self, now: Instant) -> Result<(), GpuError> {
+        let Some(gpu) = self.gpu.as_ref() else { return Ok(()) };
+        let mut wanted: Vec<(ImageKey, bool)> = Vec::new();
+        for s in &self.plan.surfaces {
+            let Some(m) = s.media.as_ref().filter(|m| m.kind == MediaKind::Video) else { continue };
+            match wanted.iter_mut().find(|(k, _)| *k == m.key) {
+                Some((_, playing)) => *playing |= !s.paused,
+                None => wanted.push((m.key.clone(), !s.paused)),
+            }
+        }
+        self.videos.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        self.video_retry.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        for (key, playing) in &wanted {
+            // A video that cannot be played (or broke while playing) is opened again later,
+            // waiting longer every time; one that played for a while is reported again when it
+            // breaks. Only the first failure of a series is a warning.
+            if let Some(player) = self.videos.get(key) {
+                let retry = self.video_retry.entry(key.clone()).or_insert_with(VideoRetry::new);
+                match retry.step(player.failed(), player.is_live(), now) {
+                    VideoStep::Wait => {}
+                    VideoStep::Failed { delay, first } => {
+                        let error = player.error().unwrap_or_default();
+                        if first {
+                            tracing::warn!(path = %key.0.display(), "video cannot be shown: {error}; opening it again in {delay:?}");
+                        } else {
+                            tracing::debug!(path = %key.0.display(), "video cannot be shown: {error}; opening it again in {delay:?}");
+                        }
+                    }
+                    VideoStep::Reopen => {
+                        tracing::debug!(path = %key.0.display(), "opening the video again");
+                        self.videos.remove(key);
+                    }
+                    VideoStep::Stable => {
+                        self.media_reported.remove(key);
+                    }
+                }
+            }
+            if !self.videos.contains_key(key) && gpu.can_draw_media() {
+                tracing::debug!(path = %key.0.display(), "starting a video player");
+                self.videos.insert(key.clone(), VideoPlayer::open(gpu, &key.0, Arc::clone(&self.wake)));
+            }
+            if let Some(player) = self.videos.get_mut(key) {
+                player.advance(gpu, now, *playing)?;
+            }
+        }
+        // Failures, for the `media-error` notification (the log has them already): once per
+        // file version, for a video once per series of retries.
+        let mut failed = Vec::new();
+        for m in self.plan.surfaces.iter().filter_map(|s| s.media.as_ref()) {
+            let error = match m.kind {
+                MediaKind::Image => match self.images.get(&m.key) {
+                    Some(LayerImage::Failed(e)) => Some(e.clone()),
+                    _ => None,
+                },
+                MediaKind::Video => self.videos.get(&m.key).and_then(VideoPlayer::error),
+            };
+            if let Some(error) = error
+                && !self.media_reported.contains(&m.key)
+                && !failed.iter().any(|(k, _): &(ImageKey, String)| *k == m.key)
+            {
+                failed.push((m.key.clone(), error));
+            }
+        }
+        let shown: Vec<&ImageKey> =
+            self.plan.surfaces.iter().filter_map(|s| s.media.as_ref()).map(|m| &m.key).collect();
+        self.media_reported.retain(|k| shown.contains(&k));
+        for (key, error) in failed {
+            let notice = MediaNotice { path: key.0.clone(), error };
+            let _ = self.control.send(ControlEvent::Input(Input::Media(notice)));
+            self.media_reported.insert(key);
+            self.telemetry_dirty = true;
+        }
+        Ok(())
     }
 
     /// Creates or drops the GPU side of the RGB canvas (screen capture has its own). A target
@@ -1631,15 +2085,71 @@ impl Renderer {
 
     #[allow(clippy::too_many_lines)]
     fn render_surface(&mut self, index: usize, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, .. } = self;
+        let Self { gpu, surfaces, programs, plan, canvas, audio, local, images, clocks, epoch, videos, .. } = self;
         let Some(gpu) = gpu.as_ref() else { return Ok(()) };
         let Some(surface) = surfaces.get_mut(index) else { return Ok(()) };
         let Some(sp) = plan.surfaces.iter().find(|p| p.key == surface.window.key) else { return Ok(()) };
+        // The surfaces of the desktop canvas render on a common grid with a common time base.
+        let anchor = sp.canvas.is_some().then_some(*epoch);
+
+        surface.widgets.sync(&sp.widgets);
+        surface.widgets.set_audio(sp.widget_audio);
+
+        // An image or video: the picture once it is ready; when it cannot be shown, the
+        // fallback package (the program switches below) or the background colour.
+        let use_program = match sp.media.as_deref() {
+            None => {
+                if surface.media.take().is_some() {
+                    surface.needs_frame = true;
+                }
+                surface.holding = false;
+                true
+            }
+            Some(m) => {
+                let status = media_status(images, videos, m, gpu.can_draw_media());
+                let shows_something = surface.shown.is_some() || surface.showing_fallback;
+                let choice =
+                    choose_media(status, surface.media.as_ref(), sp.program.is_some(), shows_something, m.color);
+                surface.holding = matches!(choice, MediaChoice::Keep);
+                let (next, use_program) = match choice {
+                    MediaChoice::Show(shown) => (Some(shown), false),
+                    MediaChoice::Program => (None, true),
+                    MediaChoice::Keep => (None, false),
+                };
+                let changed = match (&surface.media, &next) {
+                    (Some(a), Some(b)) => !a.same(b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if changed {
+                    surface.needs_frame = true;
+                }
+                surface.media = next;
+                use_program
+            }
+        };
+        // The frame rate: a video's own rate at most, a package's cap (also as a fallback).
+        let showing_video = surface.media.as_ref().is_some_and(MediaShown::is_moving);
+        let video_fps = sp
+            .media
+            .as_ref()
+            .filter(|_| showing_video)
+            .and_then(|m| videos.get(&m.key))
+            .and_then(VideoPlayer::info)
+            .map(|i| i.fps.ceil() as u32);
+        let program_cap = sp.program.as_ref().and_then(|p| p.fps).filter(|_| use_program);
+        let surface_fps = sp.fps.min(video_fps.or(program_cap).unwrap_or(u32::MAX)).max(1);
 
         // Image layers appear, change or go (without the composite shader, scenes show their
-        // background alone). Widgets without a scene composite like a scene without image
-        // layers, so that they animate at their own rate over a background with a lower one.
-        let overlay = (sp.layers.is_none() && !sp.widgets.is_empty()).then(|| match surface.layers.as_ref() {
+        // background alone). Animating widgets without a scene composite like a scene without
+        // image layers, so that they animate at their own rate over a background with a lower
+        // one; idle ones are drawn over the background's own frames (unless the background is
+        // drawn too rarely to notice audio).
+        let background_fps = surface
+            .animated()
+            .then(|| gpu_guard::wallpaper_limits(gpu.software, surface_fps, plan.max_render_height).0);
+        let overlay_wanted = sp.layers.is_none() && surface.widgets.wants_overlay(background_fps);
+        let overlay = overlay_wanted.then(|| match surface.layers.as_ref() {
             Some(l) if *l.plan == overlay_layers(sp.widget_fps) => Arc::clone(&l.plan),
             _ => Arc::new(overlay_layers(sp.widget_fps)),
         });
@@ -1676,10 +2186,12 @@ impl Renderer {
             }
         }
         // The software rasterizer renders on the CPU: fewer, smaller frames.
-        let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, sp.fps, plan.max_render_height);
+        let (fps, max_render_height) = gpu_guard::wallpaper_limits(gpu.software, surface_fps, plan.max_render_height);
+        surface.pacer.set_anchor(anchor);
         match surface.layers.as_mut() {
             Some(layers) => {
                 // The surface ticks at the rate the last tick chose; the background has its own.
+                layers.background_pacer.set_anchor(anchor);
                 layers.background_pacer.set_fps(fps);
                 surface.pacer.set_fps(layers.tick_fps);
                 surface.clock.set_interval(layers.background_pacer.interval());
@@ -1690,8 +2202,12 @@ impl Renderer {
             }
         }
 
-        // Program switches.
-        match resolve(programs, sp.program.hash, surface.shown.as_ref()) {
+        // Program switches (a surface whose image or video is shown keeps its program state).
+        let show = match sp.program.as_ref().filter(|_| use_program) {
+            Some(program) => resolve(programs, program.hash, surface.shown.as_ref()),
+            None => Show::Keep,
+        };
+        match show {
             Show::Program(p) => {
                 if surface.shown.as_ref().is_none_or(|s| s.hash != p.hash) || surface.showing_fallback {
                     if surface.shown.as_ref().is_some_and(|s| s.name != p.name) {
@@ -1712,28 +2228,51 @@ impl Renderer {
             Show::Keep => {}
         }
 
-        surface.widgets.sync(&sp.widgets);
-
         if !surface.frame(sp.paused).due(now) {
+            return Ok(());
+        }
+        // Holding the previous wallpaper (it stands still), a frame without layers is only due
+        // when one must be drawn.
+        let hold_color = sp.media.as_ref().map_or(WALLPAPER_FALLBACK, |m| m.color);
+        if surface.layers.is_none() {
+            surface.stop_holding(hold_color);
+        }
+        // A video draws a frame only when the decoder delivered a new one.
+        let fresh_video = surface.media.as_ref().is_some_and(|m| m.is_video() && m.serial() != surface.media_drawn);
+        let stale_video = surface.media.as_ref().is_some_and(MediaShown::is_video) && !fresh_video;
+        if stale_video && surface.layers.is_none() && !surface.needs_frame {
+            surface.pacer.frame_done(now);
             return Ok(());
         }
         // Widgets advance once per tick, with the latest audio analysis.
         if !surface.widgets.is_empty() {
             surface.widgets.update(now, &audio.get());
         }
-        let scale = effective_scale(plan.render_scale, max_render_height, surface.window.height);
+        // Images and videos are drawn at the monitor's resolution (sampling a picture is cheap,
+        // and it stays sharp); programs at the internal render resolution.
+        let scale = if surface.media.is_some() {
+            1.0
+        } else {
+            effective_scale(plan.render_scale, max_render_height, surface.window.height)
+        };
 
         // Image layers: follow the cursor and decide what this tick draws (often nothing).
         let mut render_background = true;
+        let animated = surface.animated();
+        let video = surface.media.as_ref().is_some_and(MediaShown::is_video);
         if let Some(layers) = surface.layers.as_mut() {
-            let size = [surface.window.width as f32, surface.window.height as f32];
+            // On the desktop canvas the layers lie on the canvas and follow the cursor over all
+            // of its monitors.
+            let (size, area) = match &sp.canvas {
+                Some(c) => ([c.view.canvas[0] as f32, c.view.canvas[1] as f32], screen_area(&c.canvas.rect)),
+                None => {
+                    ([surface.window.width as f32, surface.window.height as f32], screen_area(&surface.window.screen))
+                }
+            };
             // Layers that cannot move do not need the cursor.
             let can_move = parallax::max_shift_px(&layers.plan.parallax, &layers.plan.layers, size) > 0.0;
             let target = if can_move {
-                cursor().map_or_else(
-                    || layers.motion.target(),
-                    |c| parallax::cursor_position(c, screen_area(&surface.window.screen)),
-                )
+                cursor().map_or_else(|| layers.motion.target(), |c| parallax::cursor_position(c, area))
             } else {
                 layers.motion.target()
             };
@@ -1751,8 +2290,13 @@ impl Renderer {
                 needs_frame: surface.needs_frame || layers.dirty,
                 needs_background: surface.needs_frame
                     || layers.background.as_ref().is_none_or(|t| (t.width, t.height) != background_size),
-                animated: surface.shown.is_some(),
-                background_due: layers.background_pacer.deadline().is_none_or(|d| now + half >= d),
+                animated,
+                // A video's background is due with each new frame of the video.
+                background_due: if video {
+                    fresh_video
+                } else {
+                    layers.background_pacer.deadline().is_none_or(|d| now + half >= d)
+                },
                 moved: layers.motion.changed(&layers.plan, size),
                 moving,
                 background_fps: fps,
@@ -1770,6 +2314,10 @@ impl Renderer {
                 return Ok(());
             }
             render_background = tick.background;
+            // The layers composite over the held background; it is only drawn anew when it must.
+            if render_background {
+                surface.stop_holding(hold_color);
+            }
         }
 
         // Swap chain.
@@ -1837,15 +2385,18 @@ impl Renderer {
             }
             _ => None,
         };
-        if surface.timer.is_none() && surface.shown.is_some() {
+        if surface.timer.is_none() && (surface.shown.is_some() || surface.media.is_some()) {
             surface.timer = GpuTimer::new(gpu).inspect_err(|e| tracing::debug!("no GPU timing: {e}")).ok();
         }
         let measurement = surface.timer.as_mut().and_then(|t| t.begin(gpu));
         let inputs = FrameInputs { now, local, audio };
+        let shared =
+            sp.program.as_ref().filter(|_| sp.canvas.is_some()).map(|p| clocks.entry(p.name.clone()).or_default());
+        let target = (&backbuffer, width, height);
         let drawn = if surface.layers.is_some() {
-            surface.draw_layered(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs, images, render_background)
+            surface.draw_layered(gpu, sp, target, scale, rgb, &inputs, images, render_background, shared)
         } else {
-            surface.draw(gpu, sp, (&backbuffer, width, height), scale, rgb, &inputs)
+            surface.draw(gpu, sp, target, scale, rgb, &inputs, shared)
         };
         let drawn = drawn.and_then(|()| match surface.draw_widgets(gpu, &backbuffer) {
             Err(GpuError::Failed(e)) => {
@@ -1882,17 +2433,22 @@ impl Renderer {
 
     /// Renders the effect, or the wallpaper of a covered surface, into the RGB canvas.
     fn render_canvas(&mut self, now: Instant) -> Result<(), GpuError> {
-        let Self { gpu, programs, plan, canvas, shader, audio, local, .. } = self;
+        let Self { gpu, programs, plan, canvas, shader, audio, local, clocks, .. } = self;
         let (Some(gpu), Some(canvas)) = (gpu.as_ref(), canvas.as_mut()) else { return Ok(()) };
         let (program, params, fps, monitor_index, workspace, proxy) = match plan.canvas() {
             Some(CanvasSource::Effect { program, params, fps, workspace }) => {
                 (program, **params, *fps, 0, *workspace, None)
             }
             Some(CanvasSource::Proxy(p)) => {
-                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region)))
+                (&p.program, p.params, p.fps, p.monitor_index, p.workspace, Some((p.surface, p.region, p.canvas)))
             }
             _ => return Ok(()),
         };
+        // An effect is stretched over its area on the desktop: drawn with that aspect ratio, as
+        // the whole of a desktop canvas of that size.
+        let effect_frame = plan.rgb.as_ref().and_then(|r| r.frame.as_ref());
+        let (effect_aspect, effect_view) =
+            (crate::rgb_frame::effect_aspect(effect_frame), crate::rgb_frame::effect_view(effect_frame));
         let (fps, proxy_max) = gpu_guard::canvas_limits(gpu.software, fps, PROXY_MAX);
         let pacer = shader.pacer.get_or_insert_with(|| Pacer::new(fps));
         pacer.set_fps(fps);
@@ -1932,7 +2488,7 @@ impl Renderer {
         }
         let started = Instant::now();
         let target = &canvas.target;
-        if let Some((surface, region)) = proxy {
+        if let Some((surface, region, _)) = proxy {
             let (w, h) = proxy_size(surface, region, (CANVAS_WIDTH, CANVAS_HEIGHT), proxy_max);
             if shader.proxy_target.as_ref().is_none_or(|t| (t.width, t.height) != (w, h)) {
                 shader.proxy_target = None;
@@ -1970,16 +2526,23 @@ impl Renderer {
                 let measurement = shader.timer.as_mut().and_then(|t| t.begin(gpu));
                 let inputs = FrameInputs { now, local, audio };
                 let drawn = match proxy {
-                    Some((_, region)) => match &shader.proxy_target {
+                    Some((_, region, placement)) => match &shader.proxy_target {
                         Some(t) => {
-                            let c = frame_constants(
-                                &mut shader.clock,
-                                &p,
-                                &params,
+                            // On the desktop canvas the LEDs see the monitor's part of it, at the
+                            // time the other monitors show.
+                            let shared = placement.map(|_| clocks.entry(p.name.clone()).or_default());
+                            let inputs_of = ShaderInputs {
+                                params: &params,
                                 monitor_index,
-                                (t.width, t.height),
                                 workspace,
-                                None,
+                                screen: None,
+                                canvas: placement.as_ref(),
+                            };
+                            let c = frame_constants(
+                                ClockSource { own: &mut shader.clock, shared },
+                                &p,
+                                &inputs_of,
+                                (t.width, t.height),
                                 &inputs,
                             );
                             gpu.draw_program(&t.rtv, t.width, t.height, &p.ps, &p.textures, &c)
@@ -1988,16 +2551,17 @@ impl Renderer {
                         None => Ok(()),
                     },
                     None => {
-                        let c = frame_constants(
-                            &mut shader.clock,
+                        let inputs_of =
+                            ShaderInputs { params: &params, monitor_index, workspace, screen: None, canvas: None };
+                        let mut c = frame_constants(
+                            ClockSource { own: &mut shader.clock, shared: None },
                             &p,
-                            &params,
-                            monitor_index,
+                            &inputs_of,
                             (target.width, target.height),
-                            workspace,
-                            None,
                             &inputs,
                         );
+                        c.aspect = effect_aspect;
+                        c.set_canvas(effect_view.as_ref());
                         gpu.draw_program(&target.rtv, target.width, target.height, &p.ps, &p.textures, &c)
                     }
                 };
@@ -2153,7 +2717,14 @@ impl Renderer {
             })
             .chain(self.guard.trial_ends(self.trial_run().as_slice()))
             .min();
-        let retry = (self.canvas.is_none()).then(|| self.canvas_retry.next()).flatten();
+        // Videos that cannot be played are opened again later.
+        let videos = self
+            .video_retry
+            .iter()
+            .filter(|(key, _)| self.videos.get(*key).is_some_and(VideoPlayer::failed))
+            .filter_map(|(_, r)| r.next());
+        let canvas_retry = (self.canvas.is_none()).then(|| self.canvas_retry.next()).flatten();
+        let retry = videos.chain(canvas_retry).min();
         let lookout = self.gpu.as_ref().filter(|g| g.software).and_then(|_| self.recheck.next());
         let guard = [self.guard.lockout_ends(), lookout].into_iter().flatten().min();
         let devices = match (&self.rgb, self.plan.canvas()) {
@@ -2234,6 +2805,7 @@ impl Renderer {
                             .collect()
                     })
                     .unwrap_or_default();
+                let plan = self.plan.surfaces.iter().find(|p| p.key == s.window.key);
                 SurfaceTelemetry {
                     key: s.window.key.clone(),
                     width,
@@ -2244,6 +2816,7 @@ impl Renderer {
                     frames: s.stats.frames,
                     layer_errors,
                     widgets: s.widgets.telemetry(),
+                    media: plan.and_then(|p| self.media_telemetry(s, p)),
                 }
             })
             .collect();
@@ -2260,13 +2833,14 @@ impl Renderer {
         let canvas = (self.shader.pacer.is_some() && self.canvas.is_some())
             .then_some(CanvasTelemetry { fps: self.shader.stats.fps, gpu_ms: self.shader.stats.gpu_ms });
         let capture = self.capture.as_ref().map(ScreenCapture::telemetry);
-        let (rgb_fps, devices, leds) = match self.rgb.as_mut() {
+        let (rgb_fps, devices, leds, canvas_image) = match self.rgb.as_mut() {
             Some(rgb) => (
                 if rgb.off { 0.0 } else { rgb.stats.fps },
                 rgb.manager.devices(),
                 rgb_ext::led_positions(&mut rgb.manager),
+                (!rgb.off).then(|| rgb.image.clone()),
             ),
-            None => (0.0, Vec::new(), Vec::new()),
+            None => (0.0, Vec::new(), Vec::new(), None),
         };
         self.telemetry.update(|t| {
             t.gpu = gpu;
@@ -2276,7 +2850,47 @@ impl Renderer {
             t.capture = capture;
             t.devices = devices;
             t.leds = leds;
+            t.canvas_image = canvas_image;
         });
+    }
+
+    /// The state of a surface's image or video for the status.
+    fn media_telemetry(&self, s: &Surface, plan: &SurfacePlan) -> Option<MediaTelemetry> {
+        let m = plan.media.as_ref()?;
+        let (error, info) = match m.kind {
+            MediaKind::Image => match self.images.get(&m.key) {
+                Some(LayerImage::Failed(e)) => (Some(e.clone()), None),
+                _ => (None, None),
+            },
+            MediaKind::Video => {
+                let player = self.videos.get(&m.key);
+                (player.and_then(VideoPlayer::error), player.and_then(VideoPlayer::info))
+            }
+        };
+        let can_draw = self.gpu.as_ref().is_some_and(Gpu::can_draw_media);
+        let error = error.or_else(|| {
+            let unable = self.gpu.as_ref().is_some_and(|g| !g.can_draw_media());
+            unable.then(|| "this GPU cannot draw image or video backgrounds (see the log)".to_owned())
+        });
+        let (state, size) = match &s.media {
+            Some(MediaShown::Picture { size, video: true, live: true, .. }) => {
+                (if plan.paused { "paused" } else { "playing" }, Some(*size))
+            }
+            // A video that broke holds its last frame while it is opened again.
+            Some(MediaShown::Picture { size, video: true, .. }) => {
+                (if error.is_some() { "failed" } else { "loading" }, Some(*size))
+            }
+            Some(MediaShown::Picture { size, .. }) => ("shown", Some(*size)),
+            _ if error.is_some() || !can_draw => ("failed", None),
+            _ => ("loading", None),
+        };
+        Some(MediaTelemetry {
+            state,
+            size: size.or_else(|| info.map(|i| [i.width, i.height])),
+            fps: info.map(|i| i.fps),
+            decoder: info.map(|i| if i.hardware { "hardware" } else { "software" }),
+            error,
+        })
     }
 
     fn shutdown(&mut self) {
@@ -2336,36 +2950,66 @@ fn mouse_in(screen: &Rect) -> [f32; 2] {
     [((c[0] - a[0]) / a[2]) as f32, ((c[1] - a[1]) / a[3]) as f32]
 }
 
-/// Builds the constant buffer of one frame (advancing the shader clock).
-#[allow(clippy::too_many_arguments)]
-fn frame_constants(
-    clock: &mut ShaderClock,
-    program: &GpuProgram,
-    params: &PackedParams,
+/// The clock of a shader instance and, on the desktop canvas, the time base it shares.
+struct ClockSource<'a> {
+    own: &'a mut ShaderClock,
+    shared: Option<&'a mut SharedClock>,
+}
+
+/// What a shader instance shows: its parameters and where.
+struct ShaderInputs<'a> {
+    params: &'a PackedParams,
     monitor_index: u32,
-    (width, height): (u32, u32),
     workspace: WorkspaceInputs,
-    screen: Option<&Rect>,
+    /// The surface in screen coordinates (for the `mouse` input; `None` for the RGB canvas).
+    screen: Option<&'a Rect>,
+    /// The surface's part of the desktop canvas (`None`: its own canvas).
+    canvas: Option<&'a CanvasPlacement>,
+}
+
+impl<'a> ShaderInputs<'a> {
+    fn of(plan: &'a SurfacePlan, screen: Option<&'a Rect>) -> Self {
+        Self {
+            params: &plan.params,
+            monitor_index: plan.monitor_index,
+            workspace: plan.workspace,
+            screen,
+            canvas: plan.canvas.as_ref(),
+        }
+    }
+}
+
+/// Builds the constant buffer of one frame (advancing the shader clock).
+fn frame_constants(
+    clock: ClockSource<'_>,
+    program: &GpuProgram,
+    shader: &ShaderInputs<'_>,
+    (width, height): (u32, u32),
     inputs: &FrameInputs<'_>,
 ) -> FrameConstants {
-    let tick = clock.tick(inputs.now);
+    let tick = match clock.shared {
+        Some(shared) => clock.own.tick_shared(inputs.now, shared),
+        None => clock.own.tick(inputs.now),
+    };
+    let workspace = shader.workspace;
     let mut c = FrameConstants {
         time: tick.time,
         delta: tick.delta,
         frame: tick.frame,
         resolution: [width as f32, height as f32],
-        monitor_index,
+        monitor_index: shader.monitor_index,
         aspect: width as f32 / height.max(1) as f32,
         workspace_index: workspace.index,
         workspace_count: workspace.count,
         workspace_changed: workspace.seconds_since_change(inputs.now),
         local_time: inputs.local.seconds(),
         date: inputs.local.date(),
-        params: *params,
+        params: *shader.params,
         ..FrameConstants::default()
     };
+    c.set_canvas(shader.canvas.map(|p| &p.view));
     if program.mouse
-        && let Some(screen) = screen
+        && let Some(screen) = shader.screen
     {
         c.mouse = mouse_in(screen);
     }
@@ -2378,4 +3022,265 @@ fn frame_constants(
         c.audio_bands = a.packed_bands();
     }
     c
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::win::bench::temp_cache;
+
+    const COLOR: [f32; 4] = [0.1, 0.2, 0.3, 1.0];
+
+    fn fill(choice: &MediaChoice) -> Option<[f32; 4]> {
+        match choice {
+            MediaChoice::Show(MediaShown::Fill(c)) => Some(*c),
+            _ => None,
+        }
+    }
+
+    /// While a picture loads for the first time the fallback package does not flash up: the
+    /// surface keeps what it shows (the previous wallpaper), or shows the background colour
+    /// when it shows nothing yet. The fallback is for a picture that cannot be shown.
+    #[test]
+    fn the_fallback_only_shows_for_pictures_that_fail() {
+        let pending = || MediaStatus::Pending;
+        // First load, the previous wallpaper (or the fallback colour) is on the surface.
+        assert!(matches!(choose_media(pending(), None, true, true, COLOR), MediaChoice::Keep));
+        assert!(matches!(choose_media(pending(), None, false, true, COLOR), MediaChoice::Keep));
+        // First load on a new surface: the colour, not the fallback package.
+        assert_eq!(fill(&choose_media(pending(), None, true, false, COLOR)), Some(COLOR));
+        // A replaced picture stays until the new one is ready.
+        let shown = MediaShown::Fill([1.0; 4]);
+        assert_eq!(fill(&choose_media(pending(), Some(&shown), true, true, COLOR)), Some([1.0; 4]));
+        // Cannot be shown: the fallback package, or the colour without one.
+        assert!(matches!(choose_media(MediaStatus::Failed, None, true, true, COLOR), MediaChoice::Program));
+        assert!(matches!(choose_media(MediaStatus::Failed, Some(&shown), true, true, COLOR), MediaChoice::Program));
+        assert_eq!(fill(&choose_media(MediaStatus::Failed, None, false, true, COLOR)), Some(COLOR));
+        // Ready: the picture.
+        let ready = MediaStatus::Ready(MediaShown::Fill([0.5; 4]));
+        assert_eq!(fill(&choose_media(ready, None, true, true, COLOR)), Some([0.5; 4]));
+    }
+
+    /// A video that cannot be played is opened again with a growing delay, counted from each
+    /// failure; only the first failure of a series is a warning.
+    #[test]
+    fn broken_videos_are_retried_with_backoff() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut r = VideoRetry::new();
+        assert_eq!(r.step(false, false, t0), VideoStep::Wait, "loading: nothing to do");
+        assert_eq!(r.next(), None);
+        assert_eq!(r.step(true, false, t0), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+        assert_eq!(r.next(), Some(t0 + VIDEO_RETRY));
+        assert_eq!(r.step(true, false, t0 + VIDEO_RETRY - ms(1)), VideoStep::Wait);
+        let t1 = t0 + VIDEO_RETRY;
+        assert_eq!(r.step(true, false, t1), VideoStep::Reopen);
+        assert_eq!(r.next(), None, "no wake-up while the new player loads");
+        // The new player loads, then fails: the next attempt waits twice as long, quietly.
+        assert_eq!(r.step(false, false, t1 + ms(1)), VideoStep::Wait);
+        let t2 = t1 + ms(300);
+        assert_eq!(r.step(true, false, t2), VideoStep::Failed { delay: VIDEO_RETRY * 2, first: false });
+        assert_eq!(r.next(), Some(t2 + VIDEO_RETRY * 2));
+        // The delay is capped.
+        let mut now = t2;
+        for _ in 0..20 {
+            now = r.next().unwrap();
+            assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+            assert!(matches!(r.step(true, false, now), VideoStep::Failed { first: false, .. }));
+        }
+        assert_eq!(r.next(), Some(now + VIDEO_RETRY_MAX));
+    }
+
+    /// P11v2-N1: a video that opens, plays a few seconds and breaks again at the same place is
+    /// not opened again every few seconds: the delays keep growing, and only the first break
+    /// is a warning. Only after it played for [`VIDEO_STABLE`] does a later break start anew.
+    #[test]
+    fn a_video_that_breaks_again_after_playing_backs_off() {
+        let s = Duration::from_secs;
+        let mut r = VideoRetry::new();
+        let mut now = Instant::now();
+        // It plays for 5 s, then breaks: the first failure of the series.
+        assert_eq!(r.step(false, true, now), VideoStep::Wait);
+        now += s(5);
+        assert_eq!(r.step(true, false, now), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+        let mut delays = Vec::new();
+        for _ in 0..8 {
+            now = r.next().unwrap();
+            assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+            // Opened again, it plays for 5 s and breaks at the same place.
+            now += s(1);
+            assert_eq!(r.step(false, true, now), VideoStep::Wait);
+            now += s(5);
+            match r.step(true, false, now) {
+                VideoStep::Failed { delay, first: false } => delays.push(delay.as_secs()),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(delays, [4, 8, 16, 32, 64, 128, 256, 300], "counted from each break");
+        // Once it plays for a minute, the series ends: a later break waits 2 s and is reported.
+        now = r.next().unwrap();
+        assert_eq!(r.step(true, false, now), VideoStep::Reopen);
+        now += s(1);
+        assert_eq!(r.step(false, true, now), VideoStep::Wait);
+        assert_eq!(r.step(false, true, now + VIDEO_STABLE - s(1)), VideoStep::Wait);
+        now += VIDEO_STABLE;
+        assert_eq!(r.step(false, true, now), VideoStep::Stable);
+        assert_eq!(r.step(false, true, now + s(1)), VideoStep::Wait, "once");
+        now += s(10);
+        assert_eq!(r.step(true, false, now), VideoStep::Failed { delay: VIDEO_RETRY, first: true });
+    }
+
+    /// A renderer on WARP without a window, its control channel (notifications to the service)
+    /// and the surface plan of a video background `path` without a fallback.
+    fn renderer_with_video(
+        path: &std::path::Path,
+    ) -> (Renderer, Receiver<ControlEvent>, SurfacePlan, std::path::PathBuf) {
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        let (jobs, _jobs_rx) = crossbeam_channel::unbounded();
+        let (control, control_rx) = crossbeam_channel::unbounded();
+        let mut renderer = Renderer::new(
+            rx,
+            Arc::new(Event::new().unwrap()),
+            WaitableTimer::new().unwrap(),
+            jobs,
+            control,
+            SharedTelemetry::default(),
+            SharedAudio::default(),
+        );
+        let (cache, dir) = temp_cache("render-video-retry");
+        renderer.gpu = Some(Gpu::warp(&cache).unwrap());
+        let media = MediaPlan {
+            kind: MediaKind::Video,
+            key: (path.to_path_buf(), None),
+            fit: tessera_config::fx::MediaFit::default(),
+            color: COLOR,
+        };
+        let plan = SurfacePlan {
+            key: SurfaceKey::Monitor("m".into()),
+            monitor_index: 0,
+            program: None,
+            media: Some(Arc::new(media)),
+            layers: None,
+            params: [[0.0; 4]; crate::package::manifest::MAX_PARAMS],
+            fps: 30,
+            paused: false,
+            rgb_sample: false,
+            workspace: WorkspaceInputs::default(),
+            widgets: Vec::new(),
+            widget_fps: 30,
+            widget_audio: false,
+            canvas: None,
+        };
+        renderer.plan.surfaces = vec![plan.clone()];
+        (renderer, control_rx, plan, dir)
+    }
+
+    /// P11v2-M1 and N1, through `update_media`: a video that cannot be opened (a missing file;
+    /// the check runs on the decoder thread) is opened again with growing delays, and the
+    /// service hears about it once, not with every attempt.
+    #[test]
+    fn a_missing_video_is_retried_quietly() {
+        let path = std::env::temp_dir().join(format!("tessera-fx-{}-missing.mp4", std::process::id()));
+        let (mut renderer, control, plan, dir) = renderer_with_video(&path);
+        let key = plan.media.as_ref().map(|m| m.key.clone()).unwrap();
+        let failed = |r: &Renderer| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !r.videos.get(&key).is_some_and(VideoPlayer::failed) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(r.videos.get(&key).is_some_and(VideoPlayer::failed), "the player did not fail");
+        };
+        let mut now = Instant::now();
+        let t = Instant::now();
+        renderer.update_media(now).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(200), "update_media blocked for {:?}", t.elapsed());
+        let mut delays = Vec::new();
+        for _ in 0..5 {
+            failed(&renderer);
+            renderer.update_media(now).unwrap();
+            let next = renderer.video_retry.get(&key).and_then(VideoRetry::next).unwrap();
+            delays.push((next - now).as_secs());
+            now = next;
+            // The attempt: a new player.
+            renderer.update_media(now).unwrap();
+        }
+        assert_eq!(delays, [2, 4, 8, 16, 32]);
+        let notices: Vec<String> = control
+            .try_iter()
+            .filter_map(|e| match e {
+                ControlEvent::Input(Input::Media(n)) => Some(n.error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].ends_with("does not exist"), "{notices:?}");
+        drop(renderer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P11v2-N2: while a picture loads for the first time the surface holds what it shows (the
+    /// previous wallpaper) as a still picture: no frames of the previous program with the inputs
+    /// of the new scene. When a frame must be drawn meanwhile (a new size), it shows the colour.
+    #[test]
+    fn a_held_wallpaper_stands_still_while_the_picture_loads() {
+        let window = SurfaceWindow {
+            key: SurfaceKey::Monitor("m".into()),
+            hwnd: 0,
+            width: 4,
+            height: 4,
+            screen: Rect::new(0, 0, 4, 4),
+        };
+        let mut surface = Surface::new(window);
+        surface.showing_fallback = true;
+        surface.needs_frame = false;
+        let now = Instant::now();
+        surface.pacer.frame_done(now);
+        assert_eq!(surface.showing(), Showing::Fallback);
+        surface.holding = true;
+        assert_eq!(surface.showing(), Showing::Still, "held: no animation");
+        assert!(!surface.animated());
+        assert!(!surface.frame(false).due(now + Duration::from_secs(5)), "no frames while held");
+        // A frame is needed: the colour from now on, until the picture is ready.
+        surface.needs_frame = true;
+        assert!(surface.frame(false).due(now));
+        surface.stop_holding(COLOR);
+        assert!(!surface.holding);
+        assert!(matches!(surface.media, Some(MediaShown::Fill(c)) if c == COLOR));
+        assert!(matches!(
+            choose_media(MediaStatus::Pending, surface.media.as_ref(), false, true, [0.0; 4]),
+            MediaChoice::Show(MediaShown::Fill(c)) if c == COLOR
+        ));
+        // Not holding: nothing changes.
+        surface.media = None;
+        surface.stop_holding([1.0; 4]);
+        assert!(surface.media.is_none());
+    }
+
+    /// A video that broke holds its last frame like a still image: the surface is no longer
+    /// animated, so the render thread does not wake at the video's rate for it.
+    #[test]
+    fn a_broken_video_stands_still() {
+        let (cache, dir) = temp_cache("render-broken-video");
+        let gpu = Gpu::warp(&cache).unwrap();
+        let texture = gpu.render_texture(4, 4).unwrap();
+        let window = SurfaceWindow {
+            key: SurfaceKey::Monitor("m".into()),
+            hwnd: 0,
+            width: 4,
+            height: 4,
+            screen: Rect::new(0, 0, 4, 4),
+        };
+        let mut surface = Surface::new(window);
+        let picture =
+            |live| MediaShown::Picture { srv: texture.srv.clone(), size: [4, 4], video: true, serial: 3, live };
+        surface.media = Some(picture(true));
+        assert_eq!(surface.showing(), Showing::Program, "a playing video is animated");
+        surface.media = Some(picture(false));
+        assert_eq!(surface.showing(), Showing::Still, "a broken video stands still");
+        assert!(!surface.animated());
+        assert!(picture(false).same(&picture(true)), "holding the frame needs no new frame");
+        drop(surface);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

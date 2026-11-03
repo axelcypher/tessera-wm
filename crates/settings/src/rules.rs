@@ -2,6 +2,7 @@
 //! currently open, the simple matcher model of the rule editor, summaries and a live preview
 //! of which open windows a rule matches.
 
+use tessera_config::community::Uncovered;
 use tessera_core::rules::{Rule, RuleSet};
 use tessera_core::snapshot::WindowSnapshot;
 use tessera_core::{StateSnapshot, WindowInfo};
@@ -319,11 +320,17 @@ pub fn summary(rule: &Table) -> String {
     if let Some(w) = rule.get("workspace") {
         effects.push(format!("workspace {}", crate::value::display_short(w)));
     }
+    if let Some(g) = rule.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) {
+        effects.push(format!("stack {g}"));
+    }
     if rule.get("geometry").is_some() {
         effects.push("fixed geometry".into());
     }
     if rule.get("sticky").and_then(Value::as_bool) == Some(true) {
         effects.push("sticky".into());
+    }
+    if rule.get("scratchpad").and_then(Value::as_bool) == Some(true) {
+        effects.push("scratchpad".into());
     }
     let what = if conditions.is_empty() { "(no condition)".to_owned() } else { conditions.join(" & ") };
     let summary = if effects.is_empty() { what } else { format!("{what} ▶ {}", effects.join(", ")) };
@@ -351,6 +358,16 @@ pub fn matching_windows(rule: &Table, windows: &[OpenWindow]) -> Result<Vec<usiz
         })
         .map(|(i, _)| i)
         .collect())
+}
+
+/// The community `ignore`s that the daemon reports as still in force for some windows of this
+/// rule ([`tessera_config::community::Uncovered`]: the rule is named there by its name, or by its
+/// conditions).
+#[must_use]
+pub fn uncovered_for<'a>(rule: &Table, uncovered: &'a [Uncovered]) -> Vec<&'a Uncovered> {
+    let Ok(rule) = Value::Table(rule.clone()).try_into::<Rule>() else { return Vec::new() };
+    let by = rule.name.clone().unwrap_or_else(|| tessera_config::community::describe(&rule));
+    uncovered.iter().filter(|u| u.by == by).collect()
 }
 
 /// Workspace names known from the configuration and the running daemon.
@@ -390,29 +407,27 @@ pub fn workspace_names(effective: &Table, state: Option<&StateSnapshot>) -> Vec<
     out
 }
 
-/// Monitor references for rules: configured names first, then indices of live monitors.
+/// The stack groups the rules use (`rules[*].stack`), in the order of the rules, without
+/// surrounding spaces and without repeats (group names ignore case).
 #[must_use]
-pub fn monitor_choices(effective: &Table, state: Option<&StateSnapshot>) -> Vec<(Value, String)> {
-    let mut out: Vec<(Value, String)> = Vec::new();
-    for (i, m) in effective.get("monitors").and_then(Value::as_array).into_iter().flatten().enumerate() {
-        if let Some(n) = m.get("name").and_then(Value::as_str) {
-            out.push((Value::String(n.to_owned()), format!("{n} (configured monitor {i})")));
-        }
-    }
-    match state {
-        Some(s) if !s.monitors.is_empty() => {
-            for m in &s.monitors {
-                let label = format!("Monitor {}: {}", m.index, m.alias.as_deref().unwrap_or(&m.name));
-                out.push((Value::Integer(i64::try_from(m.index).unwrap_or(0)), label));
-            }
-        }
-        _ => {
-            for i in 0..3 {
-                out.push((Value::Integer(i), format!("Monitor {i}")));
-            }
+pub fn stack_groups(effective: &Table) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for rule in effective.get("rules").and_then(Value::as_array).into_iter().flatten() {
+        let Some(g) = rule.get("stack").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()) else {
+            continue;
+        };
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(g)) {
+            out.push(g.to_owned());
         }
     }
     out
+}
+
+/// The value the stack group field stores for its text: `None` (no group, the key is removed)
+/// for an empty or blank text, which Tessera would ignore anyway.
+#[must_use]
+pub fn stack_value(text: &str) -> Option<Value> {
+    (!text.trim().is_empty()).then(|| Value::String(text.to_owned()))
 }
 
 #[cfg(test)]
@@ -499,6 +514,25 @@ mod tests {
         assert!(summary(&t).starts_with("firefox.exe & title contains \"Library\" ▶ float"), "{}", summary(&t));
     }
 
+    /// P8v3-N1: the rule editor finds the community `ignore`s the daemon reports for a rule, by
+    /// the rule's name or its conditions.
+    #[test]
+    fn uncovered_community_ignores_of_a_rule() {
+        let item = |by: &str| Uncovered {
+            entry: "IntelliJ IDEA".into(),
+            conditions: "class = \"SunAwtDialog\"".into(),
+            by: by.into(),
+            missing: vec!["class".into()],
+        };
+        let reported = [item("exe = \"idea64.exe\""), item("IDE"), item("other")];
+        let unnamed: Table = toml::from_str("exe = \"idea64.exe\"\nworkspace = \"code\"").unwrap();
+        assert_eq!(uncovered_for(&unnamed, &reported), [&reported[0]]);
+        let named: Table = toml::from_str("name = \"IDE\"\nexe = \"idea64.exe\"\naction = \"tile\"").unwrap();
+        assert_eq!(uncovered_for(&named, &reported), [&reported[1]]);
+        let bad: Table = toml::from_str("exe = 1").unwrap();
+        assert!(uncovered_for(&bad, &reported).is_empty());
+    }
+
     #[test]
     fn invalid_rules_are_reported() {
         let windows = open_windows(&state());
@@ -531,9 +565,36 @@ mod tests {
                 .unwrap();
         let s = state();
         assert_eq!(workspace_names(&effective, Some(&s)), ["music", "1", "2", "code", "web"]);
-        let choices = monitor_choices(&effective, Some(&s));
-        assert_eq!(choices[0].0, Value::String("side".into()));
-        assert_eq!(choices[1], (Value::Integer(0), "Monitor 0: main".into()));
-        assert_eq!(monitor_choices(&Table::new(), None).len(), 3);
+        // The monitors of a rule come from `choices::Source::Monitors` (no made-up monitors).
+        let known = crate::choices::Known { snapshot: Some(&s), ..crate::choices::Known::config(&effective) };
+        let path = crate::keypath::KeyPath::parse("rules[0].monitor");
+        let monitors = crate::choices::choices(crate::choices::Source::Monitors, &path, &known);
+        assert_eq!(monitors.items[0].value, Value::String("side".into()));
+        assert_eq!((monitors.items[1].value.clone(), monitors.items[1].label.as_str()), (Value::Integer(0), "0: main"));
+        let none = crate::choices::choices(
+            crate::choices::Source::Monitors,
+            &path,
+            &crate::choices::Known::config(&Table::new()),
+        );
+        assert!(none.items.is_empty());
+    }
+
+    #[test]
+    fn stack_groups_of_the_rules() {
+        let effective: Table = toml::from_str(
+            "[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n[[rules]]\nexe = \"x.exe\"\n\
+             [[rules]]\nexe = \"Spotify.exe\"\nstack = \" media \"\n[[rules]]\nexe = \"Telegram.exe\"\nstack = \"Chat\"\n\
+             [[rules]]\nexe = \"y.exe\"\nstack = \"  \"\n",
+        )
+        .unwrap();
+        assert_eq!(stack_groups(&effective), ["chat", "media"]);
+        assert!(stack_groups(&Table::new()).is_empty());
+        let rules = effective["rules"].as_array().unwrap();
+        assert_eq!(summary(rules[0].as_table().unwrap()), "Discord.exe ▶ stack chat");
+        assert_eq!(summary(rules[4].as_table().unwrap()), "y.exe", "a blank group is not shown");
+        // An emptied field removes the key instead of writing a blank group.
+        assert_eq!(stack_value("chat"), Some(Value::String("chat".into())));
+        assert_eq!(stack_value(" "), None);
+        assert_eq!(stack_value(""), None);
     }
 }

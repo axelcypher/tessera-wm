@@ -9,10 +9,12 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use tessera_common::desktop::IconChanges;
 use tessera_config::Hotkey;
 use tessera_core::settings::HidingBehaviour;
 use tessera_core::{Effect, MonitorInfo, Point, WindowId, WindowInfo, WmSettings};
 
+use crate::desktop_icons::Look;
 use crate::hotkeys::KeyBinding;
 
 /// A companion process (bar, FX service) started by the daemon.
@@ -135,17 +137,32 @@ pub trait Platform {
     fn release_window(&mut self, window: WindowId) {
         self.forget_window(window);
     }
+    /// The window manager no longer keeps a window hidden that Tessera hid, and Tessera did not
+    /// show it: the user restored it, its application showed it (or hid it, closed to the
+    /// tray). Like [`Self::release_window`], except that an [`Effect::Unmaximize`] deferred
+    /// until the window is shown is carried out now if the window is visible: the core asked for
+    /// it and takes the window's reports of the maximized state for stale until it is done. The
+    /// default only releases the window.
+    fn release_hidden(&mut self, window: WindowId) {
+        self.release_window(window);
+    }
     /// A minimized window that Tessera manages was restored (by anyone): it is moved to the frame
     /// Tessera last asked for (a position requested while it was minimized is only applied by a
     /// show otherwise, and one that a minimize still queued at the time swallowed is lost),
-    /// unless the user moved the window since (see [`Self::moved_by_user`]). Not called for
-    /// other windows.
+    /// unless the user moved the window since (see [`Self::moved_by_user`]) or it moved elsewhere
+    /// outside the tiling layout (see [`Self::moved_elsewhere`]). Not called for other windows.
     fn window_restored(&mut self, _window: WindowId) {}
     /// The user started or finished moving or resizing a window, managed or not: positions
     /// Tessera requested earlier no longer say where it is (focus follows mouse aims at the
     /// window's real frame, a restore leaves it there) and pending corrections of them must not
     /// move it.
     fn moved_by_user(&mut self, _window: WindowId) {}
+    /// A managed window outside the tiling layout (floating, sticky, in the scratchpad, on a
+    /// workspace without tiling) changed its location without a move of the user's
+    /// (`Win+Arrow`, the application itself): if it is no longer at the frame Tessera last asked
+    /// for, that frame no longer says where it belongs, and a restore leaves it where it is.
+    /// Pending corrections of a move of Tessera's still run.
+    fn moved_elsewhere(&mut self, _window: WindowId) {}
     /// Waits at most `timeout` until the style changes requested so far (transparency, title
     /// bars) have been carried out; they may run asynchronously. Returns the windows whose
     /// changes are still outstanding because their application does not respond, or `None` if
@@ -159,9 +176,25 @@ pub trait Platform {
     fn confirms_titlebars(&self) -> bool {
         false
     }
+    /// The HTTP client the community rules are downloaded with (WinHTTP on Windows).
+    fn community_http(&self) -> Box<dyn crate::community::Http> {
+        crate::community::system_http()
+    }
+    /// The clock of the community rules updater.
+    fn community_clock(&self) -> Box<dyn crate::community::Clock> {
+        Box::new(crate::community::SystemClock)
+    }
     /// A previous instance of Tessera hid the window (`how`); the caller verified its identity.
     /// An [`Effect::Show`] for it undoes exactly that, whatever the current hiding behaviour.
     fn adopt_hidden(&mut self, _window: WindowId, _how: HidingBehaviour) {}
+    /// Whether the [`Effect::Show`] or [`Effect::Hide`] of `window` just applied is not echoed
+    /// although the core expects it to be (a restore or a minimize, with minimize-hiding): the
+    /// show was skipped because its application hid the window since Tessera minimized it
+    /// (restoring it would show what its application hid), or the window was minimized already
+    /// when it was hidden. The default echoes every request.
+    fn unechoed(&mut self, _window: WindowId) -> bool {
+        false
+    }
     /// Removes the transparency a previous instance of Tessera left on a window (it crashed or
     /// was killed). The caller verified the window's identity. Must not touch windows that use
     /// layering for their own purposes (colour keys).
@@ -173,4 +206,29 @@ pub trait Platform {
     fn restore_titlebar(&mut self, window: WindowId) {
         self.apply(&Effect::SetTitlebar { window, visible: true });
     }
+    /// Gives the desktop icon view a look (shown or hidden, opacity). Carried out off the manager
+    /// thread (Explorer may not respond); problems are reported with
+    /// [`crate::msg::Msg::DesktopIcons`]. [`Look::NORMAL`] undoes everything Tessera changed.
+    fn set_desktop_icons(&mut self, _look: Look) {}
+    /// A previous instance of Tessera changed the desktop icons and did not undo it (it crashed
+    /// or was killed): undoes what it changed (`changes`, from the recovery list), see
+    /// [`tessera_common::desktop::IconChanges`].
+    fn reset_desktop_icons(&mut self, _changes: IconChanges) {
+        self.set_desktop_icons(Look::NORMAL);
+    }
+    /// What Tessera's changes to the desktop icons still in place are (the style worker's
+    /// knowledge; after [`Self::flush_styles`] at a stop: what Explorer did not let it undo).
+    fn desktop_icons_changed(&self) -> IconChanges {
+        IconChanges::default()
+    }
+    /// What the desktop icon view looks like now, read from the window: only the view the style
+    /// worker knows, the one Tessera changed (`None`: not known, the view was not found, or it is
+    /// a new view the worker has not seen yet, such as the one a restarted Explorer created).
+    /// Only reads; asks Explorer nothing.
+    fn desktop_icons_look(&mut self) -> Option<Look> {
+        None
+    }
+    /// Enables or disables the reports of activity over the visible desktop
+    /// ([`crate::msg::Msg::DesktopActivity`], for auto-hiding the desktop icons).
+    fn set_desktop_tracking(&mut self, _enabled: bool) {}
 }

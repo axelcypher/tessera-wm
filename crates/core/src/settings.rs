@@ -101,7 +101,8 @@ pub struct GeneralSettings {
     pub mouse_follows_focus: bool,
     /// What moving a container past the edge of a monitor does (default `insert`).
     pub cross_monitor_move: CrossMonitorMove,
-    /// Whether new windows get their own container or join the focused stack (default `create`).
+    /// Whether new windows get their own container or join the focused stack (default `create`;
+    /// on a workspace without tiling they always get their own).
     pub new_window: NewWindowBehaviour,
     /// Position of a newly created container in the layout (default `end`).
     pub new_window_position: InsertPosition,
@@ -114,6 +115,7 @@ pub struct GeneralSettings {
     /// Float windows that cannot be resized (dialog-like windows).
     pub float_non_resizable: bool,
     /// Pixels a `resize-edge` command moves an edge.
+    #[schemars(range(min = 1, max = 2000))]
     pub resize_delta: i32,
     /// Focusing the already focused workspace switches to the previous one.
     pub workspace_back_and_forth: bool,
@@ -122,6 +124,7 @@ pub struct GeneralSettings {
     /// Offset applied to the work area of every monitor.
     pub global_work_area_offset: Sides,
     /// Delay before re-checking windows of applications with the `slow-start` option.
+    #[schemars(range(min = 0, max = 10_000))]
     pub slow_start_delay_ms: u64,
     /// Behaviour of window commands while an unmanaged window (dialog, popup) has the focus.
     pub unmanaged_window_operation: UnmanagedWindowOperation,
@@ -157,14 +160,17 @@ pub struct LayoutSettings {
     /// Layout of workspaces that do not set one.
     pub default: Layout,
     /// Inset applied to every container (the gap between two windows is twice this value).
+    #[schemars(range(min = 0, max = 500))]
     pub container_padding: i32,
     /// Inset applied to the work area.
+    #[schemars(range(min = 0, max = 500))]
     pub workspace_padding: i32,
     /// No padding when a workspace shows a single container.
     pub smart_gaps: bool,
     /// Scale paddings with the monitor's DPI (values are then logical pixels).
     pub scale_with_dpi: bool,
     /// Visible columns of the scrolling layout.
+    #[schemars(range(min = 1, max = 8))]
     pub scrolling_columns: usize,
     /// Layouts used by `cycle-layout`.
     pub cycle: Vec<Layout>,
@@ -246,8 +252,10 @@ pub struct BorderSettings {
     /// How borders are drawn (default `system`).
     pub implementation: BorderImplementation,
     /// Width of overlay borders in logical pixels.
+    #[schemars(range(min = 0, max = 50))]
     pub width: i32,
     /// Distance between the window and the overlay border (negative values overlap the window).
+    #[schemars(range(min = -50, max = 50))]
     pub offset: i32,
     /// Corner style of overlay borders.
     pub style: BorderStyle,
@@ -333,8 +341,10 @@ pub struct AnimationSettings {
     /// Animate window movements (default `false`).
     pub enabled: bool,
     /// Duration of one animation in milliseconds (default 160).
+    #[schemars(range(min = 0, max = 2000))]
     pub duration_ms: u32,
     /// Frames per second of animations (default 60).
+    #[schemars(range(min = 1, max = 240))]
     pub fps: u32,
     /// Easing curve (default `ease-out-cubic`).
     pub easing: Easing,
@@ -360,20 +370,36 @@ pub enum StackbarMode {
 }
 
 /// Stackbar appearance.
+///
+/// The tabs are drawn with per-pixel alpha: the alpha channel of every colour counts
+/// (`"#1c1c20cc"` is a translucent tab; alpha `00` makes a surface invisible, and clicks on it
+/// reach the window below). The defaults follow the dark palette of the settings app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct StackbarSettings {
     /// When the stackbar is shown (default `on-stack`).
     pub mode: StackbarMode,
     /// Height in logical pixels.
+    #[schemars(range(min = 8, max = 200))]
     pub height: i32,
-    /// Width of each tab in logical pixels.
+    /// Maximum width of each tab in logical pixels (tabs get narrower when they do not fit).
+    #[schemars(range(min = 20, max = 2000))]
     pub tab_width: i32,
+    /// Space between two tabs in logical pixels (default 4).
+    #[schemars(range(min = 0, max = 100))]
+    pub gap: i32,
+    /// Radius of the upper corners of the tabs in logical pixels (default 6; 0 = square).
+    #[schemars(range(min = 0.0, max = 100.0))]
+    pub corner_radius: f32,
+    /// Show the program icon at the left of each tab (default `true`).
+    pub show_icons: bool,
     /// Font family of the tab titles.
     pub font_family: String,
-    /// Font size of the tab titles.
+    /// Font size of the tab titles in points (default 10, about the size of the bar's text).
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
-    /// Background colour of the focused window's tab.
+    /// Background colour of the focused window's tab (in other stacks: the line below their
+    /// visible tab).
     pub focused_background: Color,
     /// Text colour of the focused window's tab.
     pub focused_text: Color,
@@ -389,12 +415,17 @@ impl Default for StackbarSettings {
             mode: StackbarMode::OnStack,
             height: 28,
             tab_width: 180,
+            gap: 4,
+            corner_radius: 6.0,
+            show_icons: true,
             font_family: "Segoe UI Variable Text".into(),
-            font_size: 12.0,
-            focused_background: Color::rgb(0x89, 0xb4, 0xfa),
-            focused_text: Color::rgb(0x1e, 0x1e, 0x2e),
-            unfocused_background: Color::rgb(0x31, 0x32, 0x44),
-            unfocused_text: Color::rgb(0xcd, 0xd6, 0xf4),
+            font_size: 10.0,
+            // The dark palette of the settings app: its primary accent (white text has more than
+            // 4.5:1 on it), and its page colour at 80 % with its text colour.
+            focused_background: Color::rgb(0x6a, 0x4b, 0xf0),
+            focused_text: Color::rgb(0xff, 0xff, 0xff),
+            unfocused_background: Color::rgba(0x1c, 0x1c, 0x20, 0xcc),
+            unfocused_text: Color::rgb(0xf2, 0xf2, 0xf5),
         }
     }
 }
@@ -423,9 +454,11 @@ pub struct WorkspaceSettings {
     pub layout_rules: Vec<LayoutRule>,
     /// Container padding in logical pixels (`None` uses `layout.container_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 500))]
     pub container_padding: Option<i32>,
     /// Workspace padding in logical pixels (`None` uses `layout.workspace_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 500))]
     pub workspace_padding: Option<i32>,
     /// Whether windows on this workspace are tiled (default true).
     pub tiling: bool,
@@ -461,6 +494,7 @@ impl WorkspaceSettings {
 pub struct MonitorMatch {
     /// Position index (monitors sorted left to right, then top to bottom).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 31))]
     pub index: Option<usize>,
     /// Substring of the device id / instance path (stable across reboots).
     #[serde(skip_serializing_if = "Option::is_none")]

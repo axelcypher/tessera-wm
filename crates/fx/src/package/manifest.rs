@@ -26,6 +26,10 @@ pub const MAX_ABS_INT: i64 = 1 << 24;
 /// Default shader file name.
 pub const DEFAULT_ENTRY: &str = "shader.hlsl";
 
+/// Parameter ids must not start with this: names of the preamble added after its first version
+/// carry it, so they cannot clash with the names of existing shaders.
+pub const RESERVED_PREFIX: &str = "tessera_";
+
 /// Identifiers that a parameter must not use because the generated preamble defines them, they
 /// are HLSL keywords/types, or they are common HLSL intrinsics (a `#define` would break them).
 const RESERVED_IDS: &[&str] = &[
@@ -49,6 +53,8 @@ const RESERVED_IDS: &[&str] = &[
     "local_time",
     "date",
     "params",
+    // The canvas inputs (`tessera_canvas_rect`, ...) are covered by the reserved prefix; their
+    // short names stay free for parameters (the preamble then leaves the short name out).
     "samp",
     "main",
     "t0",
@@ -538,6 +544,9 @@ pub fn validate_param_id(id: &str) -> Result<(), String> {
     }
     if RESERVED_IDS.contains(&id) || is_hlsl_vector_type(id) {
         return Err("is reserved (preamble name, HLSL keyword, type or intrinsic)".into());
+    }
+    if id.starts_with(RESERVED_PREFIX) {
+        return Err(format!("is reserved ('{RESERVED_PREFIX}' starts names of the preamble)"));
     }
     Ok(())
 }

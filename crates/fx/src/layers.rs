@@ -13,6 +13,8 @@
 
 use std::time::Instant;
 
+use tessera_config::desktop_space::CanvasView;
+use tessera_config::media;
 use tessera_config::parallax::{self, Smoothed};
 
 use crate::plan::LayerPlan;
@@ -151,19 +153,33 @@ pub fn plan_tick(i: &TickInputs) -> LayerTick {
 
 /// The composite constants for a surface of `size` pixels: every layer whose image (of the
 /// given size) is loaded gets its texture transform and opacity; the others stay transparent.
+///
+/// With a canvas `view` (`span = "desktop"`) the layers are placed on the whole canvas, and the
+/// surface shows its part of them: two monitors show the two halves of one layer.
 #[must_use]
 pub fn composite_constants(
     plan: &LayerPlan,
     images: &[Option<[u32; 2]>],
     size: [u32; 2],
     position: [f32; 2],
+    view: Option<&CanvasView>,
 ) -> LayerConstants {
-    let size = [size[0].max(1) as f32, size[1].max(1) as f32];
+    let size = [f64::from(size[0].max(1)), f64::from(size[1].max(1))];
+    // Where the layers are placed (the canvas, or the surface itself) and where the surface lies
+    // in it.
+    let (area, offset, shown) = match view {
+        Some(v) => ([v.canvas[0].max(1.0), v.canvas[1].max(1.0)], v.offset, [v.size[0].max(1.0), v.size[1].max(1.0)]),
+        None => (size, [0.0; 2], size),
+    };
+    let area32 = [area[0] as f32, area[1] as f32];
     let mut c = LayerConstants::default();
     for (i, (layer, image)) in plan.layers.iter().zip(images).take(MAX_LAYERS).enumerate() {
         let Some([w, h]) = image else { continue };
-        let rect = parallax::layer_rect(&plan.parallax, layer, [*w as f32, *h as f32], size, position);
-        c.transform[i] = parallax::uv_transform(rect, size);
+        let rect = parallax::layer_rect(&plan.parallax, layer, [*w as f32, *h as f32], area32, position);
+        // A layer is sampled like a picture background placed at `rect` (for the whole area
+        // this is `parallax::uv_transform`).
+        let rect = rect.map(f64::from);
+        c.transform[i] = media::texture_transform(rect, offset, shown);
         c.opacity[i] = parallax::opacity(layer);
     }
     c
@@ -307,10 +323,41 @@ mod tests {
         assert!(m.position()[0] > -1.0, "{:?}", m.position());
     }
 
+    /// In the desktop canvas a layer is placed on the canvas: neighbouring monitors show the
+    /// parts of it that meet at their common edge, also while the layers are shifted.
+    #[test]
+    fn canvas_layers_continue_across_monitors() {
+        use tessera_config::desktop_space::DesktopCanvas;
+        use tessera_core::Rect;
+        let p = plan(1);
+        let (left, right) = (Rect::new(-1920, 0, 1920, 1080), Rect::new(0, 0, 1920, 1080));
+        let canvas = DesktopCanvas::bounding([left, right]);
+        let (vl, vr) = (canvas.view(left), canvas.view(right));
+        for position in [[0.0, 0.0], [1.0, -0.4], [-0.7, 1.0]] {
+            let cl = composite_constants(&p, &[Some([3840, 1080])], [1920, 1080], position, Some(&vl));
+            let cr = composite_constants(&p, &[Some([3840, 1080])], [1920, 1080], position, Some(&vr));
+            let at = |t: [f32; 4], uv: [f32; 2]| [uv[0] * t[0] + t[2], uv[1] * t[1] + t[3]];
+            for v in [0.0, 0.3, 1.0] {
+                let (a, b) = (at(cl.transform[0], [1.0, v]), at(cr.transform[0], [0.0, v]));
+                assert!((a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5, "{position:?}: {a:?} {b:?}");
+            }
+            // Together the two monitors show the whole layer once (no repetition).
+            let width = (at(cr.transform[0], [1.0, 0.0])[0] - at(cl.transform[0], [0.0, 0.0])[0]).abs();
+            assert!((width - 1.0 / 1.06).abs() < 1e-4, "{width}");
+        }
+        // A canvas of one monitor is that monitor: the same constants as without a canvas.
+        let alone = DesktopCanvas::bounding([right]);
+        let with = composite_constants(&p, &[Some([800, 600])], [1920, 1080], [0.5, 0.5], Some(&alone.view(right)));
+        let without = composite_constants(&p, &[Some([800, 600])], [1920, 1080], [0.5, 0.5], None);
+        for (a, b) in with.transform[0].iter().zip(without.transform[0]) {
+            assert!((a - b).abs() < 1e-6, "{with:?} {without:?}");
+        }
+    }
+
     #[test]
     fn composite_constants_cover_loaded_layers_only() {
         let p = plan(3);
-        let c = composite_constants(&p, &[Some([1920, 1080]), None, Some([960, 540])], [1920, 1080], [0.0, 0.0]);
+        let c = composite_constants(&p, &[Some([1920, 1080]), None, Some([960, 540])], [1920, 1080], [0.0, 0.0], None);
         assert_eq!(c.opacity, [1.0, 0.0, 1.0, 0.0], "the missing image and the unused slot are transparent");
         // Centred and enlarged by the overscan (1 + 2 * 0.03).
         let k = 1.0 / 1.06;
@@ -318,7 +365,7 @@ mod tests {
         assert!((t[0] - k).abs() < 1e-4 && (t[1] - k).abs() < 1e-4, "{t:?}");
         assert!((t[2] - (1.0 - k) / 2.0).abs() < 1e-4, "{t:?}");
         assert_eq!(c.transform[2], c.transform[0], "a smaller image of the same aspect is scaled up alike");
-        let many = composite_constants(&plan(6), &[Some([8, 8]); 6], [100, 100], [0.0, 0.0]);
+        let many = composite_constants(&plan(6), &[Some([8, 8]); 6], [100, 100], [0.0, 0.0], None);
         assert_eq!(many.opacity, [1.0; 4], "at most four layers");
     }
 

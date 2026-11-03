@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
+use tessera_common::end_session::EndSession;
 use tessera_config::Hotkey;
 use tessera_config::hotkey::Modifiers;
 use tessera_core::Color;
@@ -24,9 +25,10 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW, RegisterHotKey, SendInput,
-    UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON, VK_SHIFT,
+    GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, MAPVK_VK_TO_VSC, MOD_NOREPEAT, MapVirtualKeyW,
+    RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -34,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
-    GA_ROOT, GetAncestor, GetCursorPos, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, OBJID_WINDOW,
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, MSG, MSGFLT_ALLOW, OBJID_WINDOW,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetTimer, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -43,10 +45,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use super::app_icon::{IconLoader, LoadedIcon};
 use super::border::Border;
 use super::info::window_id;
 use super::stackbar::Stackbars;
 use super::tray::{Tray, WM_TRAY};
+use crate::desktop_icons::activity::{self, ActivityWatch, DesktopProbe, Under};
 use crate::hotkeys::KeyBinding;
 use crate::msg::{Msg, RawEvent, RawKind, StopSignal, TrayCommand};
 use crate::platform::TrayStatus;
@@ -59,6 +63,9 @@ const FFM_TIMER: usize = 1;
 const TRAY_RETRY_TIMER: usize = 2;
 /// Timer that registers hotkeys again after their key combination was passed to an application.
 const PASS_TIMER: usize = 3;
+/// Timer of the looks for activity over the desktop (auto-hiding desktop icons, every
+/// [`activity::LOOK_MS`] while auto-hide watches).
+const DESKTOP_TIMER: usize = 4;
 /// How long a passed-through hotkey stays unregistered (the injected keys must be processed
 /// first, or they would trigger the hotkey again).
 const PASS_THROUGH_MS: u32 = 60;
@@ -70,6 +77,15 @@ const DBT_DEVNODES_CHANGED: usize = 0x0007;
 /// Upper bound for waiting on the manager when the session ends.
 const END_SESSION_WAIT: Duration = Duration::from_secs(4);
 
+/// Whether `WM_ENDSESSION` has to wait until the manager restored the windows before it
+/// returns. Only at the end of the session: Windows terminates the process right after the
+/// message. An installer (the Restart Manager) does not terminate it but waits for Tessera to
+/// exit by itself; there the message returns at once and Tessera stops the regular way (the
+/// manager restores the windows and then ends the message loop).
+fn end_session_waits(end: EndSession) -> bool {
+    end.terminates_process()
+}
+
 /// Commands for the platform thread.
 #[derive(Debug, Clone)]
 pub enum UiCmd {
@@ -79,6 +95,8 @@ pub enum UiCmd {
     PassThrough(Hotkey),
     /// Enable or disable focus follows mouse tracking.
     FocusFollowsMouse(bool),
+    /// Enable or disable the reports of activity over the desktop (desktop icons).
+    DesktopTracking(bool),
     /// Observe location changes of these processes.
     WatchProcesses(Vec<u32>),
     /// Update the tray icon.
@@ -108,6 +126,8 @@ pub enum UiCmd {
     Stackbars(Vec<Stackbar>),
     /// New stackbar appearance.
     StackbarSettings(StackbarSettings),
+    /// A program icon read in the background for the stackbars.
+    StackbarIcon(LoadedIcon),
     /// Leave the message loop.
     Quit,
 }
@@ -149,7 +169,18 @@ thread_local! {
     static PASSING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static LOCATION_HOOKS: RefCell<HashMap<u32, isize>> = RefCell::new(HashMap::new());
     static GLOBAL_HOOKS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// Focus follows mouse wants the mouse input.
     static FFM: Cell<bool> = const { Cell::new(false) };
+    /// The desktop icons want to know about activity over the desktop.
+    static DESKTOP_TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Raw mouse input is registered (for focus follows mouse).
+    static RAW_MOUSE: Cell<bool> = const { Cell::new(false) };
+    /// What the looks for activity over the desktop found so far.
+    static DESKTOP_WATCH: RefCell<ActivityWatch> = const { RefCell::new(ActivityWatch::new()) };
+    /// The last top level window under the cursor and whether it is the desktop.
+    static DESKTOP_LAST_ROOT: Cell<(isize, bool)> = const { Cell::new((0, false)) };
+    /// The last foreground window and whether it is the desktop.
+    static DESKTOP_LAST_FOREGROUND: Cell<(isize, bool)> = const { Cell::new((0, false)) };
     static FFM_LAST_CHECK: Cell<u64> = const { Cell::new(0) };
     static FFM_LAST_WINDOW: Cell<isize> = const { Cell::new(0) };
     static FFM_TIMER_PENDING: Cell<bool> = const { Cell::new(false) };
@@ -247,7 +278,9 @@ impl Ui {
             Ok(b) => BORDER.with(|c| *c.borrow_mut() = Some(b)),
             Err(e) => tracing::warn!(error = %e, "cannot create the overlay border window"),
         }
-        let mut bars = Stackbars::default();
+        let handle = UiHandle { window: window.0 as isize, tx };
+        let icons = handle.clone();
+        let mut bars = Stackbars::with_icon_loader(IconLoader::new(move |icon| icons.send(UiCmd::StackbarIcon(icon))));
         bars.set_settings(stackbar);
         Stackbars::set_click_handler(send);
         STACKBARS.with(|c| *c.borrow_mut() = Some(bars));
@@ -256,7 +289,7 @@ impl Ui {
             let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, super::system_dpi()) }.max(16);
             TRAY.with(|c| *c.borrow_mut() = Some(Tray::new(window, size)));
         }
-        Ok(Self { window, handle: UiHandle { window: window.0 as isize, tx } })
+        Ok(Self { window, handle })
     }
 
     /// A handle for other threads.
@@ -297,6 +330,7 @@ impl Ui {
         });
         set_location_hooks(&[]);
         set_hotkeys(self.window, Vec::new());
+        set_desktop_tracking(self.window, false);
         set_ffm(self.window, false);
         TRAY.with(|c| c.borrow_mut().take());
         BORDER.with(|c| c.borrow_mut().take());
@@ -420,13 +454,12 @@ fn register(window: HWND, id: i32, binding: KeyBinding) -> windows::core::Result
 
 fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
     let mut errors = Vec::new();
-    PASSING.with(|p| {
-        if let Ok(mut p) = p.try_borrow_mut() {
-            p.clear();
-        }
-    });
+    let passing = PASSING.with(|p| p.try_borrow_mut().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default());
     HOTKEYS.with(|cell| {
         let Ok(mut current) = cell.try_borrow_mut() else { return };
+        // Keys that are being passed through right now (e.g. the key that ended a one-shot mode):
+        // the injected key may not have reached the application yet.
+        let passed: Vec<Hotkey> = passing.iter().filter_map(|i| current.get(*i).map(|b| b.key)).collect();
         for id in 1..=current.len() {
             // SAFETY: ids registered by this thread for this window.
             unsafe {
@@ -434,16 +467,34 @@ fn set_hotkeys(window: HWND, keys: Vec<KeyBinding>) -> Vec<(Hotkey, String)> {
             }
         }
         current.clear();
+        let deferred = still_passing(&passed, &keys);
         for binding in keys {
-            let id = i32::try_from(current.len() + 1).unwrap_or(i32::MAX);
-            if let Err(e) = register(window, id, binding) {
+            let index = current.len();
+            let id = i32::try_from(index + 1).unwrap_or(i32::MAX);
+            if deferred.contains(&index) {
+                // Registered with the others once the pass-through ends (`end_pass_through`).
+            } else if let Err(e) = register(window, id, binding) {
                 errors.push((binding.key, e.message()));
             }
             // A failed registration keeps its id slot so that ids stay aligned with the list.
             current.push(binding);
         }
+        if !deferred.is_empty() {
+            PASSING.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    p.extend(deferred.iter().copied());
+                }
+            });
+        }
     });
     errors
+}
+
+/// The indices of the new hotkeys whose combination is being passed through to the focused
+/// application (`passed`): registering one now could catch the injected key itself, so it is
+/// registered when the pass-through ends.
+fn still_passing(passed: &[Hotkey], keys: &[KeyBinding]) -> Vec<usize> {
+    keys.iter().enumerate().filter(|(_, b)| passed.contains(&b.key)).map(|(i, _)| i).collect()
 }
 
 /// Virtual keys that need `KEYEVENTF_EXTENDEDKEY` when injected.
@@ -543,19 +594,132 @@ fn end_pass_through(window: HWND) {
 }
 
 fn set_ffm(window: HWND, enabled: bool) {
-    if FFM.with(Cell::get) == enabled {
+    FFM.with(|c| c.set(enabled));
+    sync_raw_mouse(window);
+}
+
+/// Starts or stops the looks for activity over the desktop: a timer four times per second, not
+/// raw input (a mouse with a high report rate would wake the thread up to a thousand times per
+/// second).
+fn set_desktop_tracking(window: HWND, enabled: bool) {
+    if DESKTOP_TRACKING.with(|c| c.replace(enabled)) == enabled {
+        return;
+    }
+    if enabled {
+        // Input before now is no activity.
+        with_desktop_watch(|w| w.start(&mut WinProbe));
+        let interval = u32::try_from(activity::LOOK_MS).unwrap_or(250);
+        // SAFETY: periodic timer on our own window.
+        unsafe {
+            SetTimer(Some(window), DESKTOP_TIMER, interval, None);
+        }
+    } else {
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(window), DESKTOP_TIMER);
+        }
+        with_desktop_watch(ActivityWatch::stop);
+    }
+}
+
+/// Runs `f` on the state of the looks for activity over the desktop (skipped if it is borrowed:
+/// the thread is re-entrant).
+fn with_desktop_watch<R: Default>(f: impl FnOnce(&mut ActivityWatch) -> R) -> R {
+    DESKTOP_WATCH.with(|cell| cell.try_borrow_mut().map(|mut w| f(&mut w)).unwrap_or_default())
+}
+
+/// Registers for raw mouse input while focus follows mouse needs it.
+fn sync_raw_mouse(window: HWND) {
+    let wanted = FFM.with(Cell::get);
+    if RAW_MOUSE.with(Cell::get) == wanted {
         return;
     }
     let device = RAWINPUTDEVICE {
         usUsagePage: 0x01,
         usUsage: 0x02,
-        dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
-        hwndTarget: if enabled { window } else { HWND::default() },
+        dwFlags: if wanted { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if wanted { window } else { HWND::default() },
     };
     // SAFETY: one valid RAWINPUTDEVICE.
     match unsafe { RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32) } {
-        Ok(()) => FFM.with(|c| c.set(enabled)),
+        Ok(()) => RAW_MOUSE.with(|c| c.set(wanted)),
         Err(e) => tracing::warn!(error = %e, "cannot register for mouse input (focus follows mouse)"),
+    }
+}
+
+/// The tick count of the last input in this session (keyboard or mouse, `GetLastInputInfo`).
+fn last_input_time() -> Option<u32> {
+    let mut info = LASTINPUTINFO { cbSize: u32::try_from(size_of::<LASTINPUTINFO>()).unwrap_or(8), dwTime: 0 };
+    // SAFETY: valid structure with its size set.
+    unsafe { GetLastInputInfo(&raw mut info) }.as_bool().then_some(info.dwTime)
+}
+
+fn cursor_position() -> Option<POINT> {
+    let mut p = POINT::default();
+    // SAFETY: valid output pointer.
+    unsafe { GetCursorPos(&raw mut p) }.ok().map(|()| p)
+}
+
+/// What the top level window at `p` is (whether it is the desktop is cached per window).
+fn under_point(p: POINT) -> Under {
+    // SAFETY: WindowFromPoint/GetAncestor only read window state (WindowFromPoint sends hit
+    // tests to windows of the calling thread only).
+    let root = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) };
+    if root.is_invalid() {
+        return Under::Nothing;
+    }
+    let raw = root.0 as isize;
+    let (last, last_desktop) = DESKTOP_LAST_ROOT.with(Cell::get);
+    let desktop = if last == raw { last_desktop } else { tessera_common::desktop::is_desktop_window(root) };
+    DESKTOP_LAST_ROOT.with(|c| c.set((raw, desktop)));
+    if desktop { Under::Desktop } else { Under::Window }
+}
+
+/// Whether the desktop has the focus (cached per window).
+fn desktop_focused() -> bool {
+    // SAFETY: no preconditions.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let raw = fg.0 as isize;
+    let (last, last_desktop) = DESKTOP_LAST_FOREGROUND.with(Cell::get);
+    let desktop = if last == raw { last_desktop } else { tessera_common::desktop::is_desktop_window(fg) };
+    DESKTOP_LAST_FOREGROUND.with(|c| c.set((raw, desktop)));
+    desktop
+}
+
+/// What the looks for activity over the desktop read from Windows (each only when
+/// [`ActivityWatch::look`] needs it).
+struct WinProbe;
+
+impl DesktopProbe for WinProbe {
+    fn last_input(&mut self) -> Option<u32> {
+        last_input_time()
+    }
+    fn cursor(&mut self) -> Option<(i32, i32)> {
+        cursor_position().map(|p| (p.x, p.y))
+    }
+    fn under(&mut self, (x, y): (i32, i32)) -> Under {
+        under_point(POINT { x, y })
+    }
+    fn desktop_focused(&mut self) -> bool {
+        desktop_focused()
+    }
+    fn modifiers_down(&mut self) -> bool {
+        [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|vk| {
+            // SAFETY: GetAsyncKeyState accepts any virtual key code and only reads the key state.
+            unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+        })
+    }
+}
+
+/// One look for activity over the desktop (every [`activity::LOOK_MS`] while auto-hide
+/// watches): without input since the last look (`GetLastInputInfo`) that is all; what counts as
+/// activity and when the manager hears of it is decided by [`ActivityWatch::look`].
+fn desktop_look() {
+    if with_desktop_watch(|w| w.look(&mut WinProbe, tick_ms())) {
+        send(Msg::DesktopActivity);
     }
 }
 
@@ -598,6 +762,9 @@ fn ffm_check() {
 
 fn on_mouse_input(window: HWND) {
     let now = tick_ms();
+    if !FFM.with(Cell::get) {
+        return;
+    }
     if now.saturating_sub(FFM_LAST_CHECK.with(Cell::get)) >= FFM_INTERVAL_MS {
         ffm_check();
     } else if !FFM_TIMER_PENDING.with(Cell::get) {
@@ -622,6 +789,7 @@ fn process_commands(window: HWND) {
                 }
             }
             UiCmd::FocusFollowsMouse(enabled) => set_ffm(window, enabled),
+            UiCmd::DesktopTracking(enabled) => set_desktop_tracking(window, enabled),
             UiCmd::WatchProcesses(pids) => set_location_hooks(&pids),
             UiCmd::Tray(status) => TRAY.with(|cell| {
                 if let Ok(mut tray) = cell.try_borrow_mut()
@@ -640,18 +808,28 @@ fn process_commands(window: HWND) {
             UiCmd::BorderShow { window: target, color } => with_border(|b| b.show(target, color)),
             UiCmd::BorderHide { window: target } => with_border(|b| b.hide_for(target)),
             UiCmd::BorderSettings(settings) => with_border(|b| b.set_settings(settings)),
-            UiCmd::Stackbars(bars) => STACKBARS.with(|cell| {
-                if let Ok(mut s) = cell.try_borrow_mut()
-                    && let Some(s) = s.as_mut()
-                {
-                    s.set(bars);
-                }
-            }),
+            UiCmd::Stackbars(bars) => {
+                with_border(|b| b.set_stackbars(&bars));
+                STACKBARS.with(|cell| {
+                    if let Ok(mut s) = cell.try_borrow_mut()
+                        && let Some(s) = s.as_mut()
+                    {
+                        s.set(bars);
+                    }
+                });
+            }
             UiCmd::StackbarSettings(settings) => STACKBARS.with(|cell| {
                 if let Ok(mut s) = cell.try_borrow_mut()
                     && let Some(s) = s.as_mut()
                 {
                     s.set_settings(settings);
+                }
+            }),
+            UiCmd::StackbarIcon(icon) => STACKBARS.with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut()
+                    && let Some(s) = s.as_mut()
+                {
+                    s.icon_loaded(icon);
                 }
             }),
             UiCmd::Quit => {
@@ -697,6 +875,10 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             if let Some(key) = key {
                 send(Msg::Hotkey(key));
             }
+            if DESKTOP_TRACKING.with(Cell::get) {
+                // Tessera's hotkeys are no activity over the desktop.
+                with_desktop_watch(|w| w.hotkey(last_input_time()));
+            }
             LRESULT(0)
         }
         WM_INPUT => {
@@ -716,6 +898,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             let msg = TASKBAR_CREATED.with(Cell::get);
             // SAFETY: re-delivers the TaskbarCreated handling to ourselves.
             unsafe { window_proc(window, msg, WPARAM(0), LPARAM(0)) }
+        }
+        WM_TIMER if wparam.0 == DESKTOP_TIMER => {
+            if DESKTOP_TRACKING.with(Cell::get) {
+                desktop_look();
+            }
+            LRESULT(0)
         }
         WM_TIMER if wparam.0 == FFM_TIMER => {
             // SAFETY: our own timer.
@@ -772,17 +960,23 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(1)
         }
+        // Tessera never refuses: neither the end of the session nor an installer that needs its
+        // files (the Restart Manager, with ENDSESSION_CLOSEAPP).
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
-            if wparam.0 != 0 {
-                // The process is terminated after this message returns: restore the windows now,
-                // ahead of the notifications still queued.
+            let end = EndSession::end(wparam.0, lparam.0);
+            if end.stops() {
+                tracing::info!(reason = end.reason(), "stopping");
+                // Restore the windows ahead of the notifications still queued.
                 STOP.with(|s| {
                     if let Some(s) = s.get() {
-                        s.request("session end");
+                        s.request(end.reason());
                     }
                 });
-                send(Msg::Shutdown("session end"));
+                send(Msg::Shutdown(end.reason()));
+            }
+            if end_session_waits(end) {
+                // The process is terminated when this message returns: wait for the manager.
                 DONE_RX.with(|rx| {
                     if let Some(rx) = rx.get() {
                         let _ = rx.recv_timeout(END_SESSION_WAIT);
@@ -817,10 +1011,60 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     }
                 }
                 send(Msg::DisplayChanged);
+                // Its new desktop icon view looks normal again.
+                send(Msg::ShellRestarted);
                 return LRESULT(0);
             }
             // SAFETY: default processing.
             unsafe { DefWindowProcW(window, msg, wparam, lparam) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tessera_common::end_session::{ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF};
+
+    use super::*;
+
+    const CLOSEAPP: isize = ENDSESSION_CLOSEAPP as isize;
+    const LOGOFF: isize = ENDSESSION_LOGOFF as isize;
+
+    /// V2-M1: the window procedure blocks for the manager only when Windows terminates the
+    /// process afterwards. An installer's request returns at once: the Restart Manager waits for
+    /// the process to exit, and the manager ends the message loop once the windows are restored.
+    #[test]
+    fn only_the_end_of_the_session_waits_for_the_manager() {
+        let installer = EndSession::end(1, CLOSEAPP);
+        assert!(installer.stops());
+        assert!(!end_session_waits(installer));
+        for lparam in [0, LOGOFF] {
+            let end = EndSession::end(1, lparam);
+            assert!(end.stops() && end_session_waits(end), "{lparam:#x}");
+        }
+        let cancelled = EndSession::end(0, CLOSEAPP);
+        assert!(!cancelled.stops() && !end_session_waits(cancelled));
+    }
+
+    /// The stop reason names the installer, so the log tells an upgrade from a sign-out.
+    #[test]
+    fn the_stop_reason_names_the_installer() {
+        assert!(EndSession::end(1, CLOSEAPP).reason().contains("installer"));
+        assert_eq!(EndSession::end(1, LOGOFF).reason(), "session end");
+    }
+
+    fn binding(key: &str) -> KeyBinding {
+        KeyBinding { key: key.parse().expect("a valid combination"), repeat: false }
+    }
+
+    /// R3-5: a one-shot mode that ends with a key that is passed through to the application
+    /// registers the base set right away; a base binding of the same combination waits until
+    /// the injected key has reached the application.
+    #[test]
+    fn bindings_of_a_key_being_passed_through_wait() {
+        let passed: Vec<Hotkey> = vec!["alt+w".parse().expect("valid")];
+        let keys = [binding("alt+q"), binding("alt+w"), binding("alt+shift+w")];
+        assert_eq!(still_passing(&passed, &keys), vec![1]);
+        assert!(still_passing(&[], &keys).is_empty());
     }
 }

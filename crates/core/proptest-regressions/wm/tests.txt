@@ -41,3 +41,4 @@ cc c392f83338ba1f58d081d326807c248eb2d7474057e817183f9de376f6daaa05 # shrinks to
 cc b25cb10f090b843aa8d7fa6954e1f88fa124644dcdd718d9f35460aa834e3a9b # shrinks to ops = [Base(Spawn(11)), Base(Spawn(0)), Base(Cmd(8)), Base(AppHide(11)), DesktopRoundTrip, Base(AppShow(11))]
 cc 130d3cb48f4a249269a5e7e7acaccf155e010cbec18f1500016b44ea74a25d6c # shrinks to ops = [Base(Spawn(10)), Base(Spawn(7)), Base(Cmd(53)), Base(Spawn(11)), Base(Monitors(0)), DesktopRoundTrip]
 cc e733d71061b04ad1ba045674bf4d352fddce8db47e2eec5bc06fefd20521cf22 # shrinks to ops = [Base(Spawn(3)), Base(Cmd(25)), Base(AppHide(3)), Base(Restore(3)), Restart, Base(Cmd(24))]
+cc ffd8d8649d6ed81e6fc4d7a1981b8d0877b0879eb2da1ecc8e9824c4885af1d5 # shrinks to ops = [Base(Spawn(3)), Base(Cmd(20)), Base(Spawn(0)), Base(AppHide(3)), DesktopRoundTrip, Restart, Base(AppShow(3))]

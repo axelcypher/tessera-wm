@@ -2,7 +2,9 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tessera_config::community::{CommunityRulesConfig, DEFAULT_URL, load_cache};
 use tessera_core::rules::{Matcher, RuleAction};
@@ -81,9 +83,8 @@ fn updater(cache: &Path, fake: &Fake) -> Updater<Fake> {
 }
 
 fn rules_of(cache: &Cache, exclude: &[&str]) -> Vec<Rule> {
-    let config =
-        CommunityRulesConfig { exclude: exclude.iter().map(|s| (*s).to_owned()).collect(), ..Default::default() };
-    rules_from(Some(cache), &config).0
+    let exclude: Vec<String> = exclude.iter().map(|s| (*s).to_owned()).collect();
+    community::convert(&cache.text, &exclude).unwrap().rules
 }
 
 #[test]
@@ -91,8 +92,8 @@ fn download_then_not_modified() {
     let dir = Dir::new("download");
     let fake = Fake::default();
     let mut u = updater(&dir.cache(), &fake);
-    // No cache: the first check is due once the start-up delay has passed.
-    assert_eq!(u.due(T0), Some(T0 + STARTUP_DELAY_SECS));
+    // No cache: the first check is due once the (short) start-up delay has passed.
+    assert_eq!(u.due(T0), Some(T0 + FIRST_START_DELAY_SECS));
     fake.ok(V1, "\"v1\"");
     let Checked::Updated(cache) = u.check(T0 + 20) else { panic!("expected an update") };
     assert_eq!(fake.last_request().etag, None);
@@ -130,7 +131,7 @@ fn failures_keep_the_last_good_cache_and_back_off() {
     fake.ok(V1, "\"v1\"");
     assert!(matches!(u.check(T0), Checked::Updated(_)));
     let good = load_cache(&dir.cache()).unwrap().unwrap();
-    let now = T0 + DAY;
+    let mut now = T0 + DAY;
     let large = "x".repeat(MAX_DOWNLOAD_SIZE + 1);
     let response = |status: u16, body: &[u8]| -> Result<HttpResponse, String> {
         Ok(HttpResponse { status, etag: Some("\"x\"".into()), last_modified: None, body: body.to_vec() })
@@ -143,6 +144,10 @@ fn failures_keep_the_last_good_cache_and_back_off() {
         (response(200, b"{ not json"), "not valid JSON"),
         (response(200, b"{}"), "no rules"),
         (response(200, &[0xff, 0xfe, 0]), "UTF-8"),
+        (
+            response(200, br#"{"A": {"ignore": [{"kind": "Title", "id": "\\w{50}", "matching_strategy": "Regex"}]}}"#),
+            "no usable rules",
+        ),
     ];
     for (n, (answer, message)) in failures.into_iter().enumerate() {
         fake.answer(answer);
@@ -154,6 +159,12 @@ fn failures_keep_the_last_good_cache_and_back_off() {
         assert_eq!(status.last_error_at, Some(now));
         let failures = u32::try_from(n + 1).unwrap();
         assert_eq!(u.due(now), Some(now + retry_delay(failures, DAY)));
+        // A manual check before the retry fails too: reported, but the back-off stays.
+        fake.answer(Err("offline".into()));
+        assert!(matches!(u.check(now + 1), Checked::Failed(e) if e == "offline"));
+        assert_eq!(u.status().last_error_at, Some(now + 1));
+        assert_eq!(u.due(now + 1), Some(now + retry_delay(failures, DAY)), "manual failures do not count");
+        now += retry_delay(failures, DAY);
     }
     // Success clears the failures and the error.
     fake.status(304);
@@ -177,10 +188,11 @@ fn the_cache_of_another_address_is_not_used() {
     let fake = Fake::default();
     let mut u = updater(&dir.cache(), &fake);
     fake.ok(V1, "\"v1\"");
-    let Checked::Updated(cache) = u.check(T0) else { panic!() };
+    assert!(matches!(u.check(T0), Checked::Updated(_)));
+    assert_eq!(u.prepare("download").unwrap().layer.len(), 2);
     let other = CommunityRulesConfig { url: "https://mirror.example/apps.json".into(), ..Default::default() };
-    assert!(rules_from(Some(&cache), &other).0.is_empty(), "rules of another address are not applied");
     u.configure(other, T0 + 10);
+    assert!(u.prepare("configuration").unwrap().layer.is_empty(), "rules of another address are not applied");
     assert_eq!(u.due(T0 + 10), Some(0), "a new address is checked at once");
     fake.ok(V2, "\"m\"");
     assert!(matches!(u.check(T0 + 10), Checked::Updated(c) if c.source == "https://mirror.example/apps.json"));
@@ -199,7 +211,75 @@ fn a_broken_cache_file_is_ignored() {
     let fake = Fake::default();
     let u = updater(&dir.cache(), &fake);
     assert_eq!(u.status().last_check, None);
-    assert_eq!(u.due(T0), Some(T0 + STARTUP_DELAY_SECS));
+    assert_eq!(u.due(T0), Some(T0 + FIRST_START_DELAY_SECS));
+}
+
+/// P8-H1: a cache that exceeds the limits (written by an older version, or edited) is not used
+/// and is downloaded again; stray temporary files are removed at start (P8-N3).
+#[test]
+fn a_cache_over_the_limits_is_not_used() {
+    let dir = Dir::new("over-budget");
+    let regexes: Vec<String> = (0..300)
+        .map(|i| format!(r#""A{i}": {{"ignore": [{{"kind": "Title", "id": "^{i}$", "matching_strategy": "Regex"}}]}}"#))
+        .collect();
+    let text = format!("{{{}}}", regexes.join(","));
+    let cache = Cache {
+        version: tessera_config::community::CACHE_VERSION,
+        source: DEFAULT_URL.into(),
+        fetched_at: T0,
+        checked_at: T0,
+        etag: Some("\"x\"".into()),
+        last_modified: None,
+        entries: 300,
+        text,
+    };
+    std::fs::write(dir.cache(), serde_json::to_vec(&cache).unwrap()).unwrap();
+    let stray = dir.0.join("community-rules.json.4242-0.tmp");
+    std::fs::write(&stray, b"partial").unwrap();
+    let fake = Fake::default();
+    let mut u = updater(&dir.cache(), &fake);
+    assert!(!stray.exists(), "the temporary file of an interrupted write is removed");
+    assert_eq!(u.status().last_check, None, "the cache is not used");
+    assert_eq!(u.due(T0), Some(T0 + FIRST_START_DELAY_SECS));
+    assert!(u.prepare("cache").is_none(), "no rules");
+    fake.ok(V1, "\"v1\"");
+    assert!(matches!(u.check(T0 + 5), Checked::Updated(_)));
+    assert_eq!(fake.last_request().etag, None, "downloaded unconditionally");
+}
+
+/// The download is compiled once, when it is validated; `prepare` hands that layer on and
+/// compiles again only when `exclude` changes. Unchanged inputs produce nothing new.
+#[test]
+fn prepare_reuses_the_compiled_download() {
+    let dir = Dir::new("prepare");
+    let fake = Fake::default();
+    let mut u = updater(&dir.cache(), &fake);
+    assert_eq!(u.prepared().generation, 0);
+    assert!(u.prepare("cache").is_none(), "no cache: nothing to apply");
+    fake.ok(V2, "\"v2\"");
+    assert!(matches!(u.check(T0), Checked::Updated(_)));
+    let memo = Arc::clone(&u.memo.as_ref().unwrap().compiled.as_ref().unwrap().layer);
+    let p = u.prepare("download").unwrap();
+    assert!(Arc::ptr_eq(&p.layer, &memo), "not compiled again");
+    assert_eq!((p.generation, p.entries, p.layer.len(), p.added, p.removed), (1, 3, 3, 3, 0));
+    assert!(u.prepare("download").is_none(), "nothing changed");
+    // Exclusions are compiled again.
+    u.configure(CommunityRulesConfig { exclude: vec!["Steam".into()], ..Default::default() }, T0 + 1);
+    let p = u.prepare("configuration").unwrap();
+    assert_eq!((p.generation, p.entries, p.excluded, p.layer.len(), p.added, p.removed), (2, 3, 1, 2, 0, 1));
+    // Configured rules that override a community rule are reported; the layer stays the same.
+    u.set_user_rules(vec![Rule {
+        exe: Some(Matcher::Equals("zoom.exe".into())),
+        action: Some(RuleAction::Tile),
+        ..Rule::default()
+    }]);
+    let q = u.prepare("configuration").unwrap();
+    assert!(Arc::ptr_eq(&p.layer, &q.layer));
+    assert_eq!(q.overridden.len(), 1);
+    assert_eq!((q.overridden[0].entry.as_str(), q.overridden[0].instead.as_str()), ("Zoom", "tile"));
+    // Disabled: no rules.
+    u.configure(CommunityRulesConfig { enabled: false, ..Default::default() }, T0 + 2);
+    assert!(u.prepare("configuration").unwrap().layer.is_empty());
 }
 
 #[test]
@@ -249,32 +329,6 @@ fn retry_delays() {
 }
 
 #[test]
-fn exclude_and_disable() {
-    let cache = Cache {
-        version: tessera_config::community::CACHE_VERSION,
-        source: DEFAULT_URL.into(),
-        fetched_at: T0,
-        checked_at: T0,
-        etag: None,
-        last_modified: None,
-        entries: 3,
-        text: V2.into(),
-    };
-    assert_eq!(rules_of(&cache, &[]).len(), 3);
-    let rules = rules_of(&cache, &["zoom"]);
-    assert_eq!(rules.len(), 2);
-    assert!(rules.iter().all(|r| r.name.as_deref() != Some("Zoom")));
-    let rules = rules_of(&cache, &["calculatorapp.exe"]);
-    assert_eq!(rules.len(), 2);
-    let (_, status) =
-        rules_from(Some(&cache), &CommunityRulesConfig { exclude: vec!["Steam".into()], ..Default::default() });
-    assert_eq!((status.entries, status.rules, status.excluded), (3, 2, 1));
-    let disabled = CommunityRulesConfig { enabled: false, ..Default::default() };
-    assert!(rules_from(Some(&cache), &disabled).0.is_empty());
-    assert!(rules_from(None, &CommunityRulesConfig::default()).0.is_empty());
-}
-
-#[test]
 fn diff_counts_added_and_removed_rules() {
     let rule = |exe: &str| Rule {
         name: Some("x".into()),
@@ -286,4 +340,194 @@ fn diff_counts_added_and_removed_rules() {
     assert_eq!(diff(&[rule("a"), rule("b")], &[rule("b"), rule("a")]), (0, 0), "order does not matter");
     assert_eq!(diff(&[rule("a"), rule("b")], &[rule("b"), rule("c"), rule("d")]), (2, 1));
     assert_eq!(diff(&[rule("a")], &[rule("a"), rule("a")]), (1, 0), "duplicates count");
+}
+
+// ------------------------------------------------------------------------------------------------
+// The updater thread (P8-N5): a fake HTTP client and a fake clock
+// ------------------------------------------------------------------------------------------------
+
+/// A clock the test sets; the thread looks at it every few milliseconds.
+#[derive(Clone)]
+struct FakeClock(Arc<std::sync::atomic::AtomicU64>);
+
+impl FakeClock {
+    fn new(now: u64) -> Self {
+        Self(Arc::new(std::sync::atomic::AtomicU64::new(now)))
+    }
+
+    fn set(&self, now: u64) {
+        self.0.store(now, Ordering::SeqCst);
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn max_sleep(&self) -> Duration {
+        Duration::from_millis(5)
+    }
+}
+
+/// An HTTP client that panics once when asked to (the panic protection of the thread).
+#[derive(Clone, Default)]
+struct Panicky {
+    fake: Fake,
+    panic: Arc<AtomicBool>,
+}
+
+impl Http for Panicky {
+    fn get(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
+        assert!(!self.panic.swap(false, Ordering::SeqCst), "the HTTP client panicked");
+        self.fake.get(request)
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn next_rules(rx: &Receiver<Msg>) -> Arc<Prepared> {
+    loop {
+        match rx.recv_timeout(WAIT) {
+            Ok(Msg::CommunityRules(p)) => return p,
+            Ok(_) => {}
+            Err(e) => panic!("no community rules: {e}"),
+        }
+    }
+}
+
+fn wait_for(handle: &Handle, what: &str, f: impl Fn(&CommunityStatus) -> bool) -> CommunityStatus {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let s = handle.status();
+        if f(&s) {
+            return s;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: {s:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The run loop: the first check waits for the start-up delay of the clock, a download is sent
+/// to the manager, `check_now` checks at once, `configure` compiles again and reports
+/// `preparing` until the rules are sent, and the regular check comes an interval later.
+#[test]
+fn the_thread_follows_the_clock_and_the_requests() {
+    let dir = Dir::new("thread");
+    let fake = Fake::default();
+    let clock = FakeClock::new(T0);
+    let (msg_tx, msg_rx) = crossbeam_channel::unbounded();
+    let handle = spawn_with(
+        Box::new(fake.clone()),
+        Box::new(clock.clone()),
+        dir.cache(),
+        CommunityRulesConfig::default(),
+        Vec::new(),
+        msg_tx,
+    )
+    .unwrap();
+    // No cache: the initial rules are empty and not sent as a message.
+    let initial = handle.initial(WAIT).unwrap();
+    assert_eq!((initial.generation, initial.layer.len()), (0, 0));
+    let s = wait_for(&handle, "the first status", |s| !s.preparing);
+    assert_eq!(s.next_check, Some(T0 + FIRST_START_DELAY_SECS));
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(fake.requests.lock().unwrap().is_empty(), "nothing before the start-up delay");
+    // The clock passes the delay: the check runs and the rules arrive.
+    fake.ok(V1, "\"v1\"");
+    clock.set(T0 + FIRST_START_DELAY_SECS);
+    let p = next_rules(&msg_rx);
+    assert_eq!((p.generation, p.entries, p.layer.len(), p.source), (1, 2, 2, "download"));
+    let s = wait_for(&handle, "the end of the check", |s| s.checks == 1 && !s.checking);
+    assert_eq!(s.next_check, Some(T0 + FIRST_START_DELAY_SECS + DAY));
+    // A manual check while nothing is due.
+    fake.status(304);
+    handle.check_now().unwrap();
+    wait_for(&handle, "the manual check", |s| s.checks == 2 && !s.checking);
+    assert_eq!(fake.requests.lock().unwrap().len(), 2);
+    // A changed configuration: compiled again and sent; `preparing` until then.
+    handle.configure(CommunityRulesConfig { exclude: vec!["Steam".into()], ..Default::default() }, Vec::new());
+    let p = next_rules(&msg_rx);
+    assert_eq!((p.generation, p.layer.len(), p.excluded, p.source), (2, 1, 1, "configuration"));
+    wait_for(&handle, "the end of preparing", |s| !s.preparing);
+    // The same configuration again changes nothing.
+    handle.configure(CommunityRulesConfig { exclude: vec!["Steam".into()], ..Default::default() }, Vec::new());
+    wait_for(&handle, "the end of preparing", |s| !s.preparing);
+    assert!(msg_rx.try_recv().is_err());
+    // A day later the regular check runs.
+    fake.ok(V2, "\"v2\"");
+    clock.set(T0 + FIRST_START_DELAY_SECS + DAY);
+    let p = next_rules(&msg_rx);
+    assert_eq!((p.generation, p.layer.len(), p.added, p.removed), (3, 2, 1, 0));
+    // Dropping the handle ends the thread (its message sender is dropped).
+    drop(handle);
+    loop {
+        match msg_rx.recv_timeout(WAIT) {
+            Ok(_) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+            Err(e) => panic!("the thread did not end: {e}"),
+        }
+    }
+}
+
+/// With a cache, the thread compiles it at start: the manager gets it through `initial` (and as
+/// a message, should it have stopped waiting).
+#[test]
+fn the_cache_is_compiled_at_start() {
+    let dir = Dir::new("thread-cache");
+    let fake = Fake::default();
+    let mut u = updater(&dir.cache(), &fake);
+    fake.ok(V2, "\"v2\"");
+    assert!(matches!(u.check(T0), Checked::Updated(_)));
+    drop(u);
+    let (msg_tx, msg_rx) = crossbeam_channel::unbounded();
+    let user = vec![Rule {
+        exe: Some(Matcher::Equals("zoom.exe".into())),
+        workspace: Some(tessera_core::rules::WorkspaceRef::Index(1)),
+        ..Rule::default()
+    }];
+    let handle = spawn_with(
+        Box::new(fake),
+        Box::new(FakeClock::new(T0 + 60)),
+        dir.cache(),
+        CommunityRulesConfig::default(),
+        user,
+        msg_tx,
+    )
+    .unwrap();
+    let initial = handle.initial(WAIT).unwrap();
+    assert_eq!((initial.generation, initial.layer.len(), initial.source), (1, 3, "cache"));
+    assert!(initial.overridden.is_empty(), "a placement does not override a community float");
+    let p = next_rules(&msg_rx);
+    assert!(Arc::ptr_eq(&p, &initial));
+    let s = wait_for(&handle, "the status", |s| !s.preparing);
+    assert_eq!((s.last_check, s.next_check), (Some(T0), Some(T0 + DAY)));
+}
+
+/// P8-N3: a panic during a check is caught: `checking` is reset, the error is reported, the
+/// thread keeps running and the next check works.
+#[test]
+fn a_panic_during_a_check_is_caught() {
+    let dir = Dir::new("thread-panic");
+    let http = Panicky::default();
+    let (msg_tx, msg_rx) = crossbeam_channel::unbounded();
+    let handle = spawn_with(
+        Box::new(http.clone()),
+        Box::new(FakeClock::new(T0)),
+        dir.cache(),
+        CommunityRulesConfig::default(),
+        Vec::new(),
+        msg_tx,
+    )
+    .unwrap();
+    http.panic.store(true, Ordering::SeqCst);
+    handle.check_now().unwrap();
+    let s = wait_for(&handle, "the failed check", |s| s.checks == 1 && !s.checking);
+    let error = s.last_error.unwrap_or_default();
+    assert!(error.contains("internal error") && error.contains("panicked"), "{error}");
+    http.fake.ok(V1, "\"v1\"");
+    handle.check_now().unwrap();
+    assert_eq!(next_rules(&msg_rx).layer.len(), 2);
+    let s = wait_for(&handle, "the second check", |s| s.checks == 2 && !s.checking);
+    assert_eq!(s.last_error, None);
 }

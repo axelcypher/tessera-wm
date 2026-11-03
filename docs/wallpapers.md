@@ -15,7 +15,8 @@ effects use the same format and are described in [effects.md](effects.md).
 * [Built-in wallpapers](#built-in-wallpapers) · [When wallpapers pause](#when-wallpapers-pause)
 * [Multiple monitors and span mode](#multiple-monitors-and-span-mode)
 * [Schedules and playlists](#schedules-and-playlists)
-* [Scenes: image layers with parallax](#scenes-image-layers-with-parallax) and the scene editor
+* [Scenes: image layers with parallax](#scenes-image-layers-with-parallax) and the scene editor ·
+  [Image and video backgrounds](#image-and-video-backgrounds)
 * [Commands and configuration](#commands-and-configuration)
 
 ## Five-minute quick start
@@ -214,6 +215,8 @@ cbuffer Frame : register(b0)
     float local_time;           // seconds since local midnight
     uint4 date;                 // year, month, day, weekday (0 = Monday)
     float4 params[16];          // package parameters (use the #defines below)
+    float4 tessera_canvas_rect; // this surface in the canvas: offset xy, size zw
+    float2 tessera_canvas_size; // canvas size in pixels (span = "desktop": all monitors)
 };
 Texture2D t0 : register(t0);
 Texture2D t1 : register(t1);
@@ -221,11 +224,20 @@ Texture2D t2 : register(t2);
 Texture2D t3 : register(t3);
 SamplerState samp : register(s0);  // linear filtering, wrap addressing
 float audio_band(uint i) { return audio_bands[min(i, 15u) >> 2][min(i, 15u) & 3u]; }
+float2 tessera_canvas_pos(float2 uv) { return tessera_canvas_rect.xy + uv * tessera_canvas_rect.zw; }
+float2 tessera_canvas_uv(float2 uv) { return tessera_canvas_pos(uv) / max(tessera_canvas_size, 1.0); }
+#define canvas_rect tessera_canvas_rect
+#define canvas_size tessera_canvas_size
+#define canvas_pos tessera_canvas_pos  // canvas pixels of uv
+#define canvas_uv tessera_canvas_uv  // 0..1 over the canvas
 #define color params[0]  // float4
 #line 1 "shader.hlsl"
 ```
 
-The `#line` directive makes compiler messages refer to lines of *your* file.
+The `#line` directive makes compiler messages refer to lines of *your* file. The four
+`#define`s of the canvas names are short names for the `tessera_` names (see
+[Canvas coordinates](#canvas-coordinates-seamless-across-monitors)); a short name your shader
+declares itself is left out.
 
 ### Uniform reference
 
@@ -239,17 +251,69 @@ The `#line` directive makes compiler messages refer to lines of *your* file.
 | `audio_level` | `float` | 32 | Overall loudness 0..1. 0 unless `audio = true`. |
 | `audio_bass`, `audio_mid`, `audio_treble` | `float` | 36, 40, 44 | Averages of bands 0–4 (40–260 Hz), 5–11 (260 Hz–3.6 kHz) and 12–15 (3.6–16 kHz). |
 | `audio_bands[4]` | `float4[4]` | 48 | 16 logarithmically spaced bands from 40 Hz to 16 kHz, four per element; read them with `audio_band(i)` (`i` = 0…15, clamped). |
-| `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 in span mode). Useful to vary a wallpaper per monitor. |
+| `monitor_index` | `uint` | 112 | Index of the monitor (window manager order; 0 with `span = true`). Useful to vary a wallpaper per monitor. |
 | `aspect` | `float` | 116 | `resolution.x / resolution.y`. Multiply `uv.x` by it for round shapes. |
-| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). In span mode and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
+| `workspace_index` | `uint` | 120 | The workspace shown on this monitor (0-based, window manager order). With `span = true` and for RGB effects: the focused monitor's. 0 while the window manager is not running. |
 | `workspace_count` | `uint` | 124 | The number of workspaces of that monitor; 0 while the window manager is not running (use it to tell "workspace 0" from "unknown"). |
 | `workspace_changed` | `float` | 128 | Seconds since the shown workspace of that monitor last changed, counted in real time also while the wallpaper is paused; 86400 (one day, "long ago") before the first switch. `saturate(workspace_changed / 0.5)` is a half-second transition. |
 | `local_time` | `float` | 132 | Seconds since local midnight (0–86399.999; follows daylight saving changes). `local_time / 3600` is the hour of the day. |
 | `date` | `uint4` | 144 | The local date: `.x` year, `.y` month (1–12), `.z` day (1–31), `.w` weekday (0 = Monday … 6 = Sunday). |
 | `params[16]` | `float4[16]` | 160 | Parameters in declaration order; use the generated `#define`s. |
+| `canvas_rect` (`tessera_canvas_rect`) | `float4` | 416 | This surface in the canvas, in canvas pixels: offset (`.xy`) and size (`.zw`). See [Canvas coordinates](#canvas-coordinates-seamless-across-monitors). |
+| `canvas_size` (`tessera_canvas_size`) | `float2` | 432 | The size of the canvas in canvas pixels. |
 
-The constant buffer is 416 bytes; the offsets follow the HLSL packing rules and are verified by
-the test suite (and were checked against the DXC reflection output).
+The constant buffer is 448 bytes; the offsets follow the HLSL packing rules and are verified by
+the test suite (and were checked against the DXC reflection output). The canvas inputs were
+added after `params`, so the offsets of the older members did not change.
+
+### Canvas coordinates (seamless across monitors)
+
+With `span = "desktop"` (see [Multiple monitors](#multiple-monitors-and-span-mode)) all monitors
+share one *canvas*, and every monitor renders its own part of it. A shader that computes its
+picture from canvas coordinates instead of `uv` continues seamlessly from one monitor to the
+next: the pixels on both sides of the edge between two monitors are neighbouring canvas pixels,
+and every monitor shows the same `time`. Two helpers of the preamble do the conversion:
+
+* `canvas_pos(uv)`: the canvas pixel of the surface position `uv`.
+* `canvas_uv(uv)`: the same as 0..1 over the whole canvas. `canvas_size.x / canvas_size.y` is
+  the canvas' aspect ratio.
+
+```hlsl
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float2 c = canvas_uv(uv);                                    // 0..1 over the canvas
+    float2 p = (c - 0.5) * float2(canvas_size.x / canvas_size.y, 1.0);
+    float wave = 0.5 + 0.5 * sin(p.x * 12.0 + time * speed);    // continues across monitors
+    return float4(tint.rgb * wave, 1.0);
+}
+```
+
+* Canvas pixels are physical pixels of the desktop (the definition is in
+  [Multiple monitors](#the-desktop-canvas)). One render pixel is `canvas_rect.w / resolution.y`
+  canvas pixels: more than one when `render_scale` or `max_render_height` lower the internal
+  resolution. Anti-aliasing widths should use that instead of `1.0 / resolution.y`, as the
+  built-ins do.
+* Without the desktop canvas (`span = false` or `true`, every RGB effect, and a monitor that keeps
+  its own picture) the surface is its own canvas: `canvas_rect` is `(0, 0, resolution)` and
+  `canvas_size` is `resolution`, so `canvas_uv(uv)` is `uv` and `canvas_pos(uv)` is `pos.xy`. A
+  canvas-aware shader therefore looks exactly as before in these modes.
+* Shaders that use only `uv`, `pos`, `aspect` and `resolution` keep working everywhere; on the
+  desktop canvas they draw a complete picture on every monitor, as with `span = false`.
+* `mouse` stays relative to the surface; in canvas pixels the cursor is
+  `canvas_rect.xy + mouse * canvas_rect.zw`.
+* Keep per-pixel noise such as dithering on `pos.xy`: it needs no continuity, and the pixel grid
+  is the render target's.
+* Place patterns that should continue, such as stars in cells, on a grid of canvas pixels
+  (`floor(canvas_pos(uv) / 3.0)`), not of render pixels: neighbouring monitors may render at
+  different internal resolutions, and grids of render pixels would not line up at the edge.
+* The canvas inputs and helpers are declared as `tessera_canvas_rect`, `tessera_canvas_size`,
+  `tessera_canvas_pos` and `tessera_canvas_uv`; `canvas_rect`, `canvas_size`, `canvas_pos` and
+  `canvas_uv` are `#define`s for them. Shaders written before these inputs existed may declare
+  the short names themselves (a helper `float2 canvas_uv(float2)`, a global `canvas_size`, a
+  parameter id): Tessera then leaves out that short name, so they compile as before, and the
+  long name still reaches the input. A declaration in a list after a comma
+  (`float2 a, canvas_size;`) is not recognised; write it on its own line. Parameter ids must not
+  start with `tessera_`.
 
 A wallpaper that reacts to workspace switches, for example a short brightening sweep:
 
@@ -349,8 +413,20 @@ the GPU spent on other applications in between, so it is an upper bound), next t
 load of a wallpaper is about `gpu_ms × fps / 10` percent. The Windows Task Manager shows the
 same as the "GPU" column of `tessera-fx.exe`.
 
-The cost of the built-ins has not yet been measured on reference hardware; the following are
-estimates from the compiled shaders, not measurements. `aurora`, the default, compiles to about
+Measured offscreen on a desktop GPU (GeForce RTX 2070 SUPER, one 1920 × 1080 frame; `cargo test
+-p tessera-fx --release --lib bench_ -- --ignored --nocapture --test-threads 1` repeats this on
+any machine): `gradient` and `plasma` 0.05 ms, `spectrum` 0.07 ms, `waves` 0.16 ms, `starfield`
+0.18 ms, `aurora` 0.29 ms and `nebula` 0.40 ms, the same with the desktop canvas
+(`span = "desktop"`). An image background costs 0.02 ms per drawn frame (a 4K picture covering
+1080p) and nothing while it stands still. A 1080p H.264 video at 30 fps decoded on the GPU takes
+0.1–1.4 ms of the render device's time per frame (it varies between runs) and 1–6 % of one CPU
+core. Copying the frame and drawing it are about 0.1 ms of that (0.08–0.3 ms between runs);
+the rest is work Media Foundation does on the same device, most likely converting the decoded
+frames to RGB (the decoding itself runs on the GPU's video engine). Software decoding (no
+Direct3D video support) costs far more CPU, so prefer H.264 or a codec your GPU decodes.
+
+For other GPUs the following are estimates from the compiled shaders, not measurements.
+`aurora`, the default, compiles to about
 730 DXIL instructions per pixel (330 multiplications, 171 additions, 98 `frac`), roughly 600
 operations after fused multiply-adds. At 1080p and its 20 fps that is about 25·10⁹ operations
 per second: in the order of 10–15 % of an older integrated GPU (Intel UHD 620/630) and a few
@@ -461,7 +537,10 @@ that, so the service guards against it:
 | `nebula` | Domain-warped noise clouds; the heaviest (24 fps) | `speed`, `scale`, `color_a`, `color_b`, `color_c` |
 
 Their sources are in `crates/fx/assets/wallpapers/` and make good starting points: copy one
-into your wallpapers folder under a new name and edit it.
+into your wallpapers folder under a new name and edit it. They all draw in
+[canvas coordinates](#canvas-coordinates-seamless-across-monitors): with `span = "desktop"` they
+continue seamlessly across the monitors, otherwise they look as they did before the canvas
+existed.
 
 ## When wallpapers pause
 
@@ -505,9 +584,101 @@ monitor = 0
 wallpaper = "starfield"
 ```
 
-`span = true` renders one wallpaper across the bounding box of all monitors (`monitor_index` is
-0, `resolution` is the whole area), for designs that flow from one screen to the next. In span
-mode `--monitor` and per-monitor entries other than `monitor = 0` do not apply.
+`[wallpaper] span` decides how wallpapers are laid out over several monitors:
+
+| `span` | Windows | What the shader sees |
+|---|---|---|
+| `false` or `"monitor"` (default) | one per monitor | its monitor: every monitor shows a complete picture |
+| `"desktop"` | one per monitor | its part of one canvas over all monitors (the [desktop canvas](#the-desktop-canvas)) |
+| `true` | one over the bounding box of all monitors | the whole bounding box (`monitor_index` is 0, `resolution` the whole area) |
+
+```toml
+[wallpaper]
+enabled = true
+default = "aurora"
+span = "desktop"               # one seamless picture over all monitors
+
+[[wallpaper.monitors]]
+monitor = 2                    # the vertical monitor on the side keeps a picture of its own
+span = "monitor"
+wallpaper = "starfield"        # optional: an entry may also set span alone
+```
+
+**`span = "desktop"`** is the way to let wallpapers flow from one monitor to the next. Every
+monitor still renders only its own pixels, at its own resolution, `render_scale` and
+`max_render_height`, and pauses on its own (fullscreen, covered); what changes is what it
+renders:
+
+* Shaders get the monitor's part of the canvas (`canvas_rect`, `canvas_size`, see
+  [Canvas coordinates](#canvas-coordinates-seamless-across-monitors)). All built-in wallpapers use
+  them, so aurora curtains, waves and nebulae continue across the edges. A shader that ignores
+  them shows a complete picture on every monitor, as before.
+* The monitors that show the same wallpaper share its `time`. It runs while any of them renders;
+  a monitor that was paused (covered, fullscreen) continues at the others' time when it resumes,
+  so the edges stay continuous. Their frames are rendered on a common grid (at the same moments),
+  so both sides of an edge show the same instant.
+* The layers of a [scene](#scenes-image-layers-with-parallax) lie on the whole canvas and follow
+  the cursor over all of its monitors, so a layer that crosses an edge moves as one piece.
+* `monitor_index`, `workspace_*`, the pause rules, schedules and per-monitor entries work per
+  monitor as with `span = false`. Different monitors can show different wallpapers; only
+  monitors that show the same one look continuous.
+* [Widgets](#widgets-an-audio-trace-like-a-heart-monitor) stay on their monitor, as with
+  `span = false`: their position is relative to it and the trace leaves it at its edge.
+* The canvas follows the monitors: connecting or removing a monitor and changing a resolution,
+  the scaling or the arrangement updates it within a moment.
+* Cost: the same as `span = false` (each monitor renders its own pixels, gaps between monitors
+  are not rendered). See [Performance tips](#performance-tips).
+
+A `[[wallpaper.monitors]]` entry overrides `span` for its monitor: `span = "monitor"` keeps a
+picture of its own (for example a portrait monitor on the side), `span = "desktop"` lets single
+monitors share a canvas while `[wallpaper] span` stays `false`. The canvas is the bounding box of
+the monitors that take part. An entry may set `span` alone, without `wallpaper`.
+
+**`span = true`** is the original span mode, kept unchanged for existing configurations: one
+window covers the bounding box of all monitors, including the gaps between them, and the shader
+renders that whole area as one surface (at one DPI; it pauses only when every monitor is
+paused). In this mode `--monitor` and per-monitor entries other than `monitor = 0` do not apply.
+`"desktop"` gives the same seamless picture with less work and per-monitor pausing.
+
+### The desktop canvas
+
+The canvas uses *virtual desktop coordinates*: the coordinates of the Windows virtual screen in
+physical pixels, as Windows arranges the monitors in its display settings.
+
+* The origin is the top-left corner of the primary monitor; `x` grows to the right, `y`
+  downwards. Monitors left of or above the primary monitor have negative coordinates.
+* Every monitor is the rectangle Windows reports for it, one unit per physical pixel of that
+  monitor whatever its scaling: a 4K monitor at 150 % is 3840 units wide. A rotated monitor is
+  its rotated rectangle (a portrait monitor is taller than wide), addressed upright.
+* The canvas is the bounding box of its monitors. Canvas pixels are physical pixels counted from
+  its top-left corner; `canvas_uv` runs 0..1 over it.
+* Gaps between monitors and monitors offset against each other are part of the canvas: the
+  picture continues behind a gap, like behind the bezels, and a monitor that is lower than its
+  neighbour shows the part of the canvas that lies there.
+
+**Why physical pixels:** they are the coordinates in which Windows arranges the monitors, so
+monitors that touch in the display settings share an edge exactly and the picture needs no
+correction there (in scaled pixels, monitors with different scaling can overlap or leave gaps
+that do not exist on the desk). A pixel of the canvas is also a pixel of the screen, so images
+shown at their size stay sharp. The cost: on a monitor with a higher pixel density a pattern of a
+fixed size in canvas pixels looks physically smaller than on its neighbour. The built-in
+wallpapers place their stars on one grid of canvas pixels (`aurora` and `nebula`: cells of 3
+canvas pixels; `starfield`: cells in fractions of the canvas height), so the stars continue
+across an edge also when the neighbours render at different internal resolutions (a 1440p, 4K
+or portrait monitor limited by `max_render_height` next to a 1080p one): the density stays the
+same, and a star that falls on a render pixel larger than a canvas pixel is drawn that large. A
+render pixel larger than a cell (more than 3 canvas pixels: a 4K monitor in software rendering,
+a very low `render_scale`) shows a star when one of the cells starting in it has one, so none is
+left out (it looks at up to 4 × 4 cells, enough up to 12 canvas pixels per render pixel).
+Smoothed edges (the mountain ridge, wave and bar outlines) are sized in render pixels
+(`canvas_rect.w / resolution.y` canvas pixels each), so they are equally sharp on every
+monitor.
+
+`tesserac fx status` shows the canvas of every monitor (`canvas.rect`: the canvas in virtual
+desktop coordinates; `canvas.view`: the monitor's part in canvas pixels). These are the same
+desktop pixels in which RGB devices are placed around the monitors
+([rgb.md](rgb.md#placing-devices-on-the-desktop)); both use one definition,
+`tessera_config::desktop_space`.
 
 ## Schedules and playlists
 
@@ -537,7 +708,7 @@ shuffle = true
 
 | Key | Type | Meaning |
 |---|---|---|
-| `monitor` | integer | Only this monitor (window manager order). Omitted: every monitor. In span mode the entries for monitor 0 (and those without `monitor`) apply. |
+| `monitor` | integer | Only this monitor (window manager order). Omitted: every monitor. With `span = true` the entries for monitor 0 (and those without `monitor`) apply. |
 | `from`, `to` | `"HH:MM"` | Daily local time range, `from` inclusive, `to` exclusive, `"00:00"` to `"24:00"`. Set both or neither (neither = all day). |
 | `wallpaper` | string | The wallpaper to show. |
 | `playlist` | list of strings | Wallpapers shown in turn (instead of `wallpaper`). |
@@ -568,7 +739,8 @@ monitor shows the wallpaper the entry names.
 
 ## Scenes: image layers with parallax
 
-A *scene* puts up to four images over a background wallpaper, for example a foreground with
+A *scene* puts up to four images over a background (a wallpaper package, an image or a video,
+see [below](#image-and-video-backgrounds)), for example a foreground with
 transparency (a mountain ridge, branches, a skyline) over an animated sky. The images move a
 little with the mouse, and layers that move by different amounts look three-dimensional
 (parallax). A scene has a name and is used wherever a wallpaper name is: as `default`, in
@@ -610,11 +782,13 @@ onto it.
 **Placement.** With `scale = 1` an image covers the whole screen like the Windows *Fill* mode
 (aspect ratio kept, centred, cropped where it does not fit), and it is enlarged by
 `2 × strength × |depth|` so that its edges never show, however far it moves. An overlay made for
-the monitor's resolution (or, in span mode, for the size of all monitors together) fits best.
-`scale` below 1 and `offset` place a smaller image anywhere; then the background shows around it.
+the monitor's resolution (or, with `span = true` or `"desktop"`, for the size of all monitors
+together) fits best. `scale` below 1 and `offset` place a smaller image anywhere; then the
+background shows around it. With `span = "desktop"` the layers lie on the whole canvas and every
+monitor shows its part of them.
 
-**Movement.** The cursor position relative to the centre of the monitor (in span mode: of all
-monitors) decides where the layers are: at the right edge, a layer at depth 1 is
+**Movement.** The cursor position relative to the centre of the monitor (with `span = true` or
+`"desktop"`: of all monitors) decides where the layers are: at the right edge, a layer at depth 1 is
 `strength × width` to the left of its resting place (to the right with `invert = true`). While
 the cursor is on another monitor, the layers there stay at the edge closest to it. `depth`
 scales the movement per layer: 0 keeps a layer still, values above 1 move it more, negative
@@ -632,7 +806,7 @@ named like a built-in wallpaper, and `tessera-fx` logs a warning for installed p
 monitor's resolution, so a 4K monitor gets sharp layers over a 1080p shader. While the mouse
 moves, frames are drawn at `[wallpaper] fps`; once the cursor rests and the smoothing has
 settled, only the background's own frames are drawn, and over a background that does not
-change (for now: a package showing the fallback colour) nothing is drawn at all: the surface
+change (an image, or a package showing the fallback colour) nothing is drawn at all: the surface
 then only looks 15 times a second whether the cursor moved (reading the cursor position, no
 GPU work). Layers that cannot move (`strength = 0`, both axes off or every `depth = 0`) do not
 need the cursor: it is not read, and such a surface wakes once a second. The cursor is only read
@@ -648,7 +822,100 @@ check warns about missing files, and `tesserac fx status` names the scene of eac
 samples the picture with its layers; while the wallpaper is paused, the LEDs follow the
 background alone.
 
-The background is a wallpaper package for now; image and video backgrounds are planned.
+### Image and video backgrounds
+
+The background of a scene can be an image or a video instead of a package. Layers, parallax and
+widgets work over it as over a package:
+
+```toml
+[wallpaper]
+enabled = true
+default = "lake"
+span = "desktop"                  # optional: one picture across all monitors
+
+[wallpaper.scenes.lake]
+background = { image = "pictures/lake.jpg", fit = "cover" }
+
+[wallpaper.scenes.sea]
+background = { video = 'D:\Videos\waves.mp4', fallback = "waves" }
+
+[[wallpaper.scenes.sea.layers]]
+image = "pictures/palm.png"
+depth = 1.2
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `image` | | An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF or JPEG XL where Windows has the codec (images are decoded by the Windows Imaging Component). At most 8192 pixels per side and 128 MiB. |
+| `video` | | A video file Windows can play: MP4 with H.264 everywhere; HEVC, VP9 or AV1 with their codec extensions from the Microsoft Store. |
+| `fit` | `"cover"` | `"cover"` (alias `"fill"`): fills the area, keeping the aspect ratio, cut off where it does not fit. `"contain"` (alias `"fit"`): the whole picture, `color` around it. `"stretch"`: fills the area exactly; the aspect ratio is not kept. `"center"`: at its own size (one picture pixel on one screen pixel), centred, `color` around it. `"tile"`: repeated at its own size from the top-left corner. |
+| `color` | `"#000000"` | Around the picture (`contain`, `center`), behind transparent images, and while the picture cannot be shown and there is no `fallback`. |
+| `fallback` | none | A wallpaper package shown while the picture cannot be shown (not while it loads). The scene's `params` are its parameters. |
+
+Set exactly one of `image` and `video`. Paths are absolute or relative to the folder of
+`tessera.toml`.
+
+* **The area** a picture fills is its monitor, or with `span = "desktop"` the whole
+  [desktop canvas](#the-desktop-canvas): the picture is placed once over all monitors, in
+  physical pixels, and every monitor shows its part of it, so a panorama runs across the
+  monitors and a rotated monitor shows the upright part that lies in its rectangle. With
+  `"center"` and `"tile"` one picture pixel is one screen pixel on every monitor; tiles continue
+  across the edges. `[[wallpaper.monitors]]` entries choose the monitors as usual.
+* **Resolution.** Pictures are drawn at the monitor's full resolution; `render_scale` and
+  `max_render_height` only apply to shader packages.
+* **Images** are decoded once on a background thread, kept on the GPU with mipmaps, and drawn only
+  when something changes: an image without moving layers or animating widgets costs nothing at
+  all after its first frame (no timer, no GPU work). Replacing the file loads it again (noticed
+  like the files of layers).
+* **Videos** play in a loop without sound:
+  * One decoder per video file, however many monitors show it: every monitor samples its part of
+    the same frame.
+  * Decoding runs on the GPU where possible (Media Foundation with the render device: frames
+    stay on the GPU and are copied there, never through the CPU); otherwise in software (a driver
+    without Direct3D video support, the software rasterizer), and the frames are uploaded.
+    `tesserac fx status` says which (`decoder`).
+  * Frames are drawn at the video's own rate at most (and at most `[wallpaper] fps`), and only
+    when the decoder delivered a new one.
+  * The video pauses with its monitors (see [When wallpapers pause](#when-wallpapers-pause)): it
+    plays while any monitor that shows it renders. A paused video is not decoded (the decoder
+    sleeps with three frames ready) and continues where it stopped.
+  * Non-square pixels (anamorphic videos) and the padding decoders add (1080 rows decoded as
+    1088) are corrected.
+* **Loading.** While a picture is decoded or a video opened for the first time, the monitor keeps
+  what it shows (the previous wallpaper, standing still), or shows `color` when it shows nothing
+  yet; the `fallback` package is not shown meanwhile. If the monitor must be redrawn before the
+  picture is ready (a new size, new layers), it shows `color` from then on. Files are only read
+  on helper threads, never by the renderer or by the thread that decides what is shown, so a
+  slow or unreachable network drive never stalls the other monitors, the widgets, the LEDs, the
+  pausing or `tesserac fx` (only the cache of the built-in shaders under `%LOCALAPPDATA%` is
+  read by the renderer, when it creates its GPU device). This includes the start: only the
+  configuration file itself is read before the service runs (the configuration check of the
+  start does not look for image and video files), and the wallpapers appear once the package
+  directories are scanned (with a directory on a drive that is away, about 20 seconds later;
+  the LEDs do not wait with a built-in effect or `source = "screen"`, an effect of your own or
+  `source = "wallpaper"` does; switching the LEDs off or to such a source meanwhile turns them
+  off at once). `tesserac fx wallpapers`, `fx effects`, `fx wallpaper <name>`
+  and `fx effect <name>` wait up to 2 seconds for a scan, so a package installed just before
+  is found. A replaced file is noticed by a helper thread the next time the plan
+  is decided (a workspace switch, a pause) and then loaded again.
+* **Problems.** For a missing file, a missing codec or a damaged file the `fallback` package (or
+  `color`) is shown instead. The configuration check warns about missing files and unknown file
+  types; `tesserac fx status` shows the background of each monitor (`background`: `kind`, `path`,
+  `fit`, `state` = `loading`, `shown`, `playing`, `paused` or `failed`, `size`, `fps`, `decoder`,
+  `error`) and the reason under `error`; a `media-error` notification names the file
+  (`tesserac subscribe --fx`). A video that breaks while it plays (a damaged part of the file, a
+  decoder reset, a network drive that went away) keeps its last frame and stands still (it costs
+  nothing meanwhile), is reported the same way, and is opened again after 2 seconds, then after
+  growing intervals up to 5 minutes, counted from each failure; a video that cannot be opened is
+  retried the same way, and so is one that opens but breaks again after a short while (a damaged
+  part of the file). It is reported (and logged as a warning) once per series; only once it has
+  played for a minute does a later break start a new series, reported again.
+* `[rgb] source = "wallpaper"` samples the picture. While the monitor is paused the LEDs keep its
+  last frame (a paused shader package is rendered for the LEDs instead; a picture is not).
+
+In the settings application the scene editor chooses the kind of background, the file
+(**Browse…**), the fit, the colour and the fallback, and its preview shows an image with its fit
+(see [settings.md](settings.md#scene-editor)).
 
 ## Widgets: an audio trace like a heart monitor
 
@@ -691,12 +958,29 @@ live preview ([settings.md](settings.md#widgets)).
 
 **How the trace behaves.**
 
-* The dot sits at `position`. While audio plays it records its displacement 1000 times per
-  monitor width; these points scroll away from the dot in `direction` at `speed` and are dropped
-  once they are past the edge of the monitor. `direction` is `"left"` (the default), `"right"`,
-  `"up"`, `"down"` or an angle in degrees, counterclockwise from right (`30` rises to the right).
-* The dot moves at a right angle to the direction: up for a line that travels left or right (or
-  at an angle), to the left for a line that travels up or down.
+* The dot sits at `position`. While audio plays it records its displacement as points; these
+  scroll away from the dot in `direction` at `speed` and are dropped once they are past the edge
+  of the monitor. `direction` is `"left"` (the default), `"right"`, `"up"`, `"down"` or an angle
+  in degrees, counterclockwise from right (`30` rises to the right).
+* The dot records about 1000 points per monitor width, but at least 100 and at most 480 per
+  second: at `speed` 0.1 to 0.48 exactly 1000, above that fewer, below that more. A line keeps
+  at most 8192 points. A slow line that needs longer to leave the monitor (a low `speed`, a tall
+  monitor or a dot far from the edge it runs to) is recorded less often instead, so that it
+  always runs out over the edge. At the lowest `speed` of 0.01 that is every 10 to 13 ms on a
+  landscape monitor with the dot on it, up to about every 22 ms with the dot outside it, and
+  with the dot far outside a monitor turned upright up to about every 40 ms (16:9), 49 ms (21:9)
+  and 70 ms (32:9, 1440 × 5120). Every corner of a pulse (dip, spike, overshoot, back on the
+  baseline) gets a point of its own in place of the next regular one, so the spikes keep their
+  full height at any rate; only the round wave after a spike and the unrest between beats are
+  drawn more coarsely. The corners never make the line use more points than the regular rate
+  allows: only when they come more often than the points (at 70 ms from about 3.5 beats a
+  second on) does a dip, an overshoot or a return to the baseline go without a point of its own
+  now and then; the spikes come first.
+* The dot moves at a right angle to the direction, towards the top of the screen: up for a line
+  that travels left or right, up and to one side for a line at an angle, and to the left for a
+  line that travels exactly up or down (90° or 270°). Close to vertical the spikes therefore
+  switch sides: at 89.9° they point (almost) left, at 90.1° (almost) right, and likewise around
+  270°.
 * `mode = "beat"`: every beat starts a heart beat pulse of 0.36 s: a small dip, a tall spike, an
   overshoot below the line, back to the baseline and a low, round wave. The spike reaches
   `amplitude × (0.3 + 0.7 × strength) × (0.5 + sensitivity)`, at most `amplitude`, where the
@@ -706,38 +990,123 @@ live preview ([settings.md](settings.md#widgets)).
 * `mode = "level"`: the dot follows the smoothed loudness: `loudness × (0.5 + sensitivity)`
   times `amplitude` above the baseline.
 * **Silence**: as soon as the momentary loudness falls below `silence_threshold`, the dot glides
-  back to the baseline (within about a tenth of a second) and stays there; the line it draws is
-  flat.
+  back to the baseline and stays there; the line it draws is flat. The glide is exponential with
+  a time constant of 0.12 s: two thirds of the way after 0.12 s, 95 % after about 0.36 s (when
+  audio returns, the dot follows it again with 0.03 s).
 * **Stopping**: after `silence_timeout` seconds of silence (4 s by default) no new line is drawn.
   The rest that is still visible travels out in its direction: with the defaults it is gone
   about 4 seconds later (0.75 monitor widths at 0.2 widths per second). The dot stays, fades out
   within a second or disappears at once (`dot_after_silence`).
-* When audio returns, a new line starts at the dot (it is not joined to the old rest).
+* Only audio starts a line: when audio returns, a new line starts at the dot (it is not joined
+  to the old rest). Raising `silence_timeout` does not bring a stopped line back.
+* The line keeps real time at every `[wallpaper] fps` (1–240): long frames are simulated in
+  steps of 50 ms.
 
-Beats are found in the system audio: an onset is a moment in which many frequency bands (the
-bass counting more) get louder at once, compared with how much they rise otherwise, at most one
-every 0.15 seconds. Steady sounds (noise, a held chord) make none. The analysis runs once per
-21 ms of audio; a beat appears on the screen about one to two frames later.
+Beats are found in the system audio by an onset detector, cheap and without a tempo tracker:
+
+* An onset is a moment in which the frequency bands get louder at once, compared with how much
+  they rise otherwise; the low bands (40–260 Hz) count twice.
+* The low bands must rise as well (by about 3 dB beyond the jitter of a steady sound): a kick
+  drum or a bass note makes a beat, a hi-hat, a clap or a hiss alone does not. Off-beat hi-hats
+  therefore do not double the pulses (except on a wrong beat grid, see below).
+* The beat grid: the interval between the last two beats counts as the beat period if it is at
+  least 0.27 s (at most about 220 beats per minute; above about 110 BPM this leaves out the
+  eighth notes). Once an onset has come a whole number of periods (one to four) after a beat,
+  the grid is confirmed, and from then on an onset on the grid makes a beat even if the low
+  bands hardly rise (a kick drum under a held bass); without a bass part it must come within
+  75 ms of the grid, so that a hi-hat a sixteenth before the beat does not count. A missed beat
+  keeps the period.
+* After a beat, the next onset within 0.32 s (and within 0.15 s in any case) only counts if it
+  is clearly stronger (1.5 times), or if it comes one beat period after it. Such a beat is a hit
+  between two beats (a kick drum on the "and") and sets no beat period. An onset with a bass
+  part that is stronger than the last beat but not 1.5 times makes no pulse, but the beat grid
+  moves to it. Steady sounds (noise, a held chord) and slow swells make none.
+
+How well this follows the music, measured with synthetic tracks (share of the kicks or other
+main hits that pulse; extra pulses are beats where the music has no main hit):
+
+* **Works well** (one pulse per beat, no extra pulses): house or techno with a sidechained bass
+  (93 %), drum and bass (98 %), boom bap (100 %), rock (every quarter note; a kick between two
+  quarters is left out), a balanced mix even with loud hi-hats (100 %), soft chords without
+  drums (100 %).
+* **Kick under a held bass** (no sidechain), house at 128 BPM with claps on 2 and 4: 79 % with
+  the kick as loud as the bass, 69 % at 6 dB under it, 59 % at 9 dB or more under it. The
+  missing pulses are left out; there are no extra ones. The beat grid helps where a clap, a
+  snare or a hi-hat comes with the kick; a kick under a held bass without such a hit pulses
+  about half the time or less (a similar track at 120 BPM: with claps 75 % with the kick as
+  loud as the bass and 58 % at 6 dB under it, without claps 50 and 31 %).
+* **Off-beat bass** (trance, some house): a bass on the off-beats that is about as strong as the
+  kick (4 dB under it, with a hi-hat on top) takes the beat: the line pulses in tempo, but on
+  the off-beats, half a beat after the kicks. With a quieter bass (9 dB under the kick) 56 % of
+  the kicks pulse, and a few off-beats in between.
+* **Syncopated hip-hop** (trap in half time): two thirds of the 808s pulse. A hit less than
+  0.32 s before the downbeat takes the downbeat's place, and a clap without a bass part only
+  pulses when it lands on the beat grid, which in trap it does not. The sixteenth hi-hats of
+  the synthetic trap track make no extra pulses (120–160 BPM). A triplet hi-hat roll right
+  before the downbeat still does at about 130 BPM: its last hi-hat pulses just before the 808,
+  1.7 times in 10 s, a double pulse.
+* **Slow pop and hip-hop** with eighth-note hi-hats and a kick on the "and" of 3: from about
+  100 BPM on the hi-hats make no extra pulses (pop at 100, 108 and 120 BPM). Below that the kick
+  on the "and" and the snare after it are about 0.32 s or more apart and make the eighth note
+  the beat period; an off-beat hi-hat on that grid then pulses now and then. In synthetic pop
+  at 70–95 BPM that is about 2 to 9 extra beats per 10 s, depending on how loud the hi-hats are
+  and on the track (on average 3 to 5); these beats are weak, and at the default `sensitivity`
+  on average only about 1 to 4 of them are drawn (up to 8 in single tracks). A bass line in
+  eighth notes also pulses between the beats up to about 100 BPM, as a bass note does anywhere
+  (up to about 10 extra beats per 10 s).
+* **Other syncopated patterns**: reggaeton (dembow, 95 BPM) about 2 extra pulses per 10 s on
+  hi-hats on the grid; a breakbeat with a kick a sixteenth before the snare about 1 extra pulse
+  per 10 s, and 3 to 5 times in 10 s two pulses close together (the kick and the snare, at
+  120–135 BPM).
+* **Tempo changes**: after an abrupt change (a DJ cut from 128 to 100 BPM or back, or to
+  174 BPM) one extra pulse may come in the first two seconds, possibly right before a beat
+  (a double pulse); after that the grid follows the new tempo.
+* **Quiet passages**: the minimum rise is absolute, so very quiet music pulses less: with the
+  sidechained house track 20 dB quieter 83 % of the kicks pulse, 30 dB quieter 41 %, 35 dB
+  quieter hardly any.
+* **Speech**: a voice pulses on some syllables, 0.7 to 2.2 times a second (3 to 3.5 without
+  the rules above); a voice over quiet music adds about 8 pulses per 10 s. A fast tremolo or a
+  rhythmic noise pulses with it.
+* **When the pulses do not match the music** (trap, trance with an off-beat bass, slow songs
+  with busy hi-hats), `mode = "level"` lets the line follow the loudness instead. For slow songs
+  with busy hi-hats a lower `sensitivity` helps as well: their extra beats are weak, and at 0.3
+  hardly any of them are drawn (0 to 4 per 10 s), for some missed beats (in synthetic pop at
+  70–95 BPM up to 17 percentage points fewer hits than at 0.5, at 98 BPM up to 22). For trap
+  and an off-beat bass it does not help: there the extra beats are as strong as the right ones.
+* The analysis runs once per 21 ms of audio; a beat appears on the screen about one to two
+  frames later.
 
 **Resource use.**
 
-* The line segments are drawn on the GPU with round ends, anti-aliased, with the glow, into a
-  small coverage texture, which is then coloured and blended over the frame, only in the area the
-  line covers.
-* While the line moves (audio plays, or the rest is still running out), the monitor is drawn at
-  `[wallpaper] fps`, even if its wallpaper package renders less often: the background keeps its
-  own rate, like under the layers of a scene. Once the line is gone, nothing is drawn for the
-  widget (with `dot_after_silence = "keep"` only the dot) and the monitor returns to the rate of
-  its background; a monitor that would otherwise not be drawn at all looks 15 times a second
+* The line is drawn on the GPU as segments with round ends, anti-aliased, with the glow;
+  segments that run straight (within a quarter of a pixel) are merged into one. They go into a
+  coverage texture (two bytes per pixel, as large as the largest monitor area with a widget,
+  kept while a widget draws anything), which is then coloured and blended over the frame. Only
+  the rectangle the line and its glow cover is drawn and blended. It is also the only part
+  cleared if the graphics driver supports Direct3D 11.1 (`ClearView`); otherwise the whole
+  coverage texture is cleared every frame.
+* The glow reaches `(8 + thickness) × scale` pixels beyond the line (`scale` = the monitor's DPI
+  scale). The preview of the settings app uses the same formula with the DPI of the monitor it
+  stands for, scaled down to the preview's size.
+* While the line moves (audio plays, or the rest is still running out), the monitor is
+  composited like a scene: the wallpaper package renders into a texture of the monitor's size at
+  its own rate, and every frame at `[wallpaper] fps` copies it to the screen and draws the line
+  over it (a full screen pass per frame).
+* Once the line is gone, the monitor returns to the plain path: the package renders straight to
+  the screen at its own rate, with the dot of `dot_after_silence = "keep"` drawn over each frame
+  (no texture, no extra pass). Only a monitor whose background is drawn less than 15 times a
+  second (a static fallback colour, a slow package) stays composited and looks 15 times a second
   whether audio plays again (no GPU work).
 * Widgets pause with their wallpaper (fullscreen, lock screen, battery, covered, `tesserac fx
   pause`) and never keep it from pausing; after a pause the line continues where it was. Audio
   capture runs while an unpaused monitor shows an audio widget and `[wallpaper] audio = true`.
-* In span mode a widget is drawn in the area of every monitor it applies to.
+* With `span = true` a widget is drawn in the area of every monitor it applies to; with
+  `span = "desktop"` every monitor draws its own widgets, as with `span = false`.
 * `[rgb] source = "wallpaper"` samples the wallpaper without its widgets.
 
-**Problems.** Without an audio device (or with `[wallpaper] audio = false`) the line stays flat,
-runs out and the widget waits. `tesserac fx status` lists the widgets of every monitor
+**Problems.** Without an audio device the line stays flat, runs out and the widget waits. With
+`[wallpaper] audio = false` the widget never draws a line and does not look for audio at all;
+the status (`audio_problem`) and the Widgets tab of the settings application say so. `tesserac fx status` lists the widgets of every monitor
 (`widgets`: `name`, `kind`, `state` = `drawing`, `silent`, `stopped`, `idle` or `paused`, the
 number of `points`, and `audio_problem` when there is no sound to react to). After a device loss
 or a monitor change the widgets are drawn again like the layers of a scene.
@@ -752,7 +1121,8 @@ tesserac fx wallpaper <name> [--monitor N]
 tesserac fx pause | resume               resume also retries shaders stopped for a GPU timeout
                                          and re-enables the GPU after repeated device losses
 tesserac subscribe --fx                  notifications: wallpaper-changed, effect-changed,
-                                         paused, shader-error, gpu-disabled, gpu-enabled
+                                         paused, shader-error, media-error, gpu-disabled,
+                                         gpu-enabled
 ```
 
 `tesserac fx wallpaper`, `tesserac fx effect` and `tesserac fx pause` are **runtime only**: they
@@ -766,7 +1136,7 @@ enabled = false              # the service stays idle (no GPU device) while ever
 fps = 30                     # 1-240; a package's own `fps` can only lower it
 render_scale = 1.0           # 0.1-1.0
 max_render_height = 1080     # 240-4320, or 0 for no limit (see Performance tips)
-span = false
+span = false                 # or "desktop" (one seamless canvas) or true, see Multiple monitors
 default = "aurora"
 directories = []             # extra package folders (highest priority)
 # [[wallpaper.monitors]], [[wallpaper.schedule]], [wallpaper.scenes.<name>] and

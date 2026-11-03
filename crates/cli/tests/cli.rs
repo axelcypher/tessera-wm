@@ -1,6 +1,7 @@
 //! Integration tests of the `tesserac` binary: exit codes, output streams and the komorebi
 //! migration. Every test runs the binary in a sandbox (configuration, data, machine directory and
-//! home directory point into a temporary directory).
+//! home directory point into a temporary directory, the IPC endpoints into a namespace of their
+//! own, so that a Tessera running on the machine is never reached).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,6 +10,8 @@ use std::process::{Command, Output};
 
 struct Sandbox {
     root: PathBuf,
+    /// The IPC namespace of the runs ([`tessera_ipc::NAMESPACE_ENV`]); nothing serves it.
+    namespace: String,
 }
 
 impl Sandbox {
@@ -18,7 +21,8 @@ impl Sandbox {
         for dir in ["config", "data", "machine", "home", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
-        Self { root }
+        let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        Self { root, namespace: format!("tesserac-it-{}-{name}", std::process::id()) }
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -43,6 +47,7 @@ impl Sandbox {
             .env("KOMOREBI_CONFIG_HOME", self.path("home"))
             .env("WHKD_CONFIG_HOME", self.path("home/.config"))
             .env("XDG_RUNTIME_DIR", self.path("runtime"))
+            .env(tessera_ipc::NAMESPACE_ENV, &self.namespace)
             .env_remove("TESSERA_LOG");
         cmd
     }
@@ -109,15 +114,65 @@ fn unknown_commands_are_usage_errors() {
     sb.run(&["migrate", "--no-such-flag"]).expect(2);
 }
 
-#[cfg(unix)]
 #[test]
 fn commands_need_a_running_daemon() {
     let sb = Sandbox::new("notrunning");
-    for args in [&["focus", "left"][..], &["ping"], &["state"], &["visible-windows"], &["stop", "--whkd"]] {
+    // On Windows only requests that change nothing: the namespace keeps the runs away from a
+    // Tessera of the user (`the_binary_reaches_only_the_daemon_of_its_namespace`), and a mistake
+    // there must not move a window or stop it.
+    let mut commands = vec![&["ping"][..], &["state"], &["visible-windows"]];
+    if cfg!(unix) {
+        commands.extend([&["focus", "left"][..], &["stop", "--whkd"]]);
+    }
+    for args in commands {
         let run = sb.run(args);
         run.expect(3);
         assert!(run.stderr().contains("is not running"), "{args:?}: {}", run.stderr());
+        // P2v5-N1: the namespace is named, since a Tessera started without it is not reached.
+        let namespace = format!("in the IPC namespace \"{}\" (TESSERA_IPC_NAMESPACE)", sb.namespace);
+        assert!(run.stderr().contains(&namespace), "{args:?}: {}", run.stderr());
+        assert!(!run.stderr().contains("tesserac start"), "{args:?}: {}", run.stderr());
     }
+}
+
+/// The binary takes its endpoints from [`tessera_ipc::NAMESPACE_ENV`]: it reaches a daemon served
+/// in that namespace, and in the namespace of a sandbox nothing at all. Named pipes do not depend
+/// on the sandbox directories, so the test process can serve one for the binary.
+#[cfg(windows)]
+#[test]
+fn the_binary_reaches_only_the_daemon_of_its_namespace() {
+    use std::time::{Duration, Instant};
+
+    use tessera_ipc::{Client, PROTOCOL_VERSION, Reply, Request, Response, SERVICE_DAEMON};
+
+    let namespace = tessera_ipc::isolate().unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    runtime.spawn(tessera_ipc::serve(
+        SERVICE_DAEMON,
+        |request: Request| async move {
+            match request {
+                Request::Ping => {
+                    Reply::Response(Response::Pong { version: "0.0.0-isolated".into(), protocol: PROTOCOL_VERSION })
+                }
+                _ => Reply::Response(Response::error("a test daemon")),
+            }
+        },
+        tokio::sync::broadcast::channel(4).0,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Client::connect(SERVICE_DAEMON, Duration::from_millis(100)).is_err() {
+        assert!(Instant::now() < deadline, "the test daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let sb = Sandbox::new("namespace");
+    let run = Run(sb.command(&["ping"]).env(tessera_ipc::NAMESPACE_ENV, namespace).output().unwrap());
+    run.expect(0);
+    assert_eq!(run.stdout().trim(), "Tessera 0.0.0-isolated is running");
+    let run = sb.run(&["ping"]);
+    run.expect(3);
+    assert!(run.stderr().contains("is not running"), "{}", run.stderr());
+    runtime.shutdown_background();
 }
 
 #[test]
@@ -130,6 +185,24 @@ fn check_reports_valid_and_invalid_configurations() {
     let run = sb.run(&["check"]);
     run.expect(1);
     assert!(run.stderr().contains("did you mean 'focus'") && run.stderr().contains("line 2"), "{}", run.stderr());
+}
+
+#[test]
+fn check_warns_about_stack_groups_that_do_nothing() {
+    let sb = Sandbox::new("check-stack");
+    sb.write(
+        "config/tessera.toml",
+        "[[rules]]\nexe = \"Discord.exe\"\nstack = \"chat\"\n\
+         [[rules]]\nexe = \"calc.exe\"\nstack = \"chat\"\naction = \"float\"\n\
+         [[rules]]\nexe = \"x.exe\"\nstack = \" \"\n",
+    );
+    let run = sb.run(&["check"]);
+    run.expect(0);
+    let out = run.stdout();
+    assert!(out.contains("warning: rules[1].stack: floating windows are not stacked"), "{out}");
+    assert!(out.contains("warning: rules[2].stack: the stack group name is empty"), "{out}");
+    assert!(!out.contains("rules[0]"), "{out}");
+    assert!(out.contains("configuration is valid (2 warnings)"), "{out}");
 }
 
 #[test]

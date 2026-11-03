@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::geometry::{Direction, Sides};
 use crate::layout::{FlipAxis, Layout};
 use crate::settings::CrossMonitorMove;
+use crate::window::WindowId;
 
 /// Direction of a cycle operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,7 +172,8 @@ pub enum Command {
     ToggleCrossMonitorMoveBehaviour,
     /// Re-apply all window positions and decorations.
     Retile,
-    /// Force the foreground window to be managed.
+    /// Force the foreground window to be managed (never click-through windows, drag images and
+    /// windows smaller than 8 px, see [`crate::rules::never_managed`]).
     Manage,
     /// Stop managing the focused window.
     Unmanage,
@@ -312,6 +314,9 @@ pub enum Command {
     ToggleScratchpad,
     /// Focus the first window of an application (by executable name), switching workspace if needed.
     FocusApp(String),
+    /// Focus a managed window by its handle, switching workspace (and showing it from the
+    /// scratchpad or restoring it) if needed. The bar's taskbar sends it.
+    FocusWindow(WindowId),
     /// Launch a program from a command line.
     Exec(String),
     // Daemon level commands (handled outside of the core state machine).
@@ -327,6 +332,13 @@ pub enum Command {
     Save(String),
     /// Load the layout state from a file (daemon command).
     Load(String),
+    /// Show the desktop icons hidden with [`Command::HideDesktopIcons`] (daemon command).
+    ShowDesktopIcons,
+    /// Hide the desktop icons without changing the shell's "Show desktop icons" setting (daemon
+    /// command).
+    HideDesktopIcons,
+    /// Hide the desktop icons, or show them again (daemon command).
+    ToggleDesktopIcons,
 }
 
 /// Help metadata for a command.
@@ -389,7 +401,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         "Toggle between insert and swap when moving across monitors",
     ),
     spec("retile", "", "Global", "Re-apply all window positions"),
-    spec("manage", "", "Window", "Force the foreground window to be managed"),
+    spec(
+        "manage",
+        "",
+        "Window",
+        "Force the foreground window to be managed, except click-through windows, drag images and windows smaller than 8 px (see the rule actions in configuration.md)",
+    ),
     spec("unmanage", "", "Window", "Stop managing the focused window"),
     spec("close", "", "Window", "Close the focused window"),
     spec("minimize", "", "Window", "Minimize the focused window"),
@@ -576,6 +593,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("send-to-scratchpad", "", "Scratchpad", "Hide the focused window in the scratchpad"),
     spec("toggle-scratchpad", "", "Scratchpad", "Show/hide the scratchpad window (cycles through multiple)"),
     spec("focus-app", "<exe>", "Window", "Focus the first window of an application, switching workspace if needed"),
+    spec(
+        "focus-window",
+        "<handle>",
+        "Window",
+        "Focus a managed window by its handle (0x1a2b or decimal), switching workspace if needed",
+    ),
     spec("exec", "<command line>", "Global", "Launch a program"),
     spec("reload-configuration", "", "Global", "Reload the configuration file"),
     spec("stop", "", "Global", "Stop Tessera and restore all windows"),
@@ -583,6 +606,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec("quick-load", "", "Global", "Restore the layout state saved by quick-save"),
     spec("save", "<path>", "Global", "Save the layout state to a file"),
     spec("load", "<path>", "Global", "Load the layout state from a file"),
+    spec(
+        "toggle-desktop-icons",
+        "",
+        "Desktop",
+        "Hide the desktop icons, or show them again (the shell's own setting stays as it is)",
+    ),
+    spec("show-desktop-icons", "", "Desktop", "Show the desktop icons hidden by Tessera"),
+    spec("hide-desktop-icons", "", "Desktop", "Hide the desktop icons until they are shown again"),
 ];
 
 const fn spec(
@@ -958,6 +989,10 @@ impl Command {
                     _ => C::SwapWorkspacesWithMonitor(i),
                 }
             }
+            "focus-window" => {
+                a.expect(1)?;
+                C::FocusWindow(a.parse(0, "window handle")?)
+            }
             "focus-monitor-workspace" | "move-to-monitor-workspace" | "send-to-monitor-workspace" => {
                 a.expect(2)?;
                 let m: usize = a.parse(0, "monitor index")?;
@@ -1180,6 +1215,9 @@ impl Command {
                     "toggle-float-override" => C::ToggleFloatOverride,
                     "toggle-title-bars" => C::ToggleTitleBars,
                     "clear-all-workspace-rules" => C::ClearAllWorkspaceRules,
+                    "show-desktop-icons" => C::ShowDesktopIcons,
+                    "hide-desktop-icons" => C::HideDesktopIcons,
+                    "toggle-desktop-icons" => C::ToggleDesktopIcons,
                     other => return Err(unknown(other)),
                 }
             }
@@ -1291,6 +1329,7 @@ impl Command {
             C::SendToScratchpad => "send-to-scratchpad",
             C::ToggleScratchpad => "toggle-scratchpad",
             C::FocusApp(_) => "focus-app",
+            C::FocusWindow(_) => "focus-window",
             C::Exec(_) => "exec",
             C::ReloadConfiguration => "reload-configuration",
             C::Stop => "stop",
@@ -1298,6 +1337,9 @@ impl Command {
             C::QuickLoad => "quick-load",
             C::Save(_) => "save",
             C::Load(_) => "load",
+            C::ShowDesktopIcons => "show-desktop-icons",
+            C::HideDesktopIcons => "hide-desktop-icons",
+            C::ToggleDesktopIcons => "toggle-desktop-icons",
         }
     }
 
@@ -1354,6 +1396,9 @@ impl Command {
                 | Self::Save(_)
                 | Self::Load(_)
                 | Self::FocusMonitorAtCursor
+                | Self::ShowDesktopIcons
+                | Self::HideDesktopIcons
+                | Self::ToggleDesktopIcons
         )
     }
 }
@@ -1449,6 +1494,7 @@ impl fmt::Display for Command {
             | C::Save(s)
             | C::Load(s) => write!(f, "{name} {}", quote(s)),
             C::Exec(s) => write!(f, "{name} {s}"),
+            C::FocusWindow(w) => write!(f, "{name} {w}"),
             C::ResizeEdge(d, s) => write!(f, "{name} {d} {s}"),
             C::ResizeAxis(a, s) => write!(f, "{name} {a} {s}"),
             C::ChangeLayout(l) => write!(f, "{name} {}", quote(&l.to_string())),
@@ -1558,6 +1604,7 @@ mod tests {
             C::AdjustContainerPadding(Sizing::Increase, 5),
             C::Exec("wt.exe -p \"PowerShell\"".into()),
             C::FocusApp("firefox.exe".into()),
+            C::FocusWindow(WindowId(0x1a2b)),
             C::Save("C:\\Users\\me\\layout.json".into()),
             C::Save("C:\\my dir\\".into()),
             C::Load("say \"hi\" \\\"x".into()),
@@ -1573,6 +1620,9 @@ mod tests {
             C::ToggleLock,
             C::TogglePause,
             C::Stop,
+            C::ToggleDesktopIcons,
+            C::ShowDesktopIcons,
+            C::HideDesktopIcons,
             C::ToggleFloatOverride,
             C::ToggleTitleBars,
             C::PromoteWindow(Direction::Right),
@@ -1648,6 +1698,7 @@ mod tests {
                 "<name> <enable|disable>" => "dev disable".into(),
                 "<left> <top> <right> <bottom>" => "0 40 0 0".into(),
                 "<monitor> <left> <top> <right> <bottom>" => "1 0 40 0 0".into(),
+                "<handle>" => "0x1a2b".into(),
                 "<exe|class|title|path> <id>" => "exe app.exe".into(),
                 "<exe|class|title|path> <id> <monitor> <workspace>" => "class \"Chrome Widget\" 0 1".into(),
                 "<exe|class|title|path> <id> <workspace name>" => "title Teams chat".into(),

@@ -126,14 +126,20 @@ pub enum Effect {
     },
     /// Minimize a window.
     Minimize(WindowId),
-    /// Maximize a window natively.
+    /// Maximize a window natively. The Windows daemon leaves an invisible window (hidden with
+    /// `SW_HIDE`) alone; a minimized one (also one minimize-hiding keeps minimized) is restored
+    /// to the maximized state, which brings it on screen.
     Maximize(WindowId),
     /// Restore a minimized or maximized window (an explicit user request such as `focus-app`).
     /// A hidden window must stay hidden: the restore is applied when the window is shown again.
     Restore(WindowId),
     /// End the native maximization of a window (Tessera tiles it again). Unlike
     /// [`Effect::Restore`], a minimized window must stay minimized (it restores to its normal
-    /// size later) and a hidden window must stay hidden (applied when it is shown again).
+    /// size later) and a hidden window must stay hidden: applied when it becomes visible again,
+    /// with an [`Effect::Show`] or a restore, or when the window manager no longer lists it in
+    /// [`crate::wm::WindowManager::hidden_windows`] without having shown it (the user or its
+    /// application brought it back). Until then the window manager takes the window's reports of
+    /// the maximized state for stale.
     Unmaximize(WindowId),
     /// Ask a window to close.
     Close(WindowId),

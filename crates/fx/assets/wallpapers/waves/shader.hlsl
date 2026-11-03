@@ -11,14 +11,17 @@ float hash12(float2 p)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float t = time * speed;
-    float x = uv.x * aspect;
-    float px = 1.5 / max(resolution.y, 1.0);
+    // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
+    float2 c = canvas_uv(uv);
+    float ratio = canvas_size.x / max(canvas_size.y, 1.0);
+    float x = c.x * ratio;
+    float px = 1.5 * canvas_rect.w / (max(resolution.y, 1.0) * max(canvas_size.y, 1.0));
 
     // Dusk sky: deep blue at the top, glowing towards the horizon, with a low sun.
-    float h = saturate(uv.y / 0.45);
+    float h = saturate(c.y / 0.45);
     float3 col = lerp(float3(0.05, 0.08, 0.20), sky.rgb, h * h);
-    float2 sun = float2(0.5 * aspect, 0.36);
-    float2 ds = float2(x, uv.y) - sun;
+    float2 sun = float2(0.5 * ratio, 0.36);
+    float2 ds = float2(x, c.y) - sun;
     col += sky.rgb * (0.9 * exp(-dot(ds, ds) * 900.0) + 0.25 * exp(-dot(ds, ds) * 25.0));
 
     [unroll] for (int i = 0; i < 7; i++)
@@ -31,7 +34,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
         float y = base
                 + amp * sin(x * freq + t * (0.6 + 0.25 * fi) + fi * 1.7)
                 + amp * 0.5 * sin(x * freq * 2.3 - t * (0.9 + 0.2 * fi) + fi * 4.1);
-        float d = uv.y - y; // > 0 below the crest
+        float d = c.y - y; // > 0 below the crest
         float fill = smoothstep(-px, px, d);
         float3 layer = lerp(color_far.rgb, color_near.rgb, k);
         layer *= 0.8 + 0.35 * exp(-max(d, 0.0) * 25.0);          // lit crest

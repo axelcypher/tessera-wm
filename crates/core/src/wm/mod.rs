@@ -48,23 +48,30 @@
 //! emitted for explicit user requests. [`Effect::Unmaximize`] only ends a native maximization
 //! and never restores a minimized window. Neither must make a hidden window visible: platforms
 //! defer them until the window is shown (the Windows daemon applies them as part of the next
-//! [`Effect::Show`]).
+//! [`Effect::Show`]). When the window manager stops listing a hidden window in
+//! [`WindowManager::hidden_windows`] without having shown it (the user or its application
+//! brought it back), the platform carries out a deferred [`Effect::Unmaximize`] if the window
+//! is visible and drops a deferred [`Effect::Restore`] (the Windows daemon's
+//! `Platform::release_hidden`). A window that minimize-hiding keeps minimized may have its
+//! placement changed at once instead, which does not show it (see [`Effect::Unmaximize`]).
 
 mod commands;
 mod events;
 mod monitors;
 mod session;
+mod stack_groups;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::command::Command;
 use crate::event::{BorderKind, Effect, Event, Stackbar, StackbarTab};
 use crate::geometry::{Point, Rect, scale_i32};
 use crate::layout::{LayoutContext, arrange, clamp_scroll_offset};
 use crate::model::{Container, FloatingWindow, Monitor};
-use crate::rules::{ClassifyOptions, RuleError, RuleOutcome, RuleSet};
+use crate::rules::{ClassifyOptions, RuleAction, RuleError, RuleLayer, RuleOutcome, RuleSet};
 use crate::settings::{BorderImplementation, HidingBehaviour, WmSettings};
 use crate::settings::{NewWindowBehaviour, StackbarMode};
 use crate::snapshot::SessionMonitor;
@@ -79,6 +86,9 @@ const PENDING_TTL_MS: u64 = 2_500;
 /// request is applied asynchronously, but within milliseconds unless the application hangs; a
 /// user who maximizes the window again right afterwards must not be ignored for long.
 const UNMAXIMIZE_GUARD_MS: u64 = 400;
+/// A window that goes away within this time after Tessera started managing it gives the focus of
+/// its stack and workspace back (see `detach`).
+const SHORT_LIVED_MS: u64 = 1_500;
 /// Size of the most-recently-used focus history.
 const FOCUS_HISTORY: usize = 64;
 /// Extra time after which a slow-start window is managed even if its recheck was lost.
@@ -202,18 +212,18 @@ fn validate_settings(settings: &WmSettings) -> Result<RuleSet, SettingsError> {
     Ok(RuleSet::compile(&settings.rules)?)
 }
 
-/// Compiles the community rules (the base layer), then the configured rules followed by the
-/// runtime rules.
+/// Compiles the configured rules followed by the runtime rules above the community rules (the
+/// base layer, compiled already and shared).
 fn compile_rules(
-    community: &[crate::rules::Rule],
+    community: &Arc<RuleLayer>,
     configured: &[crate::rules::Rule],
     runtime: &[crate::rules::Rule],
 ) -> Result<RuleSet, SettingsError> {
     if runtime.is_empty() {
-        return Ok(RuleSet::compile_layered(community, configured)?);
+        return Ok(RuleSet::with_base(Arc::clone(community), configured)?);
     }
     let all: Vec<crate::rules::Rule> = configured.iter().chain(runtime).cloned().collect();
-    Ok(RuleSet::compile_layered(community, &all)?)
+    Ok(RuleSet::with_base(Arc::clone(community), &all)?)
 }
 
 /// The tiled containers of a workspace: their windows in stack order and the window in front.
@@ -292,6 +302,14 @@ pub struct WindowManager {
     /// parked, so that windows coming back from another virtual desktop get their stacks and
     /// order back.
     park_snapshots: BTreeMap<u64, ParkSnapshot>,
+    /// Parked windows that held the native maximization marker of their workspace when they were
+    /// parked (see `park`, `unpark`).
+    parked_maximized: BTreeSet<WindowId>,
+    /// When Tessera started managing each window (see `detach`: short-lived windows).
+    managed_at: BTreeMap<WindowId, u64>,
+    /// Windows reported maximized on screen while the guard of `restore_native` is on (see
+    /// `update_info`, `apply_positions`).
+    maximized_in_guard: BTreeSet<WindowId>,
     /// Windows that minimize-hiding keeps minimized and that their application hid on top (e.g.
     /// closed to the tray). They stay in place; when their workspace becomes visible they are
     /// released instead of being shown.
@@ -305,9 +323,13 @@ pub struct WindowManager {
     /// Rules added at runtime (`float-rule`, `workspace-rule`, …), evaluated after the
     /// configured rules. They survive configuration reloads but not restarts.
     runtime_rules: Vec<crate::rules::Rule>,
-    /// The community rules: the base layer below the configured rules (see
-    /// [`Self::set_community_rules`]).
-    community_rules: Vec<crate::rules::Rule>,
+    /// The community rules: the base layer below the configured rules, compiled once (see
+    /// [`Self::set_community_layer`]).
+    community: Arc<RuleLayer>,
+    /// Windows (executable in lower case, class) that a community `ignore` keeps ignored
+    /// although a rule of yours wants them managed, logged already (see
+    /// [`Self::note_kept_ignored`]; cleared when the rules change).
+    kept_noted: BTreeSet<(String, String)>,
     /// Windows whose last visibility request from Tessera was a hide (independent of how long
     /// ago), with the hiding behaviour it used (it can change at runtime): a hide notification
     /// of a window hidden with `SW_HIDE` is never the application's doing.
@@ -358,6 +380,9 @@ impl WindowManager {
             remove_titlebars: true,
             titlebar_state: BTreeMap::new(),
             park_snapshots: BTreeMap::new(),
+            parked_maximized: BTreeSet::new(),
+            managed_at: BTreeMap::new(),
+            maximized_in_guard: BTreeSet::new(),
             app_hidden: BTreeSet::new(),
             released_minimized: BTreeMap::new(),
             settings,
@@ -375,7 +400,8 @@ impl WindowManager {
             unmaximizing: BTreeMap::new(),
             self_hidden: BTreeMap::new(),
             runtime_rules: Vec::new(),
-            community_rules: Vec::new(),
+            community: Arc::default(),
+            kept_noted: BTreeSet::new(),
             paused: false,
             elevated: false,
             dirty: true,
@@ -459,6 +485,13 @@ impl WindowManager {
         self.foreground.as_ref().map(|f| f.id)
     }
 
+    /// What the window manager knows about the foreground window, managed or not (the last
+    /// focus or state report of it).
+    #[must_use]
+    pub fn foreground_info(&self) -> Option<&WindowInfo> {
+        self.foreground.as_ref()
+    }
+
     /// The managed window that currently has focus according to the window manager.
     #[must_use]
     pub fn focused_window(&self) -> Option<WindowId> {
@@ -502,13 +535,18 @@ impl WindowManager {
         Ok(())
     }
 
-    /// Replaces the settings (configuration hot reload). On error the old settings stay active.
-    pub fn update_settings(&mut self, settings: WmSettings) -> Result<(), SettingsError> {
+    /// Replaces the settings (configuration hot reload) at `now_ms`, like the other entry points:
+    /// the expectations of the effects the reload causes (shows and hides) expire relative to
+    /// it, not to the last event. On error the old settings stay active.
+    pub fn update_settings(&mut self, settings: WmSettings, now_ms: u64) -> Result<(), SettingsError> {
         validate_settings(&settings)?;
-        let rules = compile_rules(&self.community_rules, &settings.rules, &self.runtime_rules)?;
+        self.now_ms = now_ms;
+        self.expire_pending();
+        let rules = compile_rules(&self.community, &settings.rules, &self.runtime_rules)?;
         let decorations_changed =
             settings.border != self.settings.border || settings.transparency != self.settings.transparency;
         self.rules = rules;
+        self.kept_noted.clear();
         self.focus_follows_mouse = settings.general.focus_follows_mouse;
         self.mouse_follows_focus = settings.general.mouse_follows_focus;
         self.cross_monitor_move = settings.general.cross_monitor_move;
@@ -529,25 +567,55 @@ impl WindowManager {
         Ok(())
     }
 
-    /// Replaces the community rules, the layer below the configured rules (an action of a
-    /// configured rule always wins over theirs, `ignore` included). The rules of the managed
-    /// windows are evaluated again, as after a configuration reload. On error the old rules stay
-    /// active.
-    pub fn set_community_rules(&mut self, rules: Vec<crate::rules::Rule>) -> Result<(), SettingsError> {
-        self.rules = compile_rules(&rules, &self.settings.rules, &self.runtime_rules)?;
-        self.community_rules = rules;
-        for m in self.windows.values_mut() {
-            m.rule = self.rules.evaluate(&m.info);
+    /// Replaces the community rules, the layer below the configured rules (see
+    /// [`RuleSet::with_base`] for the precedence). The layer is compiled already (on the thread
+    /// that downloads it); only the configured and runtime rules are compiled again. The managed
+    /// windows are evaluated again: a window the new rules ignore is released, a tiled window
+    /// they float floats. On error the old rules stay active.
+    pub fn set_community_layer(&mut self, layer: Arc<RuleLayer>) -> Result<(), SettingsError> {
+        if Arc::ptr_eq(&layer, &self.community) || (layer.is_empty() && self.community.is_empty()) {
+            return Ok(());
+        }
+        self.rules = compile_rules(&layer, &self.settings.rules, &self.runtime_rules)?;
+        self.community = layer;
+        self.kept_noted.clear();
+        let mut released = false;
+        for w in self.windows.keys().copied().collect::<Vec<_>>() {
+            let Some(m) = self.windows.get_mut(&w) else { continue };
+            let before = std::mem::replace(&mut m.rule, self.rules.evaluate(&m.info)).action;
+            let after = m.rule.action;
+            let window = m.info.describe();
+            if after == Some(RuleAction::Ignore) && before != Some(RuleAction::Ignore) {
+                tracing::debug!(%window, "the community rules ignore the window now: released");
+                self.release(w);
+                released = true;
+            } else if after == Some(RuleAction::Float)
+                && before != Some(RuleAction::Float)
+                && let Some(Location::Tiled { monitor, workspace, .. }) = self.locate(w)
+            {
+                tracing::debug!(%window, "the community rules float the window now");
+                self.float_tiled(w, monitor, workspace);
+            }
+        }
+        if released {
+            self.request_focus(None, false);
+            self.changed("window-unmanaged");
         }
         self.dirty = true;
         self.changed("settings");
         Ok(())
     }
 
-    /// The community rules in use (see [`Self::set_community_rules`]).
+    /// Replaces the community rules with `rules`, compiled here (see
+    /// [`Self::set_community_layer`]; the daemon compiles them on another thread).
+    pub fn set_community_rules(&mut self, rules: &[crate::rules::Rule]) -> Result<(), SettingsError> {
+        self.set_community_layer(Arc::new(RuleLayer::compile(rules)?))
+    }
+
+    /// The community rules in use (see [`Self::set_community_layer`]).
     #[must_use]
-    pub fn community_rules(&self) -> &[crate::rules::Rule] {
-        &self.community_rules
+    pub fn community_rules(&self) -> &Arc<RuleLayer> {
+        &self.community
     }
 
     /// Feeds an event. `now_ms` is a monotonic timestamp in milliseconds.
@@ -797,7 +865,18 @@ impl WindowManager {
     fn expire_pending(&mut self) {
         let now = self.now_ms;
         self.pending.retain(|_, p| p.expires_ms >= now);
-        self.unmaximizing.retain(|_, expires| *expires >= now);
+        // The platform ends the maximization of a hidden window only when it becomes visible (a
+        // restore would show it): when Tessera shows it, or when the window manager no longer
+        // keeps it hidden because the user or its application brought it back (see
+        // `Effect::Unmaximize`). Until then, and for a moment after, its reports still say
+        // "maximized" and are stale.
+        let known_visible = &self.known_visible;
+        self.unmaximizing.retain(|w, expires| {
+            if known_visible.get(w) == Some(&false) {
+                *expires = (*expires).max(now + UNMAXIMIZE_GUARD_MS);
+            }
+            *expires >= now
+        });
     }
 
     fn note_focus(&mut self, w: WindowId) {
@@ -811,8 +890,47 @@ impl WindowManager {
     /// [`Self::detach_for_move`]).
     fn detach(&mut self, w: WindowId) -> Option<Location> {
         let loc = self.locate(w)?;
+        // A window that goes away right after Tessera started managing it (a helper window of an
+        // application, shown for a moment) gives the focus of its stack and of its workspace back
+        // to the window that had it: appearing and going away must not reorder what is shown.
+        let short_lived = self.managed_at.get(&w).is_some_and(|at| self.now_ms.saturating_sub(*at) < SHORT_LIVED_MS);
+        let history = if short_lived { self.focus_history.clone() } else { Vec::new() };
         match loc {
-            Location::Tiled { monitor, workspace, .. } | Location::Floating { monitor, workspace, .. } => {
+            Location::Tiled { monitor, workspace, .. } => {
+                if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
+                    let before = ws.container_index_of(w).map(|ci| {
+                        let front = ws.containers().get(ci).is_some_and(|c| c.focused_window() == w);
+                        (ci, front, ws.focused_index() == ci && ws.focused_floating.is_none())
+                    });
+                    // The window shown in front of the stack before (the latest one of the stack in
+                    // the history), and the window that had the focus of the workspace before, a
+                    // tiled or a floating one.
+                    let in_stack = before.and_then(|(ci, ..)| {
+                        history.iter().copied().find(|x| *x != w && ws.container_index_of(*x) == Some(ci))
+                    });
+                    let previous = history.iter().copied().find(|x| {
+                        *x != w && (ws.container_index_of(*x).is_some() || ws.floating.iter().any(|f| f.id == *x))
+                    });
+                    ws.remove_window(w);
+                    if let Some((_, front, focused)) = before {
+                        if front
+                            && let Some(p) = in_stack
+                            && let Some(pi) = ws.container_index_of(p)
+                            && let Some(c) = ws.container_mut(pi)
+                        {
+                            c.focus_window(p);
+                        }
+                        if focused && let Some(p) = previous {
+                            if let Some(pi) = ws.container_index_of(p) {
+                                ws.set_focused(pi);
+                            } else if ws.floating.iter().any(|f| f.id == p) {
+                                ws.focused_floating = Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+            Location::Floating { monitor, workspace, .. } => {
                 if let Some(ws) = self.monitors.get_mut(monitor).and_then(|m| m.workspaces.get_mut(workspace)) {
                     ws.remove_window(w);
                 }
@@ -851,7 +969,20 @@ impl WindowManager {
     fn restore_native(&mut self, w: WindowId) {
         self.effects.push(Effect::Unmaximize(w));
         self.unmaximizing.insert(w, self.now_ms + UNMAXIMIZE_GUARD_MS);
+        self.maximized_in_guard.remove(&w);
         self.applied.remove(&w);
+    }
+
+    /// A window outside the tiling layout (floating, sticky, a workspace without tiling) that
+    /// Tessera moves somewhere else leaves its native maximization first: a maximized window
+    /// that is moved stays maximized at its new size, and once it is tiled again, nothing would
+    /// bring it back to the size of its monitor.
+    fn unmaximize_before_move(&mut self, w: WindowId) {
+        let now = self.now_ms;
+        let maximized = self.windows.get(&w).is_some_and(|m| m.info.flags.maximized && !m.info.flags.minimized);
+        if maximized && !self.unmaximizing.get(&w).is_some_and(|until| *until >= now) {
+            self.restore_native(w);
+        }
     }
 
     /// Keeps the maximize markers of the workspaces in line with the windows' native state, so
@@ -862,9 +993,15 @@ impl WindowManager {
     ///   gets the marker when it is on the monitor of its workspace and the workspace has none.
     ///   This covers every way a window gets back into the tree (restored from the taskbar,
     ///   back from another virtual desktop, adopted after a restart), also while it is hidden;
-    /// * a visible, natively maximized window that cannot get the marker (another window has
-    ///   it, or it is on another monitor) is asked to leave the maximized state, after which it
-    ///   is tiled. A fullscreen window cannot be asked; it is tiled.
+    /// * a natively maximized window that cannot get the marker (another window has it, or it is
+    ///   on another monitor) is asked to leave the maximized state, after which it is tiled. That
+    ///   includes hidden windows (the platform ends the maximization when they become visible,
+    ///   shown by Tessera or brought back by the user or their application; until then their
+    ///   reports count as stale, see `expire_pending`). A fullscreen window cannot be asked; it
+    ///   is tiled.
+    ///
+    /// Windows outside the tiling layout leave the maximized state before Tessera moves them
+    /// (`unmaximize_before_move`).
     fn sync_maximized(&mut self) {
         let now = self.now_ms;
         let mut release: Vec<(usize, usize, WindowId, bool)> = Vec::new();
@@ -878,7 +1015,9 @@ impl WindowManager {
                     && let Some(info) = self.windows.get(&w).map(|mw| &mw.info)
                     && !on_own(info)
                 {
-                    release.push((mi, wi, w, info.flags.maximized));
+                    // A marker holder that is not fullscreen is natively maximized, also while the
+                    // report of a maximization Tessera asked for has not arrived yet.
+                    release.push((mi, wi, w, !info.flags.fullscreen));
                     marked = None;
                 }
                 if !ws.tiling {
@@ -898,7 +1037,10 @@ impl WindowManager {
                     if marked.is_none() && on_own(info) {
                         marked = Some(w);
                         mark.push((mi, wi, w));
-                    } else if maximized && info.flags.visible && !info.flags.minimized {
+                    } else if maximized {
+                        // Also a hidden window (the platform does it when it shows the window):
+                        // it is positioned into its tile when it comes into view, and its show
+                        // notification must not find it maximized.
                         unmaximize.push(w);
                     }
                 }
@@ -953,6 +1095,20 @@ impl WindowManager {
         self.released_minimized.keys().copied()
     }
 
+    /// The platform reports that an [`Effect::Show`] or [`Effect::Hide`] of a window Tessera hides
+    /// by minimizing is not echoed: it skipped the show (its application hid the window since
+    /// Tessera minimized it), or the window was minimized already when it was hidden. The
+    /// restore or minimize expected for it is dropped, so a later notification (its application
+    /// restoring it) is not taken for that echo.
+    pub fn not_echoed(&mut self, effect: &Effect) {
+        let (w, kind) = match *effect {
+            Effect::Show(w) => (w, PendingKind::Restore),
+            Effect::Hide(w) => (w, PendingKind::Minimize),
+            _ => return,
+        };
+        self.consume(w, kind);
+    }
+
     /// A window that Tessera hid by minimizing, and that its application hid on top (it is
     /// invisible and minimized; a previous instance hid it, or the platform skipped a show of it
     /// because it is invisible): if its application shows it again, it is restored and managed,
@@ -982,6 +1138,9 @@ impl WindowManager {
     fn forget(&mut self, w: WindowId) {
         self.detach(w);
         self.app_hidden.remove(&w);
+        self.parked_maximized.remove(&w);
+        self.maximized_in_guard.remove(&w);
+        self.managed_at.remove(&w);
         let parked = self.windows.remove(&w).is_some_and(|m| m.parked.is_some());
         if parked {
             self.prune_park_snapshots();
@@ -1102,6 +1261,43 @@ impl WindowManager {
         self.changed("workspace");
     }
 
+    /// Logs that a community `ignore` keeps a window ignored although a rule of yours that wants
+    /// it managed matches it, because the rule does not look at everything the community rule
+    /// looks at (see [`crate::rules::RuleSet::decide`]). Logged once per executable and class
+    /// until the rules change: the windows of such an application come and go.
+    fn note_kept_ignored(&mut self, info: &WindowInfo, outcome: &crate::rules::RuleOutcome) {
+        /// Windows remembered at most (then the list starts over).
+        const MAX_NOTED: usize = 256;
+        if self.community.is_empty() {
+            return;
+        }
+        let d = self.rules.decide(&outcome.matched);
+        if d.kept.is_empty() {
+            return;
+        }
+        if self.kept_noted.len() >= MAX_NOTED {
+            self.kept_noted.clear();
+        }
+        if !self.kept_noted.insert((info.exe.to_lowercase(), info.class.clone())) {
+            return;
+        }
+        let base = self.rules.base_len();
+        for &(k, u) in &d.kept {
+            let community = self.rules.get(k).and_then(|r| r.name.clone()).unwrap_or_default();
+            let rule = self.rules.get(u).and_then(|r| r.name.clone()).unwrap_or_else(|| format!("rules[{}]", u - base));
+            let missing: Vec<&str> = self.rules.missing_coverage(u, k).iter().map(|f| f.name()).collect();
+            tracing::info!(
+                window = %info.describe(),
+                community = %community,
+                rule = %rule,
+                missing = %missing.join(", "),
+                "a community rule keeps the window ignored: your rule wants it managed but does not look at the \
+                 window's {} (add that condition to manage it)",
+                missing.join(" and ")
+            );
+        }
+    }
+
     /// Classifies and, if eligible, manages a window. Returns `true` if it is now managed.
     fn try_manage(&mut self, info: WindowInfo, forced: bool) -> bool {
         let w = info.id;
@@ -1121,6 +1317,9 @@ impl WindowManager {
         let eligibility = crate::rules::classify(&info, &outcome, opts);
         if let crate::rules::Eligibility::Ignore(reason) = eligibility {
             tracing::trace!(window = %info.describe(), reason, "not managing window");
+            if outcome.action == Some(RuleAction::Ignore) {
+                self.note_kept_ignored(&info, &outcome);
+            }
             return false;
         }
         if !forced && outcome.has_option(crate::rules::RuleOption::SlowStart) {
@@ -1143,13 +1342,15 @@ impl WindowManager {
         self.slow_start.remove(&w);
         self.unmanaged.remove(&w);
         let floating = eligibility == crate::rules::Eligibility::Float;
-        tracing::debug!(window = %info.describe(), floating, rules = ?outcome.matched, "managing window");
+        let (community_rules, rules) = self.rules.matched_by_layer(&outcome.matched);
+        tracing::debug!(window = %info.describe(), floating, ?community_rules, ?rules, "managing window");
         let visible = info.flags.visible && !info.flags.minimized;
         self.windows.insert(
             w,
             ManagedWindow { info: info.clone(), rule: outcome.clone(), origin: None, minimized: None, parked: None },
         );
         self.known_visible.insert(w, visible);
+        self.managed_at.insert(w, self.now_ms);
         self.place_new(&info, &outcome, floating);
         if (info.flags.maximized || info.flags.fullscreen) && visible {
             match self.locate(w) {
@@ -1225,6 +1426,16 @@ impl WindowManager {
             let mi = self.default_monitor_for(info);
             (mi, self.monitors.get(mi).map_or(0, |m| m.focused_workspace))
         });
+        if outcome.scratchpad {
+            // Hidden until `toggle-scratchpad` shows it; the activation Windows queued for the new
+            // window is stale, and the focus stays where it was.
+            self.scratchpad.push(w);
+            self.placed_hidden.insert(w);
+            if self.foreground.as_ref().is_some_and(|f| f.id == w) {
+                self.request_focus(None, false);
+            }
+            return;
+        }
         if outcome.sticky {
             self.sticky.push(w);
             if let Some(r) = self.floating_target_rect(info, outcome, mi) {
@@ -1238,10 +1449,25 @@ impl WindowManager {
                 ws.floating.push(FloatingWindow { id: w, pending_rect });
             }
         } else {
-            let append = self.new_window == NewWindowBehaviour::Append;
+            // A window of a stack group joins the group's stack on the workspace (before
+            // `new_window` and `slot`); without one it gets a tile of its own.
+            let group = outcome.stack.as_deref();
+            let joined = group.and_then(|g| {
+                let ws = self.monitors.get(mi).and_then(|m| m.workspaces.get(wi))?;
+                self.stack_group_container(ws, g, w)
+            });
+            let append = self.new_window == NewWindowBehaviour::Append && group.is_none();
             let position = self.settings.general.new_window_position;
             if let Some(ws) = self.monitors.get_mut(mi).and_then(|m| m.workspaces.get_mut(wi)) {
-                if append && outcome.slot.is_none() && !ws.containers().is_empty() {
+                if let Some(ci) = joined {
+                    // Like `append`: on top of the stack, with the focus of the workspace.
+                    if let Some(c) = ws.container_mut(ci) {
+                        c.push(w);
+                    }
+                    ws.set_focused(ci);
+                } else if append && outcome.slot.is_none() && ws.tiling && !ws.containers().is_empty() {
+                    // Not on a workspace without tiling: it draws no stackbars, so the window
+                    // behind the new one would be out of reach.
                     if let Some(c) = ws.focused_container_mut() {
                         c.push(w);
                     }
@@ -1284,6 +1510,12 @@ impl WindowManager {
     /// onto the target monitor if it currently is elsewhere.
     fn floating_target_rect(&self, info: &WindowInfo, outcome: &RuleOutcome, mi: usize) -> Option<Rect> {
         let area = self.monitor_area(mi);
+        if (info.flags.maximized || info.flags.fullscreen) && self.monitor_for_rect(&info.rect) == Some(mi) {
+            // Opened maximized (or fullscreen) on its monitor: left alone like any maximized
+            // floating window. Moving it would leave it maximized at the rule's size, also once
+            // it is tiled later.
+            return None;
+        }
         if let Some(g) = &outcome.geometry {
             return Some(g.resolve(area));
         }
@@ -1295,6 +1527,7 @@ impl WindowManager {
 
     /// One-shot position for a window outside the tiling layout (floating, sticky, scratchpad).
     fn queue_position(&mut self, w: WindowId, rect: Rect) {
+        self.unmaximize_before_move(w);
         let cross_monitor = self.window_rect(w).and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);
         self.effects.push(Effect::Position { window: w, rect, cross_monitor, animate: false });
         if let Some(m) = self.windows.get_mut(&w) {
@@ -1331,8 +1564,10 @@ impl WindowManager {
         }
 
         if !self.paused {
-            self.sync_maximized();
+            // Releasing a window its application hid can bring the next window of its stack into
+            // view: the markers are synchronised with the front windows after that.
             self.release_app_hidden();
+            self.sync_maximized();
             let DesiredLayout { visible, positions, bars } = self.desired_layout();
             self.apply_positions(positions);
             self.apply_stackbars(bars);
@@ -1388,6 +1623,8 @@ impl WindowManager {
                 }
             }
             let focused = ws.focused_index();
+            // A focused floating window has the focus of the workspace, not its focused stack.
+            let floating_focus = ws.focused_floating.is_some();
             for (ci, c) in ws.containers().iter().enumerate() {
                 let w = c.focused_window();
                 if !ws.tiling {
@@ -1419,7 +1656,7 @@ impl WindowManager {
                         rect: Rect::new(r.x, r.y, r.width, bar_height),
                         tabs,
                         focused: c.focused_index(),
-                        active: monitor_focused && ci == focused,
+                        active: monitor_focused && !floating_focus && ci == focused,
                     });
                     r = Rect::new(r.x, r.y + bar_height, r.width, r.height - bar_height);
                 }
@@ -1448,6 +1685,20 @@ impl WindowManager {
             }
             if tiled && self.applied.get(&w) == Some(&rect) {
                 continue;
+            }
+            if tiled
+                && self.maximized_in_guard.contains(&w)
+                && self.unmaximizing.get(&w).is_some_and(|until| *until >= self.now_ms)
+            {
+                // Reported maximized on screen after Tessera asked it to leave the maximized state:
+                // the report counts as stale while the request is on its way, but the user may
+                // have maximized it again meanwhile. Positioned once the report of the restore
+                // arrives; still maximized after the guard, it gets the marker with the next
+                // reconciliation. A maximized window is never moved into a tile.
+                continue;
+            }
+            if !tiled {
+                self.unmaximize_before_move(w);
             }
             let previous = self.window_rect(w);
             let cross_monitor = previous.and_then(|r| self.monitor_for_rect(&r)) != self.monitor_for_rect(&rect);

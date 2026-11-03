@@ -3116,6 +3116,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "serde_json",
+ "tessera-build",
  "tessera-common",
  "tessera-config",
  "tessera-core",
@@ -3128,23 +3129,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tessera-build"
+version = "0.1.0"
+
+[[package]]
 name = "tessera-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "serde_json",
+ "tessera-build",
  "tessera-common",
  "tessera-config",
  "tessera-core",
  "tessera-ipc",
  "tessera-rgb",
+ "tokio",
 ]
 
 [[package]]
 name = "tessera-common"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "tessera-config",
  "tessera-core",
  "thiserror 2.0.21",
@@ -3162,6 +3170,7 @@ dependencies = [
  "notify",
  "proptest",
  "regex",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",
@@ -3179,6 +3188,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "regex",
+ "regex-automata",
  "schemars",
  "serde",
  "serde_json",
@@ -3193,8 +3203,10 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
+ "tessera-build",
  "tessera-common",
  "tessera-config",
  "tessera-core",
@@ -3203,6 +3215,7 @@ dependencies = [
  "tokio",
  "tracing",
  "windows 0.62.2",
+ "windows-numerics 0.3.1",
 ]
 
 [[package]]
@@ -3214,6 +3227,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "tessera-build",
  "tessera-common",
  "tessera-config",
  "tessera-core",
@@ -3257,16 +3271,20 @@ dependencies = [
 name = "tessera-settings"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "clap",
  "eframe",
  "image",
  "serde",
  "serde_json",
+ "tessera-build",
  "tessera-common",
  "tessera-config",
  "tessera-core",
  "tessera-ipc",
+ "tessera-rgb",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
  "toml_edit",
  "tracing",

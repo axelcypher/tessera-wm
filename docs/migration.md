@@ -210,7 +210,7 @@ A whkdrc replaces Tessera's default bindings completely.
 | (the file exists) | `bar.enabled = true` | |
 | `monitor` / `monitor.index` | `bar.monitors = [index]` | Approximated: add more indices to show it elsewhere. `monitor.work_area_offset` is not needed (Tessera's bar reserves its own space). |
 | `font_family`, `font_size`, `height`, `widget_spacing` | same keys | |
-| `position` (`start` = top left corner in screen coordinates, `end` = size) | `bar.position`, `bar.margin` | Approximated. A bar starting at most twice its height (at least 100 px) below the origin is a top bar with `start.y` as `margin.top`. Further down, it is a bottom bar when it ends at the bottom edge of a common monitor height (720 … 4320 px) and a top bar when it starts at the top edge of a monitor below another one; `start.y` is then not a margin. `start.x` → `margin.left`, unless it is negative or more than half the bar's width: then it is the position of a monitor beside the first one and is reported instead. The width is reported, not converted. |
+| `position` (`start` = top left corner in screen coordinates, `end` = size) | `bar.position`, `bar.margin` | Approximated. A bar starting at most twice its height (at least 100 px) below the origin is a top bar with `start.y` as `margin.top`. Further down, it is a top bar when it starts exactly at a common monitor height (720 … 4320 px: the top edge of a monitor below another one) and does not end exactly at the bottom edge of one; `start.y` is then not a margin. Otherwise it is a bottom bar (also a floating one that ends up to 100 px above the bottom edge). Limit: a floating bottom bar whose start happens to be a common height (a 24 px bar at y = 1050 on a 1080p monitor, a 40 px bar at y = 1024) cannot be told from a bar at the top of a monitor below another one and becomes a top bar; the report says so, set `position = "bottom"` by hand. `start.x` → `margin.left`, unless it is negative or more than half the bar's width: then it is the position of a monitor beside the first one and is reported instead. The width is reported, not converted. |
 | `background`, `transparency_alpha` | `bar.background` (alpha from `transparency_alpha`, in any order) | |
 | `theme` (Catppuccin) | `bar.accent`, `background`, `foreground`, `muted`, `border_color`, `warning_color`, `critical_color` | Base16 is reported. No other colour is converted. |
 | `left_widgets`, `center_widgets`, `right_widgets` | `bar.left`, `bar.center`, `bar.right` | All three start empty: a missing section stays empty. Disabled widgets are left out. A kind used more than once gets numbered names (`clock`, `clock-2`, with `type = "clock"`). |
@@ -218,7 +218,7 @@ A whkdrc replaces Tessera's default bindings completely.
 | `Media`, `Storage`, `Memory`, `Cpu`, `Network`, `Battery`, `Keyboard` | `media`, `disk`, `memory`, `cpu`, `network`, `battery`, `keyboard-layout` | `Storage` is approximated: Tessera's disk widget shows one drive. |
 | `Date` | a `date` widget of type `clock` | `MonthDateYear`, `YearMonthDate`, `DateMonthYear`, `DayDateMonthYear`, `{ "Custom": "..." }` → strftime formats. |
 | `Time` | `clock` | `TwelveHour(WithoutSeconds)`, `TwentyFourHour(WithoutSeconds)`, `Custom`. Graphical clocks (`BinaryCircle`, ...) → `%H:%M:%S` (approximated). |
-| `data_refresh_interval` (seconds) | `interval_ms` | |
+| `data_refresh_interval` (seconds) | `interval_ms` | Only for widgets that refresh on an interval; left out (and reported) for a clock, the volume and the other widgets that update on events. |
 | `label_prefix` | `"None"` → `icon = ""` | `"Text"` is approximated (an icon is shown). |
 | other widget options (`label_suffix`, `show_icon`, ...) | — | Skipped and reported per widget. |
 | other widgets (`Update`, `Applications`, ...) and keys (`frame`, `grouping`, `max_label_width`, ...) | — | Skipped and reported. |
@@ -302,7 +302,8 @@ For every widget:
   `bar.font_family` (taken from `styles.css`; the report says when the font does not look like
   one). Placeholders without an equivalent are removed and reported.
 * `update_interval` → `interval_ms` (milliseconds; seconds for `disk`, `weather` and `language`,
-  as in yasb).
+  as in yasb). Widgets that update on events (the clock, the volume, …) have no interval in
+  Tessera: their `update_interval` is left out and reported.
 * `callbacks.on_left` / `on_middle` / `on_right` → `on_click` / `on_middle_click` /
   `on_right_click`: `exec …` → `exec …`, `toggle_label` → `toggle-alt`, `toggle_calendar` and
   the `toggle_*_menu` callbacks → `popup` (clock, volume, microphone, brightness, power),

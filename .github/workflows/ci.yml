@@ -2,12 +2,13 @@ name: CI
 
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
 
+# `main` is the release channel, `dev` the development branch (CLAUDE.md, "Branches und
+# Releases"). Every pull request runs all jobs, against the merge result with its base: also one
+# from a branch of this repository (dev -> main, Dependabot), whose checks must not pass as
+# "skipped". Other branches are checked through a pull request or a manual run.
 on:
   push:
-    branches: ["**"]
-    tags-ignore: ["v*"]
-  # Branches of this repository are covered by their push runs; pull requests only add a run for
-  # branches of forks (see the `if` of each job), so a pull request does not run twice.
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -16,8 +17,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  # A newer push to a branch cancels the run of the older one, except on the default branch,
-  # where every commit is checked.
+  # A newer push to a branch or pull request cancels the run of the older one, except on the
+  # default branch (`main`, the release channel), where every commit is checked.
   cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 env:
@@ -31,7 +32,6 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -44,7 +44,6 @@ jobs:
   windows:
     name: Windows (build, clippy, test)
     runs-on: windows-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -63,11 +62,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           foreach ($exe in 'tessera', 'tesserac', 'tessera-bar', 'tessera-fx', 'tessera-settings') {
             $path = "target/release/$exe.exe"
             if (-not (Test-Path $path)) { throw "$path was not built" }
             $p = Start-Process -FilePath $path -ArgumentList '--version' -NoNewWindow -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "$exe --version exited with $($p.ExitCode)" }
+            # The version resource (crates/build, build.rs of every program).
+            $info = (Get-Item $path).VersionInfo
+            if ($info.ProductName -ne 'Tessera' -or $info.ProductVersion -ne $version -or -not $info.FileDescription) {
+              throw "$exe.exe has no or a wrong version resource: '$($info.ProductName)' '$($info.ProductVersion)' '$($info.FileDescription)'"
+            }
           }
           ./target/release/tesserac.exe check --help
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -84,7 +89,6 @@ jobs:
   linux:
     name: Linux (portable crates, clippy, test)
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -109,7 +113,6 @@ jobs:
   msrv:
     name: Minimum supported Rust version
     runs-on: windows-latest
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -125,7 +128,6 @@ jobs:
 
   firmware:
     name: QMK firmware module (host test)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -143,7 +145,6 @@ jobs:
 
   deny:
     name: Dependencies (cargo deny)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

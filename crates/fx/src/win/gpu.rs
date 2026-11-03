@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{HMODULE, HWND, S_FALSE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL,
@@ -25,9 +26,11 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
     D3D11_BLEND_OP, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_MAX, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CULL_NONE,
-    D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState, ID3D11InputLayout, ID3D11RasterizerState,
+    D3D11_FEATURE_D3D11_OPTIONS, D3D11_FEATURE_DATA_D3D11_OPTIONS, D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_INSTANCE_DATA, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, ID3D11BlendState,
+    ID3D11DeviceContext1, ID3D11InputLayout, ID3D11RasterizerState,
 };
+use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ID3D11Multithread};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -49,7 +52,8 @@ use crate::canvas::CpuImage;
 use crate::gpu_guard::LossCause;
 use crate::shader::{
     BLIT_PS, COMPOSITE_PS, DOWNSAMPLE_PS, DownsampleConstants, FULLSCREEN_VS, FrameConstants, LayerConstants,
-    MAX_LAYERS, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants, VERTEX_TARGET,
+    MAX_LAYERS, MEDIA_PS, MediaConstants, PIXEL_TARGET, TRACE_COMPOSITE_PS, TRACE_PS, TRACE_VS, TraceConstants,
+    VERTEX_TARGET,
 };
 use crate::widgets::{Capsule, WidgetDraw};
 
@@ -308,18 +312,26 @@ pub(crate) struct Gpu {
     composite_ps: Option<ID3D11PixelShader>,
     /// `None` if it could not be created: no widgets then.
     trace: Option<TracePipeline>,
+    /// `None` if it could not be created: image and video backgrounds show their fallback.
+    media_ps: Option<ID3D11PixelShader>,
     wrap: ID3D11SamplerState,
     clamp: ID3D11SamplerState,
     frame_cb: ID3D11Buffer,
     downsample_cb: ID3D11Buffer,
     layers_cb: ID3D11Buffer,
+    media_cb: ID3D11Buffer,
+    /// The device was created with Direct3D video support (hardware video decoding).
+    video_support: bool,
+    /// The device is multithread protected (Media Foundation uses it from its threads).
+    video_protected: std::cell::Cell<bool>,
 }
 
 /// The textures of a composite: the background frame and the scene layers.
 pub(crate) type CompositeTextures = [Option<ID3D11ShaderResourceView>; 1 + MAX_LAYERS];
 
 /// The objects that draw widgets ([`crate::widgets`]): capsules into a coverage target with
-/// `max` blending, then the coloured coverage over the frame.
+/// `max` blending, then the coloured coverage over the frame, both scissored to what the widget
+/// covers.
 #[derive(Debug)]
 struct TracePipeline {
     vs: ID3D11VertexShader,
@@ -328,8 +340,29 @@ struct TracePipeline {
     composite_ps: ID3D11PixelShader,
     max_blend: ID3D11BlendState,
     over_blend: ID3D11BlendState,
+    /// No culling, scissor test on.
     raster: ID3D11RasterizerState,
     constants: ID3D11Buffer,
+    /// The Direct3D 11.1 context, for clearing a part of the coverage target (`ClearView`);
+    /// without it the whole target is cleared.
+    context1: Option<ID3D11DeviceContext1>,
+}
+
+/// Restores the blend and rasterizer states and unbinds the shader input of the widget passes
+/// when dropped, also when drawing the widgets fails half way.
+struct RestoreStates<'a>(&'a ID3D11DeviceContext);
+
+impl Drop for RestoreStates<'_> {
+    fn drop(&mut self) {
+        let unbind: [Option<ID3D11ShaderResourceView>; 1] = [None];
+        // SAFETY: restores the default states the other draws of this context expect; the
+        // array outlives the call.
+        unsafe {
+            self.0.OMSetBlendState(None, None, u32::MAX);
+            self.0.RSSetState(None);
+            self.0.PSSetShaderResources(0, Some(&unbind));
+        }
+    }
 }
 
 fn create_input_layout(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11InputLayout, GpuError> {
@@ -389,7 +422,7 @@ fn rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState, GpuE
         DepthBiasClamp: 0.0,
         SlopeScaledDepthBias: 0.0,
         DepthClipEnable: true.into(),
-        ScissorEnable: false.into(),
+        ScissorEnable: true.into(),
         MultisampleEnable: false.into(),
         AntialiasedLineEnable: false.into(),
     };
@@ -401,7 +434,7 @@ fn rasterizer_state(device: &ID3D11Device) -> Result<ID3D11RasterizerState, GpuE
 }
 
 impl TracePipeline {
-    fn new(cache: &ShaderCache, device: &ID3D11Device) -> Result<Self, GpuError> {
+    fn new(cache: &ShaderCache, device: &ID3D11Device, context: &ID3D11DeviceContext) -> Result<Self, GpuError> {
         let (vs, layout) = internal_shader(cache, TRACE_VS, VERTEX_TARGET, |b| {
             Ok((create_vertex_shader(device, b)?, create_input_layout(device, b)?))
         })?;
@@ -414,13 +447,31 @@ impl TracePipeline {
             over_blend: blend_state(device, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
             raster: rasterizer_state(device)?,
             constants: constant_buffer(device, std::mem::size_of::<TraceConstants>())?,
+            context1: clear_view_context(device, context),
         })
     }
 }
 
-fn create_device(
+/// The Direct3D 11.1 context if the driver supports `ClearView`.
+fn clear_view_context(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<ID3D11DeviceContext1> {
+    let mut options = D3D11_FEATURE_DATA_D3D11_OPTIONS::default();
+    // SAFETY: `options` is the structure of this feature and outlives the call; its size is
+    // passed along.
+    let supported = unsafe {
+        device.CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS,
+            (&raw mut options).cast(),
+            std::mem::size_of::<D3D11_FEATURE_DATA_D3D11_OPTIONS>() as u32,
+        )
+    }
+    .is_ok_and(|()| options.ClearView.as_bool());
+    supported.then(|| context.cast::<ID3D11DeviceContext1>().ok()).flatten()
+}
+
+fn create_device_with(
     adapter: Option<&IDXGIAdapter>,
     driver: D3D_DRIVER_TYPE,
+    flags: D3D11_CREATE_DEVICE_FLAG,
 ) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     let mut device = None;
@@ -433,7 +484,7 @@ fn create_device(
             adapter,
             driver,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_FLAG(0),
+            flags,
             Some(&levels),
             D3D11_SDK_VERSION,
             Some(&raw mut device),
@@ -444,6 +495,25 @@ fn create_device(
     match (device, context) {
         (Some(d), Some(c)) => Ok((d, c)),
         _ => Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
+    }
+}
+
+fn create_device(
+    adapter: Option<&IDXGIAdapter>,
+    driver: D3D_DRIVER_TYPE,
+) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+    create_device_with(adapter, driver, D3D11_CREATE_DEVICE_FLAG(0))
+}
+
+/// Creates the render device with Direct3D video support (hardware decoding of video
+/// backgrounds) where the driver offers it, without it otherwise. Returns whether it has it.
+fn create_render_device(driver: D3D_DRIVER_TYPE) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, bool)> {
+    match create_device_with(None, driver, D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+        Ok((d, c)) => Ok((d, c, true)),
+        Err(e) => {
+            tracing::debug!("no Direct3D video support ({e}); videos are decoded in software");
+            create_device(None, driver).map(|(d, c)| (d, c, false))
+        }
     }
 }
 
@@ -519,16 +589,66 @@ fn create_vertex_shader(device: &ID3D11Device, bytecode: &[u8]) -> Result<ID3D11
 impl Gpu {
     /// Creates a hardware device (feature level 11.0+), falling back to WARP.
     pub(crate) fn new(cache: &ShaderCache) -> Result<Self, GpuError> {
-        let (device, context, warp) = match create_device(None, D3D_DRIVER_TYPE_HARDWARE) {
-            Ok((d, c)) => (d, c, false),
+        let (device, context, warp, video) = match create_render_device(D3D_DRIVER_TYPE_HARDWARE) {
+            Ok((d, c, video)) => (d, c, false, video),
             Err(hw) => {
                 tracing::warn!("no hardware Direct3D 11 device ({hw}); using the WARP software rasterizer");
                 let (d, c) =
                     create_device(None, D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
-                (d, c, true)
+                (d, c, true, false)
             }
         };
-        Self::finish(cache, device, context, warp)
+        let mut gpu = Self::finish(cache, device, context, warp)?;
+        gpu.video_support = video;
+        Ok(gpu)
+    }
+
+    /// Creates a WARP device (offscreen tests and measurements).
+    #[cfg(test)]
+    pub(crate) fn warp(cache: &ShaderCache) -> Result<Self, GpuError> {
+        let (device, context) =
+            create_device(None, D3D_DRIVER_TYPE_WARP).map_err(|e| gpu_error("D3D11CreateDevice (WARP)", &e))?;
+        Self::finish(cache, device, context, true)
+    }
+
+    /// The pixels of an RGBA8 render texture (tests; waits for the GPU).
+    #[cfg(test)]
+    pub(crate) fn read_pixels(&self, source: &RenderTexture) -> Result<Vec<u8>, GpuError> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: source.width,
+            Height: source.height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let staging = self.texture(&desc)?;
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures belong to this device and have the same size and format; the
+        // staging texture is mapped for reading (waiting for the copy) and unmapped below.
+        unsafe {
+            self.context.CopyResource(&staging, &source.texture);
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))
+                .map_err(|e| gpu_error("Map", &e))?;
+        }
+        let (w, h) = (source.width as usize * 4, source.height as usize);
+        let pitch = mapped.RowPitch as usize;
+        let mut out = Vec::with_capacity(w * h);
+        if !mapped.pData.is_null() && pitch >= w {
+            // SAFETY: a mapped staging texture provides `RowPitch` bytes for each of its rows.
+            let data = unsafe { std::slice::from_raw_parts(mapped.pData.cast::<u8>(), pitch * (h - 1) + w) };
+            for row in 0..h {
+                out.extend_from_slice(&data[row * pitch..row * pitch + w]);
+            }
+        }
+        // SAFETY: unmapping the subresource mapped above.
+        unsafe { self.context.Unmap(&staging, 0) };
+        Ok(out)
     }
 
     /// Creates a device on a specific adapter (screen capture needs the adapter that drives
@@ -574,10 +694,18 @@ impl Gpu {
             }
             Err(lost) => return Err(lost),
         };
-        let trace = match TracePipeline::new(cache, &device) {
+        let trace = match TracePipeline::new(cache, &device, &context) {
             Ok(pipeline) => Some(pipeline),
             Err(GpuError::Failed(e)) => {
                 tracing::error!("wallpaper widgets are unavailable: {e}");
+                None
+            }
+            Err(lost) => return Err(lost),
+        };
+        let media_ps = match internal_shader(cache, MEDIA_PS, PIXEL_TARGET, |b| create_pixel_shader(&device, b)) {
+            Ok(ps) => Some(ps),
+            Err(GpuError::Failed(e)) => {
+                tracing::error!("image and video backgrounds are unavailable: {e}");
                 None
             }
             Err(lost) => return Err(lost),
@@ -588,6 +716,10 @@ impl Gpu {
             frame_cb: constant_buffer(&device, std::mem::size_of::<FrameConstants>())?,
             downsample_cb: constant_buffer(&device, std::mem::size_of::<DownsampleConstants>())?,
             layers_cb: constant_buffer(&device, std::mem::size_of::<LayerConstants>())?,
+            media_cb: constant_buffer(&device, std::mem::size_of::<MediaConstants>())?,
+            media_ps,
+            video_support: false,
+            video_protected: std::cell::Cell::new(false),
             device,
             context,
             factory,
@@ -985,6 +1117,90 @@ impl Gpu {
         Ok(())
     }
 
+    /// Whether image and video backgrounds can be drawn ([`Self::draw_media`]).
+    pub(crate) const fn can_draw_media(&self) -> bool {
+        self.media_ps.is_some()
+    }
+
+    /// Draws an image or video background (`picture`) into `target` ([`MEDIA_PS`]); a tiled
+    /// picture is sampled with wrapping texture coordinates.
+    pub(crate) fn draw_media(
+        &self,
+        target: &ID3D11RenderTargetView,
+        (width, height): (u32, u32),
+        picture: &ID3D11ShaderResourceView,
+        constants: &MediaConstants,
+    ) -> Result<(), GpuError> {
+        let Some(ps) = self.media_ps.as_ref() else {
+            return Err(GpuError::Failed("image and video backgrounds are unavailable".into()));
+        };
+        self.upload(&self.media_cb, constants)?;
+        let sampler = if constants.flags[0] > 0.5 { &self.wrap } else { &self.clamp };
+        let textures = [Some(picture.clone())];
+        self.draw(target, (width, height), ps, &self.media_cb, sampler, &textures);
+        Ok(())
+    }
+
+    /// A 2D texture of this device.
+    pub(crate) fn texture_2d(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11Texture2D, GpuError> {
+        self.texture(desc)
+    }
+
+    /// Copies `region` of subresource `subresource` of `source` to the top-left corner of
+    /// `dest` (both resources of this device, of the same format), on the GPU.
+    pub(crate) fn copy_region(
+        &self,
+        dest: &ID3D11Resource,
+        source: &ID3D11Resource,
+        subresource: u32,
+        region: &D3D11_BOX,
+    ) {
+        // SAFETY: both resources belong to this device; the box lies within the source (the
+        // caller clamps it to the source's size) and the destination is at least as large.
+        unsafe { self.context.CopySubresourceRegion(dest, 0, 0, 0, 0, source, subresource, Some(region)) };
+    }
+
+    /// Replaces the pixels of `texture` (mip 0) with `pixels`, `pitch` bytes per row.
+    pub(crate) fn update_texture(&self, texture: &ID3D11Texture2D, pixels: &[u8], pitch: usize) {
+        let Ok(resource) = texture.cast::<ID3D11Resource>() else { return };
+        // SAFETY: the caller checked that `pixels` holds a row of `pitch` bytes for every row of
+        // the texture.
+        unsafe {
+            self.context.UpdateSubresource(
+                &resource,
+                0,
+                None,
+                pixels.as_ptr().cast(),
+                u32::try_from(pitch).unwrap_or(u32::MAX),
+                0,
+            );
+        }
+    }
+
+    /// Lends the device to Media Foundation (hardware video decoding): only with Direct3D video
+    /// support, and after the device was made multithread protected (Media Foundation uses its
+    /// context from its own threads). Returns whether the device can be lent.
+    pub(crate) fn protect_for_video(&self) -> bool {
+        if !self.video_support {
+            return false;
+        }
+        if !self.video_protected.get() {
+            match self.context.cast::<ID3D11Multithread>() {
+                Ok(mt) => {
+                    // SAFETY: plain setter on the immediate context's multithread interface; from
+                    // now on every context call takes its lock.
+                    let _ = unsafe { mt.SetMultithreadProtected(true) };
+                    self.video_protected.set(true);
+                }
+                Err(e) => {
+                    tracing::debug!("no multithread protection ({e}); videos are decoded in software");
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Box-filters a region of `source` into `target` (the RGB canvas).
     pub(crate) fn downsample(
         &self,
@@ -1095,6 +1311,8 @@ impl Gpu {
         let offset = [0u32];
         let buffers = [Some(instances.clone())];
         let constants = [Some(t.constants.clone())];
+        // The states are restored however the loop ends.
+        let _restore = RestoreStates(&self.context);
         for d in draws {
             let (Ok(first), Ok(count)) = (u32::try_from(d.capsules.start), u32::try_from(d.capsules.len())) else {
                 continue;
@@ -1114,16 +1332,31 @@ impl Gpu {
                 },
             )?;
             let b = [d.bounds[0].floor(), d.bounds[1].floor(), d.bounds[2].ceil(), d.bounds[3].ceil()];
+            // What the widget covers, on the surface and in the coverage target (which starts at
+            // the area's origin).
+            let rect = |x: f32, y: f32| RECT {
+                left: (b[0] - x).max(0.0) as i32,
+                top: (b[1] - y).max(0.0) as i32,
+                right: (b[2] - x).max(0.0) as i32,
+                bottom: (b[3] - y).max(0.0) as i32,
+            };
+            let on_surface = [rect(0.0, 0.0)];
+            let in_coverage = [rect(d.area[0], d.area[1])];
             // SAFETY: all objects belong to this device and are used on the render thread; the
             // coverage target is unbound as a shader input before it becomes a render target
-            // again, and the buffer arrays outlive the calls.
+            // again, and the buffer and rectangle arrays outlive the calls.
             unsafe {
                 let ctx = &self.context;
-                ctx.ClearRenderTargetView(&coverage.rtv, &[0.0; 4]);
+                // Only the part the widget covers is cleared, drawn and read.
+                match t.context1.as_ref() {
+                    Some(ctx1) => ctx1.ClearView(&coverage.rtv, &[0.0; 4], Some(&in_coverage)),
+                    None => ctx.ClearRenderTargetView(&coverage.rtv, &[0.0; 4]),
+                }
                 ctx.OMSetRenderTargets(Some(&[Some(coverage.rtv.clone())]), None::<&ID3D11DepthStencilView>);
                 ctx.OMSetBlendState(&t.max_blend, None, u32::MAX);
                 ctx.RSSetState(&t.raster);
                 ctx.RSSetViewports(Some(&[viewport(0.0, 0.0, d.area[2], d.area[3])]));
+                ctx.RSSetScissorRects(Some(&in_coverage));
                 ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 ctx.IASetInputLayout(&t.layout);
                 ctx.IASetVertexBuffers(0, 1, Some(buffers.as_ptr()), Some(stride.as_ptr()), Some(offset.as_ptr()));
@@ -1136,6 +1369,7 @@ impl Gpu {
                 ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None::<&ID3D11DepthStencilView>);
                 ctx.OMSetBlendState(&t.over_blend, None, u32::MAX);
                 ctx.RSSetViewports(Some(&[viewport(b[0], b[1], b[2] - b[0], b[3] - b[1])]));
+                ctx.RSSetScissorRects(Some(&on_surface));
                 ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 ctx.IASetInputLayout(None);
                 ctx.VSSetShader(&self.vs, None);
@@ -1144,11 +1378,6 @@ impl Gpu {
                 ctx.Draw(3, 0);
                 ctx.PSSetShaderResources(0, Some(&unbind));
             }
-        }
-        // SAFETY: restores the default states the other draws of this context expect.
-        unsafe {
-            self.context.OMSetBlendState(None, None, u32::MAX);
-            self.context.RSSetState(None);
         }
         Ok(())
     }
@@ -1226,6 +1455,12 @@ impl GpuTimer {
             gpu.context.End(&*set.disjoint);
         }
         self.in_flight.push_back(i);
+    }
+
+    /// Whether measurements are still in flight.
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> bool {
+        !self.in_flight.is_empty()
     }
 
     /// Hands every finished measurement (milliseconds, oldest first) to `record`.

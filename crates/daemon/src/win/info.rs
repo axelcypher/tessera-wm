@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
     WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, HSTRING, PWSTR, w};
 
@@ -133,6 +133,7 @@ impl InfoCache {
                 app_window: ex & WS_EX_APPWINDOW.0 != 0,
                 no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
                 layered: ex & WS_EX_LAYERED.0 != 0,
+                transparent: ex & WS_EX_TRANSPARENT.0 != 0,
                 topmost: ex & WS_EX_TOPMOST.0 != 0,
                 dialog_frame: ex & WS_EX_DLGMODALFRAME.0 != 0,
                 owned,
@@ -182,16 +183,7 @@ fn query_process(pid: u32, now: Instant) -> ProcessEntry {
             return ProcessEntry { path: String::new(), exe: String::new(), elevated: false, started: 0, at: now };
         };
         let handle = OwnedHandle(handle);
-        let mut buf = vec![0u16; 1024];
-        let mut path = String::new();
-        for _ in 0..2 {
-            let mut len = buf.len() as u32;
-            if QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut len).is_ok() {
-                path = String::from_utf16_lossy(&buf[..len as usize]);
-                break;
-            }
-            buf.resize(32 * 1024, 0);
-        }
+        let path = image_path(handle.0);
         let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().to_owned();
         let elevated = token_elevated(handle.0).unwrap_or(true);
         let (mut created, mut exited, mut kernel, mut user) =
@@ -204,6 +196,36 @@ fn query_process(pid: u32, now: Instant) -> ProcessEntry {
             };
         ProcessEntry { path, exe, elevated, started, at: now }
     }
+}
+
+/// The path of the executable of `process` (empty if it cannot be read).
+fn image_path(process: HANDLE) -> String {
+    let mut buf = vec![0u16; 1024];
+    for _ in 0..2 {
+        let mut len = buf.len() as u32;
+        // SAFETY: `process` is a valid process handle; the buffer is valid for `len` characters.
+        if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut len) }
+            .is_ok()
+        {
+            return String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+        }
+        buf.resize(32 * 1024, 0);
+    }
+    String::new()
+}
+
+/// The path of the executable that owns window `h` (sends the window no message).
+#[must_use]
+pub fn window_process_path(h: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    // SAFETY: valid out pointer; any window handle is accepted.
+    unsafe { GetWindowThreadProcessId(h, Some(&raw mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: OpenProcess returns an owned handle (closed by OwnedHandle).
+    let handle = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    Some(image_path(handle.0)).filter(|p| !p.is_empty())
 }
 
 /// Whether the process behind `process` runs elevated. `None` if the token cannot be inspected

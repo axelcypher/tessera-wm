@@ -184,7 +184,7 @@ fn review2_fall_back_schedule_wakes_for_the_next_step() {
         "test",
     )
     .unwrap();
-    let search: SearchFn = Box::new(|kind, _| {
+    let search: SearchFn = std::sync::Arc::new(|kind, _| {
         vec![SearchDir { path: PathBuf::from("/nonexistent/review").join(kind.dir_name()), origin: Origin::User }]
     });
     let mut service = Service::new(&config, PathBuf::from("tessera.toml"), None, search);

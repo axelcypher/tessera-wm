@@ -11,8 +11,18 @@
 //!
 //! Silence (loudness below `silence_threshold`) brings the dot back to the baseline, so the line
 //! goes flat. After `silence_timeout` seconds of silence no samples are added any more and the
-//! rest of the line travels out ([`TraceState`]: drawing → silent → stopped → idle). When audio
-//! returns, a new line starts at the dot.
+//! rest of the line travels out ([`TraceState`]: drawing → silent → stopped → idle). Only audio
+//! starts a new line, at the dot.
+//!
+//! The sample rate follows the speed (about 1000 samples per monitor width, 100 to 480 per
+//! second), but it never exceeds what [`MAX_SAMPLES`] can hold for the whole way from the dot
+//! past the farthest edge. Slow lines on large or tall monitors are therefore sampled more
+//! coarsely instead of being cut off. Every corner of a pulse (dip, spike, overshoot, end) gets
+//! a sample of its own in place of the next regular one, so the spikes keep their height at any
+//! sampling. The corner samples run at most a few intervals ahead of the regular ones
+//! (`CORNER_LEAD`), so the ring budget holds at any beat rate; only when the corners come
+//! more often than the sampling allows do some dips, overshoots or ends go without a sample of
+//! their own (the spikes come first).
 //!
 //! Everything is a function of the time passed to [`Trace::step`], which makes the behaviour
 //! testable with an injected clock.
@@ -28,17 +38,34 @@ use crate::widget::{
 
 /// Duration of one heart beat pulse in seconds.
 pub const PULSE_SECONDS: f32 = 0.36;
-/// The longest step [`Trace::step`] simulates (a stalled or paused renderer does not make the
-/// trail jump).
-pub const MAX_STEP: f32 = 0.25;
+/// The longest step [`Trace::step`] simulates: longer than a frame at the lowest
+/// `[wallpaper] fps` of 1, so that a stalled renderer does not make the trail jump far.
+pub const MAX_STEP: f32 = 2.0;
+/// Longer steps are simulated in sub-steps of at most this length. The silence timing, the gate
+/// and the culling then stay as exact as at a high frame rate.
+const SUB_STEP: f32 = 0.05;
 /// How long the dot fades with [`DotAfterSilence::Fade`], in seconds.
 pub const FADE_SECONDS: f32 = 1.0;
 /// Distance between two samples in monitor widths (about 2 px on a 1920 px wide monitor).
 const SAMPLE_SPACING: f32 = 0.001;
-/// Shortest and longest time between two samples in seconds.
+/// Shortest and longest time between two samples in seconds. For slow lines, the ring budget
+/// ([`MAX_SAMPLES`]) stretches the longest one.
 const SAMPLE_INTERVAL: (f32, f32) = (1.0 / 480.0, 1.0 / 100.0);
-/// The most samples kept (the oldest go first).
+/// The most samples kept (the oldest go first). The sample interval is chosen so that the whole
+/// trail fits (`TraceSettings::interval`). A visible sample is only dropped for a moment after
+/// the settings or the monitor size changed.
 pub const MAX_SAMPLES: usize = 8192;
+/// Samples of the ring budget kept in reserve: the corner samples run up to `CORNER_LEAD + 2`
+/// intervals ahead of the regular ones (see `CORNER_LEAD`), the oldest sample stays while its
+/// neighbour is visible, and the division rounds.
+const SAMPLE_RESERVE: usize = 16;
+/// How far the corner samples of the pulses may run ahead of the regular samples, in sample
+/// intervals: a corner takes the place of the next regular sample only while that one is at
+/// most this many intervals later (the spike, the most important corner, one more). Then the
+/// samples never come more often than the regular interval allows over the lifetime of a
+/// sample, whatever the beat rate. Three suffice for all four corners of a pulse at the
+/// coarsest sampling (about 70 ms) as long as the pulses do not overlap.
+const CORNER_LEAD: f64 = 3.0;
 /// Time constants of the gate that brings the dot to the baseline in silence and back.
 const GATE_OPEN_SECONDS: f32 = 0.03;
 const GATE_CLOSE_SECONDS: f32 = 0.12;
@@ -46,21 +73,28 @@ const GATE_CLOSE_SECONDS: f32 = 0.12;
 const JITTER_SCALE: f32 = 0.15;
 /// Pulses that may overlap at most.
 const MAX_PULSES: usize = 8;
+/// The longest silence counted. A new trace starts with it: it has heard nothing.
+const SILENT_MAX: f32 = 1.0e6;
 
 fn finite_clamp(v: f32, lo: f32, hi: f32, default: f32) -> f32 {
     if v.is_finite() { v.clamp(lo, hi) } else { default }
 }
 
+/// The corners of [`pulse`] (fraction of the pulse, displacement): start, dip, spike (the R
+/// peak), overshoot, back on the baseline. In between it is linear.
+const PULSE_KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
+/// The spike among the [`PULSE_KEYS`].
+const SPIKE: usize = 2;
+
 /// The heart beat shape over one pulse, `p` = 0..1 (0 outside): a small dip, a tall spike to 1,
 /// an overshoot below the baseline, back to the baseline and a low, round T wave.
 #[must_use]
 pub fn pulse(p: f32) -> f32 {
-    const KEYS: [(f32, f32); 5] = [(0.0, 0.0), (0.06, -0.12), (0.14, 1.0), (0.22, -0.3), (0.30, 0.0)];
     if !(0.0..1.0).contains(&p) {
         return 0.0;
     }
-    if p < KEYS[KEYS.len() - 1].0 {
-        for w in KEYS.windows(2) {
+    if p < PULSE_KEYS[PULSE_KEYS.len() - 1].0 {
+        for w in PULSE_KEYS.windows(2) {
             let ((p0, v0), (p1, v1)) = (w[0], w[1]);
             if p < p1 {
                 return v0 + (v1 - v0) * (p - p0) / (p1 - p0);
@@ -147,9 +181,13 @@ impl TraceSettings {
         }
     }
 
-    /// Time between two samples.
-    fn interval(&self) -> f32 {
-        (SAMPLE_SPACING / self.speed.max(SPEED_RANGE.0)).clamp(SAMPLE_INTERVAL.0, SAMPLE_INTERVAL.1)
+    /// Time between two samples of a trail whose samples live `max_age` seconds: about 1000 per
+    /// monitor width, 100 to 480 per second, and never more than [`MAX_SAMPLES`] (less a small
+    /// reserve) over the whole lifetime.
+    fn interval(&self, max_age: f64) -> f64 {
+        let base = (SAMPLE_SPACING / self.speed.max(SPEED_RANGE.0)).clamp(SAMPLE_INTERVAL.0, SAMPLE_INTERVAL.1);
+        let budget = (MAX_SAMPLES - SAMPLE_RESERVE) as f64;
+        f64::from(base).max(max_age / budget)
     }
 
     /// The weakest beat (strength 0..1) that makes a pulse.
@@ -215,6 +253,19 @@ struct Sample {
     gap: bool,
 }
 
+/// How far the glow of a line reaches beyond it, in pixels: `(8 + thickness) × scale` for a
+/// line `thickness` pixels wide at 100 % scaling, linear in `scale` (the monitor's DPI scale,
+/// or the zoom of a preview); 0 without glow. The renderer and the preview of the settings app
+/// share it.
+#[must_use]
+pub fn glow_radius(thickness: f32, glow: f32, scale: f32) -> f32 {
+    if glow > 0.0 && thickness.is_finite() && scale.is_finite() {
+        (8.0 + thickness.max(0.0)) * scale.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// The state of one trace on one monitor.
 #[derive(Debug, Clone)]
 pub struct Trace {
@@ -227,6 +278,8 @@ pub struct Trace {
     level: f32,
     gate: f32,
     silent_for: f32,
+    /// Seconds since the line stopped (for the fading dot).
+    stopped_for: f32,
     emitting: bool,
     displacement: f32,
 }
@@ -244,7 +297,8 @@ impl Trace {
             last_beats: None,
             level: 0.0,
             gate: 0.0,
-            silent_for: settings.silence_timeout + FADE_SECONDS,
+            silent_for: SILENT_MAX,
+            stopped_for: FADE_SECONDS,
             emitting: false,
             displacement: 0.0,
         }
@@ -256,7 +310,8 @@ impl Trace {
         &self.settings
     }
 
-    /// Changes the settings and keeps the line.
+    /// Changes the settings and keeps the line. A stopped line does not start again without
+    /// audio, not even when `silence_timeout` grows beyond the silence so far.
     pub fn set_settings(&mut self, settings: TraceSettings) {
         self.settings = settings;
     }
@@ -314,9 +369,7 @@ impl Trace {
         match self.settings.dot_after_silence {
             DotAfterSilence::Keep => 1.0,
             DotAfterSilence::Hide => 0.0,
-            DotAfterSilence::Fade => {
-                1.0 - ((self.silent_for - self.settings.silence_timeout) / FADE_SECONDS).clamp(0.0, 1.0)
-            }
+            DotAfterSilence::Fade => 1.0 - (self.stopped_for / FADE_SECONDS).clamp(0.0, 1.0),
         }
     }
 
@@ -327,16 +380,31 @@ impl Trace {
         self.emitting || !self.samples.is_empty() || (self.dot_alpha() > 0.0 && self.dot_alpha() < 1.0)
     }
 
-    /// Advances the simulation by `dt` seconds (at most [`MAX_STEP`]) with the audio of this
-    /// frame, on a monitor of `size` pixels.
+    /// Advances the simulation by `dt` seconds (at most [`MAX_STEP`], in sub-steps of at most
+    /// `SUB_STEP`) with the audio of this frame, on a monitor of `size` pixels. The loudness
+    /// changes linearly from the previous frame's over the step.
     pub fn step(&mut self, dt: f32, input: &AudioInput, size: [f32; 2]) {
-        let s = self.settings;
         let dt = finite_clamp(dt, 0.0, MAX_STEP, 0.0);
+        let start = self.time;
+        let level0 = self.level;
+        let level1 = finite_clamp(input.level, 0.0, 1.0, 0.0);
+        // At least one (possibly empty) sub-step, so that a beat is noticed at once.
+        let n = (dt / SUB_STEP).ceil().max(1.0) as u32;
+        for k in 1..=n {
+            let f = k as f32 / n as f32;
+            let sub = AudioInput { level: level0 + (level1 - level0) * f, ..*input };
+            self.advance(start + f64::from(dt) * f64::from(k) / f64::from(n), &sub, size);
+        }
+    }
+
+    /// One sub-step, to the time `t1`.
+    fn advance(&mut self, t1: f64, input: &AudioInput, size: [f32; 2]) {
+        let s = self.settings;
         let t0 = self.time;
-        let t1 = t0 + f64::from(dt);
+        let dt = ((t1 - t0) as f32).max(0.0);
         let raw = finite_clamp(input.raw_level, 0.0, 1.0, 0.0);
         let loud = raw > 0.0 && raw >= s.silence_threshold;
-        self.silent_for = if loud { 0.0 } else { (self.silent_for + dt).min(1.0e6) };
+        self.silent_for = if loud { 0.0 } else { (self.silent_for + dt).min(SILENT_MAX) };
 
         // A new beat starts a pulse (only while audio plays).
         let new_beat = self.last_beats.is_some_and(|b| b != input.beats);
@@ -360,17 +428,27 @@ impl Trace {
             (level0 + (level1 - level0) * k, gate0 + (gate1 - gate0) * k)
         };
 
-        let emitting = self.silent_for < s.silence_timeout;
+        // Only audio starts a line; silence ends it after the timeout.
+        let emitting = loud || (self.emitting && self.silent_for < s.silence_timeout);
         if emitting {
-            let interval = f64::from(s.interval());
+            let interval = s.interval(self.max_age(size));
             let mut gap = false;
             if !self.emitting {
                 // A new line starts at the dot.
                 self.next_sample = t0;
                 gap = true;
             }
-            while self.next_sample <= t1 {
-                let t = self.next_sample;
+            // Samples at the regular interval, and one on every corner of a pulse (dip, spike,
+            // overshoot, end), so that a coarse sampling does not cut the spikes. A corner takes
+            // the place of the next regular sample, at most `CORNER_LEAD` ahead: the ring budget
+            // holds.
+            let mut after = t0;
+            loop {
+                let corner = self.next_corner(after, t1, interval);
+                let t = corner.map_or(self.next_sample, |c| c.min(self.next_sample));
+                if t > t1 {
+                    break;
+                }
                 let (level, gate) = at(t);
                 let d = self.displacement_at(t, level, gate);
                 if self.samples.len() >= MAX_SAMPLES {
@@ -378,8 +456,15 @@ impl Trace {
                 }
                 self.samples.push_back(Sample { t, d, gap });
                 gap = false;
+                after = t;
                 self.next_sample += interval;
             }
+            self.stopped_for = 0.0;
+        } else if self.emitting {
+            // The line stopped within this sub-step.
+            self.stopped_for = (self.silent_for - s.silence_timeout).clamp(0.0, dt);
+        } else {
+            self.stopped_for = (self.stopped_for + dt).min(SILENT_MAX);
         }
         self.emitting = emitting;
         self.time = t1;
@@ -387,6 +472,23 @@ impl Trace {
         self.gate = gate1;
         self.displacement = if emitting { self.displacement_at(t1, level1, gate1) } else { 0.0 };
         self.cull(size);
+    }
+
+    /// The earliest corner of a pulse ([`PULSE_KEYS`] but the start) after `after` and not after
+    /// `until` that may take the place of the next regular sample (at most `CORNER_LEAD`
+    /// sample intervals before it, the spike one more).
+    fn next_corner(&self, after: f64, until: f64, interval: f64) -> Option<f64> {
+        self.pulses
+            .iter()
+            .flat_map(|(start, _)| {
+                PULSE_KEYS.iter().enumerate().skip(1).map(move |(k, (p, _))| (k, start + f64::from(p * PULSE_SECONDS)))
+            })
+            .filter(|&(k, t)| {
+                let lead = if k == SPIKE { CORNER_LEAD + 1.0 } else { CORNER_LEAD };
+                t > after && t <= until && self.next_sample - t <= lead * interval
+            })
+            .map(|(_, t)| t)
+            .min_by(f64::total_cmp)
     }
 
     fn displacement_at(&self, t: f64, level: f32, gate: f32) -> f32 {
@@ -774,6 +876,177 @@ mod tests {
         let longest = after.iter().map(|s| (s[2] - s[0]).hypot(s[3] - s[1])).fold(0.0, f32::max);
         assert!(longest < 5.0, "no segment bridges the gap ({longest} px)");
         assert!(after.len() > before.len());
+    }
+
+    /// Slow lines on tall monitors keep their whole trail: the sampling gets coarser instead of
+    /// the ring dropping visible points.
+    #[test]
+    fn slow_lines_reach_the_edge_within_the_ring() {
+        let portrait = [1080.0, 1920.0];
+        for (size, direction, position, speed) in [
+            (portrait, TraceDirection::Down, [0.5, 0.0], 0.02),
+            (portrait, TraceDirection::Up, [0.5, 1.5], 0.01),
+            (SIZE, TraceDirection::Left, [1.0, 0.5], 0.01),
+            (SIZE, TraceDirection::Degrees(150.0), [1.5, 1.5], 0.01),
+        ] {
+            let mut trace = Trace::new(settings(|w| {
+                w.direction = direction;
+                w.position = position;
+                w.speed = speed;
+            }));
+            let mut beats = 0;
+            for frame in 0..(400.0 / FRAME) as usize {
+                if frame % 30 == 3 {
+                    beats += 1;
+                }
+                trace.step(FRAME, &music(beats), size);
+            }
+            assert!(trace.len() <= MAX_SAMPLES);
+            let mut segments = Vec::new();
+            trace.segments(size, &mut segments);
+            let end = segments.last().map(|s| [s[2], s[3]]).unwrap();
+            let outside = end[0] < 0.0 || end[0] > size[0] || end[1] < 0.0 || end[1] > size[1];
+            assert!(outside, "{direction:?} {speed}: the line ends at {end:?}");
+        }
+        // At the usual speeds the rate is unchanged: 1000 samples per monitor width.
+        let s = TraceSettings::default();
+        assert!((s.interval(5.0) - 0.005).abs() < 1e-9);
+    }
+
+    /// Every corner of a pulse gets a sample of its own, so a slow, coarsely sampled line keeps
+    /// the full height of its spikes, dips and overshoots (before: spikes down to 31 %), with no
+    /// more samples than the regular interval gives.
+    #[test]
+    fn coarse_sampling_keeps_the_spikes() {
+        let portrait = [1080.0, 1920.0];
+        let mut trace = Trace::new(settings(|w| {
+            w.direction = TraceDirection::Degrees(120.0);
+            w.position = [1.5, 1.5];
+            w.speed = 0.01;
+            w.jitter = 0.0;
+            w.sensitivity = 0.5;
+        }));
+        // Beats 31 to 37 frames apart, so that the phase of the sampling varies.
+        let (mut beats, mut next) = (0u32, 10usize);
+        for frame in 0..(60.0 / FRAME) as usize {
+            if frame == next {
+                beats += 1;
+                next += 31 + (beats as usize * 5) % 7;
+            }
+            trace.step(FRAME, &music(beats), portrait);
+        }
+        let interval = trace.settings.interval(trace.max_age(portrait));
+        assert!(interval > 0.035, "coarse sampling: {interval}");
+        assert!(trace.len() as f64 <= trace.time() / interval + 2.0, "{} samples", trace.len());
+        let d: Vec<f32> = trace.samples.iter().map(|s| s.d).collect();
+        let tops: Vec<f32> = d.windows(3).filter(|w| w[1] > 0.3 && w[1] >= w[0] && w[1] > w[2]).map(|w| w[1]).collect();
+        assert_eq!(tops.len(), beats as usize, "one spike per beat");
+        assert!(tops.iter().all(|t| *t > 0.99), "{tops:?}");
+        let lows: Vec<f32> =
+            d.windows(3).filter(|w| w[1] < -0.05 && w[1] <= w[0] && w[1] < w[2]).map(|w| w[1]).collect();
+        assert_eq!(lows.len(), 2 * beats as usize, "a dip and an overshoot per beat");
+        assert!(lows.iter().all(|l| (l + 0.12).abs() < 0.01 || (l + 0.3).abs() < 0.01), "{lows:?}");
+    }
+
+    /// The corner samples run at most a few intervals ahead of the regular ones, so the ring
+    /// budget holds at any beat rate: on a rotated 32:9 monitor with the dot outside it and the
+    /// lowest speed (a sample every 70 ms), four beats a second used to overflow the ring and cut
+    /// the line on the monitor. Now the line runs out over the edge, also with a beat every
+    /// frame, and at four beats a second every spike keeps its full height.
+    #[test]
+    fn corner_samples_keep_the_ring_budget_at_any_beat_rate() {
+        let size = [1440.0, 5120.0];
+        for every in [0.25f32, 0.05] {
+            let mut trace = Trace::new(settings(|w| {
+                w.direction = TraceDirection::Degrees(107.0);
+                w.position = [1.5, 1.5];
+                w.speed = 0.01;
+                w.jitter = 0.0;
+                w.sensitivity = 0.5;
+            }));
+            let life = trace.max_age(size) as f32;
+            assert!(trace.settings.interval(f64::from(life)) > 0.065, "coarse sampling");
+            let (mut beats, mut next, mut most, mut t) = (0u32, 0.2f32, 0usize, 0.0f32);
+            while t < life + 5.0 {
+                t += 0.05;
+                if t >= next {
+                    beats += 1;
+                    next += every;
+                }
+                trace.step(0.05, &music(beats), size);
+                most = most.max(trace.len());
+            }
+            assert!(most < MAX_SAMPLES, "a beat every {every} s: {most} samples");
+            let mut segments = Vec::new();
+            trace.segments(size, &mut segments);
+            let end = segments.last().map(|s| [s[2], s[3]]).unwrap();
+            let outside = end[0] < 0.0 || end[0] > size[0] || end[1] < 0.0 || end[1] > size[1];
+            assert!(outside, "a beat every {every} s: the line ends at {end:?}");
+            if every > 0.2 {
+                let d: Vec<f32> = trace.samples.iter().map(|s| s.d).collect();
+                let tops: Vec<f32> =
+                    d.windows(3).filter(|w| w[1] > 0.3 && w[1] >= w[0] && w[1] > w[2]).map(|w| w[1]).collect();
+                assert!(tops.len() > 1000 && tops.iter().all(|t| *t > 0.99), "{} spikes", tops.len());
+            }
+        }
+    }
+
+    /// A stopped line starts again only with audio: neither a longer timeout nor the passing
+    /// time revives it, and the dot of "fade" stays faded.
+    #[test]
+    fn only_audio_starts_a_line() {
+        let mut trace = Trace::new(settings(|w| {
+            w.silence_timeout = 3.0;
+            w.dot_after_silence = DotAfterSilence::Fade;
+        }));
+        run(&mut trace, 2.0, silence(0));
+        assert_eq!((trace.state(), trace.dot_alpha()), (TraceState::Idle, 0.0));
+        trace.set_settings(settings(|w| {
+            w.silence_timeout = 30.0;
+            w.dot_after_silence = DotAfterSilence::Fade;
+        }));
+        run(&mut trace, 2.0, silence(0));
+        assert_eq!((trace.state(), trace.len(), trace.dot_alpha()), (TraceState::Idle, 0, 0.0));
+        // After a line: stopped after 3 s, a longer timeout does not bring it back.
+        trace.set_settings(settings(|w| w.silence_timeout = 3.0));
+        run(&mut trace, 1.0, music(0));
+        run(&mut trace, 3.5, silence(0));
+        assert_eq!(trace.state(), TraceState::Stopped);
+        trace.set_settings(settings(|w| w.silence_timeout = 30.0));
+        run(&mut trace, 0.5, silence(0));
+        assert_eq!(trace.state(), TraceState::Stopped);
+        run(&mut trace, 0.1, music(0));
+        assert_eq!(trace.state(), TraceState::Drawing);
+    }
+
+    /// Long frames are simulated in sub-steps: one frame per second keeps real time.
+    #[test]
+    fn low_frame_rates_keep_real_time() {
+        let mut slow = Trace::new(settings(|w| w.silence_timeout = 2.5));
+        let mut fast = Trace::new(settings(|w| w.silence_timeout = 2.5));
+        for _ in 0..2 {
+            slow.step(1.0, &music(0), SIZE);
+        }
+        run(&mut fast, 2.0, music(0));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        slow.segments(SIZE, &mut a);
+        fast.segments(SIZE, &mut b);
+        let end = |s: &[[f32; 4]]| s.last().map(|s| s[2]).unwrap();
+        assert!((end(&a) - end(&b)).abs() < 3.0, "{} {}", end(&a), end(&b));
+        let mut seconds = 0;
+        while slow.state() != TraceState::Stopped {
+            slow.step(1.0, &silence(0), SIZE);
+            seconds += 1;
+        }
+        assert_eq!(seconds, 3);
+    }
+
+    #[test]
+    fn the_glow_grows_linearly_with_the_scale() {
+        assert_eq!(glow_radius(2.5, 0.6, 1.0), 10.5);
+        assert_eq!(glow_radius(10.0, 1.0, 2.0), 2.0 * glow_radius(10.0, 1.0, 1.0));
+        assert_eq!(glow_radius(10.0, 0.0, 2.0), 0.0);
+        assert_eq!(glow_radius(f32::NAN, 1.0, 2.0), 0.0);
     }
 
     #[test]

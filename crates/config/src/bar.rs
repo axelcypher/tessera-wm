@@ -263,12 +263,14 @@ pub struct BarOverride {
     pub position: Option<BarPosition>,
     /// Height in logical pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 16, max = 200))]
     pub height: Option<u32>,
     /// Space around the bar.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin: Option<Sides>,
     /// Horizontal padding inside the bar.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 200.0))]
     pub padding: Option<f32>,
     /// Widgets on the left side.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -461,6 +463,44 @@ impl BarAction {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|a| a.name() == name.trim())
+    }
+
+    /// What the action does, in a few words (the settings app shows it as a tooltip).
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::ToggleAlt => "Switch between format and alt_format",
+            Self::Popup => "Open or close the widget's popup (calendar, slider or power menu)",
+            Self::ToggleMute => "Mute or unmute",
+            Self::Increase => "Raise the level by step",
+            Self::Decrease => "Lower the level by step",
+            Self::PlayPause => "Play or pause the media session",
+            Self::NextTrack => "Skip to the next track",
+            Self::PreviousTrack => "Go back to the previous track",
+            Self::Refresh => "Sample the polled sources now (custom commands, weather)",
+        }
+    }
+
+    /// Whether the action does something on a widget of `kind`: a popup only on the widgets
+    /// that have one, muting on volume and microphone, the level on those and brightness. The
+    /// alternative format, the media session and refreshing work from every widget.
+    #[must_use]
+    pub const fn applies_to(self, kind: WidgetKind) -> bool {
+        match self {
+            Self::Popup => matches!(
+                kind,
+                WidgetKind::Clock
+                    | WidgetKind::Power
+                    | WidgetKind::Volume
+                    | WidgetKind::Microphone
+                    | WidgetKind::Brightness
+            ),
+            Self::ToggleMute => matches!(kind, WidgetKind::Volume | WidgetKind::Microphone),
+            Self::Increase | Self::Decrease => {
+                matches!(kind, WidgetKind::Volume | WidgetKind::Microphone | WidgetKind::Brightness)
+            }
+            Self::ToggleAlt | Self::PlayPause | Self::NextTrack | Self::PreviousTrack | Self::Refresh => true,
+        }
     }
 }
 
@@ -760,11 +800,13 @@ pub enum WidgetKind {
     Weather,
     /// A button that shows the hidden notification area icons.
     Tray,
+    /// The open windows as program icons, grouped by executable (like the taskbar).
+    Taskbar,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -789,6 +831,7 @@ impl WidgetKind {
         Self::Gpu,
         Self::Weather,
         Self::Tray,
+        Self::Taskbar,
     ];
 
     /// The kebab-case name.
@@ -819,6 +862,7 @@ impl WidgetKind {
             Self::Gpu => "gpu",
             Self::Weather => "weather",
             Self::Tray => "tray",
+            Self::Taskbar => "taskbar",
         }
     }
 
@@ -839,9 +883,14 @@ impl WidgetKind {
             Self::Custom | Self::Wifi | Self::Bluetooth => Some(10_000),
             Self::Brightness | Self::Gpu => Some(5_000),
             Self::Weather => Some(1_800_000),
-            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power | Self::Tray => {
-                None
-            }
+            Self::Workspaces
+            | Self::Layout
+            | Self::Title
+            | Self::Text
+            | Self::Separator
+            | Self::Power
+            | Self::Tray
+            | Self::Taskbar => None,
         }
     }
 
@@ -854,7 +903,86 @@ impl WidgetKind {
             _ => 100,
         }
     }
+
+    /// The keys of [`WIDGET_KIND_KEYS`] a widget of this kind reads, as written in the file. What
+    /// `tessera-bar` takes from the widget's table (its widget model, its sources and its
+    /// popups); the validation warns about the other ones, the settings app shows only these.
+    ///
+    /// * `interval_ms`: the polled widgets (not `clock`, which ticks with the time, nor `volume`
+    ///   and `microphone`, which follow events).
+    /// * `tooltip`: every widget except `workspaces` (its buttons have no tooltip).
+    /// * `warning`, `critical`: `cpu`, `memory`, `disk`, `battery`, `gpu`.
+    /// * `workspaces`: `hide_empty`, the three state formats, `icons`, `offline_label`;
+    ///   `layout`: `icons`, `offline_label`; `title`: `offline_label`.
+    /// * `clock`: `week_start`, `week_numbers` (the calendar); `power`: `menu`; `volume`,
+    ///   `microphone`, `brightness`: `step`.
+    /// * `disk`: `path`; `network`: `interface`; `custom`: `command`; `text`, `separator`:
+    ///   `label`; `weather`: `location`, `latitude`, `longitude`, `units`.
+    /// * `taskbar`: `scope`, `icon_size` (its tooltips list the window titles; it has no
+    ///   `tooltip` option).
+    #[must_use]
+    pub const fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::Workspaces => {
+                &["hide_empty", "active_format", "populated_format", "empty_format", "icons", "offline_label"]
+            }
+            Self::Layout => &["tooltip", "icons", "offline_label"],
+            Self::Title => &["tooltip", "offline_label"],
+            Self::Clock => &["tooltip", "week_start", "week_numbers"],
+            Self::Cpu | Self::Memory | Self::Battery | Self::Gpu => &["interval_ms", "tooltip", "warning", "critical"],
+            Self::Disk => &["interval_ms", "tooltip", "warning", "critical", "path"],
+            Self::Network => &["interval_ms", "tooltip", "interface"],
+            Self::Volume | Self::Microphone => &["tooltip", "step"],
+            Self::Brightness => &["interval_ms", "tooltip", "step"],
+            Self::Media | Self::KeyboardLayout | Self::Uptime | Self::Wifi | Self::Bluetooth => {
+                &["interval_ms", "tooltip"]
+            }
+            Self::Custom => &["interval_ms", "tooltip", "command"],
+            Self::Text | Self::Separator => &["tooltip", "label"],
+            Self::Power => &["tooltip", "menu"],
+            Self::Tray => &["tooltip"],
+            Self::Taskbar => &["scope", "icon_size"],
+            Self::Weather => &["interval_ms", "tooltip", "location", "latitude", "longitude", "units"],
+        }
+    }
+
+    /// Whether a widget of this kind reads the key `key` of its table (every key that is not one
+    /// of [`WIDGET_KIND_KEYS`] applies to every widget).
+    #[must_use]
+    pub fn uses(self, key: &str) -> bool {
+        !WIDGET_KIND_KEYS.contains(&key) || self.fields().contains(&key)
+    }
 }
+
+/// The keys of `[bar.widgets.<name>]` that only some widget kinds read (see
+/// [`WidgetKind::fields`]); the other keys (`type`, `format`, `alt_format`, `icon`, `max_length`,
+/// the colours, the font and the spacing, and the `on_*` actions) apply to every widget.
+pub const WIDGET_KIND_KEYS: [&str; 24] = [
+    "interval_ms",
+    "tooltip",
+    "label",
+    "command",
+    "warning",
+    "critical",
+    "hide_empty",
+    "path",
+    "interface",
+    "active_format",
+    "populated_format",
+    "empty_format",
+    "icons",
+    "offline_label",
+    "week_start",
+    "week_numbers",
+    "step",
+    "menu",
+    "latitude",
+    "longitude",
+    "location",
+    "units",
+    "scope",
+    "icon_size",
+];
 
 /// Configuration of one widget instance (`[bar.widgets.<name>]`).
 ///
@@ -912,9 +1040,11 @@ pub struct WidgetConfig {
     pub on_scroll_down: Option<WidgetActions>,
     /// Warning threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub warning: Option<f32>,
     /// Critical threshold (percent) for cpu/memory/disk/battery.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub critical: Option<f32>,
     /// Workspaces widget: hide empty, unfocused workspaces.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -947,21 +1077,26 @@ pub struct WidgetConfig {
     pub font_family: Option<String>,
     /// Text and icon size of this widget in device independent pixels (default: `bar.font_size`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: Option<f32>,
     /// Text weight of this widget (default: normal).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<FontWeight>,
     /// Horizontal padding inside the widget's cells (default: `bar.widget_padding`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub padding: Option<f32>,
     /// Extra space on both sides of the widget, outside its background.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub margin: Option<f32>,
     /// Corner radius of the widget's background (default: `bar.widget_corner_radius`).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub corner_radius: Option<f32>,
     /// Width of a border around the widget's background (default: none).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 20.0))]
     pub border_width: Option<f32>,
     /// Colour of the widget's border (default: `bar.border_color`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -983,9 +1118,11 @@ pub struct WidgetConfig {
     pub menu: Option<Vec<PowerMenuItem>>,
     /// Weather widget: latitude of the place in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = -90.0, max = 90.0))]
     pub latitude: Option<f64>,
     /// Weather widget: longitude of the place in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = -180.0, max = 180.0))]
     pub longitude: Option<f64>,
     /// Weather widget: a place name, looked up once (instead of latitude and longitude).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -993,7 +1130,33 @@ pub struct WidgetConfig {
     /// Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units: Option<WeatherUnits>,
+    /// Taskbar widget: which windows it shows (default `all`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<TaskbarScope>,
+    /// Taskbar widget: size of the program icons in logical pixels (default 16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 8, max = 64))]
+    pub icon_size: Option<u32>,
 }
+
+/// The windows a taskbar widget shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarScope {
+    /// Every window, on every bar.
+    #[default]
+    All,
+    /// The windows on the bar's monitor (managed windows on any of its workspaces).
+    Monitor,
+    /// The windows of the monitor's focused workspace, plus the monitor's unmanaged, minimized,
+    /// sticky and scratchpad windows.
+    Workspace,
+}
+
+/// Default size of the taskbar icons in logical pixels.
+pub const DEFAULT_TASKBAR_ICON_SIZE: u32 = 16;
+/// Accepted sizes of the taskbar icons.
+pub const TASKBAR_ICON_SIZES: std::ops::RangeInclusive<u32> = 8..=64;
 
 /// Units of the weather widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
@@ -1044,6 +1207,7 @@ pub struct BarConfig {
     /// Monitor edge the bar is attached to.
     pub position: BarPosition,
     /// Height in logical pixels.
+    #[schemars(range(min = 16, max = 200))]
     pub height: u32,
     /// Monitors that show a bar: `"all"`, `"primary"` or a list of monitor indices, names and
     /// `"primary"`.
@@ -1051,10 +1215,13 @@ pub struct BarConfig {
     /// Space around the bar (a non-zero margin gives a floating look).
     pub margin: Sides,
     /// Horizontal padding inside the bar.
+    #[schemars(range(min = 0.0, max = 200.0))]
     pub padding: f32,
     /// Corner radius in logical pixels.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub corner_radius: f32,
     /// Border width in logical pixels (0 = no border).
+    #[schemars(range(min = 0.0, max = 20.0))]
     pub border_width: f32,
     /// Border colour.
     pub border_color: Color,
@@ -1075,6 +1242,7 @@ pub struct BarConfig {
     /// Text font family.
     pub font_family: String,
     /// Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).
+    #[schemars(range(min = 4.0, max = 72.0))]
     pub font_size: f32,
     /// Font used for icon glyphs.
     pub icon_font_family: String,
@@ -1083,8 +1251,10 @@ pub struct BarConfig {
     /// Hide the bar while a fullscreen application runs on its monitor.
     pub hide_on_fullscreen: bool,
     /// Space between widgets in logical pixels.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub widget_spacing: f32,
     /// Horizontal padding of each widget.
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub widget_padding: f32,
     /// Background of widget "pills" (none = transparent).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1337,6 +1507,44 @@ mod tests {
         let text = cfg.to_minimal_toml().unwrap();
         assert!(text.contains("[[bar.overrides]]"), "{text}");
         assert_eq!(crate::parse_str(&text, "test").unwrap(), cfg, "{text}");
+    }
+
+    /// The keys of every widget kind are keys of `[bar.widgets.<name>]`, each one is read by some
+    /// kind, and docs/bar.md lists the same keys per kind. (`tessera-bar` checks them against
+    /// the widgets: `widget::tests::widget_kind_fields_match_the_widgets`.)
+    #[test]
+    fn widget_kind_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(WidgetConfig)).unwrap();
+        let keys: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        for key in WIDGET_KIND_KEYS {
+            assert!(keys.contains(&key), "{key} is a key of [bar.widgets.<name>]");
+            assert!(WidgetKind::ALL.iter().any(|k| k.fields().contains(&key)), "{key} is read by some widget");
+        }
+        let variants = schema["$defs"]["WidgetKind"]["oneOf"].as_array().map_or(0, Vec::len);
+        assert_eq!(variants, WidgetKind::ALL.len(), "ALL lists every kind");
+        for kind in WidgetKind::ALL {
+            assert!(kind.fields().iter().all(|f| WIDGET_KIND_KEYS.contains(f)), "{kind:?}");
+            assert!(kind.uses("format") && kind.uses("foreground") && kind.uses("on_click"), "{kind:?}");
+            assert_eq!(kind.uses("warning"), kind.uses("critical"), "{kind:?}");
+            assert_eq!(kind.uses("latitude"), kind.uses("location"), "{kind:?}");
+            assert_eq!(kind.uses("week_start"), kind.uses("week_numbers"), "{kind:?}");
+        }
+        assert!(WidgetKind::Power.uses("menu") && !WidgetKind::Clock.uses("menu"));
+        assert!(!WidgetKind::Workspaces.uses("tooltip") && !WidgetKind::Clock.uses("interval_ms"));
+        // docs/bar.md lists the same keys per kind.
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/bar.md")).unwrap();
+        for kind in WidgetKind::ALL {
+            let keys: Vec<String> = kind.fields().iter().map(|k| format!("`{k}`")).collect();
+            let row = format!("| `{}` | {} |", kind.name(), keys.join(", "));
+            assert!(doc.contains(&row), "docs/bar.md: {row}");
+        }
+        // The built-in actions that mean something for a kind.
+        assert!(BarAction::Popup.applies_to(WidgetKind::Clock) && !BarAction::Popup.applies_to(WidgetKind::Cpu));
+        assert!(BarAction::ToggleMute.applies_to(WidgetKind::Microphone));
+        assert!(!BarAction::Increase.applies_to(WidgetKind::Media) && BarAction::Refresh.applies_to(WidgetKind::Text));
+        assert!(
+            BarAction::ALL.iter().all(|a| a.description().ends_with(|c: char| c.is_ascii_alphanumeric() || c == ')'))
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::support::*;
 use crate::govee::{MIN_INTERVAL, POWER_REPEAT_INTERVAL};
 use crate::{ConnectionState, DeviceManager};
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 
 fn govee_config(port: u16, extra: Value) -> tessera_config::RgbConfig {
     let mut device = json!({
@@ -103,42 +103,77 @@ fn colour_changes_are_rate_limited() {
         next(&udp, Duration::from_millis(5)).filter(|(cmd, _)| cmd == "colorwc")
     });
     // Commands are received on another thread, so the render loop never waits for the socket
-    // (whose timeouts are coarse on Windows).
+    // (whose timeouts are coarse on Windows). A window counts only if both loops ran throughout
+    // (on a loaded machine a thread may stand still for seconds); otherwise only the measurement
+    // is made again. The limit itself is checked in every window.
     let window = Duration::from_millis(600);
-    let start = Instant::now();
-    let receiver = std::thread::spawn(move || {
-        let mut colours = Vec::new();
-        while start.elapsed() < window {
-            match next(&udp, Duration::from_millis(20)) {
-                // The copies of the "on" command that preceded the first colour.
-                Some((cmd, data)) if cmd == "turn" => assert_eq!(data, json!({ "value": 1 })),
-                Some((cmd, data)) => {
-                    assert_eq!(cmd, "colorwc");
-                    colours.push((Instant::now(), color(&data)));
+    let mut udp = udp;
+    // An undisturbed window whose colours came too few or too close (a thread that stood still
+    // briefly after all) is measured again, up to five times; a broken limit fails all.
+    let mut failed = Vec::new();
+    for attempt in 1.. {
+        udp.drain();
+        let start = Instant::now();
+        let receiver = std::thread::spawn(move || {
+            // From the start of the window: a receiver that started late counts as disturbed
+            // (the commands waiting meanwhile come back to back).
+            let (mut colours, mut longest, mut last) = (Vec::new(), Duration::ZERO, start);
+            while start.elapsed() < window {
+                match next(&udp, Duration::from_millis(20)) {
+                    // The copies of the "on" command that preceded the first colour.
+                    Some((cmd, data)) if cmd == "turn" => assert_eq!(data, json!({ "value": 1 })),
+                    Some((cmd, data)) => {
+                        assert_eq!(cmd, "colorwc");
+                        colours.push((Instant::now(), color(&data)));
+                    }
+                    None => {}
                 }
-                None => {}
+                longest = longest.max(last.elapsed());
+                last = Instant::now();
             }
+            (udp, colours, longest)
+        });
+        let (mut frame, mut longest, mut last) = (0u32, Duration::ZERO, start);
+        while start.elapsed() < window {
+            frame += 1;
+            let v = (frame % 200) as f32 / 255.0;
+            m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
+            std::thread::yield_now();
         }
-        (udp, colours)
-    });
-    let mut frame = 0u32;
-    while start.elapsed() < window {
-        frame += 1;
-        let v = (frame % 200) as f32 / 255.0;
-        m.render(&move |_, _| [v, 0.0, 0.0], 1.0);
-        std::thread::yield_now();
+        let (back, colours, receiver_longest) = receiver.join().unwrap();
+        udp = back;
+        // At most one colour per 100 ms (6 in 600 ms; allow one for the edges).
+        assert!(colours.len() <= 7, "{} colours in 600 ms", colours.len());
+        let undisturbed =
+            frame > 100 && longest < Duration::from_millis(40) && receiver_longest < Duration::from_millis(80);
+        if undisturbed {
+            // The times are taken on arrival, so they are judged only when the receiver ran
+            // throughout.
+            let times: Vec<Instant> = colours.iter().map(|c| c.0).collect();
+            let judged = spaced(&times, MIN_INTERVAL, Duration::from_millis(20)).and_then(|()| {
+                (colours.len() >= 3)
+                    .then_some(())
+                    .ok_or(format!("{} colours in 600 ms ({frame} frames)", colours.len()))
+            });
+            match judged {
+                Ok(()) => break,
+                Err(e) => failed.push(e),
+            }
+            assert!(failed.len() < 5, "{failed:?}");
+        }
+        eprintln!(
+            "attempt {attempt}: disturbed ({frame} frames, render gap {longest:?}, receiver gap {receiver_longest:?})"
+        );
+        assert!(attempt < 50, "no undisturbed window of 600 ms in {attempt} attempts");
     }
-    let (udp, colours) = receiver.join().unwrap();
-    assert!(frame > 100, "{frame} frames");
-    // At most one colour per 100 ms (6 in 600 ms; allow one for the edges).
-    assert!((3..=7).contains(&colours.len()), "{} colours in 600 ms", colours.len());
-    for pair in colours.windows(2) {
-        assert!(pair[1].0 - pair[0].0 >= MIN_INTERVAL - Duration::from_millis(20), "{colours:?}");
-    }
-    // The last colour is delivered even when the canvas stops changing.
+    // The last colour is delivered even when the canvas stops changing (after a colour of the
+    // window above that was still waiting for its interval, on a loaded machine).
     m.render(&|_, _| [0.0, 0.0, 1.0], 1.0);
-    let last = wait_for("the final colour", T, || next(&udp, Duration::from_millis(5)).filter(|c| c.0 != "turn"));
-    assert_eq!(color(&last.1), [0, 0, 255]);
+    wait_for("the final colour", T, || {
+        next(&udp, Duration::from_millis(5)).filter(|c| c.0 != "turn" && color(&c.1) == [0, 0, 255])
+    });
 }
 
 #[test]

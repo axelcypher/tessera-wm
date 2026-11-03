@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use tessera_common::end_session::EndSession;
 use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
@@ -83,6 +84,17 @@ pub(crate) enum Deferred {
         upwards: bool,
         /// The entries.
         entries: Vec<crate::power::MenuEntry>,
+    },
+    /// Show the windows of a taskbar button (a modal loop).
+    WindowMenu {
+        /// Owner of the menu (the hidden controller window).
+        owner: HWND,
+        /// Screen point the menu is anchored at.
+        anchor: POINT,
+        /// Open the menu above the anchor (bottom bars).
+        upwards: bool,
+        /// The windows.
+        entries: Vec<crate::widget::WindowMenuEntry>,
     },
 }
 
@@ -297,9 +309,13 @@ fn stateless(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_QUERYENDSESSION => Some(LRESULT(1)),
         WM_ENDSESSION => {
-            if wparam.0 != 0 {
-                // The session ends and the process may be terminated as soon as this returns:
-                // release the screen space now, the regular cleanup may never run.
+            let end = EndSession::end(wparam.0, lparam.0);
+            if end.stops() {
+                // At the end of the session the process may be terminated as soon as this
+                // returns: release the screen space now, the regular cleanup may never run. An
+                // installer (Restart Manager) does not terminate it; the bar then exits through
+                // the message loop with 0, so the window manager does not restart it.
+                tracing::debug!(reason = end.reason(), "stopping");
                 appbar::remove_all();
                 post_quit(exit::OK);
             }
@@ -380,6 +396,15 @@ fn run_deferred(work: Deferred) {
                 if with_app(|app| app.send_commands(commands)).is_none() {
                     tracing::warn!("cannot run the commands of the power menu: the bar is busy");
                 }
+            }
+        }
+        Deferred::WindowMenu { owner, anchor, upwards, entries } => {
+            let items: Vec<(String, bool)> = entries.iter().map(|e| (e.title.clone(), e.checked)).collect();
+            let Some(chosen) = super::tasks::show_window_menu(owner, anchor, upwards, &items) else { return };
+            let Some(entry) = entries.into_iter().nth(chosen) else { return };
+            // The borrow of the message that opened the menu has ended.
+            if with_app(|app| app.run_window_choice(entry.action)).is_none() {
+                tracing::warn!("cannot run the entry of the window menu: the bar is busy");
             }
         }
     }

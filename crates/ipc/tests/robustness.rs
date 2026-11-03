@@ -53,9 +53,10 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
                     Request::State => {
                         Reply::Response(Response::Text { text: format!("{:?}|{:?}", peer.pid, peer.elevated) })
                     }
-                    Request::Query { .. } | Request::CommunityRules | Request::UpdateCommunityRules => {
-                        Reply::Response(Response::error("unsupported"))
-                    }
+                    Request::Query { .. }
+                    | Request::CommunityRules
+                    | Request::UpdateCommunityRules
+                    | Request::DesktopIcons => Reply::Response(Response::error("unsupported")),
                 }
             },
             notifications,

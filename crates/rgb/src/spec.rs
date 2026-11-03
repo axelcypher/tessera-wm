@@ -1,14 +1,16 @@
 //! Turns an [`RgbConfig`] into worker plans: which connections are needed, which devices each
 //! one serves, and the status of devices that get no worker (disabled or misconfigured).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tessera_config::RgbConfig;
-use tessera_config::fx::{RazerDevice, RgbBackend, RgbDevice};
+use tessera_config::fx::{Fusion2Zone, RazerDevice, RgbBackend, RgbDevice};
 
 use crate::color::Calibration;
-use crate::hid::Selector;
+use crate::hid::{HidDevice, Selector};
 use crate::mapping::Placement;
+use crate::this_pc::ThisPc;
 use crate::{ConnectionState, DeviceStatus};
 
 /// Default WLED realtime UDP port.
@@ -38,7 +40,8 @@ pub(crate) struct DeviceSpec {
     pub name: String,
     pub placement: Placement,
     pub calibration: Calibration,
-    /// OpenRGB: lower-case substring matched against controller names.
+    /// OpenRGB: lower-case substring matched against controller names (`match`, or the name when
+    /// it is missing or blank: [`tessera_config::openrgb::device_matcher`]).
     pub matcher: String,
     /// OpenRGB: zone name.
     pub zone: Option<String>,
@@ -61,7 +64,7 @@ impl DeviceSpec {
             name: d.name.clone(),
             placement: Placement::from_device(d),
             calibration: Calibration::from_device(d),
-            matcher: d.matcher.as_deref().unwrap_or(&d.name).trim().to_lowercase(),
+            matcher: tessera_config::openrgb::device_matcher(d),
             zone: d.zone.as_deref().map(str::trim).filter(|z| !z.is_empty()).map(str::to_owned),
             led_count: d.led_count,
             razer: d.razer_device,
@@ -73,12 +76,98 @@ impl DeviceSpec {
 }
 
 /// Worker-wide settings that can change without reconnecting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// Upper bound of frames per second.
     pub fps: u32,
     /// OpenRGB: add unmatched controllers automatically.
     pub auto_add: bool,
+    /// OpenRGB on this PC: the configured devices that a native USB backend drives. OpenRGB
+    /// lists them too when its own detection for them is on; such controllers are not added
+    /// automatically and are reported (see [`crate::openrgb::derive`]).
+    pub native: Arc<[NativeDevice]>,
+}
+
+/// A configured device of a native USB backend (QMK, Roccat, Corsair, HyperX, Gigabyte Fusion 2),
+/// as an OpenRGB server on the same PC may list it as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NativeDevice {
+    /// The configured device's name.
+    pub name: String,
+    pub backend: RgbBackend,
+    /// Its `match` text (lower case), if any.
+    pub matcher: Option<String>,
+}
+
+impl NativeDevice {
+    /// Whether this device may be the USB device `vid:pid` that an OpenRGB controller called
+    /// `name` (lower case) stands for. `interfaces` are the HID interfaces of `vid:pid` with their
+    /// strings as listed on this PC (`None`: not listed).
+    ///
+    /// * A `match` of `vid:pid`: exactly those ids.
+    /// * Otherwise the device must be one the backend can drive: one of its models, or for QMK a
+    ///   keyboard with a raw HID interface (usage page `ff60`, usage `61`; only known from the
+    ///   interfaces).
+    /// * A text `match` must then be part of the interfaces' manufacturer and product name, as
+    ///   the backend picks its device by it. Without the interfaces, the controller's name must
+    ///   contain it for QMK, and for the others every model counts (the safe side: OpenRGB's
+    ///   controller is left out rather than driven twice).
+    pub(crate) fn drives(&self, vid: u16, pid: u16, name: &str, interfaces: Option<&[HidDevice]>) -> bool {
+        if let Some(ids) = self.matcher.as_deref().and_then(parse_ids) {
+            return ids == (vid, pid);
+        }
+        let raw_hid = |d: &HidDevice| d.usage_page == crate::qmk::USAGE_PAGE && d.usage == crate::qmk::USAGE;
+        let model = match self.backend {
+            RgbBackend::HyperxMic => crate::hyperx::model(vid, pid).is_some(),
+            RgbBackend::GigabyteFusion2 => crate::fusion2::Chip::from_ids(vid, pid).is_some(),
+            RgbBackend::Roccat | RgbBackend::CorsairHydro => {
+                crate::hid::identify(vid, pid).is_some_and(|k| k.backend == Some(self.backend))
+            }
+            RgbBackend::Qmk => match interfaces {
+                Some(list) => list.iter().any(raw_hid),
+                None => self.matcher.is_some(),
+            },
+            _ => false,
+        };
+        if !model {
+            return false;
+        }
+        let Some(text) = self.matcher.as_deref() else { return true };
+        match interfaces {
+            Some(list) => list.iter().any(|d| d.matches(text) && (self.backend != RgbBackend::Qmk || raw_hid(d))),
+            None => self.backend != RgbBackend::Qmk || name.contains(text),
+        }
+    }
+
+    /// Whether this device may be an OpenRGB controller called `name` (lower case) whose
+    /// location names no USB ids.
+    pub(crate) fn has_name(&self, name: &str) -> bool {
+        let words = || name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+        match self.backend {
+            RgbBackend::HyperxMic => name.contains("quadcast") || name.contains("duocast"),
+            RgbBackend::GigabyteFusion2 => name.contains("fusion"),
+            RgbBackend::Roccat => name.contains("kone aimo"),
+            // "Corsair Hydro …", "Corsair H115i Platinum"; not "Corsair K70 RGB Platinum".
+            RgbBackend::CorsairHydro => {
+                name.contains("corsair")
+                    && words().any(|w| {
+                        w == "hydro"
+                            || (w.len() > 2
+                                && w.starts_with('h')
+                                && w.ends_with('i')
+                                && w[1..w.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+                    })
+            }
+            RgbBackend::Qmk => self.matcher.as_deref().is_some_and(|m| parse_ids(m).is_none() && name.contains(m)),
+            _ => false,
+        }
+    }
+}
+
+/// `vid:pid` in hex.
+fn parse_ids(text: &str) -> Option<(u16, u16)> {
+    let (v, p) = text.trim().split_once(':')?;
+    Some((u16::from_str_radix(v.trim(), 16).ok()?, u16::from_str_radix(p.trim(), 16).ok()?))
 }
 
 impl Settings {
@@ -109,6 +198,12 @@ pub(crate) enum WorkerKey {
     /// One Corsair cooler: Hydro Platinum / Pro XT / Elite RGB, or a CoolIT-made one (`match`
     /// text, or the first one).
     CorsairHydro { select: Selector },
+    /// One HyperX microphone's LED controller (`match` text, or the first one found).
+    HyperxMic { select: Selector },
+    /// One Gigabyte RGB Fusion 2 controller (`match` text, or the first one) with the zones and
+    /// LED counts of its devices, in device order: changing them reconnects, so the controller
+    /// is handed back and taken over again with the new zones.
+    GigabyteFusion2 { select: Selector, zones: Vec<(Option<Fusion2Zone>, Option<u32>)> },
 }
 
 impl WorkerKey {
@@ -122,6 +217,8 @@ impl WorkerKey {
             Self::Qmk { .. } => RgbBackend::Qmk,
             Self::Roccat { .. } => RgbBackend::Roccat,
             Self::CorsairHydro { .. } => RgbBackend::CorsairHydro,
+            Self::HyperxMic { .. } => RgbBackend::HyperxMic,
+            Self::GigabyteFusion2 { .. } => RgbBackend::GigabyteFusion2,
         }
     }
 
@@ -133,12 +230,39 @@ impl WorkerKey {
             (Self::Razer { .. }, Self::Razer { .. }) => true,
             (Self::Qmk { select: s1, .. }, Self::Qmk { select: s2, .. })
             | (Self::Roccat { select: s1 }, Self::Roccat { select: s2 })
-            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 }) => s1.matcher == s2.matcher,
+            | (Self::CorsairHydro { select: s1 }, Self::CorsairHydro { select: s2 })
+            | (Self::HyperxMic { select: s1 }, Self::HyperxMic { select: s2 })
+            | (Self::GigabyteFusion2 { select: s1, .. }, Self::GigabyteFusion2 { select: s2, .. }) => {
+                s1.matcher == s2.matcher
+            }
             (Self::Nanoleaf { host: h1, port: p1, .. }, Self::Nanoleaf { host: h2, port: p2, .. }) => {
                 h1 == h2 && p1 == p2
             }
             _ => self == other,
         }
+    }
+
+    /// Whether a new worker must wait until `other`, a stopping one, has exited before it
+    /// connects. A USB device can be driven by one worker at a time, and which device a USB
+    /// worker opens is only known once it looks (another `match` may still find the same one):
+    /// a new USB worker waits for every stopping worker of its backend.
+    pub(crate) fn waits_for(&self, other: &Self) -> bool {
+        if self.is_usb() && other.is_usb() {
+            return self.backend() == other.backend();
+        }
+        self.same_peer(other)
+    }
+
+    /// Whether the worker drives a USB device directly.
+    pub(crate) fn is_usb(&self) -> bool {
+        matches!(
+            self,
+            Self::Qmk { .. }
+                | Self::Roccat { .. }
+                | Self::CorsairHydro { .. }
+                | Self::HyperxMic { .. }
+                | Self::GigabyteFusion2 { .. }
+        )
     }
 
     /// Name of the worker thread.
@@ -152,6 +276,8 @@ impl WorkerKey {
             Self::Qmk { .. } => "rgb-qmk".into(),
             Self::Roccat { .. } => "rgb-roccat".into(),
             Self::CorsairHydro { .. } => "rgb-corsair".into(),
+            Self::HyperxMic { .. } => "rgb-hyperx-mic".into(),
+            Self::GigabyteFusion2 { .. } => "rgb-fusion2".into(),
         }
     }
 
@@ -166,6 +292,8 @@ impl WorkerKey {
             Self::Qmk { select, .. } => labelled("QMK keyboard", select),
             Self::Roccat { select } => labelled("Roccat mouse", select),
             Self::CorsairHydro { select } => labelled("Corsair cooler", select),
+            Self::HyperxMic { select } => labelled("HyperX microphone", select),
+            Self::GigabyteFusion2 { select, .. } => labelled("Gigabyte Fusion 2 controller", select),
         }
     }
 }
@@ -224,6 +352,7 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         state,
         led_count: None,
         error,
+        controller: None,
     };
     if !config.enabled {
         plan.statuses =
@@ -231,13 +360,47 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
         return plan;
     }
 
-    let settings = |auto_add: bool| Settings { fps: config.fps, auto_add };
+    // The devices native USB backends drive: an OpenRGB server on this PC may list them as well.
+    let native: Arc<[NativeDevice]> = config
+        .devices
+        .iter()
+        .filter(|d| {
+            d.enabled
+                && matches!(
+                    d.backend,
+                    RgbBackend::Qmk
+                        | RgbBackend::Roccat
+                        | RgbBackend::CorsairHydro
+                        | RgbBackend::HyperxMic
+                        | RgbBackend::GigabyteFusion2
+                )
+        })
+        .map(|d| NativeDevice {
+            name: d.name.clone(),
+            backend: d.backend,
+            matcher: d.matcher.as_deref().map(str::trim).filter(|m| !m.is_empty()).map(str::to_lowercase),
+        })
+        .collect();
+    let settings = |auto_add: bool| Settings { fps: config.fps, auto_add, native: Arc::new([]) };
+    // Whether a server is on this PC: `localhost`, a loopback address, or (asked only when
+    // needed, without any network traffic) one of this PC's addresses or its name.
+    let this_pc = std::cell::OnceCell::new();
+    let is_local =
+        |host: &str| ThisPc::is_loopback(host) || (!native.is_empty() && this_pc.get_or_init(ThisPc::query).is(host));
+    let openrgb_settings = |host: &str, auto_add: bool| Settings {
+        native: if is_local(host) { native.clone() } else { Arc::new([]) },
+        ..settings(auto_add)
+    };
     let server = &config.openrgb;
     let default_host = normalize_host(&server.host).unwrap_or_else(|| DEFAULT_OPENRGB_HOST.into());
     let default_key = WorkerKey::OpenRgb { host: default_host.clone(), port: server.port };
     let mut openrgb: Vec<WorkerPlan> = Vec::new();
     if server.enabled && server.auto_add {
-        openrgb.push(WorkerPlan { key: default_key.clone(), specs: Vec::new(), settings: settings(true) });
+        openrgb.push(WorkerPlan {
+            key: default_key.clone(),
+            specs: Vec::new(),
+            settings: openrgb_settings(&default_host, true),
+        });
     }
     let mut wled: Vec<WorkerPlan> = Vec::new();
     let mut razer: Vec<DeviceSpec> = Vec::new();
@@ -264,7 +427,11 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     Some(worker) => worker.specs.push(spec),
                     None => {
                         let auto_add = key == default_key && server.auto_add;
-                        openrgb.push(WorkerPlan { key, specs: vec![spec], settings: settings(auto_add) });
+                        let settings = match &key {
+                            WorkerKey::OpenRgb { host, .. } => openrgb_settings(host, auto_add),
+                            _ => settings(auto_add),
+                        };
+                        openrgb.push(WorkerPlan { key, specs: vec![spec], settings });
                     }
                 }
             }
@@ -335,11 +502,12 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                 }
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
             }
-            RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro => {
+            RgbBackend::Qmk | RgbBackend::Roccat | RgbBackend::CorsairHydro | RgbBackend::HyperxMic => {
                 let select = Selector { matcher: spec.hid_match.clone(), exclude: Vec::new() };
                 let key = match d.backend {
                     RgbBackend::Qmk => WorkerKey::Qmk { select, layout_file: spec.layout_file.clone() },
                     RgbBackend::Roccat => WorkerKey::Roccat { select },
+                    RgbBackend::HyperxMic => WorkerKey::HyperxMic { select },
                     _ => WorkerKey::CorsairHydro { select },
                 };
                 if let Some(other) = single.iter().find(|w| w.key.same_peer(&key)) {
@@ -348,6 +516,40 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
                     continue;
                 }
                 single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+            }
+            RgbBackend::GigabyteFusion2 => {
+                // One worker per controller; each of its devices drives other zones.
+                let zone = match crate::fusion2::zone_of(&spec) {
+                    Ok(zone) => zone,
+                    Err(message) => {
+                        plan.statuses.push((index, failed(d, message)));
+                        continue;
+                    }
+                };
+                let select = Selector { matcher: spec.hid_match.clone(), exclude: Vec::new() };
+                let worker = single.iter_mut().find(
+                    |w| matches!(&w.key, WorkerKey::GigabyteFusion2 { select: s, .. } if s.matcher == select.matcher),
+                );
+                let Some(worker) = worker else {
+                    let key = WorkerKey::GigabyteFusion2 { select, zones: vec![(zone, spec.led_count)] };
+                    single.push(WorkerPlan { key, specs: vec![spec], settings: settings(false) });
+                    continue;
+                };
+                if let Some(other) = worker.specs.iter().find(|s| crate::fusion2::zone_of(s) == Ok(zone)) {
+                    let (what, verb) =
+                        zone.map_or(("the fixed zones".to_owned(), "are"), |z| (format!("zone {z}"), "is"));
+                    let message = format!(
+                        "{what} of the {} {verb} already driven by device '{}'",
+                        worker.key.label(),
+                        other.name
+                    );
+                    plan.statuses.push((index, failed(d, message)));
+                    continue;
+                }
+                if let WorkerKey::GigabyteFusion2 { zones, .. } = &mut worker.key {
+                    zones.push((zone, spec.led_count));
+                }
+                worker.specs.push(spec);
             }
         }
     }
@@ -366,9 +568,11 @@ pub(crate) fn plan(config: &RgbConfig) -> Plan {
 /// The `select` of a USB worker, mutably.
 fn selector(key: &mut WorkerKey) -> Option<&mut Selector> {
     match key {
-        WorkerKey::Qmk { select, .. } | WorkerKey::Roccat { select } | WorkerKey::CorsairHydro { select } => {
-            Some(select)
-        }
+        WorkerKey::Qmk { select, .. }
+        | WorkerKey::Roccat { select }
+        | WorkerKey::CorsairHydro { select }
+        | WorkerKey::HyperxMic { select }
+        | WorkerKey::GigabyteFusion2 { select, .. } => Some(select),
         _ => None,
     }
 }
@@ -443,7 +647,8 @@ mod tests {
                     backend: RgbBackend::Openrgb,
                     state: ConnectionState::Disabled,
                     led_count: None,
-                    error: None
+                    error: None,
+                    controller: None,
                 }
             )]
         );
@@ -562,13 +767,49 @@ mod tests {
     }
 
     #[test]
+    fn fusion2_plans() {
+        let plan = plan(&config(
+            r#"{ "enabled": true, "openrgb": { "enabled": false }, "devices": [
+                { "name": "Board", "backend": "gigabyte-fusion2" },
+                { "name": "Front", "backend": "gigabyte-fusion2", "zone": "D_LED1", "led_count": 30 },
+                { "name": "Again", "backend": "gigabyte-fusion2", "zone": "d_led1", "led_count": 12 },
+                { "name": "Bad", "backend": "gigabyte-fusion2", "zone": "ARGB" },
+                { "name": "Rest", "backend": "gigabyte-fusion2" },
+                { "name": "Other", "backend": "gigabyte-fusion2", "match": "048D:5711", "zone": "LED2" }
+            ] }"#,
+        ));
+        assert_eq!(keys(&plan), ["Gigabyte Fusion 2 controller", "Gigabyte Fusion 2 controller '048d:5711'"]);
+        let names: Vec<&str> = plan.workers[0].specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Board", "Front"], "one worker per controller");
+        assert_eq!(plan.workers[0].key.thread_name(), "rgb-fusion2");
+        let WorkerKey::GigabyteFusion2 { select, zones } = &plan.workers[0].key else { panic!("{plan:?}") };
+        assert_eq!(zones, &[(None, None), (Some(Fusion2Zone::Strip(0)), Some(30))]);
+        assert_eq!(select.exclude, ["048d:5711"], "the controller without match leaves the other one alone");
+        let errors: Vec<(usize, String)> =
+            plan.statuses.iter().map(|(i, s)| (*i, s.error.clone().unwrap_or_default())).collect();
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        assert_eq!(
+            errors[0],
+            (2, "zone D_LED1 of the Gigabyte Fusion 2 controller is already driven by device 'Front'".into())
+        );
+        assert!(errors[1].1.starts_with("unknown zone 'ARGB'"), "{errors:?}");
+        assert_eq!(
+            errors[2],
+            (4, "the fixed zones of the Gigabyte Fusion 2 controller are already driven by device 'Board'".into())
+        );
+        // Other zones or LED counts are another connection to the same controller.
+        let other = WorkerKey::GigabyteFusion2 { select: select.clone(), zones: vec![(None, None)] };
+        assert!(plan.workers[0].key.same_peer(&other) && plan.workers[0].key != other);
+    }
+
+    #[test]
     fn hosts_are_normalized() {
         assert_eq!(normalize_host(" [::1] "), Some("::1".into()));
         assert_eq!(normalize_host("WLED.local"), Some("wled.local".into()));
         assert_eq!(normalize_host("  "), None);
-        let s = Settings { fps: 0, auto_add: false };
+        let s = Settings { fps: 0, ..Settings::default() };
         assert_eq!(s.frame_interval(), Duration::from_secs(1));
-        let s = Settings { fps: 50, auto_add: false };
+        let s = Settings { fps: 50, ..Settings::default() };
         assert_eq!(s.frame_interval(), Duration::from_millis(20));
     }
 }

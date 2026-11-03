@@ -1,20 +1,42 @@
 //! The user interface (egui/eframe with the OpenGL renderer).
 //!
 //! The application repaints only on input and when the worker thread delivers a result (the
-//! worker calls `request_repaint`); there is no animation loop. All IPC and file IO of the
-//! running application happens on the worker thread.
+//! worker calls `request_repaint`); there is no animation loop. Statuses of the running Tessera
+//! that change on their own are asked for again while they are shown (the community rules while
+//! a check runs, the desktop icons every two seconds). All IPC and file IO of the running
+//! application happens on the worker thread.
 
 mod advanced;
 mod bar;
+mod custom_layout;
+mod desktop_icons;
+mod device_layout;
 mod fx;
 mod generic;
 mod hotkeys_page;
 mod import;
+mod monitor_list;
 mod monitors;
 mod pages;
+#[cfg(test)]
+mod review_p6a10;
+#[cfg(test)]
+mod review_p6a10_pages;
+#[cfg(test)]
+mod review_p6a11;
+#[cfg(test)]
+mod review_p6a9;
+#[cfg(test)]
+mod review_p7a3;
+#[cfg(test)]
+mod review_p7a4;
 mod rules_page;
 mod scene;
 mod search;
+mod startup;
+#[cfg(test)]
+mod test_support;
+mod theme;
 mod widget_editor;
 mod widgets;
 
@@ -28,6 +50,7 @@ use crate::backend::config as adapter;
 use crate::backend::ipc::DaemonStatus;
 use crate::document::{Document, Origin};
 use crate::raw_text::{self, PendingText, RawText, SavePlan};
+use crate::session_end::SessionEnd;
 use crate::storage::{DiskState, StorageError};
 use crate::strings as s;
 use crate::validation::Severity;
@@ -105,6 +128,15 @@ impl Notice {
     }
 }
 
+/// Whether closing now would lose something the user entered: unsaved changes, text typed into
+/// the TOML editor that was not applied, a key combination typed into a field that still has the
+/// focus, or a complete new binding that was not added yet. The one check behind the question
+/// when the window is closed and the answer to an installer that wants to close it (reported to
+/// [`SessionEnd`] after every frame, checked again on the UI thread before it closes).
+pub(crate) fn unsaved_input(doc: &Document, raw: &RawText, state: &UiState) -> bool {
+    doc.is_dirty() || raw.has_unapplied() || hotkeys_page::has_uncommitted_keys(doc, state)
+}
+
 /// The text of the "Reload from disk?" question: what reloading drops, and whether Undo brings
 /// it back (unsaved changes: yes; text typed into the TOML editor: no).
 fn reload_question(dirty: bool, typed: bool) -> Vec<&'static str> {
@@ -120,6 +152,8 @@ fn reload_question(dirty: bool, typed: bool) -> Vec<&'static str> {
 
 struct App {
     path: PathBuf,
+    /// The "Start Tessera when I sign in" switch.
+    autostart: crate::autostart::Autostart,
     config_arg: Option<PathBuf>,
     doc: Document,
     worker: Worker,
@@ -140,12 +174,24 @@ struct App {
     search_index: Vec<search::Entry>,
     /// When to ask the daemon for the community rules status again (while a check runs).
     community_poll: Option<Instant>,
+    /// Keep asking for the community rules status until then (after saving: the daemon reloads
+    /// the configuration and converts the rules again).
+    community_follow: Option<Instant>,
     /// "Update now": the number of finished checks before it, and when to stop waiting.
     community_wait: Option<(u64, Instant)>,
+    /// When to ask for the status of the desktop icons (while their tab is shown).
+    icons_refresh: desktop_icons::StatusRefresh,
+    /// Requests of installers to close the window ([`crate::session_end`]).
+    session_end: Arc<SessionEnd>,
+    /// The close requested now comes from an installer (it was told yes with the state of an
+    /// earlier frame; [`App::close_requests`] checks again).
+    installer_close: bool,
 }
 
 /// How often the status of the community rules is asked for while a check runs.
 const COMMUNITY_POLL: Duration = Duration::from_secs(1);
+/// How long the status is asked for after saving (the daemon reloads after a short delay).
+const COMMUNITY_FOLLOW: Duration = Duration::from_secs(4);
 /// How long "Update now" waits for the result (WinHTTP's timeouts are 30 s per step).
 const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 
@@ -153,13 +199,14 @@ const COMMUNITY_WAIT: Duration = Duration::from_secs(150);
 pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
     match &live.status {
         Some(DaemonStatus::Running { version }) => {
-            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::OK));
+            ui.label(RichText::new(format!("⏺ {} ({version})", s::DAEMON_RUNNING)).color(widgets::ok()));
         }
         Some(DaemonStatus::NotRunning) => {
-            ui.label(RichText::new(format!("○ {}", s::DAEMON_NOT_RUNNING)).weak());
+            let namespace = crate::backend::ipc::namespace_note();
+            ui.label(RichText::new(format!("○ {}{namespace}", s::DAEMON_NOT_RUNNING)).weak());
         }
         Some(DaemonStatus::Unreachable(e)) => {
-            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::WARNING)).on_hover_text(e);
+            ui.label(RichText::new(format!("⚠ {}", s::DAEMON_UNREACHABLE)).color(widgets::warning())).on_hover_text(e);
         }
         Some(DaemonStatus::Unknown) | None => {
             ui.label(RichText::new(s::DAEMON_UNKNOWN).weak());
@@ -169,10 +216,26 @@ pub(crate) fn status_badge(ui: &mut Ui, live: &Live) {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
-        let egui_ctx = cc.egui_ctx.clone();
+        let autostart = crate::autostart::Autostart::for_file(&startup.path);
+        let app = Self::create(&cc.egui_ctx, startup, autostart);
+        // Segoe UI Variable (or Segoe UI), Segoe UI Semibold and Cascadia Mono from the Windows
+        // font folder, read once (after `create`, which sets the built-in fonts); the built-in
+        // fonts without them.
+        theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
+        crate::session_end::watch(&app.session_end);
+        app
+    }
+
+    /// The application without the window that answers installers ([`crate::session_end::watch`]),
+    /// which [`App::new`] adds; the tests drive [`SessionEnd`] directly.
+    fn create(ctx: &egui::Context, startup: Startup, autostart: crate::autostart::Autostart) -> Self {
+        let egui_ctx = ctx.clone();
         let worker = Worker::start(&startup.path, Arc::new(move || egui_ctx.request_repaint()));
+        let egui_ctx = ctx.clone();
+        let session_end = SessionEnd::new(move || egui_ctx.request_repaint());
         worker.send(Job::Ping);
-        cc.egui_ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+        ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+        theme::install(ctx);
         let page = match startup.page.as_deref().map(Page::parse) {
             Some(Some(p)) => p,
             Some(None) => Page::General,
@@ -180,6 +243,7 @@ impl App {
             None => Page::General,
         };
         let mut app = Self {
+            autostart,
             path: startup.path,
             config_arg: startup.config_arg,
             doc: startup.document,
@@ -199,7 +263,11 @@ impl App {
             entered: None,
             search_index: Vec::new(),
             community_poll: None,
+            community_follow: None,
             community_wait: None,
+            icons_refresh: desktop_icons::StatusRefresh::default(),
+            session_end,
+            installer_close: false,
         };
         app.search_index = search::index(app.doc.schema());
         if let Some(e) = app.load_error.clone() {
@@ -282,7 +350,9 @@ impl App {
                 }
                 Event::Command { command, reason, result } => match (reason, result) {
                     (CommandReason::Reload, Ok(_)) => {
-                        self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.")
+                        self.save_notice(NoticeKind::Success, "Saved; Tessera reloaded the configuration.");
+                        self.follow_community_status();
+                        self.icons_refresh.soon();
                     }
                     (CommandReason::Reload, Err(e)) => {
                         self.save_notice(
@@ -292,6 +362,9 @@ impl App {
                     }
                     (CommandReason::User, Ok(msg)) => {
                         self.notice(NoticeKind::Success, msg.unwrap_or_else(|| format!("{command}: done")));
+                        if command.ends_with("desktop-icons") {
+                            self.icons_refresh.soon();
+                        }
                     }
                     (CommandReason::User, Err(e)) => self.notice(NoticeKind::Error, format!("{command}: {e}")),
                 },
@@ -325,7 +398,33 @@ impl App {
                         dialog.result = Some(result.map(|b| *b));
                     }
                 }
+                Event::RgbPreview(fetched) => {
+                    self.live.rgb = Some(*fetched);
+                    self.live.rgb_pending = false;
+                    self.live.rgb_seq = self.live.rgb_seq.wrapping_add(1);
+                }
+                Event::UsbDevices(result) => {
+                    self.live.usb_pending = false;
+                    match result {
+                        Ok(list) => self.live.usb_devices = Some(list),
+                        // Not on Windows: the `match` fields stay text fields with their hint.
+                        Err(e) => tracing::debug!("{e}"),
+                    }
+                }
                 Event::CommunityStatus(result) => self.community_status(result),
+                Event::DesktopIcons(result) => {
+                    self.icons_refresh.answered();
+                    match result {
+                        Ok(status) => {
+                            self.live.desktop_icons = Some(status);
+                            self.live.desktop_icons_error = None;
+                        }
+                        Err(e) => {
+                            self.live.desktop_icons = None;
+                            self.live.desktop_icons_error = Some(e);
+                        }
+                    }
+                }
                 Event::CommunityUpdate(result) => match result {
                     Ok(_) => self.community_poll = Some(Instant::now() + COMMUNITY_POLL / 2),
                     Err(e) => {
@@ -345,6 +444,13 @@ impl App {
                             Some(format!("The cached community rules cannot be read: {e}"));
                     }
                 },
+                Event::ElevatedTask(result) => {
+                    let search = result.unwrap_or_else(|e| {
+                        tracing::warn!("cannot look for the elevated scheduled task: {e}");
+                        tessera_common::autostart::TaskSearch::default()
+                    });
+                    self.autostart.set_task_search(&search);
+                }
             }
         }
     }
@@ -383,7 +489,9 @@ impl App {
                 self.notice(NoticeKind::Info, "The check is still running; the page shows its result later.");
             }
         }
-        if (status.checking || self.community_wait.is_some()) && self.page == Page::Rules {
+        let follow = self.community_follow.is_some_and(|t| now < t);
+        if (status.checking || status.preparing || follow || self.community_wait.is_some()) && self.page == Page::Rules
+        {
             self.community_poll = Some(now + COMMUNITY_POLL);
         }
         let list_time = self.live.community_list.as_ref().map(|l| l.fetched_at);
@@ -392,6 +500,29 @@ impl App {
         }
         self.live.community = Some(status);
         self.live.community_error = None;
+    }
+
+    /// After saving: the community rules status changes once the daemon reloaded the
+    /// configuration (a switch, `exclude`, the address), so the page asks again for a while.
+    fn follow_community_status(&mut self) {
+        if self.page == Page::Rules {
+            let now = Instant::now();
+            self.community_follow = Some(now + COMMUNITY_FOLLOW);
+            self.community_poll = Some(now + COMMUNITY_POLL / 2);
+        }
+    }
+
+    /// Asks for the status of the desktop icons while their tab is shown (see
+    /// [`desktop_icons::StatusRefresh`]).
+    fn icons_tick(&mut self, ctx: &egui::Context) {
+        let shown = self.page == Page::Wallpaper
+            && self.state.wallpaper_tab == fx::WallpaperTab::DesktopIcons
+            && self.live.running();
+        match self.icons_refresh.poll(shown, Instant::now()) {
+            desktop_icons::Refresh::Ask => self.worker.send(Job::DesktopIconsStatus),
+            desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
+            desktop_icons::Refresh::Idle => {}
+        }
     }
 
     /// Asks for the community rules status when it is due (see [`Self::community_status`]).
@@ -549,6 +680,7 @@ impl App {
                         .send(Job::Command { command: "reload-configuration".into(), reason: CommandReason::Reload });
                 } else if self.live.running() {
                     self.save_notice(NoticeKind::Success, "Saved. Tessera applies the changes automatically.");
+                    self.follow_community_status();
                 } else {
                     self.save_notice(NoticeKind::Success, "Saved. The changes apply when Tessera starts.");
                 }
@@ -591,16 +723,47 @@ impl App {
         }
     }
 
-    /// Asks before closing with unsaved changes (also a key combination still being typed).
+    /// An installer that needs the files closes the window when nothing is unsaved; otherwise
+    /// the user is asked to save or discard the changes ([`crate::session_end`]). The window
+    /// closes the regular way, so [`App::close_requests`] checks again with the current state.
+    fn installer_requests(&mut self, ctx: &egui::Context) {
+        if self.session_end.take_close() {
+            self.installer_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.session_end.take_refused() {
+            self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
+        }
+    }
+
+    /// Asks before closing with unsaved changes (also a key combination still being typed); an
+    /// installer's close is refused the same way and the user is told.
     fn close_requests(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
+        if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let invalid_key = self.commit_typed_keys();
-        if invalid_key || self.doc.is_dirty() || self.raw.has_unapplied() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        let installer = std::mem::take(&mut self.installer_close);
+        if self.allow_close || !self.ask_before_closing() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if installer {
+            tracing::warn!("an installer closes the settings, but there are unsaved changes; staying open");
+            // The window stays open until the user closes it, also when the changes are saved
+            // within the grace period of the exit armed for the installer.
+            self.session_end.cancel_close();
+            self.notice(NoticeKind::Warning, s::INSTALLER_WAITS);
+        } else {
             self.dialog = Some(Dialog::ConfirmClose);
         }
+    }
+
+    /// Whether closing has to wait for the user: stores the key combinations typed into fields
+    /// (and complete new bindings) first, so that they count as unsaved changes, then checks
+    /// [`unsaved_input`] (an invalid typed combination stays in its field and counts as well).
+    fn ask_before_closing(&mut self) -> bool {
+        self.commit_typed_keys();
+        unsaved_input(&self.doc, &self.raw, &self.state)
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -637,23 +800,6 @@ impl App {
             let typed = self.raw.has_unapplied();
             let dirty = self.doc.is_dirty();
             let errors = self.doc.problems().has_errors();
-            // Typed text of the TOML editor is checked when saving (it may also fix the errors).
-            let can_save = !self.saving
-                && self.load_error.is_none()
-                && (typed || (!errors && (dirty || self.doc.origin() != Origin::Disk)));
-            let save = ui.add_enabled(can_save, egui::Button::new(RichText::new(s::SAVE).strong()));
-            let save =
-                if errors { save.on_disabled_hover_text(s::SAVE_BLOCKED) } else { save.on_hover_text(s::SAVE_HINT) };
-            if save.clicked() {
-                let ctx = ui.ctx().clone();
-                self.save(&ctx, PendingText::Include);
-            }
-            if self.saving {
-                ui.spinner();
-            }
-            if ui.add_enabled(dirty || typed, egui::Button::new(s::DISCARD)).on_hover_text(s::DISCARD_HINT).clicked() {
-                self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
-            }
             let (undo, redo) = self.doc.history();
             if ui.add_enabled(undo, egui::Button::new(s::UNDO)).on_hover_text(s::UNDO_HINT).clicked() {
                 self.doc.undo();
@@ -671,9 +817,9 @@ impl App {
             if !self.doc.disk().exists() {
                 ui.label(RichText::new(s::NEW_FILE).italics());
             } else if typed && !dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
+                ui.label(RichText::new(s::UNSAVED).color(widgets::warning())).on_hover_text(s::RAW_UNAPPLIED);
             } else if dirty {
-                ui.label(RichText::new(s::UNSAVED).color(widgets::WARNING))
+                ui.label(RichText::new(s::UNSAVED).color(widgets::warning()))
                     .on_hover_text(format!("{} changed value(s)", self.doc.changes().len()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -685,6 +831,31 @@ impl App {
                     self.worker.send(Job::StartDaemon { config: self.config_arg.clone() });
                 }
                 status_badge(ui, &self.live);
+                // Save (primary) and Discard (ghost) at the right, only when there is something
+                // to save or discard (Scry); Ctrl+S, Undo and closing behave as before.
+                let pending = typed || dirty || self.doc.origin() != Origin::Disk;
+                if !(pending || self.saving) {
+                    return;
+                }
+                ui.separator();
+                // Typed text of the TOML editor is checked when saving (it may also fix the errors).
+                let can_save = !self.saving && self.load_error.is_none() && (typed || (!errors && pending));
+                let save = widgets::primary_button(ui, can_save, s::SAVE);
+                let save = if errors {
+                    save.on_disabled_hover_text(s::SAVE_BLOCKED)
+                } else {
+                    save.on_hover_text(s::SAVE_HINT)
+                };
+                if save.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.save(&ctx, PendingText::Include);
+                }
+                if self.saving {
+                    ui.spinner();
+                }
+                if (dirty || typed) && widgets::ghost_button(ui, s::DISCARD).on_hover_text(s::DISCARD_HINT).clicked() {
+                    self.worker.send(Job::Read { path: self.path.clone(), reason: ReadReason::Reload });
+                }
             });
         });
     }
@@ -705,7 +876,7 @@ impl App {
 
     /// The search box, and below it the pages in their groups (or, while searching, the matches).
     fn sidebar(&mut self, ui: &mut Ui, has_other: bool) {
-        ui.add_space(8.0);
+        ui.add_space(theme::GAP_L);
         if let Some(found) = search::sidebar(ui, &mut self.state, &self.search_index) {
             let target = (!found.target.is_root()).then_some(found.target);
             self.jump(found.page, target);
@@ -713,31 +884,32 @@ impl App {
         if !self.state.search.trim().is_empty() {
             return;
         }
+        // Navigation entries follow each other closely (Scry: 2 px).
+        ui.spacing_mut().item_spacing.y = theme::NAV_SPACING;
         for (group, pages) in Page::GROUPS {
-            ui.add_space(10.0);
+            ui.add_space(theme::NAV_GROUP_GAP);
             ui.label(RichText::new(group.to_uppercase()).small().weak());
+            ui.add_space(theme::GAP_XS);
             for &page in pages {
                 if page == Page::Other && !has_other {
                     continue;
                 }
                 let (errors, warnings) = self.page_counts(page);
-                let mut text = RichText::new(page.title());
-                if errors > 0 {
-                    text = text.color(widgets::ERROR);
+                let raw = page == Page::Advanced && self.raw.has_unapplied();
+                // The number of findings as a pill: red for errors, else amber for warnings.
+                let count = match (errors, warnings) {
+                    (0, 0) => None,
+                    (0, w) => Some((w.to_string(), widgets::warning())),
+                    (e, _) => Some((e.to_string(), widgets::error())),
+                };
+                let pill = count.as_ref().map(|(n, c)| (n.as_str(), *c));
+                let mark = raw.then(|| ("⏺", widgets::warning()));
+                let text_color = (errors > 0).then(widgets::error);
+                let resp = widgets::nav_item(ui, self.page == page, page.title(), text_color, pill, mark);
+                let resp = if raw { resp.on_hover_text(s::RAW_UNAPPLIED) } else { resp };
+                if resp.clicked() {
+                    self.jump(page, None);
                 }
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(self.page == page, text).clicked() {
-                        self.jump(page, None);
-                    }
-                    if errors > 0 {
-                        ui.label(RichText::new(format!("⛔{errors}")).color(widgets::ERROR).small());
-                    } else if warnings > 0 {
-                        ui.label(RichText::new(format!("⚠{warnings}")).color(widgets::WARNING).small());
-                    }
-                    if page == Page::Advanced && self.raw.has_unapplied() {
-                        ui.label(RichText::new("⏺").color(widgets::WARNING)).on_hover_text(s::RAW_UNAPPLIED);
-                    }
-                });
             }
         }
     }
@@ -745,9 +917,9 @@ impl App {
     fn problems_panel(&mut self, ui: &mut Ui) {
         let (errors, warnings) = self.doc.problems().counts();
         let title = if errors + warnings == 0 {
-            RichText::new(s::NO_PROBLEMS).color(widgets::OK)
+            RichText::new(s::NO_PROBLEMS).color(widgets::ok())
         } else {
-            let color = if errors > 0 { widgets::ERROR } else { widgets::WARNING };
+            let color = if errors > 0 { widgets::error() } else { widgets::warning() };
             RichText::new(format!("{}: {errors} {}, {warnings} {}", s::PROBLEMS, s::ERRORS, s::WARNINGS)).color(color)
         };
         egui::CollapsingHeader::new(title).id_salt("problems").default_open(errors > 0).show(ui, |ui| {
@@ -756,9 +928,9 @@ impl App {
                 for p in problems {
                     ui.horizontal(|ui| {
                         let (icon, color) = if p.severity == Severity::Error {
-                            ("⛔", widgets::ERROR)
+                            ("⛔", widgets::error())
                         } else {
-                            ("⚠", widgets::WARNING)
+                            ("⚠", widgets::warning())
                         };
                         ui.label(RichText::new(icon).color(color));
                         let target = if p.path.is_root() { "tessera.toml".to_owned() } else { p.path.to_string() };
@@ -792,10 +964,10 @@ impl App {
                 ui.set_max_width(width);
                 for (i, n) in self.notices.iter().enumerate() {
                     let (icon, color) = match n.kind {
-                        NoticeKind::Info => ("ℹ", ui.visuals().text_color()),
-                        NoticeKind::Success => ("✔", widgets::OK),
-                        NoticeKind::Warning => ("⚠", widgets::WARNING),
-                        NoticeKind::Error => ("⛔", widgets::ERROR),
+                        NoticeKind::Info => ("ℹ", theme::palette().info),
+                        NoticeKind::Success => ("✔", widgets::ok()),
+                        NoticeKind::Warning => ("⚠", widgets::warning()),
+                        NoticeKind::Error => ("⛔", widgets::error()),
                     };
                     let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, color));
                     let resp = frame
@@ -812,12 +984,12 @@ impl App {
                     if resp.contains_pointer() {
                         hovered.push(i);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(theme::GAP_S);
                 }
                 if let Some(disk) = self.external.clone() {
-                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::WARNING));
+                    let frame = egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0_f32, widgets::warning()));
                     frame.show(ui, |ui| {
-                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::WARNING));
+                        ui.label(RichText::new(format!("⚠ {}", s::EXTERNAL_CHANGE)).color(widgets::warning()));
                         ui.horizontal_wrapped(|ui| {
                             // Not while a save is in flight: it decides which version is on disk.
                             let idle = !self.saving;
@@ -883,13 +1055,32 @@ impl App {
             return;
         }
         self.entered = Some(self.page);
+        if self.page == Page::Daemon {
+            // `tesserac autostart` may have changed the entry meanwhile.
+            self.autostart.refresh();
+            // The elevated scheduled task, on the worker thread (the Task Scheduler is slow).
+            self.worker.send(Job::ElevatedTask);
+        }
         match self.page {
-            Page::Rules | Page::Monitors | Page::Bar | Page::Wallpaper
+            // The choice fields of the generic pages offer monitors and workspaces as well.
+            // The hotkeys page offers the applications of the open windows.
+            Page::Rules
+            | Page::Monitors
+            | Page::Hotkeys
+            | Page::Bar
+            | Page::Wallpaper
+            | Page::Rgb
+            | Page::All
+            | Page::Other
                 if self.live.running() && self.live.snapshot.is_none() =>
             {
                 self.fetch_state();
             }
             _ => {}
+        }
+        // The drives for the path of a disk widget (a bit mask from Windows, no disk access).
+        if matches!(self.page, Page::Bar | Page::All | Page::Other) {
+            self.live.drives = Some(crate::platform::drives());
         }
         if self.page == Page::Rules {
             if self.live.running() {
@@ -899,7 +1090,17 @@ impl App {
                 self.worker.send(Job::CommunityList { cache: tessera_config::paths::community_rules_cache() });
             }
         }
-        if matches!(self.page, Page::Wallpaper | Page::Rgb) && !self.live.packages_pending && !self.live.packages_loaded
+        // The recognised USB devices for the `match` of USB RGB devices: listed again on every visit
+        // of the RGB page (a device may have been plugged in), once for the generic pages.
+        if (self.page == Page::Rgb || (matches!(self.page, Page::All | Page::Other) && self.live.usb_devices.is_none()))
+            && !self.live.usb_pending
+        {
+            self.live.usb_pending = true;
+            self.worker.send(Job::UsbDevices);
+        }
+        if matches!(self.page, Page::Wallpaper | Page::Rgb | Page::All | Page::Other)
+            && !self.live.packages_pending
+            && !self.live.packages_loaded
         {
             self.live.packages_pending = true;
             let ctx = Ctx { doc: &mut self.doc, state: &mut self.state, live: &self.live };
@@ -911,7 +1112,7 @@ impl App {
     fn central(&mut self, ui: &mut Ui) {
         if self.doc.syntax_error().is_some() && self.page != Page::Advanced {
             widgets::page_title(ui, "tessera.toml has a syntax error", None);
-            ui.label(RichText::new(self.doc.syntax_error().unwrap_or_default()).monospace().color(widgets::ERROR));
+            ui.label(RichText::new(self.doc.syntax_error().unwrap_or_default()).monospace().color(widgets::error()));
             if ui.button("Open the text editor to fix it").clicked() {
                 self.page = Page::Advanced;
             }
@@ -933,12 +1134,12 @@ impl App {
                 Page::Bar => bar::page(ui, &mut ctx),
                 Page::Wallpaper => fx::wallpaper(ui, &mut ctx),
                 Page::Rgb => fx::rgb(ui, &mut ctx),
-                Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref()),
+                Page::Daemon => pages::daemon(ui, &mut ctx, config_arg.as_deref(), &self.autostart),
                 Page::Other => pages::other(ui, &mut ctx),
                 Page::All => pages::all(ui, &mut ctx),
                 Page::Advanced => advanced::page(ui, &mut ctx, &mut self.raw),
             }
-            ui.add_space(24.0);
+            ui.add_space(theme::PAGE_END);
         });
     }
 
@@ -962,7 +1163,7 @@ impl App {
                             keep = false;
                             self.save(ctx, PendingText::Include);
                         }
-                        if ui.button(s::CLOSE_WITHOUT_SAVING).clicked() {
+                        if widgets::danger_button(ui, s::CLOSE_WITHOUT_SAVING).clicked() {
                             self.allow_close = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                             keep = false;
@@ -978,7 +1179,7 @@ impl App {
                         ui.label(line);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(s::RELOAD_CONFIRM).clicked() {
+                        if widgets::danger_button(ui, s::RELOAD_CONFIRM).clicked() {
                             self.reload_from_disk();
                             keep = false;
                         }
@@ -1048,7 +1249,7 @@ impl App {
                 Dialog::SaveRefused(e) => {
                     ui.heading("Not saved");
                     ui.label("Tessera would not accept the new configuration:");
-                    ui.label(RichText::new(e).monospace().color(widgets::ERROR));
+                    ui.label(RichText::new(e).monospace().color(widgets::error()));
                     if ui.button("OK").clicked() {
                         keep = false;
                     }
@@ -1081,6 +1282,9 @@ impl App {
                         if matches!(job, Job::Packages { .. }) {
                             self.live.packages_pending = true;
                         }
+                        if matches!(job, Job::RgbPreview) {
+                            self.live.rgb_pending = true;
+                        }
                         self.worker.send(job);
                     }
                 }
@@ -1090,6 +1294,11 @@ impl App {
                     ctx.request_repaint();
                 }
                 Action::OpenImport => self.import = Some(import::ImportDialog::discovered()),
+                Action::Autostart(request) => {
+                    let outcome = self.autostart.apply(request);
+                    let kind = if outcome.ok { NoticeKind::Success } else { NoticeKind::Error };
+                    self.notice(kind, outcome.text);
+                }
                 Action::OpenPath(path) => {
                     let _ = std::fs::create_dir_all(&path);
                     if let Err(e) = crate::platform::open_path(&path) {
@@ -1128,6 +1337,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        theme::follow(ctx);
         self.handle_events(ctx);
         self.doc.refresh();
         {
@@ -1135,6 +1345,7 @@ impl eframe::App for App {
             hotkeys_page::capture_window(ctx, &mut c);
         }
         self.shortcuts(ctx);
+        self.installer_requests(ctx);
         self.close_requests(ctx);
         self.page_entered();
         self.community_tick(ctx);
@@ -1143,13 +1354,17 @@ impl eframe::App for App {
             !pages::uncovered_sections(&c).is_empty()
         };
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.add_space(4.0);
+            ui.add_space(theme::GAP_S);
             self.top_bar(ui);
-            ui.add_space(2.0);
+            ui.add_space(theme::GAP_XS);
         });
         egui::TopBottomPanel::bottom("problems").resizable(false).show(ctx, |ui| self.problems_panel(ui));
-        egui::SidePanel::left("pages").resizable(false).exact_width(210.0).show(ctx, |ui| self.sidebar(ui, has_other));
-        let page = egui::CentralPanel::default().show(ctx, |ui| self.central(ui)).response.rect;
+        egui::SidePanel::left("pages")
+            .resizable(false)
+            .exact_width(theme::SIDEBAR_WIDTH)
+            .show(ctx, |ui| self.sidebar(ui, has_other));
+        let content = egui::Frame::central_panel(&ctx.style()).inner_margin(theme::CONTENT_MARGIN);
+        let page = egui::CentralPanel::default().frame(content).show(ctx, |ui| self.central(ui)).response.rect;
         self.toasts(ctx, page);
         // A field to scroll to that the page did not show (e.g. in a closed section) is dropped
         // after a few frames, so that it does not scroll later by surprise.
@@ -1167,7 +1382,11 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.process_actions(ctx);
+        // After the page: it may have switched the tab.
+        self.icons_tick(ctx);
         self.doc.refresh();
+        // What an installer that wants to close the window would drop.
+        self.session_end.set_state(unsaved_input(&self.doc, &self.raw, &self.state), self.saving);
     }
 }
 

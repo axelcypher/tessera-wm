@@ -57,7 +57,7 @@ pub(crate) const DEFAULT_SDK: &str = "http://localhost:54235";
 pub(crate) const SESSION_PATHS: [&str; 2] = ["/razer/chromasdk", "/razer/chromasdkapp"];
 /// Unchanged colours are re-sent this many times after a session starts.
 const WARMUP_REFRESHES: u32 = 3;
-const WARMUP_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const WARMUP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The LED arrangement of a device category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +211,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: u32::try_from(shape.leds()).ok(),
             error: link.error.clone(),
+            controller: None,
         };
         if link.state == ConnectionState::Connected
             && let Some((_, e)) = errors.iter().find(|(d, _)| *d == device)

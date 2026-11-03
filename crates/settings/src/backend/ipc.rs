@@ -40,8 +40,8 @@ impl DaemonStatus {
 /// Error text of a failed request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IpcError {
-    /// The service is not running.
-    #[error("{0} is not running")]
+    /// The service is not running (in the IPC namespace of this process, if it has one).
+    #[error("{0} is not running{note}", note = namespace_note())]
     NotRunning(&'static str),
     /// The service did not answer in time.
     #[error("{0} did not answer in time")]
@@ -58,6 +58,17 @@ fn label(service: &str) -> &'static str {
     if service == SERVICE_FX { "tessera-fx" } else { "Tessera" }
 }
 
+/// ` in the IPC namespace "<name>" (TESSERA_IPC_NAMESPACE)` while the endpoints of this process
+/// are in a namespace ([`tessera_ipc::namespace_note`]), otherwise nothing: for the messages that
+/// say a service is not running. The tests isolate first, so that asking does not fix the standard
+/// endpoints.
+#[must_use]
+pub fn namespace_note() -> String {
+    #[cfg(test)]
+    let _ = tessera_ipc::isolate();
+    tessera_ipc::namespace_note()
+}
+
 /// Sends one request and waits at most `timeout` for the answer.
 fn request<Q: serde::Serialize>(service: &'static str, request: &Q, timeout: Duration) -> Result<Response, IpcError> {
     let map = |e: ClientError| match e {
@@ -65,6 +76,12 @@ fn request<Q: serde::Serialize>(service: &'static str, request: &Q, timeout: Dur
         ClientError::Timeout { .. } => IpcError::Timeout(label(service)),
         other => IpcError::Other(other.to_string()),
     };
+    // The tests never reach a Tessera that runs on this machine: their endpoints are in a random
+    // namespace (`tessera_ipc::isolate`), where nothing runs unless a test serves it.
+    #[cfg(test)]
+    if tessera_ipc::isolate().is_none() {
+        return Err(IpcError::Other("the test process is not isolated from a running Tessera".into()));
+    }
     let mut client = Client::connect(service, CONNECT_TIMEOUT).map_err(map)?;
     client.set_timeout(Some(timeout)).map_err(map)?;
     client.request(request).map_err(map)
@@ -115,6 +132,15 @@ pub fn community_status() -> Result<tessera_config::community::CommunityStatus, 
     }
 }
 
+/// What the daemon does with the desktop icons.
+pub fn desktop_icons_status() -> Result<tessera_config::desktop_icons::DesktopIconsStatus, IpcError> {
+    match request(SERVICE_DAEMON, &Request::DesktopIcons, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => serde_json::from_value(value).map_err(|e| IpcError::Other(e.to_string())),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
 /// Asks the daemon to check for a new version of the community rules (it answers at once).
 pub fn update_community_rules() -> Result<Option<String>, IpcError> {
     into_text(request(SERVICE_DAEMON, &Request::UpdateCommunityRules, DEFAULT_IO_TIMEOUT)?)
@@ -142,17 +168,31 @@ pub fn fx_packages(kind: PackageKind) -> Result<serde_json::Value, IpcError> {
     }
 }
 
+/// The RGB canvas of the FX service for the live preview of the device layout (`rgb-preview`:
+/// monitors, canvas frame and image, devices with their geometry).
+pub fn rgb_preview() -> Result<serde_json::Value, IpcError> {
+    match request(SERVICE_FX, &FxRequest::RgbPreview, DEFAULT_IO_TIMEOUT)? {
+        Response::Json { value } => Ok(value),
+        Response::Error { message } => Err(IpcError::Remote(message)),
+        other => Err(IpcError::Other(format!("unexpected answer {other:?}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The tests use endpoints of their own (see `request`): nothing answers there, even when
+    /// Tessera runs on this machine. `tests/ipc_isolation.rs` serves a test daemon there.
     #[test]
     fn not_running_is_detected_quickly() {
-        // No daemon runs in the test environment (the endpoint is per user, so a developer's
-        // running daemon would answer instead; both outcomes are valid states).
-        let status = ping();
-        assert!(matches!(status, DaemonStatus::NotRunning | DaemonStatus::Running { .. }), "{status:?}");
+        let started = std::time::Instant::now();
+        assert_eq!(ping(), DaemonStatus::NotRunning);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         assert!(!DaemonStatus::NotRunning.is_running());
+        assert_eq!(fx_packages(PackageKind::Effects), Err(IpcError::NotRunning("tessera-fx")));
+        let namespace = tessera_ipc::isolate().unwrap();
+        assert!(tessera_ipc::endpoint(SERVICE_DAEMON).contains(namespace));
     }
 
     #[test]

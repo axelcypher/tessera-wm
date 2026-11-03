@@ -1,7 +1,7 @@
 //! Community application rules: the background updater.
 //!
 //! komorebi's community-maintained `applications.json` (see [`tessera_config::community`]) is
-//! downloaded on the **updater thread**, never on the manager thread:
+//! downloaded, converted and compiled on the **updater thread**, never on the manager thread:
 //!
 //! * at start, once the cache is older than `[community_rules] interval_hours` (after a short
 //!   delay, so that the network is up after logging in), then every interval;
@@ -10,26 +10,32 @@
 //! * HTTPS only, at most [`MAX_DOWNLOAD_SIZE`] bytes, with timeouts; failures are retried with a
 //!   growing delay ([`retry_delay`]).
 //!
-//! A download is only accepted if it converts into rules; it is then written atomically to the
-//! cache file (`community-rules.json` in the data directory) and handed to the manager
-//! ([`Msg::CommunityRules`]), which converts it with the current `exclude` list and applies the
-//! rules as the layer below the configured rules. A failed or invalid download keeps the last
+//! A download is only accepted if it converts into rules within the limits of the community rules
+//! ([`tessera_config::community::BUDGET`]); it is then written atomically to the cache file
+//! (`community-rules.json` in the data directory). The thread converts the file with the
+//! `exclude` list, compiles the rules once and hands the compiled layer to the manager
+//! ([`Msg::CommunityRules`] with a [`Prepared`]); the manager only swaps it in, and reloads,
+//! runtime rules and restarts reuse it. The cache is read and compiled the same way at start,
+//! and a cache that exceeds the limits is not used. A failed or invalid download keeps the last
 //! good cache; without network the cache is used; without a cache Tessera runs without community
 //! rules until a download succeeds.
 //!
-//! The scheduling is a pure function of wall clock times ([`next_check`]); the HTTP client is a
-//! trait ([`Http`]), WinHTTP on Windows (`crate::win::http`).
+//! The scheduling is a pure function of wall clock times ([`next_check`]); the HTTP client
+//! ([`Http`], WinHTTP on Windows: `crate::win::http`) and the clock ([`Clock`]) are traits.
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use tessera_config::community::{
-    self, CACHE_VERSION, Cache, CommunityRulesConfig, CommunityStatus, MAX_DOWNLOAD_SIZE, count_entries,
+    self, CACHE_VERSION, Cache, CommunityRulesConfig, CommunityStatus, Compiled, MAX_DOWNLOAD_SIZE, Overridden,
+    Overrides, Uncovered, count_entries,
 };
-use tessera_core::rules::Rule;
+use tessera_core::rules::{Rule, RuleLayer, RuleSet};
 
 use crate::msg::Msg;
 use crate::store::{self, Durability};
@@ -38,8 +44,12 @@ use crate::store::{self, Durability};
 pub const FIRST_RETRY_SECS: u64 = 120;
 /// Longest delay between retries (it is never longer than the interval either).
 pub const MAX_RETRY_SECS: u64 = 6 * 3600;
-/// Delay of the first check after the daemon started (the network may not be up yet).
+/// Delay of the first check after the daemon started with a cache that is due (the network may
+/// not be up yet; the cache is in use meanwhile).
 pub const STARTUP_DELAY_SECS: u64 = 15;
+/// Delay of the first check after the daemon started without a usable cache (the windows that
+/// are open already follow the rules once they arrive, see `WindowManager::set_community_layer`).
+pub const FIRST_START_DELAY_SECS: u64 = 3;
 /// Longest time the updater sleeps without looking at the clock again (the monotonic clock may
 /// stand still while the computer sleeps).
 const MAX_SLEEP: Duration = Duration::from_secs(15 * 60);
@@ -116,6 +126,27 @@ pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// The updater's clock (a fake in tests).
+pub trait Clock: Send {
+    /// The current Unix time in seconds.
+    fn now(&self) -> u64;
+
+    /// Longest time the updater waits without looking at the clock again.
+    fn max_sleep(&self) -> Duration {
+        MAX_SLEEP
+    }
+}
+
+/// The system clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> u64 {
+        unix_now()
+    }
+}
+
 /// Delay before the retry after `failures` failed checks in a row: 2 minutes, doubled for every
 /// further failure, at most 6 hours and never longer than the interval.
 #[must_use]
@@ -172,8 +203,43 @@ pub enum Checked {
     Failed(String),
 }
 
-/// The updater's state: configuration, cache metadata, failures and status. Everything except
-/// [`Updater::check`] is free of input and output beyond the cache file.
+/// The community rules ready to apply: converted with the configuration and compiled on the
+/// updater thread, with what the status reports about them.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    /// Increases with every new version handed to the manager (0: none yet).
+    pub generation: u64,
+    /// The compiled rules (empty while disabled, without a cache or with the cache of another
+    /// address).
+    pub layer: Arc<RuleLayer>,
+    /// Applications in the file.
+    pub entries: usize,
+    /// Rules left out because of `exclude`.
+    pub excluded: usize,
+    /// Rules that could not be converted or exceed the limits.
+    pub skipped: Vec<String>,
+    /// Community rules the configured rules override.
+    pub overridden: Vec<Overridden>,
+    /// Community `ignore`s that configured rules for the same application do not cover.
+    pub uncovered: Vec<Uncovered>,
+    /// Rules added and removed compared with the previous version.
+    pub added: usize,
+    /// See [`Self::added`].
+    pub removed: usize,
+    /// What led to it (logged): `cache`, `download` or `configuration`.
+    pub source: &'static str,
+}
+
+/// A cached file compiled with an `exclude` list.
+#[derive(Debug)]
+struct Memo {
+    text: String,
+    exclude: Vec<String>,
+    compiled: Result<Arc<Compiled>, String>,
+}
+
+/// The updater's state: configuration, cache metadata, failures, status and the compiled rules.
+/// Everything except [`Updater::check`] is free of input and output beyond the cache file.
 #[derive(Debug)]
 pub struct Updater<H: Http> {
     http: H,
@@ -184,19 +250,43 @@ pub struct Updater<H: Http> {
     last_failure: Option<u64>,
     not_before: u64,
     status: CommunityStatus,
+    /// The configured rules (to report the community rules they override).
+    user_rules: Vec<Rule>,
+    /// The last compilation (the download is compiled when it is validated, and used as is).
+    memo: Option<Memo>,
+    /// What [`Self::prepare`] produced last.
+    prepared: Arc<Prepared>,
 }
 
 impl<H: Http> Updater<H> {
-    /// Creates the updater and reads the cache. `now`: the current Unix time (the first check
-    /// waits [`STARTUP_DELAY_SECS`]).
+    /// Creates the updater, removes temporary files an interrupted write left behind, reads the
+    /// cache and compiles it (a cache that cannot be used is downloaded again). `now`: the current
+    /// Unix time (the first check waits [`STARTUP_DELAY_SECS`], or [`FIRST_START_DELAY_SECS`]
+    /// without a usable cache).
     pub fn new(http: H, cache_path: PathBuf, config: CommunityRulesConfig, now: u64) -> Self {
-        let cache = match community::load_cache(&cache_path) {
+        let stale = store::remove_stale_temp_files(&cache_path);
+        if stale > 0 {
+            tracing::info!(files = stale, "community rules: removed temporary files of an interrupted write");
+        }
+        let mut cache = match community::load_cache(&cache_path) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("community rules: {e}; downloading them again");
                 None
             }
         };
+        let mut memo = None;
+        if let Some(c) = cache.as_ref().filter(|c| c.is_from(&config.url)) {
+            let compiled = community::compile(&c.text, &config.exclude).map(Arc::new);
+            if let Err(e) = &compiled {
+                tracing::warn!("community rules: the cached file cannot be used ({e}); downloading it again");
+                cache = None;
+            } else {
+                memo = Some(Memo { text: c.text.clone(), exclude: config.exclude.clone(), compiled });
+            }
+        }
+        let usable = cache.as_ref().is_some_and(|c| c.is_from(&config.url));
+        let delay = if usable { STARTUP_DELAY_SECS } else { FIRST_START_DELAY_SECS };
         let status = CommunityStatus { cache_file: cache_path.display().to_string(), ..CommunityStatus::default() };
         let mut updater = Self {
             http,
@@ -205,8 +295,11 @@ impl<H: Http> Updater<H> {
             cache,
             failures: 0,
             last_failure: None,
-            not_before: now.saturating_add(STARTUP_DELAY_SECS),
+            not_before: now.saturating_add(delay),
             status,
+            user_rules: Vec::new(),
+            memo,
+            prepared: Arc::default(),
         };
         updater.refresh_status(now);
         updater
@@ -248,7 +341,12 @@ impl<H: Http> Updater<H> {
         self.refresh_status(now);
     }
 
-    /// The status (without the manager's part: rules, entries, exclusions).
+    /// Sets the configured rules (the status lists the community rules they override).
+    pub fn set_user_rules(&mut self, rules: Vec<Rule>) {
+        self.user_rules = rules;
+    }
+
+    /// The status (without the parts that describe the rules applied: see [`Prepared`]).
     #[must_use]
     pub fn status(&self) -> CommunityStatus {
         self.status.clone()
@@ -271,15 +369,26 @@ impl<H: Http> Updater<H> {
         self.status.checking = true;
     }
 
-    /// Checks for a new version now (whether due or not) and updates the cache.
+    /// Checks for a new version now (whether due or not) and updates the cache. A failure of a
+    /// check that was not due yet (`tesserac rules update`) is reported but does not count for
+    /// the back-off of the regular checks.
     pub fn check(&mut self, now: u64) -> Checked {
+        let due = self.due(now).is_some_and(|d| d <= now);
         let result = self.fetch(now);
+        self.finish(now, due, &result);
+        result
+    }
+
+    /// Records the end of a check (also one that ended with an internal error).
+    fn finish(&mut self, now: u64, due: bool, result: &Checked) {
         self.status.checking = false;
         self.status.checks += 1;
-        match &result {
+        match result {
             Checked::Failed(e) => {
-                self.failures = self.failures.saturating_add(1);
-                self.last_failure = Some(now);
+                if due {
+                    self.failures = self.failures.saturating_add(1);
+                    self.last_failure = Some(now);
+                }
                 self.status.last_error = Some(e.clone());
                 self.status.last_error_at = Some(now);
             }
@@ -290,9 +399,11 @@ impl<H: Http> Updater<H> {
                 self.status.last_error_at = None;
             }
         }
-        self.not_before = 0;
+        if due || !matches!(result, Checked::Failed(_)) {
+            // A failed early check leaves the start-up delay as it is.
+            self.not_before = 0;
+        }
         self.refresh_status(now);
-        result
     }
 
     fn fetch(&mut self, now: u64) -> Checked {
@@ -328,10 +439,20 @@ impl<H: Http> Updater<H> {
                     Ok(t) => t.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(t),
                     Err(_) => return Checked::Failed("the file is not UTF-8 text".into()),
                 };
-                if let Err(e) = community::convert(&text, &[]) {
-                    return Checked::Failed(format!("the downloaded file was rejected: {e}"));
-                }
                 let unchanged = self.usable_cache().is_some_and(|c| c.text == text);
+                if !unchanged {
+                    // Validated within the limits, and compiled for use at the same time.
+                    match community::compile(&text, &self.config.exclude) {
+                        Ok(compiled) => {
+                            self.memo = Some(Memo {
+                                text: text.clone(),
+                                exclude: self.config.exclude.clone(),
+                                compiled: Ok(Arc::new(compiled)),
+                            });
+                        }
+                        Err(e) => return Checked::Failed(format!("the downloaded file was rejected: {e}")),
+                    }
+                }
                 let cache = Cache {
                     version: CACHE_VERSION,
                     source: url,
@@ -357,13 +478,104 @@ impl<H: Http> Updater<H> {
         let data = serde_json::to_vec_pretty(cache).map_err(std::io::Error::other)?;
         store::write_atomic(&self.cache_path, &data, Durability::Durable)
     }
+
+    /// The cache converted with the configuration and compiled (reused while the cache and
+    /// `exclude` stay the same). `None` while disabled or without a usable cache.
+    fn compiled(&mut self) -> Option<Result<Arc<Compiled>, String>> {
+        if !self.config.enabled {
+            return None;
+        }
+        let text = self.usable_cache()?.text.clone();
+        let fresh = self.memo.as_ref().is_some_and(|m| m.text == text && m.exclude == self.config.exclude);
+        if !fresh {
+            let compiled = community::compile(&text, &self.config.exclude).map(Arc::new);
+            if let Err(e) = &compiled {
+                // Downloads are validated before they are cached: a damaged file.
+                tracing::warn!("community rules: the cached file cannot be used: {e}");
+            }
+            self.memo = Some(Memo { text, exclude: self.config.exclude.clone(), compiled });
+        }
+        self.memo.as_ref().map(|m| m.compiled.clone())
+    }
+
+    /// Converts and compiles the cache for the configuration and the configured rules. Returns
+    /// the result if it differs from the last one (`source` says why, for the log).
+    pub fn prepare(&mut self, source: &'static str) -> Option<Arc<Prepared>> {
+        let compiled = match self.compiled() {
+            Some(Ok(c)) => Some(c),
+            Some(Err(_)) | None => None,
+        };
+        let layer = compiled.as_ref().map_or_else(Arc::default, |c| Arc::clone(&c.layer));
+        let (entries, excluded, skipped) = compiled.as_ref().map_or((0, 0, Vec::new()), |c| {
+            (c.converted.entries.len(), c.converted.excluded, c.converted.skipped.clone())
+        });
+        let Overrides { overridden, uncovered } = match (&compiled, self.user_rules.is_empty()) {
+            (Some(c), false) => match RuleSet::compile(&self.user_rules) {
+                Ok(user) => c.overrides(&user),
+                Err(_) => Overrides::default(),
+            },
+            _ => Overrides::default(),
+        };
+        let last = &self.prepared;
+        let last_rules: Vec<Rule> = last.layer.rules().cloned().collect();
+        let new_rules = compiled.as_ref().map(|c| c.converted.rules.as_slice()).unwrap_or_default();
+        // The same rules and the same exempt executables (`exclude` may change only those).
+        let same_rules = new_rules == last_rules.as_slice() && layer.exempt() == last.layer.exempt();
+        if same_rules
+            && entries == last.entries
+            && excluded == last.excluded
+            && skipped == last.skipped
+            && overridden == last.overridden
+            && uncovered == last.uncovered
+        {
+            return None;
+        }
+        let (added, removed) = diff(&last_rules, new_rules);
+        // The same rules keep the compiled layer the manager has (nothing is evaluated again).
+        let layer = if same_rules { Arc::clone(&last.layer) } else { layer };
+        let prepared = Arc::new(Prepared {
+            generation: last.generation + 1,
+            layer,
+            entries,
+            excluded,
+            skipped,
+            overridden,
+            uncovered,
+            added,
+            removed,
+            source,
+        });
+        self.prepared = Arc::clone(&prepared);
+        Some(prepared)
+    }
+
+    /// What [`Self::prepare`] produced last (generation 0: nothing yet).
+    #[must_use]
+    pub fn prepared(&self) -> Arc<Prepared> {
+        Arc::clone(&self.prepared)
+    }
 }
 
 /// Requests to the updater thread.
 #[derive(Debug)]
 enum Control {
-    Configure(CommunityRulesConfig),
+    /// The `[community_rules]` section and the configured rules.
+    Configure(CommunityRulesConfig, Vec<Rule>),
     CheckNow,
+}
+
+/// What the updater thread shares with its handle.
+#[derive(Debug, Default)]
+struct Shared {
+    status: Mutex<CommunityStatus>,
+    /// `Configure` requests handled (see [`Handle::status`]).
+    configured: AtomicU64,
+}
+
+impl Shared {
+    fn status(&self) -> std::sync::MutexGuard<'_, CommunityStatus> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Handle of the updater thread. Dropping it ends the thread (a download in progress finishes
@@ -371,67 +583,153 @@ enum Control {
 #[derive(Debug)]
 pub struct Handle {
     tx: Sender<Control>,
-    status: Arc<Mutex<CommunityStatus>>,
+    shared: Arc<Shared>,
+    /// `Configure` requests sent.
+    configures: AtomicU64,
+    /// The rules of the cache, compiled at start.
+    initial: Receiver<Arc<Prepared>>,
 }
+
+/// The error of requests to an updater thread that ended.
+pub const NOT_RUNNING: &str = "the community rules updater is not running";
 
 impl Handle {
-    /// Applies a changed `[community_rules]` section.
-    pub fn configure(&self, config: CommunityRulesConfig) {
-        let _ = self.tx.send(Control::Configure(config));
-    }
-
-    /// Checks for a new version now.
-    pub fn check_now(&self) {
-        if let Ok(mut s) = self.status.lock() {
-            s.checking = true;
+    /// Applies a changed `[community_rules]` section or changed configured rules: the thread
+    /// converts and compiles the rules again if needed and sends them to the manager.
+    pub fn configure(&self, config: CommunityRulesConfig, user_rules: Vec<Rule>) {
+        if self.tx.send(Control::Configure(config, user_rules)).is_ok() {
+            self.configures.fetch_add(1, Ordering::SeqCst);
         }
-        let _ = self.tx.send(Control::CheckNow);
     }
 
-    /// The updater's status.
+    /// Checks for a new version now. Fails if the thread ended.
+    pub fn check_now(&self) -> Result<(), String> {
+        // Marked while the status is locked: the thread cannot publish the end of the check
+        // before the mark.
+        let mut status = self.shared.status();
+        if self.tx.send(Control::CheckNow).is_err() {
+            return Err(NOT_RUNNING.to_owned());
+        }
+        status.checking = true;
+        Ok(())
+    }
+
+    /// The updater's status (`preparing` while configuration changes are being handled).
     #[must_use]
     pub fn status(&self) -> CommunityStatus {
-        self.status.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        let mut s = self.shared.status().clone();
+        s.preparing |= self.configures.load(Ordering::SeqCst) != self.shared.configured.load(Ordering::SeqCst);
+        s
+    }
+
+    /// Waits at most `timeout` for the rules of the cache (compiled when the thread starts).
+    #[must_use]
+    pub fn initial(&self, timeout: Duration) -> Option<Arc<Prepared>> {
+        self.initial.recv_timeout(timeout).ok()
     }
 }
 
-/// Starts the updater thread. New downloads are sent to the manager as [`Msg::CommunityRules`].
+/// Starts the updater thread with the system clock and no configured rules (see [`spawn_with`]).
 pub fn spawn(
     http: Box<dyn Http>,
     cache_path: PathBuf,
     config: CommunityRulesConfig,
     msg_tx: Sender<Msg>,
 ) -> std::io::Result<Handle> {
+    spawn_with(http, Box::new(SystemClock), cache_path, config, Vec::new(), msg_tx)
+}
+
+/// Starts the updater thread. It reads and compiles the cache first ([`Handle::initial`]), then
+/// sends every new version of the compiled rules to the manager as [`Msg::CommunityRules`].
+pub fn spawn_with(
+    http: Box<dyn Http>,
+    clock: Box<dyn Clock>,
+    cache_path: PathBuf,
+    config: CommunityRulesConfig,
+    user_rules: Vec<Rule>,
+    msg_tx: Sender<Msg>,
+) -> std::io::Result<Handle> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    let status = Arc::new(Mutex::new(CommunityStatus::default()));
-    let shared = Arc::clone(&status);
+    let (initial_tx, initial) = crossbeam_channel::bounded(1);
+    let shared = Arc::new(Shared::default());
+    shared.status().preparing = true;
+    let thread_shared = Arc::clone(&shared);
     std::thread::Builder::new().name("tessera-community-rules".into()).spawn(move || {
-        let updater = Updater::new(http, cache_path, config, unix_now());
-        run(updater, &rx, &shared, &msg_tx);
+        let shared = thread_shared;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut updater = Updater::new(http, cache_path, config, clock.now());
+            updater.set_user_rules(user_rules);
+            if let Err(e) = guarded(|| updater.prepare("cache")) {
+                tracing::error!("community rules: {e}");
+            }
+            let prepared = updater.prepared();
+            if prepared.generation > 0 {
+                let _ = msg_tx.send(Msg::CommunityRules(Arc::clone(&prepared)));
+            }
+            let _ = initial_tx.try_send(prepared);
+            run(updater, &*clock, &rx, &shared, &msg_tx);
+        }));
+        if let Err(panic) = result {
+            tracing::error!("community rules: the updater stopped after an internal error: {}", panic_message(&*panic));
+            let mut s = shared.status();
+            s.checking = false;
+            s.preparing = false;
+            s.next_check = None;
+            s.last_error = Some(format!("{NOT_RUNNING} (internal error)"));
+        }
     })?;
-    Ok(Handle { tx, status })
+    Ok(Handle { tx, shared, configures: AtomicU64::new(0), initial })
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Runs `f`, turning a panic into an error (the updater thread keeps running).
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|p| format!("internal error: {}", panic_message(&*p)))
 }
 
 fn run<H: Http>(
     mut updater: Updater<H>,
+    clock: &dyn Clock,
     rx: &Receiver<Control>,
-    shared: &Mutex<CommunityStatus>,
+    shared: &Shared,
     msg_tx: &Sender<Msg>,
 ) {
     let publish = |u: &Updater<H>| {
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = u.status();
+        *shared.status() = u.status();
+    };
+    let send = |prepared: Result<Option<Arc<Prepared>>, String>| match prepared {
+        Ok(Some(p)) => {
+            let _ = msg_tx.send(Msg::CommunityRules(p));
+        }
+        Ok(None) => {}
+        Err(e) => tracing::error!("community rules: {e}"),
     };
     let check = |u: &mut Updater<H>| {
         u.begin();
         publish(u);
-        match u.check(unix_now()) {
+        let now = clock.now();
+        let due = u.due(now).is_some_and(|d| d <= now);
+        let result = guarded(|| u.check(now)).unwrap_or_else(|e| {
+            let failed = Checked::Failed(e);
+            u.finish(now, due, &failed);
+            failed
+        });
+        match result {
             Checked::Updated(cache) => {
                 tracing::info!(entries = cache.entries, "community rules: downloaded a new version");
-                let _ = msg_tx.send(Msg::CommunityRules(cache));
+                send(guarded(|| u.prepare("download")));
             }
             Checked::Unchanged => tracing::debug!("community rules: no new version"),
             Checked::Failed(e) => {
-                let retry = u.due(unix_now()).map(|d| d.saturating_sub(unix_now()) / 60);
+                let now = clock.now();
+                let retry = u.due(now).map(|d| d.saturating_sub(now) / 60);
                 tracing::warn!(retry_in_minutes = ?retry, "community rules: the check failed: {e}");
             }
         }
@@ -439,48 +737,30 @@ fn run<H: Http>(
     };
     publish(&updater);
     loop {
-        let now = unix_now();
-        let wait =
-            updater.due(now).map_or(MAX_SLEEP, |due| Duration::from_secs(due.saturating_sub(now)).min(MAX_SLEEP));
+        let now = clock.now();
+        let max = clock.max_sleep();
+        let wait = updater.due(now).map_or(max, |due| Duration::from_secs(due.saturating_sub(now)).min(max));
         match rx.recv_timeout(wait) {
             Ok(Control::CheckNow) => check(&mut updater),
-            Ok(Control::Configure(config)) => {
-                updater.configure(config, unix_now());
+            Ok(Control::Configure(config, rules)) => {
+                updater.configure(config, clock.now());
+                updater.set_user_rules(rules);
+                send(guarded(|| updater.prepare("configuration")));
                 publish(&updater);
+                // After the rules were sent: a status asked for later (through the manager, which
+                // handles messages in order) describes them.
+                shared.configured.fetch_add(1, Ordering::SeqCst);
             }
             Err(RecvTimeoutError::Timeout) => {
-                if updater.due(unix_now()).is_some_and(|due| due <= unix_now()) {
+                let now = clock.now();
+                if updater.due(now).is_some_and(|due| due <= now) {
                     check(&mut updater);
                 } else {
-                    updater.refresh_status(unix_now());
+                    updater.refresh_status(now);
                     publish(&updater);
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
-        }
-    }
-}
-
-/// Converts the cached file with the configuration: the rules to apply (none while disabled or
-/// when the cache belongs to another address) and the status fields that describe them.
-#[must_use]
-pub fn rules_from(cache: Option<&Cache>, config: &CommunityRulesConfig) -> (Vec<Rule>, CommunityStatus) {
-    let mut status = CommunityStatus::default();
-    let Some(cache) = cache.filter(|c| config.enabled && c.is_from(&config.url)) else {
-        return (Vec::new(), status);
-    };
-    match community::convert(&cache.text, &config.exclude) {
-        Ok(c) => {
-            status.entries = c.entries.len();
-            status.rules = c.rules.len();
-            status.excluded = c.excluded;
-            status.skipped = c.skipped;
-            (c.rules, status)
-        }
-        Err(e) => {
-            // Downloads are validated before they are cached; this is a damaged file.
-            tracing::warn!("community rules: the cached file cannot be used: {e}");
-            (Vec::new(), status)
         }
     }
 }

@@ -109,6 +109,17 @@
         "watch_config": true
       }
     },
+    "desktop_icons": {
+      "description": "`[desktop_icons]`: opacity, hiding and auto-hiding of the desktop icons.",
+      "$ref": "#/$defs/DesktopIconsConfig",
+      "default": {
+        "auto_hide": false,
+        "auto_hide_delay": 5.0,
+        "fade": 0.2,
+        "hidden": false,
+        "opacity": 100
+      }
+    },
     "general": {
       "description": "`[general]`: focus, hiding and window placement behaviour.",
       "$ref": "#/$defs/GeneralSettings",
@@ -175,7 +186,7 @@
       }
     },
     "layouts": {
-      "description": "Custom column layouts, referenced as `custom:<name>`.",
+      "description": "Custom layouts of columns or rows, referenced as `custom:<name>`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/CustomLayout"
@@ -232,15 +243,18 @@
       "description": "`[stackbar]`: tab bars of stacked containers.",
       "$ref": "#/$defs/StackbarSettings",
       "default": {
-        "focused_background": "#89b4fa",
-        "focused_text": "#1e1e2e",
+        "corner_radius": 6.0,
+        "focused_background": "#6a4bf0",
+        "focused_text": "#ffffff",
         "font_family": "Segoe UI Variable Text",
-        "font_size": 12.0,
+        "font_size": 10.0,
+        "gap": 4,
         "height": 28,
         "mode": "on-stack",
+        "show_icons": true,
         "tab_width": 180,
-        "unfocused_background": "#313244",
-        "unfocused_text": "#cdd6f4"
+        "unfocused_background": "#1c1c20cc",
+        "unfocused_text": "#f2f2f5"
       }
     },
     "transparency": {
@@ -302,6 +316,7 @@
           "type": "integer",
           "format": "uint32",
           "default": 160,
+          "maximum": 2000,
           "minimum": 0
         },
         "easing": {
@@ -319,7 +334,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 60,
-          "minimum": 0
+          "maximum": 240,
+          "minimum": 1
         }
       },
       "additionalProperties": false
@@ -416,7 +432,9 @@
           "description": "Border width in logical pixels (0 = no border).",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 20.0,
+          "minimum": 0.0
         },
         "center": {
           "description": "Widgets in the centre, by name.",
@@ -432,7 +450,9 @@
           "description": "Corner radius in logical pixels.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "critical_color": {
           "description": "Colour of values above a widget's critical threshold.",
@@ -453,7 +473,9 @@
           "description": "Text font size in device independent pixels (1/96 inch, like `height`; 13 is about 10 pt).",
           "type": "number",
           "format": "float",
-          "default": 13.0
+          "default": 13.0,
+          "maximum": 72.0,
+          "minimum": 4.0
         },
         "foreground": {
           "description": "Default text colour.",
@@ -465,7 +487,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 32,
-          "minimum": 0
+          "maximum": 200,
+          "minimum": 16
         },
         "hide_on_fullscreen": {
           "description": "Hide the bar while a fullscreen application runs on its monitor.",
@@ -520,7 +543,9 @@
           "description": "Horizontal padding inside the bar.",
           "type": "number",
           "format": "float",
-          "default": 8.0
+          "default": 8.0,
+          "maximum": 200.0,
+          "minimum": 0.0
         },
         "position": {
           "description": "Monitor edge the bar is attached to.",
@@ -585,13 +610,17 @@
           "description": "Horizontal padding of each widget.",
           "type": "number",
           "format": "float",
-          "default": 8.0
+          "default": 8.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "widget_spacing": {
           "description": "Space between widgets in logical pixels.",
           "type": "number",
           "format": "float",
-          "default": 6.0
+          "default": 6.0,
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "widgets": {
           "description": "Widget instances (`[bar.widgets.<name>]`).",
@@ -676,7 +705,8 @@
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "maximum": 200,
+          "minimum": 16
         },
         "left": {
           "description": "Widgets on the left side.",
@@ -710,7 +740,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 0.0
         },
         "position": {
           "description": "Monitor edge.",
@@ -840,7 +872,9 @@
           "description": "Distance between the window and the overlay border (negative values overlap the window).",
           "type": "integer",
           "format": "int32",
-          "default": 0
+          "default": 0,
+          "maximum": 50,
+          "minimum": -50
         },
         "style": {
           "description": "Corner style of overlay borders.",
@@ -851,7 +885,9 @@
           "description": "Width of overlay borders in logical pixels.",
           "type": "integer",
           "format": "int32",
-          "default": 3
+          "default": 3,
+          "maximum": 50,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -916,27 +952,27 @@
       ]
     },
     "ColumnKind": {
-      "description": "The role of a column in a custom layout.",
+      "description": "The role of a column or row in a custom layout.",
       "oneOf": [
         {
-          "description": "The column that receives the first container (exactly one per layout).",
+          "description": "The column or row that receives the first container (exactly one per layout).",
           "type": "string",
           "const": "primary"
         },
         {
-          "description": "A column that receives a fixed number of containers (its capacity).",
+          "description": "A column or row that receives a fixed number of containers (its capacity).",
           "type": "string",
           "const": "secondary"
         },
         {
-          "description": "The column that receives all remaining containers (at most one per layout).",
+          "description": "The column or row that receives all remaining containers (at most one per layout).",
           "type": "string",
           "const": "tertiary"
         }
       ]
     },
     "ColumnSplit": {
-      "description": "How the containers inside a column are arranged.",
+      "description": "How the containers inside a column or row are arranged.",
       "oneOf": [
         {
           "description": "Containers are stacked on top of each other (horizontal dividers).",
@@ -953,7 +989,7 @@
     "Command": {
       "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
       "type": "string",
-      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load)(\\s.*)?$"
+      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|focus-window|exec|reload-configuration|stop|quick-save|quick-load|save|load|toggle-desktop-icons|show-desktop-icons|hide-desktop-icons)(\\s.*)?$"
     },
     "CommunityRulesConfig": {
       "description": "The `[community_rules]` section.",
@@ -965,7 +1001,7 @@
           "default": true
         },
         "exclude": {
-          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`, which skips the rules for that\nexecutable). Case-insensitive.",
+          "description": "Community entries that are not applied: application names as listed in the file (e.g.\n`\"Steam\"`) or executables (e.g. `\"steam.exe\"`). No community rule applies to the windows\nof an excluded executable or of the executables an excluded entry names, also no rule of\nanother entry that only looks at the class or title. A shared host process (named by\nseveral entries, or such as `ApplicationFrameHost.exe`) loses only the excluded entry's\nrules unless it is named itself. Case-insensitive.",
           "type": "array",
           "default": [],
           "items": {
@@ -977,7 +1013,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 24,
-          "minimum": 0
+          "maximum": 720,
+          "minimum": 1
         },
         "url": {
           "description": "HTTPS address of the community `applications.json`.",
@@ -1025,7 +1062,7 @@
           "$ref": "#/$defs/ColumnKind"
         },
         "split": {
-          "description": "How the containers inside the column are arranged.",
+          "description": "How the containers inside the column are arranged (default: on top of each other).",
           "$ref": "#/$defs/ColumnSplit",
           "default": "horizontal"
         },
@@ -1044,20 +1081,60 @@
       ]
     },
     "CustomLayout": {
-      "description": "A user defined column layout.",
+      "description": "A user defined layout of columns or rows.",
       "type": "object",
       "properties": {
         "columns": {
-          "description": "The columns, left to right.",
+          "description": "The columns, left to right. A layout has either `columns` or `rows`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/CustomColumn"
           }
+        },
+        "rows": {
+          "description": "The rows, top to bottom (for a monitor in portrait orientation). A layout has either\n`columns` or `rows`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomRow"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CustomRow": {
+      "description": "One row of a custom layout.",
+      "type": "object",
+      "properties": {
+        "capacity": {
+          "description": "Number of containers a secondary row holds (default 1). Ignored for other kinds.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "height": {
+          "description": "Height in percent of the work area. Rows without a height share the remaining space.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "kind": {
+          "description": "Role of the row.",
+          "$ref": "#/$defs/ColumnKind"
+        },
+        "split": {
+          "description": "How the containers inside the row are arranged (default: side by side).",
+          "$ref": "#/$defs/ColumnSplit",
+          "default": "vertical"
         }
       },
       "additionalProperties": false,
       "required": [
-        "columns"
+        "kind"
       ]
     },
     "DaemonSettings": {
@@ -1074,7 +1151,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 7,
-          "minimum": 0
+          "maximum": 365,
+          "minimum": 1
         },
         "notify_errors": {
           "description": "Show desktop notifications for configuration errors.",
@@ -1105,6 +1183,47 @@
           "description": "Reload the configuration automatically when the file changes.",
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "DesktopIconsConfig": {
+      "description": "The `[desktop_icons]` section.",
+      "type": "object",
+      "properties": {
+        "auto_hide": {
+          "description": "Fade the icons out after `auto_hide_delay` seconds without activity over the desktop; they\nfade in again when the mouse moves onto the visible desktop, the desktop gets the focus\n(a click, Win+D, an empty workspace), or a key, a click or the wheel is used while it has\nthe focus and the mouse rests on it.",
+          "type": "boolean",
+          "default": false
+        },
+        "auto_hide_delay": {
+          "description": "Seconds without activity over the desktop before the icons fade out (1–3600).",
+          "type": "number",
+          "format": "double",
+          "default": 5.0,
+          "maximum": 3600,
+          "minimum": 1
+        },
+        "fade": {
+          "description": "Duration of the fades in seconds (0–2; 0 switches at once).",
+          "type": "number",
+          "format": "double",
+          "default": 0.2,
+          "maximum": 2,
+          "minimum": 0
+        },
+        "hidden": {
+          "description": "Hide the desktop icons while Tessera runs (`toggle-desktop-icons` shows them again).\nThe shell's \"Show desktop icons\" setting stays as it is.",
+          "type": "boolean",
+          "default": false
+        },
+        "opacity": {
+          "description": "Opacity of the desktop icons in percent (10–100; 100 leaves them as Windows draws them).\nTo make them invisible, hide them (`hidden`, `hide-desktop-icons`).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 100,
+          "maximum": 100,
+          "minimum": 10
         }
       },
       "additionalProperties": false
@@ -1274,7 +1393,7 @@
           "default": true
         },
         "new_window": {
-          "description": "Whether new windows get their own container or join the focused stack (default `create`).",
+          "description": "Whether new windows get their own container or join the focused stack (default `create`;\non a workspace without tiling they always get their own).",
           "$ref": "#/$defs/NewWindowBehaviour",
           "default": "create"
         },
@@ -1292,13 +1411,16 @@
           "description": "Pixels a `resize-edge` command moves an edge.",
           "type": "integer",
           "format": "int32",
-          "default": 50
+          "default": 50,
+          "maximum": 2000,
+          "minimum": 1
         },
         "slow_start_delay_ms": {
           "description": "Delay before re-checking windows of applications with the `slow-start` option.",
           "type": "integer",
           "format": "uint64",
           "default": 400,
+          "maximum": 10000,
           "minimum": 0
         },
         "unmanaged_window_operation": {
@@ -1512,7 +1634,9 @@
           "description": "Inset applied to every container (the gap between two windows is twice this value).",
           "type": "integer",
           "format": "int32",
-          "default": 8
+          "default": 8,
+          "maximum": 500,
+          "minimum": 0
         },
         "cycle": {
           "description": "Layouts used by `cycle-layout`.",
@@ -1547,7 +1671,8 @@
           "type": "integer",
           "format": "uint",
           "default": 2,
-          "minimum": 0
+          "maximum": 8,
+          "minimum": 1
         },
         "smart_gaps": {
           "description": "No padding when a workspace shows a single container.",
@@ -1558,7 +1683,9 @@
           "description": "Inset applied to the work area.",
           "type": "integer",
           "format": "int32",
-          "default": 8
+          "default": 8,
+          "maximum": 500,
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -1595,6 +1722,16 @@
           "description": "At the positions listed in `leds` (relative to the rectangle).",
           "type": "string",
           "const": "custom"
+        },
+        {
+          "description": "Rows of `columns` LEDs, row by row from the top-left corner (an LED matrix panel).",
+          "type": "string",
+          "const": "matrix"
+        },
+        {
+          "description": "Every LED at the centre of the rectangle (a lamp or a single LED that shows one colour).",
+          "type": "string",
+          "const": "point"
         }
       ]
     },
@@ -1660,6 +1797,84 @@
         }
       ]
     },
+    "MediaBackground": {
+      "description": "An image or video as the background of a scene (`background = { image = \"…\" }` or\n`{ video = \"…\" }`). Exactly one of `image` and `video` is set.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "The colour around the picture (`contain`, `center`), behind transparent images, and\nshown while it cannot be shown and there is no `fallback`.",
+          "$ref": "#/$defs/Color",
+          "default": "#000000"
+        },
+        "fallback": {
+          "description": "A wallpaper package shown instead while the image or video cannot be shown (a missing\nfile, a missing codec, a damaged file). Without it, `color` is shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fit": {
+          "description": "How the picture fills the area: `\"cover\"` (default), `\"contain\"`, `\"stretch\"`,\n`\"center\"` or `\"tile\"`.",
+          "$ref": "#/$defs/MediaFit",
+          "default": "cover"
+        },
+        "image": {
+          "description": "An image file: PNG, JPEG, BMP, GIF (its first frame), TIFF or ICO, and WebP, HEIF, AVIF\nor JPEG XL where the codec is installed (decoded with the Windows Imaging Component). At\nmost 8192 pixels per side and 128 MiB. Absolute or relative to the folder of\n`tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "video": {
+          "description": "A video file that Windows can play (MP4 with H.264 everywhere; HEVC, VP9 or AV1 with\ntheir codec extensions), played in a loop without sound. Absolute or relative to the folder\nof `tessera.toml`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MediaFit": {
+      "description": "How an image or video fills its area",
+      "oneOf": [
+        {
+          "description": "fills the area, keeping the aspect ratio; the rest is cut off (alias \"fill\")",
+          "type": "string",
+          "const": "cover"
+        },
+        {
+          "description": "the whole picture, keeping the aspect ratio; color around it (alias \"fit\")",
+          "type": "string",
+          "const": "contain"
+        },
+        {
+          "description": "fills the area exactly; the aspect ratio is not kept",
+          "type": "string",
+          "const": "stretch"
+        },
+        {
+          "description": "at its own size, centred; color around it",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "repeated at its own size from the top-left corner",
+          "type": "string",
+          "const": "tile"
+        },
+        {
+          "description": "the same as \"cover\"",
+          "type": "string",
+          "const": "fill"
+        },
+        {
+          "description": "the same as \"contain\"",
+          "type": "string",
+          "const": "fit"
+        }
+      ]
+    },
     "MonitorMatch": {
       "description": "Criteria that identify a physical monitor. All given criteria must match.",
       "type": "object",
@@ -1678,6 +1893,7 @@
             "null"
           ],
           "format": "uint",
+          "maximum": 31,
           "minimum": 0
         },
         "name": {
@@ -2096,6 +2312,16 @@
           "description": "A Corsair liquid cooler (USB HID, see docs/rgb.md): a Hydro Platinum, Pro XT or iCUE Elite\nRGB (the LEDs of the pump head, and of the fans of the Platinum models), or a CoolIT-made\nH80i, H100i, H100i GT, H110i or H110i GT (the pump LED). The family follows from the\nproduct id.",
           "type": "string",
           "const": "corsair-hydro"
+        },
+        {
+          "description": "A HyperX microphone (USB HID, see docs/rgb.md): a QuadCast S or DuoCast (two LEDs: the\nupper and the lower zone) or a QuadCast 2 S (108 LEDs), driven through its LED controller.",
+          "type": "string",
+          "const": "hyperx-mic"
+        },
+        {
+          "description": "The RGB Fusion 2 controller of a Gigabyte mainboard (USB HID, see docs/rgb.md): one\ndevice per zone, an addressable D_LED header (`zone = \"D_LED1\"`, `led_count`) or a fixed\nzone of the board (`zone = \"LED1\"`, one colour); without `zone` the board's fixed zones.",
+          "type": "string",
+          "const": "gigabyte-fusion2"
         }
       ]
     },
@@ -2107,7 +2333,9 @@
           "description": "Global brightness (0.0–1.0).",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
         },
         "devices": {
           "description": "Explicitly configured devices.",
@@ -2140,7 +2368,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 30,
-          "minimum": 0
+          "maximum": 120,
+          "minimum": 1
         },
         "off_when_idle": {
           "description": "Turn LEDs off while the session is locked or the displays sleep.",
@@ -2192,24 +2421,48 @@
           "description": "Per-device brightness multiplier.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0
+        },
+        "columns": {
+          "description": "`layout = \"matrix\"`: LEDs per row (default: as many as make the matrix about square).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1
         },
         "enabled": {
           "description": "Drive this device.",
           "type": "boolean",
           "default": true
         },
+        "flip_x": {
+          "description": "Mirror the LED positions left to right inside the rectangle (before `rotation`), e.g. for\na device seen from behind.",
+          "type": "boolean"
+        },
+        "flip_y": {
+          "description": "Mirror the LED positions top to bottom inside the rectangle (before `rotation`).",
+          "type": "boolean"
+        },
         "gamma": {
           "description": "Gamma correction exponent.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 5.0,
+          "minimum": 0.1
         },
         "height": {
-          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Height on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.10000000149011612
+          "default": 0.10000000149011612,
+          "maximum": 4.0,
+          "minimum": 0.0
         },
         "host": {
           "description": "Host of a WLED, Nanoleaf or Govee device, or of an OpenRGB server.",
@@ -2231,13 +2484,14 @@
           ]
         },
         "led_count": {
-          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).",
+          "description": "WLED: number of LEDs (queried from the controller when omitted). Govee: number of\npoints sampled and averaged into the light's single colour (default 1, the centre).\nGigabyte Fusion 2 D_LED zones: the number of LEDs on the strip (at most 1024 on the ITE\n8297, 256 on the 5702, 5711 and 8950).",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "maximum": 10000,
+          "minimum": 1
         },
         "leds": {
           "description": "`layout = \"custom\"`: the position of every LED in LED order, `[x, y]` relative to the\nrectangle (`[0, 0]` = top-left corner, `[1, 1]` = bottom-right corner). LEDs beyond the\nlist sample the centre of the rectangle.",
@@ -2253,7 +2507,7 @@
           }
         },
         "match": {
-          "description": "OpenRGB: controller name to match (defaults to `name`). QMK, Roccat, Corsair Hydro: text\nmatched against the device's manufacturer and product name, or `vid:pid` in hex (e.g.\n`\"feed:6060\"`); without it, the first suitable device is used.",
+          "description": "OpenRGB: controller name to match (defaults to `name`); \"Name #2\" picks the second of\nseveral controllers called \"Name\" (as they are listed when added automatically). QMK,\nRoccat, Corsair Hydro, HyperX microphones, Gigabyte Fusion 2: text matched against the\ndevice's manufacturer and product name, or `vid:pid` in hex (e.g. `\"feed:6060\"`); without\nit, the first suitable device is used.",
           "type": [
             "string",
             "null"
@@ -2273,6 +2527,19 @@
           "maximum": 65535,
           "minimum": 0
         },
+        "position": {
+          "description": "Places the device on the desktop: the top-left corner `[x, y]` of its rectangle in\ndesktop pixels (the coordinates of the monitors in Windows, origin at the top-left corner\nof the primary monitor; negative left of and above it). Replaces `x`, `y`, `width` and\n`height`; needs `size`. The settings app's device layout writes it.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
         "razer_device": {
           "description": "Razer: device category.",
           "anyOf": [
@@ -2290,9 +2557,24 @@
           "default": false
         },
         "rotation": {
-          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical).",
+          "description": "Rotates the LED positions clockwise around the centre of the rectangle, in degrees\n(on the physical canvas, so a 90° turn of a horizontal strip makes it vertical). With\n`position` the whole device turns.",
           "type": "number",
-          "format": "float"
+          "format": "float",
+          "maximum": 360.0,
+          "minimum": -360.0
+        },
+        "size": {
+          "description": "With `position`: the size `[width, height]` of the device rectangle in desktop pixels,\nbefore `rotation`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
         },
         "token": {
           "description": "Nanoleaf: the auth token of the local OpenAPI (see docs/rgb.md for pairing).",
@@ -2307,25 +2589,31 @@
           "default": "#ffffff"
         },
         "width": {
-          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas).",
+          "description": "Width on the canvas (0.0–4.0; 1.0 = the whole canvas). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 4.0,
+          "minimum": 0.0
         },
         "x": {
-          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper).",
+          "description": "Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas,\nwhich covers the wallpaper). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": -1.0
         },
         "y": {
-          "description": "Vertical position of the top edge on the canvas (−1.0–2.0).",
+          "description": "Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`.",
           "type": "number",
           "format": "float",
-          "default": 0.0
+          "default": 0.0,
+          "maximum": 2.0,
+          "minimum": -1.0
         },
         "zone": {
-          "description": "OpenRGB: restrict to one zone of the controller.",
+          "description": "OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device\ndrives, `D_LED1`–`D_LED4` (an addressable header) or `LED1`–`LED8` (a fixed zone of the\nboard, one colour); without it the board's fixed zones.",
           "type": [
             "string",
             "null"
@@ -2465,6 +2753,13 @@
             }
           ]
         },
+        "scratchpad": {
+          "description": "Send the window to the scratchpad when Tessera manages it (floating, hidden until\n`toggle-scratchpad` shows it; a `geometry` sets its size and position when shown).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "slot": {
           "description": "Preferred container index within the layout (0 = main position).",
           "type": [
@@ -2473,6 +2768,13 @@
           ],
           "format": "uint",
           "minimum": 0
+        },
+        "stack": {
+          "description": "Stack group: a tiled window joins the stack of another window of the same group on its\nworkspace when Tessera places it (instead of getting a tile of its own).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sticky": {
           "description": "Keep the window visible on every workspace of its monitor (floating).",
@@ -2529,17 +2831,17 @@
           "const": "ignore"
         },
         {
-          "description": "Manage the window even if the default heuristics would not (tiled).",
+          "description": "Manage the window even if the default heuristics would not (empty title, tool window,\npopup, ...): tiled, or floating with a `geometry`, `sticky = true` or `scratchpad = true`.",
           "type": "string",
           "const": "manage"
         },
         {
-          "description": "Manage the window as a tiled window.",
+          "description": "Tile the window if the default heuristics manage it (`manage` takes windows the\nheuristics ignore).",
           "type": "string",
           "const": "tile"
         },
         {
-          "description": "Manage the window as a floating window.",
+          "description": "Manage the window as a floating window if the default heuristics manage it: popups, menus,\ntool and no-activate windows of the application stay unmanaged (`manage` with a\n`geometry` takes them as floating windows).",
           "type": "string",
           "const": "float"
         }
@@ -2572,6 +2874,18 @@
           "description": "Accepted for komorebi compatibility; has no effect.",
           "type": "string",
           "const": "border-overflow"
+        }
+      ]
+    },
+    "SceneBackground": {
+      "description": "The background of a scene: the name of a wallpaper package, or an image or a video",
+      "anyOf": [
+        {
+          "description": "The name of a wallpaper package",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/MediaBackground"
         }
       ]
     },
@@ -2644,18 +2958,26 @@
       ]
     },
     "StackbarSettings": {
-      "description": "Stackbar appearance.",
+      "description": "Stackbar appearance.\n\nThe tabs are drawn with per-pixel alpha: the alpha channel of every colour counts\n(`\"#1c1c20cc\"` is a translucent tab; alpha `00` makes a surface invisible, and clicks on it\nreach the window below). The defaults follow the dark palette of the settings app.",
       "type": "object",
       "properties": {
+        "corner_radius": {
+          "description": "Radius of the upper corners of the tabs in logical pixels (default 6; 0 = square).",
+          "type": "number",
+          "format": "float",
+          "default": 6.0,
+          "maximum": 100.0,
+          "minimum": 0.0
+        },
         "focused_background": {
-          "description": "Background colour of the focused window's tab.",
+          "description": "Background colour of the focused window's tab (in other stacks: the line below their\nvisible tab).",
           "$ref": "#/$defs/Color",
-          "default": "#89b4fa"
+          "default": "#6a4bf0"
         },
         "focused_text": {
           "description": "Text colour of the focused window's tab.",
           "$ref": "#/$defs/Color",
-          "default": "#1e1e2e"
+          "default": "#ffffff"
         },
         "font_family": {
           "description": "Font family of the tab titles.",
@@ -2663,40 +2985,79 @@
           "default": "Segoe UI Variable Text"
         },
         "font_size": {
-          "description": "Font size of the tab titles.",
+          "description": "Font size of the tab titles in points (default 10, about the size of the bar's text).",
           "type": "number",
           "format": "float",
-          "default": 12.0
+          "default": 10.0,
+          "maximum": 72.0,
+          "minimum": 4.0
+        },
+        "gap": {
+          "description": "Space between two tabs in logical pixels (default 4).",
+          "type": "integer",
+          "format": "int32",
+          "default": 4,
+          "maximum": 100,
+          "minimum": 0
         },
         "height": {
           "description": "Height in logical pixels.",
           "type": "integer",
           "format": "int32",
-          "default": 28
+          "default": 28,
+          "maximum": 200,
+          "minimum": 8
         },
         "mode": {
           "description": "When the stackbar is shown (default `on-stack`).",
           "$ref": "#/$defs/StackbarMode",
           "default": "on-stack"
         },
+        "show_icons": {
+          "description": "Show the program icon at the left of each tab (default `true`).",
+          "type": "boolean",
+          "default": true
+        },
         "tab_width": {
-          "description": "Width of each tab in logical pixels.",
+          "description": "Maximum width of each tab in logical pixels (tabs get narrower when they do not fit).",
           "type": "integer",
           "format": "int32",
-          "default": 180
+          "default": 180,
+          "maximum": 2000,
+          "minimum": 20
         },
         "unfocused_background": {
           "description": "Background colour of the other tabs.",
           "$ref": "#/$defs/Color",
-          "default": "#313244"
+          "default": "#1c1c20cc"
         },
         "unfocused_text": {
           "description": "Text colour of the other tabs.",
           "$ref": "#/$defs/Color",
-          "default": "#cdd6f4"
+          "default": "#f2f2f5"
         }
       },
       "additionalProperties": false
+    },
+    "TaskbarScope": {
+      "description": "The windows a taskbar widget shows.",
+      "oneOf": [
+        {
+          "description": "Every window, on every bar.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "The windows on the bar's monitor (managed windows on any of its workspaces).",
+          "type": "string",
+          "const": "monitor"
+        },
+        {
+          "description": "The windows of the monitor's focused workspace, plus the monitor's unmanaged, minimized,\nsticky and scratchpad windows.",
+          "type": "string",
+          "const": "workspace"
+        }
+      ]
     },
     "TimeOfDay": {
       "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
@@ -2810,7 +3171,8 @@
           "type": "integer",
           "format": "uint32",
           "default": 30,
-          "minimum": 0
+          "maximum": 240,
+          "minimum": 1
         },
         "max_render_height": {
           "description": "Upper limit of the internal render height in pixels (0 = no limit). Larger monitors\nrender at a lower internal resolution and are scaled up (a 4K monitor renders at 1080p\nwith the default), which keeps the GPU load of soft, shader-generated wallpapers\nindependent of the monitor resolution.",
@@ -2862,7 +3224,9 @@
           "description": "Internal render resolution relative to the monitor (0.1–1.0).",
           "type": "number",
           "format": "float",
-          "default": 1.0
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.1
         },
         "scenes": {
           "description": "Composed wallpapers: a background with image layers that follow the mouse.",
@@ -2881,8 +3245,8 @@
           }
         },
         "span": {
-          "description": "Render one wallpaper spanning all monitors instead of one per monitor.",
-          "type": "boolean",
+          "description": "How wallpapers are laid out over several monitors: `false` (or `\"monitor\"`) shows a\ncomplete wallpaper on every monitor, `\"desktop\"` one seamless canvas over all monitors\n(each renders its own part), `true` one window over the bounding box of all monitors\n(the original span mode).",
+          "$ref": "#/$defs/WallpaperSpan",
           "default": false
         },
         "widgets": {
@@ -2955,15 +3319,25 @@
             "$ref": "#/$defs/ParamValue"
           }
         },
+        "span": {
+          "description": "How this monitor takes part in spanning (overrides `[wallpaper] span` for this monitor):\n`\"desktop\"` joins the desktop canvas, `\"monitor\"` keeps a picture of its own. Not used\nwith `[wallpaper] span = true`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WallpaperSpan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "wallpaper": {
-          "description": "Name of the wallpaper package.",
+          "description": "Name of the wallpaper package or scene (empty or omitted: `default` and the schedule\ndecide, e.g. for an entry that only sets `span`).",
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
-        "monitor",
-        "wallpaper"
+        "monitor"
       ]
     },
     "WallpaperScene": {
@@ -2971,8 +3345,8 @@
       "type": "object",
       "properties": {
         "background": {
-          "description": "The background: the name of a wallpaper package.",
-          "type": "string"
+          "description": "The background: the name of a wallpaper package, or an image or a video\n(`{ image = \"…\" }`, `{ video = \"…\" }` with `fit`, `color`, `fallback`).",
+          "$ref": "#/$defs/SceneBackground"
         },
         "layers": {
           "description": "Image layers over the background, back to front (at most 4).",
@@ -2993,7 +3367,7 @@
           }
         },
         "params": {
-          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`).",
+          "description": "Parameter overrides of the background package (applied over\n`[wallpaper.params.<background>]`); with an image or video, of its `fallback`.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"
@@ -3069,6 +3443,23 @@
         }
       },
       "additionalProperties": false
+    },
+    "WallpaperSpan": {
+      "description": "How wallpapers are laid out over several monitors",
+      "anyOf": [
+        {
+          "description": "One canvas over the whole desktop, rendered per monitor (\"desktop\"), or a complete wallpaper per monitor (\"monitor\")",
+          "type": "string",
+          "enum": [
+            "desktop",
+            "monitor"
+          ]
+        },
+        {
+          "description": "true: one window over the bounding box of all monitors (the original span mode); false: a wallpaper per monitor",
+          "type": "boolean"
+        }
+      ]
     },
     "WallpaperWidget": {
       "description": "One widget on the wallpaper, `[[wallpaper.widgets]]`.\n\nWidgets are drawn over the wallpaper (over the image layers of a scene) at the monitor's full\nresolution. They pause with the wallpaper and never keep it from pausing.",
@@ -3321,7 +3712,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 20.0,
+          "minimum": 0.0
         },
         "command": {
           "description": "Command line of `custom` widgets (its first output line is shown).",
@@ -3336,7 +3729,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "critical": {
           "description": "Critical threshold (percent) for cpu/memory/disk/battery.",
@@ -3344,7 +3739,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "empty_format": {
           "description": "Workspaces widget: format of empty workspaces (default: `format`).",
@@ -3366,7 +3763,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 72.0,
+          "minimum": 4.0
         },
         "font_weight": {
           "description": "Text weight of this widget (default: normal).",
@@ -3422,6 +3821,16 @@
             "null"
           ]
         },
+        "icon_size": {
+          "description": "Taskbar widget: size of the program icons in logical pixels (default 16).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 8
+        },
         "icons": {
           "description": "Icons per state for `{icon}`: per layout name for `layout`, per workspace name for\n`workspaces`.",
           "type": [
@@ -3461,7 +3870,9 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "maximum": 90.0,
+          "minimum": -90.0
         },
         "location": {
           "description": "Weather widget: a place name, looked up once (instead of latitude and longitude).",
@@ -3476,7 +3887,9 @@
             "number",
             "null"
           ],
-          "format": "double"
+          "format": "double",
+          "maximum": 180.0,
+          "minimum": -180.0
         },
         "margin": {
           "description": "Extra space on both sides of the widget, outside its background.",
@@ -3484,7 +3897,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "max_length": {
           "description": "Truncate the text after this many characters.",
@@ -3573,7 +3988,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "path": {
           "description": "Disk widget: drive or mount path (default `C:\\`).",
@@ -3587,6 +4004,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "scope": {
+          "description": "Taskbar widget: which windows it shows (default `all`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskbarScope"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "step": {
@@ -3634,7 +4062,9 @@
             "number",
             "null"
           ],
-          "format": "float"
+          "format": "float",
+          "maximum": 100.0,
+          "minimum": 0.0
         },
         "week_numbers": {
           "description": "Clock: show ISO week numbers in the calendar popup.",
@@ -3779,6 +4209,11 @@
           "description": "A button that shows the hidden notification area icons.",
           "type": "string",
           "const": "tray"
+        },
+        {
+          "description": "The open windows as program icons, grouped by executable (like the taskbar).",
+          "type": "string",
+          "const": "taskbar"
         }
       ]
     },
@@ -3817,7 +4252,9 @@
             "integer",
             "null"
           ],
-          "format": "int32"
+          "format": "int32",
+          "maximum": 500,
+          "minimum": 0
         },
         "flip": {
           "description": "Mirroring applied to the layout.",
@@ -3861,7 +4298,9 @@
             "integer",
             "null"
           ],
-          "format": "int32"
+          "format": "int32",
+          "maximum": 500,
+          "minimum": 0
         }
       },
       "additionalProperties": false

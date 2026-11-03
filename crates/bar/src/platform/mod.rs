@@ -24,6 +24,7 @@ mod render;
 mod sampler;
 mod stats;
 mod system;
+mod tasks;
 mod tooltip;
 mod tray;
 mod util;

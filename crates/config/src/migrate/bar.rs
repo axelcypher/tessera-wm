@@ -102,7 +102,12 @@ impl Names {
 fn common_options(body: &Value, ctx: &str, kind: WidgetKind, report: &mut MigrationReport) -> WidgetConfig {
     let mut w = WidgetConfig::default();
     if let Some(secs) = body.get("data_refresh_interval").and_then(Value::as_f64) {
-        if secs.is_finite() && secs > 0.0 {
+        if !kind.uses("interval_ms") {
+            report.skipped(
+                SRC,
+                format!("{ctx}: data_refresh_interval: {} widgets have no update interval in Tessera", kind.name()),
+            );
+        } else if secs.is_finite() && secs > 0.0 {
             let min = if kind == WidgetKind::Custom { 1_000.0 } else { 100.0 };
             // Clamped to the valid range first; the cast cannot truncate.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -285,17 +290,22 @@ fn convert_position(value: &Value, cfg: &mut Config, report: &mut MigrationRepor
             format!("position: the bar starts at y = {y} px → position = \"top\", margin.top = {}", px(y)),
         );
     } else {
-        // The bottom edge of a monitor just below the bar, or the top edge of a monitor just
-        // above its start: whichever is closer.
+        // The top edge of a monitor below another one (the bar starts exactly at a common
+        // monitor height), unless the bar ends exactly at the bottom of a monitor; otherwise the
+        // bottom edge of its monitor (a floating bottom bar ends a few pixels above it, V3-N5).
+        // A floating bottom bar that starts exactly at a common height cannot be told from a bar
+        // at the top of a lower monitor (P4v4-N4): it becomes a top bar, and the report says how
+        // to change that.
         let bottom = edge_distance(|h| h - (y + height));
-        let top = edge_distance(|h| y - h);
-        if y < 0.0 || top.is_some_and(|t| bottom.is_none_or(|b| t < b)) {
+        let at_monitor_top = COMMON_HEIGHTS.iter().any(|h| (y - h).abs() < 0.5);
+        if y < 0.0 || (at_monitor_top && bottom.is_none_or(|b| b > 0.0)) {
             cfg.bar.position = BarPosition::Top;
             report.approximated(
                 SRC,
                 format!(
                     "position: start.y = {y} px is not taken for a margin ({screen} above or below the first one) \
-                     → position = \"top\"; set margin.top by hand if the bar was inset"
+                     → position = \"top\"; set margin.top by hand if the bar was inset, or position = \"bottom\" if \
+                     it floated above the bottom edge of its monitor"
                 ),
             );
         } else {
@@ -534,5 +544,18 @@ mod tests {
         // A real inset keeps its margin.
         let (cfg, _) = run(r#"{"position": {"start": {"x": 12, "y": 8}, "end": {"x": 1896, "y": 30}}}"#);
         assert_eq!((cfg.bar.margin.left, cfg.bar.margin.top), (12, 8));
+    }
+
+    /// V3-N5: a floating bottom bar on a 1080p (or 1440p) monitor ends a few pixels above the
+    /// bottom edge; it starts close to, but not exactly at, the height of a smaller monitor.
+    #[test]
+    fn floating_bottom_bars_stay_at_the_bottom() {
+        for (y, h) in [(1032, 32), (1052, 24), (1026, 50), (1030, 40), (1370, 50)] {
+            let json = format!(r#"{{"position": {{"start": {{"x": 0, "y": {y}}}, "end": {{"x": 1920, "y": {h}}}}}}}"#);
+            let (cfg, report) = run(&json);
+            assert_eq!(cfg.bar.position, BarPosition::Bottom, "start.y = {y}, height {h}\n{}", report.to_markdown());
+        }
+        let (cfg, _) = run(r#"{"position": {"start": {"x": 0, "y": 1048}, "end": {"x": 1920, "y": 32}}}"#);
+        assert_eq!(cfg.bar.position, BarPosition::Bottom);
     }
 }

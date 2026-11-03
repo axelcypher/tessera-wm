@@ -59,6 +59,20 @@ impl FetchPolicy {
         (!wait.is_zero()).then_some(wait)
     }
 
+    /// `None` if a request may be made now (see [`Self::wait`]), else when to read again: after a
+    /// failure when a refresh may request (see [`Self::wait`]: during a backoff longer than
+    /// [`MIN_REFETCH`] that is earlier than the next retry, P4v4-N3), otherwise when the regular
+    /// `interval` after the last forecast has passed. A refresh shortly after a forecast must not
+    /// turn into a request [`MIN_REFETCH`] later that the interval did not ask for (V3-N2).
+    #[must_use]
+    pub fn deferred(&self, now: Instant, interval: Duration) -> Option<Duration> {
+        let wait = self.wait(now)?;
+        match (self.last_failure, self.last_ok) {
+            (None, Some(ok)) => Some((ok + interval).saturating_duration_since(now).max(wait)),
+            _ => Some(wait),
+        }
+    }
+
     /// Records a successful request.
     pub fn succeeded(&mut self, now: Instant) {
         self.last_ok = Some(now);
@@ -357,6 +371,23 @@ mod tests {
         p.succeeded(t1 + MIN_REFETCH);
         assert_eq!(p.wait(t1 + 2 * MIN_REFETCH), None);
         assert!(p.wait(t1 + MIN_REFETCH + Duration::from_secs(1)).is_some());
+    }
+
+    /// V3-N2: a refresh a minute after a forecast shows that forecast again and reads next at
+    /// the regular interval, not five minutes later; after a failure the backoff decides.
+    #[test]
+    fn a_refresh_shortly_after_a_forecast_keeps_the_interval() {
+        let t0 = Instant::now();
+        let interval = Duration::from_secs(30 * 60);
+        let mut p = FetchPolicy::default();
+        assert_eq!(p.deferred(t0, interval), None, "the first request");
+        p.succeeded(t0);
+        let minute = Duration::from_secs(60);
+        assert_eq!(p.deferred(t0 + minute, interval), Some(interval - minute));
+        assert_eq!(p.deferred(t0 + MIN_REFETCH, interval), None, "a refresh after five minutes asks");
+        let t1 = t0 + interval;
+        p.failed(t1, interval);
+        assert_eq!(p.deferred(t1 + minute, interval), Some(FIRST_RETRY - minute));
     }
 
     #[test]

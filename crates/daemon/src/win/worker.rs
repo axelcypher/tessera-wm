@@ -11,19 +11,23 @@
 //! everything queued has run and reports the windows that still wait.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use tessera_common::desktop::IconChanges;
 use tessera_core::WindowId;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetLayeredWindowAttributes, GetWindowLongPtrW, GetWindowPlacement, IsIconic, IsWindow,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT, SW_SHOWMINNOACTIVE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT, WM_NULL,
-    WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
+    IsZoomed, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SendMessageTimeoutW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
+    ShowWindowAsync, WINDOWPLACEMENT, WM_NULL, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_LAYERED,
 };
 
+use super::icons::{ICONS_KEY, IconView, Published as IconsPublished};
+use crate::desktop_icons::Look;
 use crate::msg::Msg;
 use crate::style_queue::StyleQueue;
 
@@ -67,6 +71,20 @@ pub enum StyleCmd {
     },
     /// The window was destroyed: forget it.
     Forget(isize),
+    /// Give the desktop icon view a look (see [`crate::desktop_icons`]).
+    DesktopIcons {
+        /// The view is shown.
+        visible: bool,
+        /// Its opacity.
+        alpha: u8,
+    },
+    /// Undo what a previous instance changed on the desktop icon view.
+    ResetDesktopIcons {
+        /// It made the view layered.
+        layered: bool,
+        /// It hid the view.
+        hidden: bool,
+    },
 }
 
 impl StyleCmd {
@@ -78,6 +96,8 @@ impl StyleCmd {
             | Self::RestoreTitlebar { hwnd }
             | Self::RestoreToNormal { hwnd }
             | Self::Forget(hwnd) => hwnd,
+            // One key for the icon view, whatever its handle is now (Explorer restarts).
+            Self::DesktopIcons { .. } | Self::ResetDesktopIcons { .. } => ICONS_KEY,
         }
     }
 }
@@ -96,6 +116,8 @@ enum Job {
 #[derive(Debug, Clone)]
 pub struct StyleWorker {
     tx: Sender<Job>,
+    /// Tessera's changes to the desktop icon view in place (see `icons::changes`).
+    icons_changed: Arc<IconsPublished>,
 }
 
 impl std::fmt::Debug for Job {
@@ -112,8 +134,24 @@ impl StyleWorker {
     /// [`Msg::TitlebarRestored`].
     pub fn spawn(msg_tx: Sender<Msg>) -> std::io::Result<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx))?;
-        Ok(Self { tx })
+        let icons_changed = Arc::new(IconsPublished::default());
+        let changed = Arc::clone(&icons_changed);
+        std::thread::Builder::new().name("tessera-style".into()).spawn(move || run(&rx, &msg_tx, changed))?;
+        Ok(Self { tx, icons_changed })
+    }
+
+    /// Tessera's changes to the desktop icons still in place (after [`Self::flush`]: what
+    /// Explorer did not let the worker undo).
+    #[must_use]
+    pub fn icons_changed(&self) -> IconChanges {
+        super::icons::changes(&self.icons_changed)
+    }
+
+    /// What the icon view the worker knows looks like now (`None`: another view, a new one the
+    /// worker has not seen yet, or none). Only reads the window.
+    #[must_use]
+    pub fn icons_look(&self) -> Option<Look> {
+        super::icons::current_look(&self.icons_changed)
     }
 
     /// Queues a request (ignored if the thread is gone).
@@ -164,6 +202,8 @@ struct Worker<'a> {
     layered: HashSet<isize>,
     /// Windows whose title bar Tessera removed (only those get it back).
     captionless: HashSet<isize>,
+    /// The desktop icon view.
+    icons: IconView,
     msg_tx: &'a Sender<Msg>,
 }
 
@@ -203,6 +243,12 @@ impl Worker<'_> {
                 true
             }
             StyleCmd::RestoreToNormal { hwnd: raw } => restore_to_normal(raw),
+            StyleCmd::DesktopIcons { visible, alpha } => {
+                self.icons.apply(Look { visible, alpha }, PING_TIMEOUT_MS, self.msg_tx)
+            }
+            StyleCmd::ResetDesktopIcons { layered, hidden } => {
+                self.icons.reset(IconChanges { layered, hidden }, PING_TIMEOUT_MS)
+            }
             StyleCmd::Forget(raw) => {
                 self.layered.remove(&raw);
                 self.captionless.remove(&raw);
@@ -216,8 +262,9 @@ impl Worker<'_> {
     }
 }
 
-fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>) {
-    let mut worker = Worker { layered: HashSet::new(), captionless: HashSet::new(), msg_tx };
+fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>, icons_changed: Arc<IconsPublished>) {
+    let mut worker =
+        Worker { layered: HashSet::new(), captionless: HashSet::new(), icons: IconView::new(icons_changed), msg_tx };
     let mut queue: StyleQueue<isize, StyleCmd> = StyleQueue::default();
     loop {
         let job = if queue.is_empty() {
@@ -230,10 +277,26 @@ fn run(rx: &Receiver<Job>, msg_tx: &Sender<Msg>) {
                 queue.forget(raw);
                 worker.execute(StyleCmd::Forget(raw));
             }
+            // While Explorer does not respond, only the latest look of the icons waits (a fade
+            // would queue ten per step otherwise).
+            Ok(Job::Cmd(cmd @ StyleCmd::DesktopIcons { .. })) => {
+                queue.submit_latest(
+                    ICONS_KEY,
+                    cmd,
+                    |c| matches!(c, StyleCmd::DesktopIcons { .. }),
+                    |c| worker.execute(*c),
+                );
+            }
             Ok(Job::Cmd(cmd)) => queue.submit(cmd.hwnd(), cmd, |c| worker.execute(*c)),
             Ok(Job::Flush { deadline, done }) => {
                 queue.retry(|_, c| worker.execute(*c), || Instant::now() < deadline);
-                let _ = done.send(queue.waiting().collect());
+                if queue.waiting().any(|k| k == ICONS_KEY) {
+                    // Changes of the icon view still wait (Explorer does not respond, maybe with
+                    // the undoing of a previous instance's changes): any of them may be left.
+                    worker.icons.pending();
+                }
+                // The icon view is not a window of the answer (see `StyleWorker::icons_changed`).
+                let _ = done.send(queue.waiting().filter(|k| *k != ICONS_KEY).collect());
             }
             Err(RecvTimeoutError::Timeout) => queue.retry(|_, c| worker.execute(*c), || true),
             Err(RecvTimeoutError::Disconnected) => return,
@@ -353,6 +416,20 @@ fn restore_to_normal(raw: isize) -> bool {
         if GetWindowPlacement(h, &raw mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
             if !responsive(h) {
                 return false;
+            }
+            // While the window answered, its thread may have run a restore posted before (Tessera
+            // showed the window): writing the placement with `SW_SHOWMINNOACTIVE` now would
+            // minimize it again. Read its state again: restored meanwhile, it is left shown, and
+            // if the restore brought it back maximized, the maximization is ended like
+            // `WinPlatform::unmaximize_now` does.
+            if !IsIconic(h).as_bool() {
+                if IsZoomed(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+                }
+                return true;
+            }
+            if GetWindowPlacement(h, &raw mut placement).is_err() {
+                return true;
             }
             placement.flags &= !WPF_RESTORETOMAXIMIZED;
             placement.showCmd = SW_SHOWMINNOACTIVE.0 as u32;

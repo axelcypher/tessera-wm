@@ -29,7 +29,7 @@ Every [release](https://github.com/axelcypher/windowmanager/releases) has three 
 | File | Content |
 |---|---|
 | `Tessera-<version>-windows-x64.msi` | The installer. |
-| `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md` and the documentation (`docs\`). |
+| `Tessera-<version>-windows-x64.zip` | The portable archive: the same programs, plus `README.md`, `CHANGELOG.md`, `SECURITY.md` and the documentation (`docs\`). |
 | `SHA256SUMS.txt` | The SHA-256 checksums of both (see [Verifying a download](#verifying-a-download)). |
 
 Both contain the five programs, `LICENSE`, `THIRD-PARTY-NOTICES.html` (the licenses of the
@@ -69,9 +69,14 @@ protected your PC" → *More info* → *Run anyway*), and AppLocker or WDAC (App
 allow Tessera with path or hash rules, not with a publisher rule. The release workflow has an
 optional signing step for a certificate supplied as a `.pfx` file; publicly trusted code signing
 certificates issued since June 2023 keep their key in hardware or a cloud signing service and
-cannot be exported that way, so signing official builds will need such a service instead.
-Whether a file is signed shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or
-`NotSigned`).
+cannot be exported that way, so signing official builds will need such a service instead (what
+it takes is described in [releasing.md](releasing.md#code-signing)). Whether a file is signed
+shows `Get-AuthenticodeSignature .\tessera.exe` (`Valid` or `NotSigned`).
+
+**Version information:** every program carries a version resource (Explorer: *Properties →
+Details*; PowerShell: `(Get-Item .\tessera.exe).VersionInfo`): product *Tessera*, the
+manufacturer *Tessera contributors*, the product version (e.g. `0.2.0-rc.1`) and a numeric file
+version that equals the version of the MSI (`<major>.<minor>.<patch>.<build>`).
 
 **Checksums:** `SHA256SUMS.txt` lists the SHA-256 checksum of every file of the release. Check
 the files you downloaded with PowerShell (in the download folder):
@@ -88,6 +93,23 @@ Get-Content SHA256SUMS.txt | ForEach-Object {
 
 Every file must show `OK`. The checksums come from the same release page as the files: they
 detect a damaged download, not a tampered release.
+
+**Build provenance:** releases of the public repository carry a build provenance attestation
+for the zip and the MSI. Check it with the [GitHub CLI](https://cli.github.com/), naming the
+release workflow and the tag of the version you downloaded:
+
+```powershell
+gh attestation verify Tessera-0.2.0-windows-x64.msi --repo axelcypher/windowmanager `
+    --signer-workflow axelcypher/windowmanager/.github/workflows/release.yml `
+    --source-ref refs/tags/v0.2.0
+```
+
+This proves that the file was built by the release workflow of this repository from the commit
+of that tag. With `--repo` alone, the command only checks that some workflow of the repository
+attested the file.
+
+While the repository is private, releases have no attestation (see
+[releasing.md](releasing.md#build-provenance)).
 
 ### From source
 
@@ -133,18 +155,18 @@ In PowerShell, `msiexec` returns before it is done; to wait for it and get its e
 * **Machine wide configuration:** deploy `defaults.toml` and `policy.toml` into
   `C:\ProgramData\Tessera` after the MSI, which creates the folder with the right permissions
   (see [configuration.md](configuration.md#the-files-must-be-protected)).
-* **Start at login for all users:** the MSI does not enable autostart (users do that with
-  `tesserac enable-autostart`). To start Tessera for everyone, add it to the machine's Run key,
-  e.g. with a Group Policy Preference, an Intune script or:
+* **Start at login for all users:** the MSI does not enable autostart (users do that in the
+  settings application or with `tesserac autostart enable`). To start Tessera for everyone, add
+  it to the machine's Run key, e.g. with a Group Policy Preference, an Intune script or:
 
   ```powershell
   New-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Tessera `
     -PropertyType String -Value '"C:\Program Files\Tessera\tessera.exe"' -Force
   ```
 
-  Users cannot turn that entry off with `tesserac disable-autostart` (it only removes their own
-  entry). A user who also has their own entry is not affected: the second instance exits right
-  away ("already running").
+  Users cannot turn that entry off with `tesserac autostart disable` or the switch of the
+  settings application (both manage only the user's own entry). A user who also has their own
+  entry is not affected: the second instance exits right away ("already running").
 
 ## First start
 
@@ -162,14 +184,31 @@ Coming from komorebi? Run `tesserac migrate` instead of `quickstart` (see
 
 ## Start at login
 
+Turn on **Start Tessera when I sign in** on the **Daemon** page of the settings application, or
+use the command line:
+
 ```powershell
-tesserac enable-autostart                    # or: tesserac autostart enable
-tesserac enable-autostart --config D:\dotfiles\tessera.toml
+tesserac autostart enable                    # or: tesserac enable-autostart (komorebic name)
+tesserac autostart enable --config D:\dotfiles\tessera.toml
 tesserac autostart status
-tesserac disable-autostart
+tesserac autostart disable                   # or: tesserac disable-autostart
 ```
 
-This registers `tessera.exe` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+Both register the `tessera.exe` of this installation in
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (per user, no administrator rights needed).
+When the settings application edits another file than the default one (`--config`, e.g. opened
+from the tray of a Tessera started with `--config`), the switch registers that file. After
+moving the installation to another folder, the settings application shows that the entry still
+points to the old location; **Fix** (or `tesserac autostart enable` from the new location)
+updates it. `tesserac autostart status` points out such an entry as well.
+
+Windows replaces environment variables such as `%LOCALAPPDATA%` in a `REG_EXPAND_SZ` entry when
+it runs it, and Tessera reads entries the same way, so an entry written by a script with them is
+understood. That the Explorer does so in a plain `REG_SZ` entry as well (the kind `reg add` and
+most tools write) has been observed but not verified at a sign-in; Tessera assumes it, for the
+program and its arguments. For this reason a path that contains the name of a defined variable
+between `%` signs (a folder named `%USERNAME%`) cannot be registered: both commands refuse it,
+because the entry might start another file.
 
 ### Running elevated
 
@@ -178,10 +217,20 @@ To manage those as well, Tessera itself must run elevated. Use a scheduled task 
 Run key (from an elevated PowerShell):
 
 ```powershell
-tesserac disable-autostart
+tesserac autostart disable
 $exe = (Get-Command tessera.exe).Source
 schtasks /Create /TN "Tessera" /TR "`"$exe`"" /SC ONLOGON /RL HIGHEST /F
 ```
+
+Leave **Start Tessera when I sign in** in the settings application off then: with the Run key
+entry as well, two instances start at sign-in, and if that one is first, Tessera runs without
+administrator rights. The settings application and `tesserac autostart enable` point this out
+when they find such a task (in the root folder of the Task Scheduler, named `Tessera` or starting
+a `tessera.exe`; they only read the Task Scheduler), and so does `tesserac autostart status`
+while the Run key entry exists. Should the Task Scheduler list tasks there that your account may
+not read (for example one that another administrator account created), they are named as well,
+since one of them might be it. Whether Windows lists such tasks to your account at all has not
+been verified; if it does not, no note can point to them.
 
 While Tessera runs elevated, it starts every program — `exec` commands, the bar, the
 wallpaper/RGB service and the settings application — with your normal (unelevated) rights, as a
@@ -218,15 +267,38 @@ the old version first. The new version replaces the old one in the same folder.
   tesserac start
   ```
 
-* **If Tessera is running** when the installer replaces its files, Windows Installer asks it to
-  close through the Windows Restart Manager. *This path has not been verified on Windows yet;
-  until it has, stop Tessera before upgrading as shown above.* Tessera handles the request like
-  the end of a session: it restores every window and exits; the bar and the wallpaper/RGB
-  service close as well. The settings application does not react to it yet: close it before
-  upgrading. Tessera registers itself for this case, so Windows starts it again
-  when the installation is done (with the same `--config`, and the window arrangement of the
-  session is restored). With the full user interface Windows may first show which programs it
-  will close.
+* **If Tessera is running** when the installer replaces its files, Windows Installer asks the
+  programs to close through the Windows Restart Manager. *This path has not been verified with a
+  real upgrade on Windows yet; until it has, stop Tessera before upgrading as shown above.* The
+  programs handle the request (`ENDSESSION_CLOSEAPP`) like a regular stop:
+  * the window manager restores every window, saves the arrangement and exits, as with
+    `tesserac stop`;
+  * the bar gives its screen space back and exits;
+  * the wallpaper/RGB service releases the RGB devices (they return to their own lighting),
+    removes the wallpaper and exits;
+  * the settings application closes, unless it has unsaved changes: then it stays open and says
+    so. Save or discard the changes, close it, and choose to retry in the installer; a silent
+    installation cannot wait for that and ends as described in the next point.
+
+  The window manager and the settings application register themselves for this case, so
+  Windows starts them again when the installation is done (with the same `--config`; the window
+  manager restores the arrangement of the session and starts the new bar and wallpaper/RGB
+  service). With the full user interface Windows may first show which programs it will close.
+  To keep the installer from closing programs at all, pass `MSIRESTARTMANAGERCONTROL=Disable`;
+  files in use are then replaced at the next restart (exit code 3010, as below).
+
+  A *forced* shutdown does not wait for anyone: with `MSIRMSHUTDOWN=1` (the Restart Manager's
+  `RmForceShutdown`) Windows ends the settings application after about 30 seconds even when it
+  refused because of unsaved changes, and those changes are lost. Do not force it while someone
+  may be editing the settings; stop Tessera first instead.
+* **Another program's installer** may close only the bar or only the wallpaper/RGB service
+  through the Restart Manager, when it replaces a file that only this process has loaded. They
+  exit as on a regular stop (exit code 0), and the window manager, which keeps running, treats
+  that like any deliberate exit of a companion: it does not start them again by itself (see
+  [daemon.md](daemon.md#bar-and-fx-companions)), and neither registers itself with Windows for a
+  restart (only the window manager and the settings application do). The bar stays away and the
+  wallpaper and RGB effects stay off until the configuration changes or you choose *Restart bar
+  and FX* in the tray menu (or run `tesserac stop` and `tesserac start`).
 * **If Windows cannot close it** — Tessera runs in another user's session (several users signed
   in, Remote Desktop servers), or the installation runs as `SYSTEM` from a deployment tool — the
   installer replaces the files anyway: the old files are moved aside and deleted at the next
@@ -284,9 +356,10 @@ Stop Tessera and turn off its autostart (for every user who enabled it), then un
 
 ```powershell
 tesserac stop
-tesserac disable-autostart
+tesserac autostart disable
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
-# With the MSI file of the installed version:
+# With the MSI file of the installed build (every build has its own product code, so another
+# MSI file of the same version does not uninstall it):
 msiexec /x Tessera-0.1.0-windows-x64.msi /qn /norestart
 # Without it (any installed build):
 Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
@@ -302,7 +375,7 @@ logs and session state; remove those by hand if you no longer need them (see bel
 
 ```powershell
 tesserac stop
-tesserac disable-autostart
+tesserac autostart disable
 schtasks /Delete /TN "Tessera" /F 2>$null        # only if you created the elevated task
 Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Tessera"   # the executables
 ```

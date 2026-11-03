@@ -1,11 +1,14 @@
 //! Windows platform layer: process setup, the platform thread and the effect executor.
 
+mod app_icon;
 mod border;
 pub mod http;
+mod icons;
 pub mod info;
 mod mover;
 pub mod platform;
 mod stackbar;
+mod stackbar_paint;
 mod tray;
 pub mod ui;
 mod worker;
@@ -25,14 +28,11 @@ use windows::Win32::System::Console::{
     ATTACH_PARENT_PROCESS, AttachConsole, CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
     CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
 };
-use windows::Win32::System::Recovery::{
-    RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT, RegisterApplicationRestart,
-};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
-use windows::core::{BOOL, HSTRING, w};
+use windows::core::{BOOL, w};
 
 use crate::manager::{self, Exit, Manager, Options};
 use crate::msg::{Msg, StopSignal};
@@ -150,21 +150,10 @@ fn restart_arguments(opts: &StartOptions) -> Vec<String> {
 
 /// Registers Tessera with the Restart Manager, so that an installer that closes it to replace
 /// its files (an upgrade with the MSI) starts it again when it is done. Tessera closes on that
-/// request like at the end of a session, restoring every window. Crashes, hangs and reboots do
-/// not restart it: crash recovery and the autostart entry cover those.
+/// request the regular way, restoring every window (see `ui::end_session`). Crashes, hangs and
+/// reboots do not restart it: crash recovery and the autostart entry cover those.
 fn register_installer_restart(opts: &StartOptions) {
-    let line = restart_arguments(opts)
-        .iter()
-        .map(|a| tessera_common::process::quote_argument(a))
-        .collect::<Vec<_>>()
-        .join(" ");
-    // SAFETY: the string is NUL terminated and outlives the call.
-    let result = unsafe {
-        RegisterApplicationRestart(&HSTRING::from(line), RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT)
-    };
-    if let Err(e) = result {
-        tracing::debug!(error = %e, "cannot register for a restart by installers");
-    }
+    tessera_common::end_session::register_restart(&restart_arguments(opts));
 }
 
 /// Runs the daemon until it is stopped.
@@ -302,6 +291,25 @@ pub fn run(opts: StartOptions) -> ExitCode {
             tracing::error!("the manager thread panicked");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Serialises the tests that create GDI objects: the leak tests count them for the whole
+/// process.
+#[cfg(test)]
+pub(crate) fn gdi_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The GDI and USER objects of this process.
+#[cfg(test)]
+pub(crate) fn gui_objects() -> (u32, u32) {
+    use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
+    // SAFETY: pseudo handle of the own process.
+    unsafe {
+        let p = GetCurrentProcess();
+        (GetGuiResources(p, GR_GDIOBJECTS), GetGuiResources(p, GR_USEROBJECTS))
     }
 }
 

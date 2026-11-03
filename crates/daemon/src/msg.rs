@@ -109,8 +109,18 @@ pub enum Msg {
     CompanionExited,
     /// The title bar of a window was given back (see [`crate::platform::Platform::confirms_titlebars`]).
     TitlebarRestored(WindowId),
-    /// A new version of the community rules was downloaded (and cached).
-    CommunityRules(Box<tessera_config::community::Cache>),
+    /// The community rules compiled for the configuration, a new version of them, or what the
+    /// configured rules override changed (from the updater thread).
+    CommunityRules(std::sync::Arc<crate::community::Prepared>),
+    /// Activity over the desktop: the mouse moved over the visible desktop, or a key was typed
+    /// while the desktop has the focus (reported at most once per second, and only while
+    /// [`crate::platform::Platform::set_desktop_tracking`] asks for it).
+    DesktopActivity,
+    /// The taskbar was created (`TaskbarCreated`): Explorer started again, or rebuilt its taskbar
+    /// (after a DPI change, for example).
+    ShellRestarted,
+    /// What the platform found out about the desktop icon view.
+    DesktopIcons(crate::desktop_icons::IconsReport),
     /// Stop the daemon (logoff, shutdown, console close).
     Shutdown(&'static str),
 }

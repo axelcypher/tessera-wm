@@ -15,13 +15,18 @@
 
 pub mod bar;
 pub mod community;
+pub mod desktop_icons;
+pub mod desktop_space;
 pub mod fx;
 pub mod hotkey;
 mod load;
+pub mod media;
 pub mod migrate;
+pub mod openrgb;
 pub mod parallax;
 pub mod paths;
 pub mod policy;
+pub mod rgb_layout;
 pub mod trace;
 pub mod trust;
 mod validate;
@@ -42,6 +47,7 @@ use tessera_core::settings::{
 
 pub use bar::BarConfig;
 pub use community::CommunityRulesConfig;
+pub use desktop_icons::DesktopIconsConfig;
 pub use fx::{RgbConfig, WallpaperConfig};
 pub use hotkey::{Actions, Hotkey, HotkeySettings};
 pub use load::{
@@ -49,7 +55,7 @@ pub use load::{
     load_from_with_fallback, load_with_fallback, merge_tables, parse_str,
 };
 pub use policy::locked_setting_for;
-pub use validate::{Diagnostic, Severity, validate};
+pub use validate::{Diagnostic, Severity, validate, validate_with};
 
 /// The commented default configuration written by `tesserac init`.
 pub const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../assets/tessera.toml");
@@ -93,6 +99,7 @@ pub struct DaemonSettings {
     /// Log verbosity (the `TESSERA_LOG` environment variable overrides it).
     pub log_level: LogLevel,
     /// Number of daily log files to keep.
+    #[schemars(range(min = 1, max = 365))]
     pub log_retention_days: u32,
     /// Restore the window arrangement after a restart.
     pub restore_session: bool,
@@ -133,7 +140,7 @@ pub struct Config {
     pub general: GeneralSettings,
     /// `[layout]`: default layout, gaps and layout cycling.
     pub layout: LayoutSettings,
-    /// Custom column layouts, referenced as `custom:<name>`.
+    /// Custom layouts of columns or rows, referenced as `custom:<name>`.
     pub layouts: BTreeMap<String, CustomLayout>,
     /// `[border]`: focus borders.
     pub border: BorderSettings,
@@ -158,6 +165,8 @@ pub struct Config {
     pub bar: BarConfig,
     /// `[wallpaper]`: animated wallpapers.
     pub wallpaper: WallpaperConfig,
+    /// `[desktop_icons]`: opacity, hiding and auto-hiding of the desktop icons.
+    pub desktop_icons: DesktopIconsConfig,
     /// `[rgb]`: RGB device control.
     pub rgb: RgbConfig,
 }

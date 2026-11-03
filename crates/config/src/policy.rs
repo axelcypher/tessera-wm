@@ -8,7 +8,8 @@
 //!
 //! The rule: a command changes a setting when it changes a value the configuration file defines.
 //!
-//! * Global values (`general.*`) map to their key.
+//! * Global values (`general.*`) map to their key; so do the desktop icon commands
+//!   (`hide-desktop-icons`, ... change what `desktop_icons.hidden` sets).
 //! * Values of a workspace (`layout`, `flip`, `tiling`, paddings, its name, which monitor it is
 //!   on, whether it exists) are part of `[[monitors]]`; where a global key provides the default
 //!   for every workspace (`layout.default`, `layout.container_padding`,
@@ -54,6 +55,10 @@ pub const fn settings_changed_by(command: &Command) -> &'static [&'static str] {
         Command::ToggleFloatOverride => &["general.float_override"],
         Command::GlobalWorkAreaOffset(_) => &["general.global_work_area_offset"],
         Command::MonitorWorkAreaOffset(..) => MONITORS,
+        // The desktop icons: hiding them changes what `desktop_icons.hidden` sets.
+        Command::ShowDesktopIcons | Command::HideDesktopIcons | Command::ToggleDesktopIcons => {
+            &["desktop_icons.hidden"]
+        }
         // Rules.
         Command::AddRule { .. } | Command::ToggleTitleBars => RULES,
         // Workspace values: the [[monitors]] entry and the global default they override.
@@ -135,6 +140,7 @@ pub const fn settings_changed_by(command: &Command) -> &'static [&'static str] {
         | Command::SendToScratchpad
         | Command::ToggleScratchpad
         | Command::FocusApp(_)
+        | Command::FocusWindow(_)
         | Command::Exec(_)
         | Command::ReloadConfiguration
         | Command::Stop
@@ -286,6 +292,7 @@ mod tests {
         ("send-to-scratchpad", NONE),
         ("toggle-scratchpad", NONE),
         ("focus-app firefox.exe", NONE),
+        ("focus-window 0x1a2b", NONE),
         ("exec notepad.exe", NONE),
         ("reload-configuration", NONE),
         ("stop", NONE),
@@ -293,6 +300,9 @@ mod tests {
         ("quick-load", LAYOUT),
         ("save layout.json", NONE),
         ("load layout.json", LAYOUT),
+        ("show-desktop-icons", &["desktop_icons.hidden"]),
+        ("hide-desktop-icons", &["desktop_icons.hidden"]),
+        ("toggle-desktop-icons", &["desktop_icons.hidden"]),
     ];
 
     #[test]

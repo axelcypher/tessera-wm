@@ -41,6 +41,9 @@ pub enum CommandError {
     /// No managed window belongs to this executable.
     #[error("no window of '{0}' is managed")]
     NoSuchApp(String),
+    /// The window is not managed.
+    #[error("window {0} is not managed")]
+    NoSuchWindow(WindowId),
     /// The command must be handled by the daemon (the command name).
     #[error("'{0}' is handled by the daemon, not the window manager core")]
     DaemonCommand(&'static str),
@@ -526,6 +529,7 @@ impl WindowManager {
                 Ok(())
             }
             C::FocusApp(exe) => self.cmd_focus_app(exe),
+            C::FocusWindow(w) => self.cmd_focus_window(*w),
             // Handled above.
             C::TogglePause
             | C::ToggleFloatOverride
@@ -550,7 +554,10 @@ impl WindowManager {
             | C::QuickSave
             | C::QuickLoad
             | C::Save(_)
-            | C::Load(_) => Ok(()),
+            | C::Load(_)
+            | C::ShowDesktopIcons
+            | C::HideDesktopIcons
+            | C::ToggleDesktopIcons => Ok(()),
         }
     }
 
@@ -614,6 +621,7 @@ impl WindowManager {
         let start = self.rules.len();
         self.rules.push(&new).map_err(|e| CommandError::Invalid(e.to_string()))?;
         self.runtime_rules.push(new);
+        self.kept_noted.clear();
         let ids: Vec<WindowId> = self.windows.keys().copied().collect();
         for w in &ids {
             if let Some(m) = self.windows.get_mut(w) {
@@ -638,7 +646,7 @@ impl WindowManager {
     /// Replaces the runtime rules and re-evaluates managed windows. Rules decide how windows are
     /// managed when they appear; enforced workspace rules also move existing windows.
     fn set_runtime_rules(&mut self, runtime: Vec<crate::rules::Rule>, enforce: bool) -> Result<(), CommandError> {
-        let rules = super::compile_rules(&self.community_rules, &self.settings.rules, &runtime)
+        let rules = super::compile_rules(&self.community, &self.settings.rules, &runtime)
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
         self.runtime_rules = runtime;
         self.rules = rules;
@@ -1137,15 +1145,8 @@ impl WindowManager {
     fn cmd_toggle_float(&mut self) -> Result<(), CommandError> {
         match self.focused()? {
             Focused::Tiled { mi, wi, w, .. } => {
-                let current = self.window_rect(w).unwrap_or_default();
-                let area = self.monitor_area(mi);
-                let width = current.width.clamp(200, (area.width * 4 / 5).max(200));
-                let height = current.height.clamp(150, (area.height * 4 / 5).max(150));
-                let rect = area.centered(width, height);
-                self.detach_for_move(w);
-                self.applied.remove(&w);
+                self.float_tiled(w, mi, wi);
                 if let Some(ws) = self.ws_mut(mi, wi) {
-                    ws.floating.push(FloatingWindow { id: w, pending_rect: Some(rect) });
                     ws.focused_floating = Some(w);
                 }
             }
@@ -1163,6 +1164,21 @@ impl WindowManager {
         self.request_focus(None, false);
         self.changed("float");
         Ok(())
+    }
+
+    /// Takes a tiled window out of the layout: it floats on its workspace, centred, at its size
+    /// (at least 200 × 150, at most four fifths of the work area).
+    pub(super) fn float_tiled(&mut self, w: WindowId, mi: usize, wi: usize) {
+        let current = self.window_rect(w).unwrap_or_default();
+        let area = self.monitor_area(mi);
+        let width = current.width.clamp(200, (area.width * 4 / 5).max(200));
+        let height = current.height.clamp(150, (area.height * 4 / 5).max(150));
+        let rect = area.centered(width, height);
+        self.detach_for_move(w);
+        self.applied.remove(&w);
+        if let Some(ws) = self.ws_mut(mi, wi) {
+            ws.floating.push(FloatingWindow { id: w, pending_rect: Some(rect) });
+        }
     }
 
     fn cmd_toggle_maximize(&mut self) -> Result<(), CommandError> {
@@ -1234,9 +1250,12 @@ impl WindowManager {
         if self.windows.contains_key(&w) {
             return Ok(());
         }
+        let never = crate::rules::never_managed(&info);
         if self.try_manage(info, true) {
             self.focus_location_of(w);
             Ok(())
+        } else if let Some(reason) = never {
+            Err(CommandError::Invalid(format!("the foreground window is never managed: {reason}")))
         } else {
             Err(CommandError::Invalid("the foreground window cannot be managed (system or elevated window)".into()))
         }
@@ -1377,13 +1396,25 @@ impl WindowManager {
             return;
         }
         let Some(&w) = self.scratchpad.first() else { return };
-        let area = self.monitor_area(self.focused_monitor);
-        let width = self.settings.scratchpad.width.resolve(area.width);
-        let height = self.settings.scratchpad.height.resolve(area.height);
-        self.scratchpad_visible = Some(w);
-        self.queue_position(w, area.centered(width, height));
+        self.show_scratchpad(w);
         self.request_focus(Some(w), false);
         self.changed("scratchpad");
+    }
+
+    /// Makes a window of the scratchpad its visible window, on the focused monitor: with the
+    /// geometry of its `scratchpad = true` rule, else centred at the size of `[scratchpad]`.
+    pub(super) fn show_scratchpad(&mut self, w: WindowId) {
+        let area = self.monitor_area(self.focused_monitor);
+        let rule = self.windows.get(&w).map(|m| &m.rule).filter(|r| r.scratchpad);
+        let rect = match rule.and_then(|r| r.geometry.as_ref()) {
+            Some(g) => g.resolve(area),
+            None => area.centered(
+                self.settings.scratchpad.width.resolve(area.width),
+                self.settings.scratchpad.height.resolve(area.height),
+            ),
+        };
+        self.scratchpad_visible = Some(w);
+        self.queue_position(w, rect);
     }
 
     fn cmd_focus_app(&mut self, exe: &str) -> Result<(), CommandError> {
@@ -1400,16 +1431,30 @@ impl WindowManager {
             .find(|w| matches(w))
             .or_else(|| self.windows.keys().copied().find(|w| matches(w)))
             .ok_or_else(|| CommandError::NoSuchApp(exe.to_owned()))?;
+        self.focus_managed(target);
+        Ok(())
+    }
+
+    fn cmd_focus_window(&mut self, w: WindowId) -> Result<(), CommandError> {
+        if !self.windows.contains_key(&w) {
+            return Err(CommandError::NoSuchWindow(w));
+        }
+        self.focus_managed(w);
+        Ok(())
+    }
+
+    /// Brings a managed window into view and focuses it: restores it when it is minimized,
+    /// shows it from the scratchpad, or switches to its workspace.
+    fn focus_managed(&mut self, target: WindowId) {
         if self.windows.get(&target).is_some_and(|m| m.minimized.is_some()) {
             self.effects.push(Effect::Restore(target));
-            return Ok(());
+            return;
         }
-        if self.scratchpad.contains(&target) {
-            self.scratchpad_visible = Some(target);
+        if self.scratchpad.contains(&target) && self.scratchpad_visible != Some(target) {
+            self.show_scratchpad(target);
         }
         self.focus_location_of(target);
         self.request_focus(Some(target), true);
-        Ok(())
     }
 
     fn cmd_new_workspace(&mut self, name: &str) -> Result<(), CommandError> {

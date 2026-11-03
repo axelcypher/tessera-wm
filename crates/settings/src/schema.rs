@@ -140,9 +140,41 @@ impl Schema {
     /// unparsable commands. Paths are exact.
     #[must_use]
     pub fn check(&self, user: &Table) -> Vec<Problem> {
-        let mut out = Vec::new();
+        let found = self.check_parts(user);
+        found.structure.into_iter().chain(found.ranges).collect()
+    }
+
+    /// [`Schema::check`], with the numbers outside the range the schema declares for them (but
+    /// of the right type) apart: the configuration loads with them, and its validation reports
+    /// them as well, together with its other findings.
+    #[must_use]
+    pub fn check_parts(&self, user: &Table) -> Findings {
+        let mut out = Findings::default();
         check_object(self.root(), user, &KeyPath::root(), &mut out);
         out
+    }
+}
+
+/// The findings of the structural check ([`Schema::check_parts`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Findings {
+    /// Unknown keys, wrong types, unknown values: the configuration does not load.
+    pub structure: Vec<Problem>,
+    /// Numbers outside the range the schema declares.
+    pub ranges: Vec<Problem>,
+}
+
+impl Findings {
+    fn len(&self) -> usize {
+        self.structure.len() + self.ranges.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn push(&mut self, p: Problem) {
+        self.structure.push(p);
     }
 }
 
@@ -443,7 +475,7 @@ fn type_word(v: &Value) -> &'static str {
     }
 }
 
-fn check_object(node: Node<'_>, table: &Table, path: &KeyPath, out: &mut Vec<Problem>) {
+fn check_object(node: Node<'_>, table: &Table, path: &KeyPath, out: &mut Findings) {
     let Kind::Object { fields, extra, required } = node.non_null().kind() else { return };
     for (k, v) in table {
         let child = path.key(k.clone());
@@ -464,20 +496,29 @@ fn check_object(node: Node<'_>, table: &Table, path: &KeyPath, out: &mut Vec<Pro
     }
 }
 
-fn check_value(node: Node<'_>, v: &Value, path: &KeyPath, out: &mut Vec<Problem>) {
+fn check_value(node: Node<'_>, v: &Value, path: &KeyPath, out: &mut Findings) {
     let expected = |what: &str| Problem::error(path.clone(), format!("expected {what}, found {}", type_word(v)));
     match node.kind() {
         Kind::Optional(inner) => check_value(inner, v, path, out),
         Kind::Bool if !v.is_bool() => out.push(expected("true or false")),
         Kind::Integer { min, max } => match v.as_integer() {
-            Some(i) if min.is_some_and(|m| i < m) || max.is_some_and(|m| i > m) => out.push(Problem::error(
-                path.clone(),
-                format!(
-                    "must be between {} and {} (is {i})",
-                    min.map_or_else(|| "-∞".into(), |m| m.to_string()),
-                    max.map_or_else(|| "∞".into(), |m| m.to_string())
-                ),
-            )),
+            Some(i) if min.is_some_and(|m| i < m) || max.is_some_and(|m| i > m) => {
+                let problem = Problem::error(
+                    path.clone(),
+                    format!(
+                        "must be between {} and {} (is {i})",
+                        min.map_or_else(|| "-∞".into(), |m| m.to_string()),
+                        max.map_or_else(|| "∞".into(), |m| m.to_string())
+                    ),
+                );
+                // Within the range of its type (`u32`, …) the value loads.
+                let (tmin, tmax) = int_range(node.target.get("format").and_then(Json::as_str));
+                if tmin.is_some_and(|m| i < m) || tmax.is_some_and(|m| i > m) {
+                    out.push(problem);
+                } else {
+                    out.ranges.push(problem);
+                }
+            }
             Some(_) => {}
             None => out.push(expected("an integer")),
         },
@@ -524,9 +565,9 @@ fn check_value(node: Node<'_>, v: &Value, path: &KeyPath, out: &mut Vec<Problem>
                 ));
                 return;
             }
-            let mut best: Option<Vec<Problem>> = None;
+            let mut best: Option<Findings> = None;
             for a in fitting {
-                let mut found = Vec::new();
+                let mut found = Findings::default();
                 check_value(a, v, path, &mut found);
                 if found.is_empty() {
                     return;
@@ -535,7 +576,9 @@ fn check_value(node: Node<'_>, v: &Value, path: &KeyPath, out: &mut Vec<Problem>
                     best = Some(found);
                 }
             }
-            out.extend(best.unwrap_or_default());
+            let best = best.unwrap_or_default();
+            out.structure.extend(best.structure);
+            out.ranges.extend(best.ranges);
         }
         _ => {}
     }
@@ -621,7 +664,8 @@ mod tests {
         assert_eq!(kind_name(&n.kind()), "optional");
         let wm = s.node_at(&KeyPath::parse("wallpaper.monitors[0]"), None).unwrap();
         let v = wm.default_value().unwrap();
-        assert!(v.get("monitor").is_some() && v.get("wallpaper").is_some(), "required fields are filled: {v:?}");
+        // `monitor` is required; `wallpaper` is optional (an entry may set only `span`).
+        assert!(v.get("monitor").is_some() && v.get("wallpaper").is_none(), "required fields are filled: {v:?}");
     }
 
     #[test]
@@ -655,5 +699,18 @@ mod tests {
         assert!(paths.contains(&"rules[0].exe".to_owned()));
         assert_eq!(problems.len(), 5, "{problems:#?}");
         assert!(s.check(&toml::from_str(crate::backend::config::default_template()).unwrap()).is_empty());
+    }
+
+    /// A number outside the range the schema declares, but of the right type, loads: it is kept
+    /// apart, so that the validation (which reports it as well) still runs.
+    #[test]
+    fn ranges_apart_from_structure() {
+        let s = schema();
+        let user: Table = toml::from_str("[general]\nresize_delta = 0\n[transparency]\nalpha = 300\n").unwrap();
+        let found = s.check_parts(&user);
+        let paths = |v: &[Problem]| v.iter().map(|p| p.path.to_string()).collect::<Vec<_>>();
+        assert_eq!(paths(&found.ranges), ["general.resize_delta"], "1 to 2000, but an i32");
+        assert_eq!(paths(&found.structure), ["transparency.alpha"], "a u8 cannot hold 300");
+        assert_eq!(s.check(&user).len(), 2);
     }
 }

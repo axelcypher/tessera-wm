@@ -34,10 +34,30 @@ Security on Windows:
   identify the client but cannot impersonate it) and verify that the server process runs as the
   same user with at least medium integrity (`GetNamedPipeServerProcessId` and the process token:
   a sandboxed process of the same user is refused like another user; for an elevated server
-  whose token cannot be read, the pipe's owner must be the user, `Administrators` or `SYSTEM`).
+  whose token cannot be read, the pipe's owner must be `Administrators` or `SYSTEM`, or the user
+  with a pipe whose integrity label is at least medium — a sandboxed process can hide its token,
+  but not raise the label of its pipe).
 * The server learns the client's process id, elevation and integrity level
   (`GetNamedPipeClientProcessId` and the client's token). While the daemon runs elevated it
   refuses `exec`, `reload-configuration`, `load` and `save` from clients that are not elevated.
+
+**Separate namespace (tests and development).** With the environment variable
+`TESSERA_IPC_NAMESPACE` set to 1–64 letters, digits, `-` or `_`, a process and the processes it
+starts use `<namespace>.<service>` in place of the service name, for example
+`\\.\pipe\tessera-dev.wm-<session id>-<user SID>` and `%LOCALAPPDATA%\Tessera\ipc\dev.wm.pipe`.
+They neither reach nor disturb a Tessera that runs with the standard names. Any other value
+(also an empty one) gives a namespace derived from it (`invalid-<hash>`), never the standard
+names. The test suites use a random namespace, so `cargo test` never talks to a Tessera that
+runs on the same machine.
+
+The variable applies to every build, also to an installed Tessera (for example to keep the programs
+of a development build away from the installed ones). Set in your profile or in `HKCU\Environment`, it moves
+`tesserac`, the settings application and every Tessera program started afterwards into that
+namespace, while a Tessera started without it (for example at sign-in, before the variable was
+set) keeps the standard names: then `tesserac` and the settings report `Tessera is not running
+in the IPC namespace "<name>" (TESSERA_IPC_NAMESPACE)`, and `tesserac start` cannot start
+another one (only one Tessera runs per user) and names the namespace as well. Remove the
+variable to reach that Tessera. The bar names the namespace in its log the same way.
 
 PowerShell example:
 
@@ -86,7 +106,8 @@ Requests are objects with a `type`:
 | `{"type":"subscribe"}` | `ok`, then notifications |
 | `{"type":"ping"}` | `pong` |
 | `{"type":"community-rules"}` | `json`: the status of the community rules (below) |
-| `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled |
+| `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled or when the updater is not running (`the community rules updater is not running`: the daemon could not start its background thread, or it stopped after an internal error) |
+| `{"type":"desktop-icons"}` | `json`: what Tessera does with the desktop icons (below) |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
@@ -107,12 +128,38 @@ Times are Unix times in seconds, `null` when unknown:
  "url":"https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json",
  "interval_hours":24,"cache_file":"C:\\Users\\me\\AppData\\Local\\Tessera\\community-rules.json",
  "checking":false,"checks":1,"last_check":1760509200,"downloaded_at":1760422800,"next_check":1760595600,
- "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null}}
+ "entries":226,"rules":366,"excluded":2,"skipped":[],"last_error":null,"last_error_at":null,
+ "overridden":[{"entry":"Zoom","conditions":"exe = \"Zoom.exe\"","effect":"ignore",
+   "by":"exe = \"Zoom.exe\"","instead":"manage"}],
+ "uncovered":[{"entry":"IntelliJ IDEA","conditions":"class = \"SunAwtDialog\"",
+   "by":"exe = \"idea64.exe\"","missing":["class"]}],"preparing":false}}
 ```
 
 `checks` counts the checks finished since Tessera started: after `update-community-rules`, a
-client waits until it grows and `checking` is `false`, then reads `last_error` (`null` when the
-check succeeded).
+client waits until it grows and `checking` and `preparing` are `false`, then reads `last_error`
+(`null` when the check succeeded). `preparing` is `true` while the background thread converts
+the rules for a changed configuration; `rules`, `entries`, `excluded`, `skipped`,
+`overridden` and `uncovered` describe the rules in use. `overridden` lists the community rules
+that the configured rules override: the entry, the community rule's conditions and effect, the
+configured rule (its name or conditions) and what applies instead. `uncovered` lists the
+community `ignore`s that keep some windows of a configured rule ignored because the rule does
+not cover them: the entry, the community rule's conditions, the configured rule and the
+properties it would have to look at as well (see `[community_rules]` in
+[configuration.md](configuration.md#community_rules)).
+
+`desktop-icons` describes the desktop icons (`[desktop_icons]` in
+[configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the
+configured `opacity` (percent), `hidden` (by a command or the configuration), `auto_hide`, its
+delay, whether auto-hide faded them out (`auto_hidden`), the pause, the look Tessera asked for
+last (`visible`, `alpha` 0–255; requested from the style worker, not read back from the window),
+whether the opacity can be changed on this system
+(`opacity_supported`), the last `problem` (omitted when there is none) and whether the policy
+locks the commands (`locked`):
+
+```json
+{"status":"json","value":{"opacity":40,"hidden":false,"auto_hide":true,"auto_hide_delay_ms":5000,
+ "auto_hidden":false,"paused":false,"visible":true,"alpha":102,"opacity_supported":true,"locked":false}}
+```
 
 Examples:
 
@@ -145,6 +192,7 @@ Examples:
 | `{"type":"set-effect","name":"rainbow"}` | `ok` / `error` |
 | `{"type":"list-effects"}` | `json` |
 | `{"type":"list-devices"}` | `json` |
+| `{"type":"rgb-preview"}` | `json` |
 | `{"type":"set-paused","paused":true}` | `ok` |
 | `{"type":"status"}` | `json` |
 | `{"type":"subscribe"}` | `ok`, then notifications |
@@ -153,7 +201,21 @@ Examples:
 The content of the `json` responses is described in [wallpapers.md](wallpapers.md) and
 [rgb.md](rgb.md). Each entry of `list-devices` also carries `leds`: the canvas position of every
 LED in LED order as `[x, y]`, from 0 to 1 measured from the top-left corner of the canvas
-(`tesserac fx devices --leds` draws them).
+(`tesserac fx devices --leds` draws them), and `geometry`: the geometry the device reports for
+`layout = "auto"` (`"line"`, `{"zones": [{"leds": n, "matrix": {"width", "height", "map"}}]}` or
+`{"points": {"points": [[x, y], …], "aspect": a}}`). An OpenRGB controller that was added
+automatically (`auto_add`) has `controller`: its name as OpenRGB reports it (`name` adds ` #2`,
+` #3` … for the second, third … of identical controllers in the server's order, also when an
+earlier one is configured; `match` set to that `name` binds exactly that controller); configured
+devices have none.
+
+`rgb-preview` is the live preview of the settings app's device layout: `monitors` (`index`,
+`id`, `name`, `primary`, `rect` = `[x, y, width, height]` in desktop pixels), `sample_monitor`,
+`frame` (where the RGB canvas lies on the desktop: `area`, `legacy` = the rectangle canvas
+coordinates refer to, `visible` = the rectangles an LED outside is moved onto; each
+`{"x", "y", "width", "height"}`), `image` (the last canvas image the devices were fed:
+`width`, `height` and `rgb`, 8-bit RGB as hexadecimal text, row by row; `null` while the LEDs are
+off) and `devices` (as `list-devices`). It is refreshed about once a second.
 
 ## Responses
 
@@ -233,6 +295,14 @@ one per line, until either side closes it:
 | `event` | What happened: `focus`, `workspace`, `layout`, `stack`, `float`, `sticky`, `maximize`, `resize`, `retile`, `lock`, `scratchpad`, `title`, `window-managed`, `window-unmanaged`, `window-moved`, `window-minimized`, `window-restored`, `window-destroyed`, `rule-enforced`, `monitors`, `pause`, `settings`, `session-restored`. New events may be added. |
 | `state` | The window manager state after the change (`null` for FX notifications). |
 | `data` | Service specific payload; the field is left out when there is none. |
+
+The FX service sends `wallpaper-changed`, `effect-changed`, `paused`, `shader-error`,
+`media-error`, `gpu-disabled` and `gpu-enabled` (`state` is `null`, the payload is in `data`).
+`wallpaper-changed` carries `{"span": …, "monitors": [{"monitor": 0, "name": "aurora"}, …]}`,
+where `span` is written like `[wallpaper] span` in the file: `false`, `true` or, since the
+desktop canvas, the string `"desktop"`. A subscriber that expects a boolean must accept the
+string as well. `media-error` carries `{"path": …, "message": …}` for an image or video
+background that cannot be shown (once per file version, again after a video that played breaks).
 
 Each notification is serialized once and sent to every subscriber. A subscriber that reads too
 slowly misses notifications; it then receives

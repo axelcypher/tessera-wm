@@ -40,6 +40,7 @@ impl Sandbox {
             .env("KOMOREBI_CONFIG_HOME", self.path("home"))
             .env("WHKD_CONFIG_HOME", self.path("home/.config"))
             .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env(tessera_ipc::NAMESPACE_ENV, format!("tesserac-review-{}", std::process::id()))
             .env("RUST_BACKTRACE", "0")
             .env_remove("TESSERA_LOG");
         c

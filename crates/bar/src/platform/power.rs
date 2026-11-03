@@ -38,7 +38,7 @@ pub(crate) fn capabilities() -> Capabilities {
 }
 
 /// Destroys the menu on drop.
-struct Menu(HMENU);
+pub(crate) struct Menu(pub(crate) HMENU);
 
 impl Drop for Menu {
     fn drop(&mut self) {
@@ -77,6 +77,27 @@ pub(crate) fn show_menu(owner: HWND, anchor: POINT, open_upwards: bool, entries:
             return None;
         }
     };
+    let chosen = track(&menu, owner, anchor, open_upwards);
+    drop(menu);
+    let entry = chosen.and_then(|i| entries.get(i))?;
+    if let Some(question) = &entry.confirm
+        && !confirm(owner, question)
+    {
+        return None;
+    }
+    match &entry.run {
+        MenuRun::Separator => None,
+        MenuRun::Commands(commands) => Some(commands.clone()),
+        MenuRun::Power(action) => {
+            run(owner, *action);
+            None
+        }
+    }
+}
+
+/// Shows `menu` (whose entries have the ids `1..`) anchored at `anchor` and returns the index of
+/// the chosen entry (id minus one); `None` when the menu was dismissed.
+pub(crate) fn track(menu: &Menu, owner: HWND, anchor: POINT, open_upwards: bool) -> Option<usize> {
     // SAFETY: plain window manager calls with valid handles. The owner must be the foreground
     // window while the menu is open, or the menu would not close when clicking elsewhere
     // (documented TrackPopupMenu requirement); focus is handed back afterwards.
@@ -92,21 +113,7 @@ pub(crate) fn show_menu(owner: HWND, anchor: POINT, open_upwards: bool, entries:
         }
         chosen
     };
-    drop(menu);
-    let entry = usize::try_from(chosen).ok().and_then(|i| i.checked_sub(1)).and_then(|i| entries.get(i))?;
-    if let Some(question) = &entry.confirm
-        && !confirm(owner, question)
-    {
-        return None;
-    }
-    match &entry.run {
-        MenuRun::Separator => None,
-        MenuRun::Commands(commands) => Some(commands.clone()),
-        MenuRun::Power(action) => {
-            run(owner, *action);
-            None
-        }
-    }
+    usize::try_from(chosen).ok().and_then(|i| i.checked_sub(1))
 }
 
 fn confirm(owner: HWND, text: &str) -> bool {

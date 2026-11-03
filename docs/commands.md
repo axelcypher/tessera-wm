@@ -52,13 +52,14 @@ counted from 0. Arguments with spaces are quoted (`exec "C:\Program Files\app.ex
 | `toggle-monocle` |  | Show only the focused container, using the whole work area. |
 | `toggle-maximize` |  | Toggle native maximisation of the focused window. |
 | `toggle-sticky` |  | Make the focused window visible on all workspaces. |
-| `manage` |  | Force the foreground window to be managed. |
+| `manage` |  | Force the foreground window to be managed, except click-through windows, drag images and windows smaller than 8 px (see the rule actions in configuration.md). |
 | `unmanage` |  | Stop managing the focused window. |
 | `close` |  | Close the focused window. |
 | `minimize` |  | Minimize the focused window. |
 | `toggle-lock` |  | Keep the focused container at its position when others are added or removed. |
 | `toggle-workspace-layer` |  | Move focus between the tiling and the floating layer. |
 | `focus-app` | `<exe>` | Focus the first window of an application, switching workspace if needed. |
+| `focus-window` | `<handle>` | Focus a managed window by its handle (0x1a2b or decimal), switching workspace if needed. |
 
 ## Workspace
 
@@ -165,3 +166,11 @@ counted from 0. Arguments with spaces are quoted (`exec "C:\Program Files\app.ex
 |---|---|---|
 | `send-to-scratchpad` |  | Hide the focused window in the scratchpad. |
 | `toggle-scratchpad` |  | Show/hide the scratchpad window (cycles through multiple). |
+
+## Desktop
+
+| Command | Arguments | Description |
+|---|---|---|
+| `toggle-desktop-icons` |  | Hide the desktop icons, or show them again (the shell's own setting stays as it is). |
+| `show-desktop-icons` |  | Show the desktop icons hidden by Tessera. |
+| `hide-desktop-icons` |  | Hide the desktop icons until they are shown again. |

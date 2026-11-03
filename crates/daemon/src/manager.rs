@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
-use tessera_config::community::{Cache, CommunityStatus};
+use tessera_common::desktop::IconChanges;
+use tessera_config::community::CommunityStatus;
 use tessera_config::hotkey::FocusedApp;
 use tessera_config::{Config, Hotkey, LoadedConfig};
 use tessera_core::settings::HidingBehaviour;
@@ -30,6 +31,7 @@ use tessera_ipc::{Notification, Peer, Request, Response};
 use tokio::sync::broadcast;
 
 use crate::community;
+use crate::desktop_icons::{DesktopIcons, IconsCommand, IconsReport, Look};
 use crate::hotkeys::HotkeyEngine;
 use crate::msg::{IpcCall, Msg, RawEvent, RawKind, StopSignal, TrayCommand};
 use crate::platform::{Platform, TrayStatus};
@@ -41,6 +43,9 @@ use crate::timers::TimerQueue;
 /// Monitor changes are applied after the display configuration has been quiet this long
 /// (connecting a monitor produces a burst of notifications).
 const DISPLAY_DEBOUNCE_MS: u64 = 500;
+/// How long the start waits for the cached community rules, which the updater thread compiles
+/// (the file of 2026 takes about 15 ms; the limits keep any file well below a second).
+const COMMUNITY_START_WAIT: Duration = Duration::from_millis(500);
 /// The session file is written at most this often.
 const SESSION_SAVE_DELAY_MS: u64 = 5_000;
 /// Interval of the maintenance check: windows that disappeared without a destroy notification,
@@ -57,6 +62,19 @@ const MAX_PANICS: usize = 3;
 const PANIC_WINDOW_MS: u64 = 10 * 60_000;
 /// Upper bound of messages handled before timers are checked.
 const MAX_BATCH: usize = 256;
+/// After Explorer restarted, the look of the desktop icons is applied again after this long (the
+/// shell may create or reset its icon view a little after `TaskbarCreated`).
+const SHELL_SETTLE_MS: u64 = 3_000;
+/// Interval and number of the attempts to find the desktop icon view when it is missing (one
+/// attempt per interval, however many looks found it missing).
+const ICON_RETRY_MS: u64 = 2_000;
+const ICON_RETRIES: u32 = 10;
+/// The icons Tessera hid count as shown by the shell (see [`DesktopIcons::shown_by_shell`]) only
+/// this long after Tessera hid them: Explorer handles the posted hide a little later.
+const ICON_HIDE_SETTLE_MS: u64 = 2_000;
+/// How often Tessera reads the icon view after hiding it, every [`ICON_HIDE_SETTLE_MS`], until it
+/// has seen the hiding take effect (a busy Explorer handles the posted hide late).
+const ICON_HIDE_CHECKS: u32 = 5;
 
 /// Name of the manager thread (the panic hook restores windows for panics on this thread).
 pub const THREAD_NAME: &str = "tessera-manager";
@@ -68,6 +86,12 @@ enum TimerKey {
     SaveSession,
     Maintenance,
     Companions,
+    /// The next step of the desktop icons (a fade step, the end of the auto-hide delay).
+    DesktopIcons,
+    /// Apply the look of the desktop icons again (Explorer restarted, the icon view was missing).
+    DesktopIconsRetry,
+    /// See whether the hiding of the desktop icons took effect.
+    DesktopIconsHideCheck,
 }
 
 /// Static options of the manager.
@@ -99,11 +123,10 @@ impl Options {
     /// Options with the standard file locations.
     #[must_use]
     pub fn standard(config_path: Option<PathBuf>) -> Self {
-        let data = tessera_config::paths::data_dir();
         Self {
             config_path,
             session_file: tessera_config::paths::session_file(),
-            recovery_file: data.join("recovery.json"),
+            recovery_file: tessera_config::paths::recovery_file(),
             quicksave_file: tessera_config::paths::quicksave_file(),
             restore_session: true,
             companions: true,
@@ -184,12 +207,23 @@ pub struct Manager<P: Platform> {
     tray: TrayStatus,
     panics: Vec<u64>,
     stopping: Option<Exit>,
-    /// The last good download of the community rules.
-    community_cache: Option<Cache>,
-    /// What the conversion of the community rules found (entries, exclusions, skipped).
-    community_info: CommunityStatus,
+    /// The community rules applied (compiled on the updater thread).
+    community_rules: Arc<community::Prepared>,
     /// The updater thread of the community rules.
     community: Option<community::Handle>,
+    /// The desktop icons (opacity, hidden, auto-hide).
+    icons: DesktopIcons,
+    /// Whether the platform reports activity over the desktop.
+    icon_tracking: bool,
+    /// Attempts to find the missing desktop icon view.
+    icon_retries: u32,
+    /// When a hidden look of the desktop icons was handed out last.
+    icons_hidden_at: u64,
+    /// Tessera has seen the icon view hidden since it handed out the hidden look (the view it
+    /// knows; see [`Self::observe_icons`]).
+    icons_hide_seen: bool,
+    /// Reads of the view left to see the hiding take effect.
+    icon_hide_checks: u32,
 }
 
 impl<P: Platform> std::fmt::Debug for Manager<P> {
@@ -219,12 +253,8 @@ impl<P: Platform> Manager<P> {
         for e in errors {
             tracing::warn!("{e}");
         }
-        // Read before the first window is managed, so that the community rules apply to it.
-        let community_cache = tessera_config::community::load_cache(&options.community_cache).unwrap_or_else(|e| {
-            tracing::warn!("community rules: {e}");
-            None
-        });
-        let mut manager = Self {
+        let icons = DesktopIcons::new(&loaded.config.desktop_icons, platform.now_ms());
+        Ok(Self {
             platform,
             wm,
             config: loaded.config,
@@ -253,12 +283,15 @@ impl<P: Platform> Manager<P> {
             tray: TrayStatus::default(),
             panics: Vec::new(),
             stopping: None,
-            community_cache,
-            community_info: CommunityStatus::default(),
+            community_rules: Arc::default(),
             community: None,
-        };
-        manager.apply_community_rules("cache");
-        Ok(manager)
+            icons,
+            icon_tracking: false,
+            icon_retries: 0,
+            icons_hidden_at: 0,
+            icons_hide_seen: false,
+            icon_hide_checks: 0,
+        })
     }
 
     /// The window manager (for tests and diagnostics).
@@ -296,8 +329,14 @@ impl<P: Platform> Manager<P> {
     /// undoes what a crashed instance left behind (hidden or transparent windows), registers
     /// hotkeys and starts the companions.
     pub fn start(&mut self) {
-        self.take_over(true);
+        // The updater thread compiles the cached community rules; they normally arrive within
+        // milliseconds and then apply to the windows managed at start. Waiting is bounded: rules
+        // that arrive later apply to the managed windows then (see `apply_community_rules`).
         self.start_community_updates();
+        if let Some(prepared) = self.community.as_ref().and_then(|c| c.initial(COMMUNITY_START_WAIT)) {
+            self.apply_community_rules(prepared);
+        }
+        self.take_over(true);
     }
 
     /// See [`Self::start`]. `inherit`: read what a previous instance left behind (the state
@@ -343,6 +382,12 @@ impl<P: Platform> Manager<P> {
             }
             self.tracked.captionless.remove(&identity.id);
             self.tracked_dirty = true;
+        }
+        if self.tracked.desktop_icons.any() {
+            // A previous instance changed the desktop icons and did not undo it. They stay listed
+            // until this instance stops cleanly.
+            self.platform.reset_desktop_icons(self.tracked.desktop_icons);
+            self.icons.restored();
         }
         if recovery_file {
             // Windows the previous instance hid are shown the way it hid them.
@@ -415,7 +460,7 @@ impl<P: Platform> Manager<P> {
                     // The session (a file the user can edit) restores the layout, paddings,
                     // tiling and flip of every workspace; while the policy locks these, the
                     // workspaces take them from the configuration again.
-                    if let Err(e) = self.wm.update_settings(self.config.wm_settings()) {
+                    if let Err(e) = self.wm.update_settings(self.config.wm_settings(), self.now()) {
                         tracing::warn!(error = %e, "cannot reapply the workspace settings after restoring the session");
                     }
                     self.flush();
@@ -517,6 +562,9 @@ impl<P: Platform> Manager<P> {
         }
 
         let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
+        // The desktop icons hear of the foreground window too (a fullscreen application, the
+        // desktop).
+        self.desktop_foreground(fg.as_ref());
         let now = self.now();
         self.wm.handle_event(Event::WindowFocused(fg), now);
         self.tracked_dirty = true;
@@ -543,6 +591,7 @@ impl<P: Platform> Manager<P> {
         self.restore_desktop();
         self.platform.set_hotkeys(Vec::new());
         self.platform.set_focus_follows_mouse(false);
+        self.platform.set_desktop_tracking(false);
         self.platform.set_watched_processes(Vec::new());
         self.watcher = None;
         // Title bars and opacity are given back asynchronously; the process must not end before.
@@ -561,6 +610,11 @@ impl<P: Platform> Manager<P> {
                 for w in done {
                     self.titlebar_confirmed(w);
                 }
+                // Listed is what Explorer did not let the worker undo.
+                let left = self.platform.desktop_icons_changed();
+                let listed = self.tracked.desktop_icons;
+                self.tracked.desktop_icons =
+                    IconChanges { layered: listed.layered && left.layered, hidden: listed.hidden && left.hidden };
             }
             None => tracing::warn!("the style worker did not finish in time; the next start restores what is left"),
         }
@@ -613,6 +667,10 @@ impl<P: Platform> Manager<P> {
                 self.tracked.captionless.remove(&w);
             }
         }
+        if self.tracked.desktop_icons.any() {
+            self.platform.set_desktop_icons(Look::NORMAL);
+        }
+        self.icons.restored();
         // The windows stay layered (at full opacity) and stay listed: resetting them again
         // after a crash does nothing. Windows whose title bar is being given back stay listed
         // until that is confirmed (`shutdown` waits for it).
@@ -711,6 +769,8 @@ impl<P: Platform> Manager<P> {
             }
             Msg::SessionLocked(locked) => {
                 tracing::debug!(locked, "session lock state changed");
+                self.icons.set_session_locked(locked);
+                self.drive_icons();
                 if self.hotkeys.reset() {
                     self.platform.set_hotkeys(self.hotkeys.registrations());
                 }
@@ -737,10 +797,31 @@ impl<P: Platform> Manager<P> {
             }
             Msg::CompanionExited => self.poll_companions(),
             Msg::TitlebarRestored(w) => self.titlebar_confirmed(w),
-            Msg::CommunityRules(cache) => {
-                self.community_cache = Some(*cache);
-                self.apply_community_rules("download");
+            Msg::CommunityRules(prepared) => {
+                let rescan = !self.community_rules.layer.is_empty();
+                if self.apply_community_rules(prepared) && rescan {
+                    self.manage_unmanaged_windows();
+                }
             }
+            Msg::DesktopActivity => {
+                let now = self.now();
+                self.icons.activity(now);
+                self.drive_icons();
+            }
+            Msg::ShellRestarted => {
+                tracing::info!("the taskbar was created (Explorer started again or rebuilt it)");
+                let now = self.now();
+                // The current look again: Explorer may have reset the view. A new view (a real
+                // restart) is reported by the platform (`IconsReport::Found`) and faded in from its
+                // normal look; the same view is not shown for a moment.
+                self.icons.resend();
+                self.icon_retries = 0;
+                // Whatever Tessera saw belonged to the old view.
+                self.icons_hide_seen = false;
+                self.timers.schedule(TimerKey::DesktopIconsRetry, now + SHELL_SETTLE_MS);
+                self.drive_icons();
+            }
+            Msg::DesktopIcons(report) => self.on_icons_report(report),
             Msg::Shutdown(reason) => self.stopping = Some(Exit::Stopped(reason)),
         }
     }
@@ -795,6 +876,10 @@ impl<P: Platform> Manager<P> {
                         hidden_changed = true;
                     }
                     self.platform.apply(e);
+                    if self.platform.unechoed(*w) {
+                        // Minimized already: no notification follows.
+                        self.wm.not_echoed(e);
+                    }
                 }
                 Effect::Show(w) => {
                     if let Some(identity) = self.tracked.hidden.get(w).cloned() {
@@ -818,6 +903,11 @@ impl<P: Platform> Manager<P> {
                         }
                     }
                     self.platform.apply(e);
+                    if self.platform.unechoed(*w) {
+                        // No notification follows: a later one about the window (its
+                        // application restoring it) is not the echo of this show.
+                        self.wm.not_echoed(e);
+                    }
                 }
                 Effect::SetAlpha { window, alpha: Some(_) } => {
                     if !self.tracked.transparent.contains_key(window) {
@@ -878,8 +968,9 @@ impl<P: Platform> Manager<P> {
                         continue;
                     }
                     // Not shown by Tessera: the executor must stop treating it as a window it hid
-                    // (it would defer a restore until a show that never comes).
-                    self.platform.release_window(w);
+                    // (it would defer a restore until a show that never comes), and an unmaximize
+                    // it deferred until that show is carried out now.
+                    self.platform.release_hidden(w);
                     if minimized.contains(&w) && self.tracked.hiding(w) == HidingBehaviour::Minimize {
                         // Still minimized by Tessera, hidden by its application on top: listed
                         // until the application shows it again (then it is restored), so that a
@@ -927,6 +1018,18 @@ impl<P: Platform> Manager<P> {
     // ----------------------------------------------------------------------------------------
     // Message handlers
     // ----------------------------------------------------------------------------------------
+
+    /// Whether the core keeps a window at a frame: tiled on a workspace with tiling. Windows of
+    /// a workspace without tiling live in containers too, but keep their place like floating
+    /// windows.
+    fn kept_at_a_frame(&self, w: WindowId) -> bool {
+        match self.wm.locate(w) {
+            Some(tessera_core::wm::Location::Tiled { monitor, workspace, .. }) => {
+                self.wm.monitors().get(monitor).and_then(|m| m.workspaces.get(workspace)).is_some_and(|ws| ws.tiling)
+            }
+            _ => false,
+        }
+    }
 
     fn on_raw(&mut self, raw: RawEvent) {
         let w = raw.window;
@@ -977,6 +1080,7 @@ impl<P: Platform> Manager<P> {
             }
             RawKind::Foreground => {
                 let info = self.platform.window_info(w);
+                self.desktop_foreground(info.as_ref());
                 if let Some(info) = &info
                     && self.hotkeys.has_app_bindings()
                 {
@@ -1011,10 +1115,17 @@ impl<P: Platform> Manager<P> {
                 }
             }
             RawKind::NameChanged => self.platform.window_info(w).map(Event::WindowTitleChanged),
-            RawKind::LocationChanged if managed && self.moving != Some(w) => {
+            RawKind::LocationChanged if (managed || foreground) && self.moving != Some(w) => {
+                if managed && !self.kept_at_a_frame(w) {
+                    // Tessera does not keep such a window at a frame (a tiled one returns to its
+                    // tile anyway).
+                    self.platform.moved_elsewhere(w);
+                }
                 // Only state changes matter (maximized, fullscreen); moves by Tessera itself and
-                // by the application are not reported to the core.
-                let known = self.wm.window_info(w).map(|i| (i.flags.maximized, i.flags.fullscreen));
+                // by the application are not reported to the core. Also for the foreground window
+                // that Tessera does not manage: `manage` acts on what the core knows of it.
+                let known = if managed { self.wm.window_info(w) } else { self.wm.foreground_info() }
+                    .map(|i| (i.flags.maximized, i.flags.fullscreen));
                 if known == Some((self.platform.is_maximized(w), self.platform.is_fullscreen(w))) {
                     None
                 } else {
@@ -1108,6 +1219,15 @@ impl<P: Platform> Manager<P> {
                 Ok(message) => Response::Ok { message: Some(message) },
                 Err(e) => Response::error(e),
             },
+            Request::DesktopIcons => {
+                self.observe_icons();
+                let locked =
+                    tessera_config::locked_setting_for(&Command::ToggleDesktopIcons, &self.locked_keys).is_some();
+                match serde_json::to_value(self.icons.status(locked)) {
+                    Ok(value) => Response::Json { value },
+                    Err(e) => Response::error(e.to_string()),
+                }
+            }
             Request::Subscribe => Response::error("subscriptions are handled by the IPC server"),
         };
         // Apply the effects before answering so that scripts observe the new state.
@@ -1181,6 +1301,9 @@ impl<P: Platform> Manager<P> {
                     self.monitors.clone_from(&monitors);
                     self.wm.handle_event(Event::MonitorsChanged(monitors), now);
                 }
+                // Explorer may show or repaint its icon view after display and setting changes.
+                self.icons.resend();
+                self.drive_icons();
             }
             TimerKey::SaveSession => self.save_session(),
             TimerKey::Maintenance => {
@@ -1194,6 +1317,12 @@ impl<P: Platform> Manager<P> {
                 self.timers.schedule(TimerKey::Maintenance, now + MAINTENANCE_INTERVAL_MS);
             }
             TimerKey::Companions => self.poll_companions(),
+            TimerKey::DesktopIcons => self.drive_icons(),
+            TimerKey::DesktopIconsRetry => {
+                self.icons.resend();
+                self.drive_icons();
+            }
+            TimerKey::DesktopIconsHideCheck => self.check_icons_hidden(),
         }
     }
 
@@ -1270,6 +1399,17 @@ impl<P: Platform> Manager<P> {
                     None => Err("there is no monitor under the cursor".to_owned()),
                 }
             }
+            Command::ShowDesktopIcons | Command::HideDesktopIcons | Command::ToggleDesktopIcons => {
+                let what = match command {
+                    Command::ShowDesktopIcons => IconsCommand::Show,
+                    Command::HideDesktopIcons => IconsCommand::Hide,
+                    _ => IconsCommand::Toggle,
+                };
+                self.observe_icons();
+                let message = self.icons.command(what, now);
+                self.drive_icons();
+                Ok(Some(message))
+            }
             other => self.wm.execute(other, now).map(|()| None).map_err(|e| e.to_string()),
         };
         if matches!(
@@ -1329,8 +1469,9 @@ impl<P: Platform> Manager<P> {
     }
 
     fn apply_config(&mut self, loaded: LoadedConfig) -> Result<(), String> {
-        self.wm.update_settings(loaded.config.wm_settings()).map_err(|e| e.to_string())?;
+        self.wm.update_settings(loaded.config.wm_settings(), self.now()).map_err(|e| e.to_string())?;
         let community_changed = loaded.config.community_rules != self.config.community_rules;
+        let rules_changed = loaded.config.rules != self.config.rules;
         self.platform.configure(self.wm.settings());
         let (hotkeys, errors) = HotkeyEngine::new(&loaded.config.hotkeys);
         for e in errors {
@@ -1349,17 +1490,29 @@ impl<P: Platform> Manager<P> {
         self.config_files = files;
         self.locked_keys = loaded.runtime_locked_keys();
         self.config = loaded.config;
+        let now = self.now();
+        self.icons.configure(&self.config.desktop_icons, now);
         if rewatch {
             self.watch_config();
         }
-        if community_changed {
-            self.apply_community_rules("configuration");
+        // A changed rule may manage a window the old rules (or the heuristics) left alone, e.g. a
+        // `layered` option for an open window.
+        let mut rescan = rules_changed;
+        if community_changed || rules_changed {
+            if !self.config.community_rules.enabled {
+                // Nothing to compile: off at once.
+                rescan |= self.clear_community_rules();
+            }
             if let Some(updater) = &self.community {
-                updater.configure(self.config.community_rules.clone());
+                updater.configure(self.config.community_rules.clone(), self.config.rules.clone());
             }
         }
         self.sync_runtime_state();
         self.update_companions();
+        if rescan {
+            // The windows the rules ignored are managed now (as after a new community version).
+            self.manage_unmanaged_windows();
+        }
         tracing::info!("configuration applied");
         Ok(())
     }
@@ -1374,10 +1527,12 @@ impl<P: Platform> Manager<P> {
             return;
         }
         let Some(tx) = self.msg_tx.clone() else { return };
-        match community::spawn(
-            community::system_http(),
+        match community::spawn_with(
+            self.platform.community_http(),
+            self.platform.community_clock(),
             self.options.community_cache.clone(),
             self.config.community_rules.clone(),
+            self.config.rules.clone(),
             tx,
         ) {
             Ok(handle) => self.community = Some(handle),
@@ -1385,19 +1540,102 @@ impl<P: Platform> Manager<P> {
         }
     }
 
-    /// Converts the cached community rules with the current configuration and applies them as
-    /// the layer below the configured rules, if they changed. `why`: what triggered it (logged).
-    fn apply_community_rules(&mut self, why: &'static str) {
-        let (rules, info) = community::rules_from(self.community_cache.as_ref(), &self.config.community_rules);
-        self.community_info = info;
-        let (added, removed) = community::diff(self.wm.community_rules(), &rules);
-        if added == 0 && removed == 0 {
-            return;
+    /// Applies community rules compiled by the updater thread (unless they are older than the
+    /// ones in use): the managed windows are evaluated again (see
+    /// `WindowManager::set_community_layer`). Returns whether the rules changed.
+    fn apply_community_rules(&mut self, prepared: Arc<community::Prepared>) -> bool {
+        if prepared.generation <= self.community_rules.generation {
+            return false;
         }
-        let total = rules.len();
-        match self.wm.set_community_rules(rules) {
-            Ok(()) => tracing::info!(added, removed, total, source = why, "community rules applied"),
-            Err(e) => tracing::warn!("community rules not applied: {e}"),
+        if !self.config.community_rules.enabled && !prepared.layer.is_empty() {
+            // Sent before the updater learned that the rules are switched off (a download that
+            // finished during the reload): the updater's next version is empty.
+            tracing::debug!(
+                generation = prepared.generation,
+                "community rules switched off: a newer version is dropped"
+            );
+            return false;
+        }
+        let current = self.wm.community_rules();
+        let changed = !Arc::ptr_eq(&prepared.layer, current) && !(prepared.layer.is_empty() && current.is_empty());
+        if changed {
+            if let Err(e) = self.wm.set_community_layer(Arc::clone(&prepared.layer)) {
+                tracing::warn!("community rules not applied: {e}");
+                return false;
+            }
+            let p = &prepared;
+            let total = p.layer.len();
+            tracing::info!(added = p.added, removed = p.removed, total, source = p.source, "community rules applied");
+        }
+        for o in &prepared.overridden {
+            tracing::info!(
+                entry = %o.entry,
+                rule = %o.conditions,
+                effect = %o.effect,
+                by = %o.by,
+                instead = %o.instead,
+                "community rules: a rule of yours overrides a community rule"
+            );
+        }
+        for u in &prepared.uncovered {
+            tracing::info!(
+                entry = %u.entry,
+                rule = %u.conditions,
+                by = %u.by,
+                missing = %u.missing.join(", "),
+                "community rules: a community ignore stays in force for some windows of a rule of yours, which does \
+                 not look at their {} (add that condition to your rule to manage them)",
+                u.missing.join(" and ")
+            );
+        }
+        self.community_rules = prepared;
+        changed
+    }
+
+    /// Removes the community rules at once (they were switched off). Returns whether rules were
+    /// removed: the visible windows they ignored are to be offered again
+    /// ([`Self::manage_unmanaged_windows`]).
+    fn clear_community_rules(&mut self) -> bool {
+        let removed = !self.wm.community_rules().is_empty();
+        if let Err(e) = self.wm.set_community_layer(Arc::default()) {
+            tracing::warn!("community rules not removed: {e}");
+            return false;
+        }
+        // The updater's next version (empty as well) supersedes this one; versions with rules
+        // are dropped while the rules are switched off (see `apply_community_rules`).
+        let generation = self.community_rules.generation;
+        self.community_rules =
+            Arc::new(community::Prepared { generation, source: "configuration", ..Default::default() });
+        removed
+    }
+
+    /// Offers the visible windows that are not managed to the window manager again, after the
+    /// community rules or the user's rules changed (a window they ignored before may be managed
+    /// now). Windows the user unmanaged stay unmanaged; the focus stays with the foreground window.
+    fn manage_unmanaged_windows(&mut self) {
+        let mut offered = false;
+        for w in self.platform.top_level_windows() {
+            if self.wm.is_managed(w) {
+                continue;
+            }
+            if let Some(info) = self.platform.window_info(w)
+                && info.flags.visible
+                && !info.flags.minimized
+                && !info.flags.cloaked
+            {
+                let now = self.now();
+                self.wm.handle_event(Event::WindowShown(info), now);
+                self.flush();
+                offered = true;
+            }
+        }
+        if offered {
+            // A newly managed window takes the focus of its workspace, but Windows did not
+            // activate it: the next command acts on the window the user works in.
+            let fg = self.platform.foreground_window().and_then(|w| self.platform.window_info(w));
+            let now = self.now();
+            self.wm.handle_event(Event::WindowFocused(fg), now);
+            self.flush();
         }
     }
 
@@ -1411,22 +1649,18 @@ impl<P: Platform> Manager<P> {
     /// The status of the community rules (`tesserac rules community`).
     fn community_status(&self) -> CommunityStatus {
         let config = &self.config.community_rules;
-        let mut s = self.community.as_ref().map(community::Handle::status).unwrap_or_else(|| {
-            let cache = self.community_cache.as_ref().filter(|c| c.is_from(&config.url));
-            CommunityStatus {
-                last_check: cache.map(|c| c.checked_at),
-                downloaded_at: cache.map(|c| c.fetched_at),
-                ..CommunityStatus::default()
-            }
-        });
+        let mut s = self.community.as_ref().map(community::Handle::status).unwrap_or_default();
         s.enabled = config.enabled;
         s.locked = self.community_locked();
         s.url.clone_from(&config.url);
         s.interval_hours = config.interval_hours;
         s.cache_file = self.options.community_cache.display().to_string();
-        s.entries = self.community_info.entries;
-        s.excluded = self.community_info.excluded;
-        s.skipped.clone_from(&self.community_info.skipped);
+        let applied = &self.community_rules;
+        s.entries = applied.entries;
+        s.excluded = applied.excluded;
+        s.skipped.clone_from(&applied.skipped);
+        s.overridden.clone_from(&applied.overridden);
+        s.uncovered.clone_from(&applied.uncovered);
         s.rules = self.wm.community_rules().len();
         if !config.enabled {
             s.next_check = None;
@@ -1444,8 +1678,8 @@ impl<P: Platform> Manager<P> {
                 "the community rules are disabled ([community_rules] enabled = false)".to_owned()
             });
         }
-        let updater = self.community.as_ref().ok_or("the community rules updater is not running")?;
-        updater.check_now();
+        let updater = self.community.as_ref().ok_or(community::NOT_RUNNING)?;
+        updater.check_now()?;
         Ok("checking for a new version of the community rules".to_owned())
     }
 
@@ -1499,7 +1733,163 @@ impl<P: Platform> Manager<P> {
             self.ffm = snapshot_ffm;
             self.platform.set_focus_follows_mouse(snapshot_ffm);
         }
+        // A pause shows the desktop icons as Windows draws them.
+        let now = self.now();
+        self.icons.set_paused(self.wm.is_paused(), now);
+        self.drive_icons();
         self.sync_tray();
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Desktop icons
+    // ----------------------------------------------------------------------------------------
+
+    /// Applies what the desktop icons should look like now, schedules their next step and
+    /// switches the reports of activity over the desktop on or off.
+    fn drive_icons(&mut self) {
+        let now = self.now();
+        if let Some(look) = self.icons.poll(now) {
+            let changes = IconChanges { layered: look.visible && look.alpha < 255, hidden: !look.visible };
+            let listed = self.tracked.desktop_icons.union(changes);
+            if listed != self.tracked.desktop_icons {
+                // Recorded before the change: a crash in between must not leave the icons
+                // changed.
+                self.tracked.desktop_icons = listed;
+                self.save_recovery();
+            }
+            // Icons Tessera never changed need not be given their normal look.
+            if listed.any() {
+                self.platform.set_desktop_icons(look);
+                // Whether this look takes effect is seen later.
+                self.icons_hide_seen = false;
+                if look.visible {
+                    self.timers.cancel(&TimerKey::DesktopIconsHideCheck);
+                } else {
+                    self.icon_hide_checks = ICON_HIDE_CHECKS;
+                    self.timers.schedule(TimerKey::DesktopIconsHideCheck, now + ICON_HIDE_SETTLE_MS);
+                }
+            }
+            if !look.visible {
+                self.icons_hidden_at = now;
+            }
+        }
+        match self.icons.next_deadline(now) {
+            Some(at) => {
+                // Always in the future: `fire_timers` must not run the same step again.
+                let at = at.max(now + 1);
+                if self.timers.deadline(&TimerKey::DesktopIcons) != Some(at) {
+                    self.timers.schedule(TimerKey::DesktopIcons, at);
+                }
+            }
+            None => self.timers.cancel(&TimerKey::DesktopIcons),
+        }
+        let tracking = self.icons.wants_tracking();
+        if tracking != self.icon_tracking {
+            self.icon_tracking = tracking;
+            self.platform.set_desktop_tracking(tracking);
+        }
+    }
+
+    /// The foreground window changed: the desktop got (or lost) the focus, or a fullscreen
+    /// application covers it.
+    fn desktop_foreground(&mut self, info: Option<&tessera_core::WindowInfo>) {
+        let desktop = info.is_some_and(|i| tessera_common::desktop::is_desktop_class(&i.class));
+        let fullscreen = info.is_some_and(|i| i.flags.fullscreen);
+        let now = self.now();
+        self.icons.foreground(desktop, fullscreen, now);
+        self.drive_icons();
+    }
+
+    fn on_icons_report(&mut self, report: IconsReport) {
+        let now = self.now();
+        match report {
+            IconsReport::NotFound => {
+                self.icons.found(false);
+                self.icons_hide_seen = false;
+                // Every look sent while the view is missing reports it (a fade sends ten): one
+                // attempt per interval, whatever made the next one.
+                if !self.timers.is_pending(&TimerKey::DesktopIconsRetry) {
+                    if self.icon_retries < ICON_RETRIES {
+                        self.icon_retries += 1;
+                        self.timers.schedule(TimerKey::DesktopIconsRetry, now + ICON_RETRY_MS);
+                    } else if self.icon_retries == ICON_RETRIES {
+                        self.icon_retries += 1;
+                        tracing::warn!("the desktop icon view was not found; trying again when Explorer starts");
+                    }
+                }
+            }
+            IconsReport::Found => {
+                self.icons.found(true);
+                self.icons_hide_seen = false;
+                self.icon_retries = 0;
+                self.icons.new_view(now);
+            }
+            IconsReport::OpacityUnsupported(reason) => {
+                tracing::warn!(%reason, "the desktop icons cannot be made translucent; they are only shown and hidden");
+                self.icons.opacity_failed(reason, now);
+                // The worker never layers the view again: if it holds no layering (the shell had
+                // made the view layered itself, or the layering is gone), there is none to undo.
+                if self.tracked.desktop_icons.layered && !self.platform.desktop_icons_changed().layered {
+                    self.tracked.desktop_icons.layered = false;
+                    self.save_recovery();
+                }
+            }
+        }
+        self.drive_icons();
+    }
+
+    /// Before a desktop icons command or status: icons Tessera hid that are shown now were shown
+    /// by the shell (the user switched Windows' own "Show desktop icons" on again). Tessera takes
+    /// them as shown, so the status says so and a toggle hides them with one press.
+    ///
+    /// Only the view Tessera hid counts, and only once Tessera has seen the hiding take effect
+    /// (the view hidden after Tessera handed out the hidden look: [`Self::check_icons_hidden`]
+    /// or an earlier status). A view Explorer has not hidden yet (busy) says nothing about the
+    /// shell's setting, and neither does a new view, which Explorer creates shown whatever
+    /// Tessera did to the old one: the platform reads only the view the style worker knows, and
+    /// nothing is read while the worker has not looked at the view since Explorer restarted or
+    /// the view went missing (an attempt is due, or the view was not found), nor before the
+    /// worker gave a new view a look (it reports `Found` and publishes the view only with the
+    /// next look, normally the one sent after `Found`, which resets `icons_hide_seen`). The
+    /// attempt gives a new view the current look.
+    fn observe_icons(&mut self) {
+        let now = self.now();
+        if !self.icons_hidden_in_place() || now < self.icons_hidden_at.saturating_add(ICON_HIDE_SETTLE_MS) {
+            return;
+        }
+        let Some(look) = self.platform.desktop_icons_look() else { return };
+        if !look.visible {
+            self.icons_hide_seen = true;
+        } else if self.icons_hide_seen {
+            tracing::info!("the desktop icons Tessera hid were shown by the shell; taken as shown");
+            self.icons.shown_by_shell(look.alpha, now);
+            self.drive_icons();
+        }
+    }
+
+    /// Whether the icons Tessera hid are to be hidden now and the style worker knows the view:
+    /// what [`Self::observe_icons`] and [`Self::check_icons_hidden`] read.
+    fn icons_hidden_in_place(&self) -> bool {
+        self.tracked.desktop_icons.hidden
+            && !self.icons.sent().visible
+            && !self.icons.view_missing()
+            && !self.timers.is_pending(&TimerKey::DesktopIconsRetry)
+    }
+
+    /// A while after Tessera hid the icons: reads the view to see the hiding take effect, again
+    /// later while it has not (Explorer busy, or a new view), up to [`ICON_HIDE_CHECKS`] times.
+    /// Only reads; a view that is still shown is not taken as shown by the shell here.
+    fn check_icons_hidden(&mut self) {
+        if !self.icons_hidden_in_place() || self.icons_hide_seen {
+            return;
+        }
+        if self.platform.desktop_icons_look().is_some_and(|l| !l.visible) {
+            self.icons_hide_seen = true;
+        } else if self.icon_hide_checks > 1 {
+            self.icon_hide_checks -= 1;
+            let now = self.now();
+            self.timers.schedule(TimerKey::DesktopIconsHideCheck, now + ICON_HIDE_SETTLE_MS);
+        }
     }
 
     fn sync_tray(&mut self) {
@@ -1552,6 +1942,9 @@ impl<P: Platform> Manager<P> {
         }
         for w in self.tracked.captionless.keys().copied().collect::<Vec<_>>() {
             self.platform.apply(&Effect::SetTitlebar { window: w, visible: true });
+        }
+        if self.tracked.desktop_icons.any() {
+            self.platform.set_desktop_icons(Look::NORMAL);
         }
         if self.platform.flush_styles(STYLE_FLUSH_TIMEOUT).is_none() {
             tracing::warn!("the style worker did not finish in time; the next start restores what is left");
@@ -1717,7 +2110,10 @@ impl<P: Platform> Manager<P> {
             Ok(wm) => {
                 // Keep the windows that were alive; the arrangement starts from scratch.
                 self.wm = wm;
-                self.apply_community_rules("restart");
+                // The compiled community rules are reused, not compiled again.
+                if let Err(e) = self.wm.set_community_layer(Arc::clone(&self.community_rules.layer)) {
+                    tracing::warn!("community rules not applied after the restart: {e}");
+                }
                 self.moving = None;
                 self.timers = TimerQueue::default();
                 self.options.restore_session = false;
@@ -1741,5 +2137,11 @@ mod policy_tests;
 mod sim;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_desktop_icons;
+#[cfg(test)]
+mod tests_p10a2;
+#[cfg(test)]
+mod tests_p10a3;
 #[cfg(test)]
 mod tests_rv3_2;

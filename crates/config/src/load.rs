@@ -38,7 +38,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::hotkey::Hotkey;
 use crate::policy::ALL_SETTINGS;
-use crate::validate::{Diagnostic, Severity, validate};
+use crate::validate::{Diagnostic, Severity, validate_with};
 use crate::{Config, paths, trust};
 
 /// Maximum accepted configuration file size (protects against accidental huge files).
@@ -128,11 +128,15 @@ pub struct LoadOptions {
     /// Only apply machine files that are owned by and writable only by administrators (see
     /// [`crate::trust`]). Disable this for tests and tools that read explicitly given files.
     pub verify_machine_files: bool,
+    /// Warn about image and video files the configuration names that do not exist (see
+    /// [`crate::validate::validate_with`]). Off where a file on a network drive that is away must
+    /// not hold up the caller (the start of the FX service).
+    pub check_files: bool,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
-        Self { verify_machine_files: true }
+        Self { verify_machine_files: true, check_files: true }
     }
 }
 
@@ -141,13 +145,19 @@ impl LoadOptions {
     /// builds whose machine directory was relocated with `TESSERA_MACHINE_HOME`.
     #[must_use]
     pub fn standard() -> Self {
-        Self { verify_machine_files: paths::machine_home_override().is_none() }
+        Self { verify_machine_files: paths::machine_home_override().is_none(), check_files: true }
     }
 
     /// Options that apply machine files without verifying their permissions.
     #[must_use]
     pub const fn unverified() -> Self {
-        Self { verify_machine_files: false }
+        Self { verify_machine_files: false, check_files: true }
+    }
+
+    /// These options without looking for the image and video files the configuration names.
+    #[must_use]
+    pub const fn without_file_checks(self) -> Self {
+        Self { check_files: false, ..self }
     }
 }
 
@@ -214,6 +224,22 @@ impl LoadedConfig {
             .filter(|key| !running.iter().any(|lock| lock == ALL_SETTINGS || lock_covers(lock, key)))
             .collect()
     }
+
+    /// What a long running program applies when its files changed, given the result of
+    /// [`load_with_fallback`] (this configuration and its `error`) and `running`, the runtime
+    /// locked keys of the configuration in use: this configuration if it loaded completely or if
+    /// the machine policy now locks more than `running` (fail closed, see [`Self::locks_beyond`]),
+    /// otherwise the error (the running configuration stays active until the files are fixed).
+    ///
+    /// # Errors
+    ///
+    /// `error` when the files cannot be applied completely and the policy does not lock more.
+    pub fn into_reload(self, error: Option<String>, running: &[String]) -> Result<Self, String> {
+        match error {
+            Some(e) if self.locks_beyond(running).is_empty() => Err(e),
+            _ => Ok(self),
+        }
+    }
 }
 
 /// Loads the configuration from the standard locations.
@@ -238,10 +264,9 @@ pub fn decode_text(bytes: &[u8]) -> Result<String, String> {
         if !rest.len().is_multiple_of(2) {
             return Err("the file looks like UTF-16 but has an odd number of bytes; save it as UTF-8".into());
         }
-        let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
-            .collect();
+        let (pairs, _) = rest.as_chunks::<2>();
+        let units: Vec<u16> =
+            pairs.iter().map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) }).collect();
         String::from_utf16(&units).map_err(|_| "the file is not valid UTF-16; save it as UTF-8".to_owned())
     };
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -830,7 +855,12 @@ fn load_layers(
     let inputs = Inputs {
         defaults: defaults.as_ref(),
         user: user.as_ref(),
-        ..Inputs::new(sources, user_file_exists, policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply))
+        ..Inputs::new(
+            sources,
+            user_file_exists,
+            policy.as_ref().map_or(PolicyUse::None, PolicyUse::Apply),
+            options.check_files,
+        )
     };
     assemble(&inputs, warnings)
 }
@@ -860,11 +890,13 @@ struct Inputs<'a> {
     /// Entries of the user file that are left out because they conflict with the machine files
     /// (only for the message of [`load_from_with_fallback`]).
     conflicts: &'a [String],
+    /// See [`LoadOptions::check_files`].
+    check_files: bool,
 }
 
 impl<'a> Inputs<'a> {
-    const fn new(sources: &'a Sources, user_file_exists: bool, policy: PolicyUse<'a>) -> Self {
-        Self { sources, defaults: None, user: None, user_file_exists, policy, conflicts: &[] }
+    const fn new(sources: &'a Sources, user_file_exists: bool, policy: PolicyUse<'a>, check_files: bool) -> Self {
+        Self { sources, defaults: None, user: None, user_file_exists, policy, conflicts: &[], check_files }
     }
 }
 
@@ -890,10 +922,22 @@ fn lock_covers(lock: &str, key: &str) -> bool {
 /// Removes the values of `[[monitors]]` in a layer below the policy that would override global
 /// values the policy locks (`locks`: dotted keys, see [`WORKSPACE_OVERRIDES`] and
 /// [`WORKSPACE_LIST`]), with a warning for each. Nothing is removed when the policy sets
-/// `monitors` itself: then its monitors replace those of the lower layers anyway.
-fn strip_workspace_overrides(table: &mut toml::Table, locks: &[String], file: &Path, warnings: &mut Vec<Diagnostic>) {
+/// `monitors` itself: then its monitors replace those of the lower layers anyway. A policy that
+/// only appends to `monitors` (`appended`, its `[policy] append`) keeps the monitors of the
+/// lower layers, so their values are removed as usual.
+fn strip_workspace_overrides(
+    table: &mut toml::Table,
+    locks: &[String],
+    appended: &[String],
+    file: &Path,
+    warnings: &mut Vec<Diagnostic>,
+) {
     let locked = |key: &str| locks.iter().any(|lock| lock_covers(lock, key));
-    if locks.iter().any(|lock| lock_covers("monitors", lock) || lock_covers(lock, "monitors")) {
+    let replaces_monitors = locks.iter().any(|lock| {
+        (lock_covers("monitors", lock) || lock_covers(lock, "monitors"))
+            && !appended.iter().any(|array| lock_covers(array, lock))
+    });
+    if replaces_monitors {
         return;
     }
     let Some(toml::Value::Array(monitors)) = table.get_mut("monitors") else { return };
@@ -952,10 +996,14 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
     let mut files = Vec::new();
     let no_append = BTreeSet::new();
     let locks = policy_locks(&inputs.policy);
+    let appended: &[String] = match &inputs.policy {
+        PolicyUse::Apply(parsed) => &parsed.meta.append,
+        PolicyUse::None | PolicyUse::LockAll | PolicyUse::LockNamed(_) => &[],
+    };
 
     if let (Some(defaults), Some(path)) = (inputs.defaults, &sources.machine_defaults) {
         let mut table = defaults.table.clone();
-        strip_workspace_overrides(&mut table, &locks, path, &mut load_warnings);
+        strip_workspace_overrides(&mut table, &locks, appended, path, &mut load_warnings);
         merge_layer(&mut merged, table, &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(path.clone());
     }
@@ -980,7 +1028,7 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
                 ));
             }
         }
-        strip_workspace_overrides(&mut user_table, &locks, &sources.user, &mut load_warnings);
+        strip_workspace_overrides(&mut user_table, &locks, appended, &sources.user, &mut load_warnings);
         merge_layer(&mut merged, user_table.clone(), &no_append, &mut Vec::new(), &mut Merged::default());
         files.push(sources.user.clone());
     }
@@ -1030,7 +1078,7 @@ fn assemble(inputs: &Inputs<'_>, mut load_warnings: Vec<Diagnostic>) -> Result<L
         origin: "merged configuration".into(),
         message: e.to_string(),
     })?;
-    let diagnostics = validate(&config);
+    let diagnostics = validate_with(&config, inputs.check_files);
     let (errors, mut warnings): (Vec<Diagnostic>, Vec<Diagnostic>) =
         diagnostics.into_iter().partition(|d| d.severity == Severity::Error);
     if !errors.is_empty() {
@@ -1128,7 +1176,11 @@ fn without_conflicts(
 ) -> Option<(Parsed, Vec<String>, Vec<Diagnostic>)> {
     let attempt = |user: &Parsed, policy: PolicyUse<'_>| {
         assemble(
-            &Inputs { defaults, user: Some(user), ..Inputs::new(base.sources, base.user_file_exists, policy) },
+            &Inputs {
+                defaults,
+                user: Some(user),
+                ..Inputs::new(base.sources, base.user_file_exists, policy, base.check_files)
+            },
             Vec::new(),
         )
     };
@@ -1245,7 +1297,7 @@ pub fn load_from_with_fallback(sources: &Sources, options: &LoadOptions) -> (Loa
         (loaded, Some(message))
     };
     for mode in modes {
-        let base = Inputs::new(sources, user_file_exists, mode);
+        let base = Inputs::new(sources, user_file_exists, mode, options.check_files);
         // The user file is left out when every setting is locked.
         if let (Some(user), false) = (&user, matches!(mode, PolicyUse::LockAll)) {
             for &chosen_defaults in &defaults_choices {
@@ -1324,8 +1376,11 @@ fn fallback_message(error: &ConfigError, sources: &Sources, chosen: &Inputs<'_>,
 mod tests {
     use super::*;
 
+    /// An empty directory for the test `name`. Windows reuses process ids, so a directory a
+    /// crashed or older run left behind under the same id is cleared first.
     fn tmp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("tessera-config-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         dir
     }
@@ -1582,6 +1637,7 @@ mod tests {
         fs::remove_dir(&policy).unwrap();
         fs::write(&policy, vec![b'#'; 5 * 1024 * 1024]).unwrap();
         assert!(matches!(unverified(&sources).unwrap_err(), ConfigError::TooLarge { .. }));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

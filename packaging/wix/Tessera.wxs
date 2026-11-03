@@ -16,9 +16,18 @@
   "ProgramData\Tessera". Every build replaces any installed build of the same or an older
   major.minor.patch (so a prerelease and the release of one version replace each other, and a
   rebuild replaces the build it was made from); installing an older major.minor.patch over a
-  newer one is refused. A running Tessera is closed through the Restart Manager (it restores all
-  windows, as at the end of a session) and started again afterwards (it registers with
-  RegisterApplicationRestart). See docs/installation.md (Upgrade) for the details.
+  newer one is refused.
+
+  Running programs: Windows Installer's own Restart Manager support closes them before it
+  replaces their files (no CloseApplication custom action is needed, and none is used: it would
+  need the WiX Util extension, does nothing more for windows that handle the end session
+  messages, and could terminate the window manager before it restores the windows). The
+  programs handle WM_QUERYENDSESSION and WM_ENDSESSION with ENDSESSION_CLOSEAPP like a regular
+  stop: the window manager restores every window, the wallpaper/RGB service releases the
+  devices, the settings application stays open only with unsaved changes. The window manager
+  and the settings application register with RegisterApplicationRestart and are started again
+  afterwards. Not yet verified with a real upgrade on Windows; see docs/installation.md
+  (Upgrade) for the details.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <?ifndef FullVersion?>

@@ -24,6 +24,8 @@ thiserror.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 regex.workspace = true
+# Example strings of regular expressions (`community::example_window`).
+regex-syntax.workspace = true
 notify = { workspace = true, optional = true }
 # yasb's config.yaml (`tesserac migrate --yasb`). Pure Rust YAML 1.2 parser without unsafe
 # code; the `encoding` feature (BOM sniffing via encoding_rs) is not needed because the CLI

@@ -1,9 +1,12 @@
 # Weekly update pull requests for the pinned GitHub Actions (SHA pins with a version comment) and
 # for the Cargo dependencies (Cargo.lock; the MSRV in Cargo.toml limits what the resolver picks).
+# They go to `dev`, the development branch: `main` is the release channel and only takes the
+# reviewed pull request from `dev`. (Security updates always target the default branch.)
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
@@ -11,6 +14,7 @@ updates:
         patterns: ["*"]
   - package-ecosystem: cargo
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     open-pull-requests-limit: 10

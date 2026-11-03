@@ -8,7 +8,8 @@ use crate::schema::{Kind, Node, Schema};
 use crate::strings::{self as s, humanize};
 
 use super::pages::{self, Page};
-use super::widgets::UiState;
+use super::theme;
+use super::widgets::{self, UiState};
 
 /// How deep the search looks into tables and lists.
 const MAX_DEPTH: usize = 6;
@@ -200,7 +201,7 @@ pub(crate) fn sidebar(ui: &mut Ui, state: &mut UiState, index: &[Entry]) -> Opti
     ui.horizontal(|ui| {
         // Room for the margins of the field and the clear button: the sidebar must not grow.
         let width = ui.available_width() - if state.search.is_empty() { 8.0 } else { 40.0 };
-        let edit = egui::TextEdit::singleline(&mut state.search).hint_text(s::SEARCH_HINT).desired_width(width);
+        let edit = widgets::field(&mut state.search).hint_text(s::SEARCH_HINT).desired_width(width);
         let resp = ui.add(edit);
         if std::mem::take(&mut state.focus_search) {
             resp.request_focus();
@@ -219,7 +220,7 @@ pub(crate) fn sidebar(ui: &mut Ui, state: &mut UiState, index: &[Entry]) -> Opti
     if state.search.trim().is_empty() {
         return chosen;
     }
-    ui.add_space(4.0);
+    ui.add_space(theme::GAP_S);
     let found = find(index, &state.search);
     if found.is_empty() {
         ui.label(RichText::new(s::SEARCH_NONE).weak());

@@ -27,14 +27,22 @@ tokio.workspace = true
 clap.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# `Vector2` (the origin of Direct2D text in the stackbars) is not re-exported by `windows`.
+windows-numerics = "0.3"
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Recovery",
@@ -52,6 +60,12 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 proptest.workspace = true
+# The differential test of the rule regexes against the `regex` crate (tests/review_p8a2.rs).
+regex.workspace = true
+
+[build-dependencies]
+# The Windows version resource and icon of the executable (build.rs).
+tessera-build.workspace = true
 
 [lints]
 workspace = true

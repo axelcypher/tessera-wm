@@ -12,7 +12,7 @@ use serde_json::json;
 use super::support::*;
 use crate::DeviceManager;
 
-const T: Duration = Duration::from_secs(5);
+const T: Duration = WAIT;
 const TOKEN: &str = "s3cretToken42";
 const LAYOUT: &str = r#"{"numPanels":3,"sideLength":100,"positionData":[
     {"panelId":11,"x":0,"y":0,"o":0,"shapeType":7},
@@ -34,12 +34,15 @@ fn nanoleaf_config(port: u16) -> tessera_config::RgbConfig {
 fn recv(socket: &UdpSocket, timeout: Duration) -> Option<Vec<u8>> {
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 4096];
-    while Instant::now() < deadline {
+    // Read first, then judge the deadline (as `support::UdpMock::recv`).
+    loop {
         if let Ok(n) = socket.recv(&mut buf) {
             return Some(buf[..n].to_vec());
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
     }
-    None
 }
 
 /// docs/rgb.md: "Nanoleaf panels get the effect they showed before Tessera took over". A

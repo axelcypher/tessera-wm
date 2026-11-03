@@ -14,6 +14,7 @@
 //! | [`keypath`] | Paths like `monitors[0].workspaces[2].layout` (the format of diagnostics and policy locks). |
 //! | [`value`] | Access, diff and conversion of TOML value trees. |
 //! | [`schema`] | Field descriptors from the JSON schema; structural check with exact paths. |
+//! | [`choices`] | The values a field offers (option sources: packages, monitors, workspaces, RGB controllers) and the fields of a table that apply to it (an RGB device's backend). |
 //! | [`document`] | The model: user layer, machine defaults, policy locks, effective values, validation, undo. |
 //! | [`patch`] | Applies the edits to the original `toml_edit` document (format preserving, verified). |
 //! | [`line_endings`] | Keeps the line endings of the file (outside of string values). |
@@ -22,9 +23,12 @@
 //! | [`rules`] | Rules from open windows, matcher model, rule preview against open windows. |
 //! | [`hotkeys`] | Key capture → key combination, bindings (also per application), command search. |
 //! | [`packages`] | Wallpaper/effect packages and their parameters. |
+//! | [`device_layout`] | The RGB device layout: devices on a canvas of the monitors (desktop pixels), zoom, hit tests, snapping, live colours. |
 //! | [`worker`] | Background thread for IPC and file IO; wakes the UI only when a result arrives. |
 //! | [`backend`] | The **only** modules that call `tessera_config` and `tessera_ipc`. |
 //! | [`platform`] | Windows specific helpers (console, single instance activation, opening folders). |
+//! | [`autostart`] | The "Start Tessera when I sign in" switch (the login entry shared with `tesserac autostart`). |
+//! | [`session_end`] | Closing when an installer (Restart Manager) needs the files, unless something is unsaved; restart afterwards. |
 //!
 //! ## Saving
 //!
@@ -39,9 +43,12 @@
 //! file that changed on disk since it was loaded is never overwritten silently, and content the
 //! file already has is not written at all.
 
+pub mod autostart;
 pub mod backend;
+pub mod choices;
 pub mod cli;
 pub mod community;
+pub mod device_layout;
 pub mod document;
 pub mod hotkeys;
 pub mod icon;
@@ -53,6 +60,7 @@ pub mod platform;
 pub mod raw_text;
 pub mod rules;
 pub mod schema;
+pub mod session_end;
 pub mod storage;
 pub mod strings;
 pub mod ui;
@@ -123,6 +131,9 @@ pub fn run() -> ExitCode {
     if let Some(e) = &load_error {
         tracing::error!("cannot read the configuration: {e}");
     }
+    // An installer that closes the window to replace the files opens it again afterwards (after
+    // the start of logging, which records a failure).
+    tessera_common::end_session::register_restart(&session_end::restart_arguments(args.config.as_deref()));
     let startup = ui::Startup { path, config_arg: args.config, document, load_error, page: args.page };
     match ui::run(startup) {
         Ok(()) => ExitCode::SUCCESS,

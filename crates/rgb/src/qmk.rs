@@ -291,6 +291,7 @@ pub(crate) fn derive(specs: &[DeviceSpec], link: &Link, discovered: &Discovered)
             state: link.state,
             led_count: keyboard.map(|k| u32::try_from(k.led_count).unwrap_or(u32::MAX)),
             error: link.error.clone(),
+            controller: None,
         },
     });
     out
@@ -499,14 +500,16 @@ fn tessera_keyboard(
 fn request<T>(link: &mut dyn HidLink, parse: impl Fn(&Report) -> Option<T>) -> Result<Option<T>, String> {
     let deadline = Instant::now() + REPLY_TIMEOUT;
     loop {
+        // Read first, then judge the deadline: a reply that arrived while this thread stood
+        // still past it (a loaded machine) is still taken, with one read of what is waiting.
         let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
         match receive_report(link, left).map_err(|e| format!("cannot read from it: {e}"))? {
             Some(r) => {
                 if let Some(v) = parse(&r) {
                     return Ok(Some(v));
+                }
+                if left.is_zero() {
+                    return Ok(None);
                 }
             }
             None => return Ok(None),
@@ -650,5 +653,14 @@ mod tests {
         assert!(layout_points(r#"{"rgb_matrix": {}}"#).unwrap_err().contains("no rgb_matrix.layout"));
         assert!(layout_points(r#"{"rgb_matrix": {"layout": [{"x": 1}]}}"#).unwrap_err().contains("LED 0"));
         assert_eq!(strict_json(r#"{"a": "x // y, ]", "b": [1,],}"#), r#"{"a": "x // y, ]", "b": [1]}"#);
+    }
+
+    /// P5v11-N1: reports that are no reply, without a pause, end the wait at its deadline.
+    #[test]
+    fn a_flood_of_other_reports_ends_at_the_deadline() {
+        let mut link = crate::hid::Flood(vec![0; REPORT_LEN + 1]);
+        let t = Instant::now();
+        assert_eq!(request(&mut link, |_| None::<()>), Ok(None));
+        assert!(t.elapsed() < REPLY_TIMEOUT + Duration::from_secs(2), "{:?}", t.elapsed());
     }
 }
