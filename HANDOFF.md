@@ -95,7 +95,12 @@ P11v4-N1).
 - **Tests:** Alle Tests nutzen einen eigenen IPC-Namespace (`TESSERA_IPC_NAMESPACE`) und
   erreichen einen laufenden Tessera nicht mehr; `cargo test --workspace` ist auf dem Rechner des
   Auftraggebers bei laufendem Tessera sicher.
-- Die Taskleisten-Funktion ist gestrichen, der Auftraggeber bleibt bei TranslucentTB.
+- **Taskbar-Widget der Bar** (Wunsch vom 03.11.2026): `taskbar` zeigt die offenen Fenster als
+  Programm-Icons, nach exe gruppiert und gestapelt, auch die von Tessera versteckten; `scope`
+  (`all`/`monitor`/`workspace`), `icon_size`; Klick holt das Programm nach vorn, Rechtsklick
+  listet seine Fenster. Neuer Befehl `focus-window <handle>`. Abnahme als Phase 4, Versuch 7.
+- Die Windows-Taskleiste selbst zu ersetzen (wie TranslucentTB) ist gestrichen, der Auftraggeber
+  bleibt bei TranslucentTB.
 
 ## Nächste Schritte (in dieser Reihenfolge)
 
