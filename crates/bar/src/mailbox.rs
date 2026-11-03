@@ -55,6 +55,8 @@ pub struct Pending {
     pub config: Option<Result<Box<LoadedConfig>, String>>,
     /// Exit code and reason of a requested shutdown.
     pub quit: Option<(u8, String)>,
+    /// Program icons of the taskbar, in the order they were loaded.
+    pub icons: Vec<crate::taskbar::TaskIcon>,
 }
 
 impl Pending {
@@ -66,6 +68,7 @@ impl Pending {
             && self.sources.is_empty()
             && self.config.is_none()
             && self.quit.is_none()
+            && self.icons.is_empty()
     }
 }
 
@@ -135,6 +138,12 @@ impl<W: Wake> Mailbox<W> {
     /// Hands over a reloaded configuration.
     pub fn post_config(&self, config: Result<Box<LoadedConfig>, String>) {
         self.lock().config = Some(config);
+        self.notify();
+    }
+
+    /// Hands over a loaded program icon of the taskbar.
+    pub fn post_icon(&self, icon: crate::taskbar::TaskIcon) {
+        self.lock().icons.push(icon);
         self.notify();
     }
 

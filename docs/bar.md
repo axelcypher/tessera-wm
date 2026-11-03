@@ -2,9 +2,9 @@
 
 `tessera-bar` is the built-in status bar of Tessera, in the spirit of
 [yasb](https://github.com/amnweb/yasb) and komorebi-bar. It shows one bar per selected monitor
-with the workspaces of that monitor, the layout, the focused window title, a clock and system
-information (CPU, memory, disk, network, battery, volume, media, keyboard layout, uptime and the
-output of your own commands).
+with the workspaces of that monitor, the layout, the focused window title, the open windows as
+program icons (a taskbar), a clock and system information (CPU, memory, disk, network, battery,
+volume, media, keyboard layout, uptime and the output of your own commands).
 
 The daemon starts and supervises the bar when `[bar] enabled = true` and
 `[daemon] start_bar = true` (both are the default). The bar reads the same `tessera.toml` as the
@@ -119,7 +119,7 @@ Options of every widget (`[bar.widgets.<name>]`):
 
 | Option | Description |
 |--------|-------------|
-| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`). Optional when the name is a kind. |
+| `type` | The kind (`workspaces`, `layout`, `title`, `clock`, `cpu`, `memory`, `disk`, `network`, `gpu`, `battery`, `volume`, `microphone`, `brightness`, `wifi`, `bluetooth`, `media`, `keyboard-layout`, `uptime`, `weather`, `custom`, `text`, `separator`, `power`, `tray`, `taskbar`). Optional when the name is a kind. |
 | `format` | What the widget shows, see [Format strings](#format-strings). |
 | `alt_format` | Shown instead of `format` after a left click (click again to switch back). |
 | `interval_ms` | Refresh interval of polled widgets (at least 100 ms; 1000 ms for `custom`, `wifi`, `bluetooth` and `brightness`; 600000 ms = 10 minutes for `weather`). |
@@ -144,6 +144,8 @@ Options of every widget (`[bar.widgets.<name>]`):
 | `location` | `weather`: a place name, looked up once with Open-Meteo's geocoding (e.g. `"Berlin"`, `"Springfield, US"` finds the first match). |
 | `latitude`, `longitude` | `weather`: the place in degrees instead of `location` (e.g. `52.52` and `13.41`). |
 | `units` | `weather`: `"metric"` (°C, km/h, the default) or `"imperial"` (°F, mph). |
+| `scope` | `taskbar`: which windows it shows, `"all"` (the default), `"monitor"` or `"workspace"`, see [`taskbar`](#taskbar). |
+| `icon_size` | `taskbar`: size of the program icons in logical pixels (8–64, default 16). |
 
 `type`, `format`, `alt_format`, `icon`, `max_length`, the colours, the styling options below
 and the `on_*` actions apply to every widget. The other options are read only by some types,
@@ -176,6 +178,7 @@ and the settings application shows only the options of the selected widget's typ
 | `gpu` | `interval_ms`, `tooltip`, `warning`, `critical` |
 | `weather` | `interval_ms`, `tooltip`, `location`, `latitude`, `longitude`, `units` |
 | `tray` | `tooltip` |
+| `taskbar` | `scope`, `icon_size` |
 
 The workspace buttons have no tooltip; `clock`, `volume` and `microphone` are not polled
 (`interval_ms` has no effect on them).
@@ -457,6 +460,56 @@ the bar restarts, and Windows features that talk to the real taskbar (Quick Sett
 notification center, icon pinning) stop working or fight with it. The button above keeps
 Explorer in charge.
 
+### `taskbar`
+
+The open windows as program icons, like the taskbar of Windows: one button per program
+(executable), several windows of a program are stacked on one button. Only the icons are shown;
+the tooltip of a button lists the titles of its windows.
+
+```toml
+[bar]
+center = ["taskbar"]
+
+[bar.widgets.taskbar]
+scope = "monitor"   # "all" (default), "monitor" or "workspace"
+icon_size = 18      # logical pixels, 8–64 (default 16)
+```
+
+- **Which windows**: the windows Windows itself would give a taskbar button (visible, not on
+  another virtual desktop, no tool windows and dialogs), plus every window Tessera manages, also
+  the ones it hides on inactive workspaces, in stacks and in the scratchpad. Minimized windows
+  stay on the taskbar.
+- **`scope`**: `"all"` shows every window on every bar. `"monitor"` shows the windows of the
+  bar's monitor: managed windows on any workspace of the monitor, other windows (unmanaged,
+  minimized, sticky, in the scratchpad) on the monitor they are on (the nearest one when they
+  are off screen). `"workspace"` shows only the managed windows of the monitor's focused
+  workspace, plus those other windows of the monitor. While Tessera is not running, every
+  bar shows every window whatever the scope.
+- **Order**: a program's button keeps its place while it has windows; a new window joins the
+  button of its program, a new program is added at the end. When the bar starts, the buttons
+  follow the order in which the programs were started.
+- **Look**: the button of the program in front is highlighted like the focused workspace
+  (`accent`). From two windows on, up to two fainter copies of the icon peek out behind it,
+  offset up and to the right. A program whose windows are all minimized is drawn dimmed. While
+  an icon is loading, or when a program has none, a generic app glyph from `icon_font_family`
+  is shown.
+- **Clicks**: left click on a program in the background brings its most recently used window
+  to the front (restoring it when it is minimized). A left click on the program in front
+  minimizes its window, or, with several windows, switches to the next one. Right click opens a
+  menu of the program's windows (the one in front is checked). Managed windows are focused
+  through the window manager (`focus-window`), so their workspace is switched to and a
+  scratchpad window is shown; other windows are restored and activated by the bar.
+- **Icons** are the icons of the window class (as the stackbar uses them), else the icon of
+  the executable. They are read on a thread of their own, once per program and size. Packaged
+  apps (Settings, Calculator) are grouped by the program inside their frame
+  (`ApplicationFrameHost.exe` hosts them all).
+- **Cost**: the bar follows window changes through WinEvents (windows shown, hidden, destroyed,
+  renamed, minimized, restored, cloaked, the foreground) and re-reads the window list at most
+  every 60 ms, without sending any message to the windows (a hung program cannot block the
+  bar). Nothing of this runs while no taskbar is placed.
+- `format`, `alt_format`, `icon` and `max_length` have no effect on the taskbar. `on_click` and
+  `on_right_click` replace the built-in clicks (they are the same for every button).
+
 ### `media` (event driven)
 
 The session shown by Windows' own media overlay (Spotify, browsers, most players).
@@ -542,6 +595,7 @@ menu = [
 | `brightness` | – | slider | – | ± `step` |
 | `wifi`, `bluetooth`, `gpu`, `weather` | toggle `alt_format` | – | – | – |
 | `tray` | hidden icons | hidden icons | – | – |
+| `taskbar` | bring the program to the front; minimize or next window when it is in front | menu of its windows | – | – |
 | `media` | play / pause | next track | previous track | – |
 | `power` | menu | menu | – | – |
 | any widget with `alt_format` | toggle `alt_format` | – | – | – |
@@ -816,7 +870,8 @@ The bar is designed to stay below 0.5 % CPU while idle and below 40 MB of memory
 
 - Nothing is polled that is not shown: every data source runs only when a widget of its kind is
   placed, each at its own interval; two widgets of the same kind share one source.
-- Volume and media are event driven; the window manager state is pushed by the daemon.
+- Volume and media are event driven; the window manager state is pushed by the daemon; the
+  taskbar follows window changes through WinEvents.
 - The clock ticks once a minute unless the visible format shows seconds.
 - Unchanged readings are not passed on; bursts of updates are coalesced into one refresh.
 - Only the widgets affected by an update are refreshed, only bars whose text actually changed

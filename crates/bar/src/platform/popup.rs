@@ -168,7 +168,7 @@ impl PopupWindow {
         }
         let ops = &self.scene.ops;
         if let Some(surface) = &self.surface {
-            surface.draw(|dc, brush| render::execute(dc, brush, ops, fonts, |_, _| None))?;
+            surface.draw(|dc, brush| render::execute(dc, brush, ops, fonts, |_, _| None, |_| None))?;
         }
         self.dirty = false;
         Ok(())

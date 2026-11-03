@@ -20,10 +20,10 @@ commands, and able to migrate a komorebi setup in one step.
 * **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always
   restored, the configuration is validated (with line numbers and "did you mean" hints) and
   hot-reloaded, an invalid configuration is never applied.
-* **Status bar** (`tessera-bar`): workspaces, layout, window title, clock, CPU, GPU, memory,
-  disk, network, Wi-Fi, Bluetooth, battery, power menu, volume, microphone, brightness, media,
-  weather, keyboard layout, uptime, notification area, custom commands, text and separators;
-  mouse actions, popups and different bars per monitor.
+* **Status bar** (`tessera-bar`): workspaces, layout, window title, a taskbar of program icons,
+  clock, CPU, GPU, memory, disk, network, Wi-Fi, Bluetooth, battery, power menu, volume,
+  microphone, brightness, media, weather, keyboard layout, uptime, notification area, custom
+  commands, text and separators; mouse actions, popups and different bars per monitor.
 * **Animated wallpapers** (`tessera-fx`): shader wallpapers with schedules and playlists, one
   seamless canvas across all monitors, *scenes*: an image or a video (or a shader) as background
   with up to four image layers over it that move with the mouse (parallax), and *widgets* on chosen monitors, such as an audio trace that jumps with

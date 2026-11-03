@@ -527,6 +527,15 @@ fn bar(c: &mut Checker, cfg: &Config) {
                 }
             }
         }
+        if let Some(size) = w.icon_size {
+            let sizes = crate::bar::TASKBAR_ICON_SIZES;
+            c.range_i(
+                &format!("{base}.icon_size"),
+                i64::from(size),
+                i64::from(*sizes.start()),
+                i64::from(*sizes.end()),
+            );
+        }
         if let Some(ms) = w.interval_ms {
             let min = kind.min_interval_ms() as i64;
             c.range_i(&format!("{base}.interval_ms"), ms as i64, min, 86_400_000);
@@ -611,6 +620,8 @@ fn unused_widget_keys(c: &mut Checker, base: &str, kind: WidgetKind, w: &crate::
         ("longitude", w.longitude.is_some()),
         ("location", w.location.is_some()),
         ("units", w.units.is_some()),
+        ("scope", w.scope.is_some()),
+        ("icon_size", w.icon_size.is_some()),
     ];
     debug_assert!(set.iter().map(|(k, _)| *k).eq(crate::bar::WIDGET_KIND_KEYS), "every kind key is checked");
     for (key, _) in set.iter().filter(|(key, set)| *set && !kind.uses(key)) {
@@ -1660,6 +1671,30 @@ workspace = 0"
         assert!(w[0].contains("bar.widgets.clock.interval_ms") && w[0].contains("not used by clock widgets"), "{w:?}");
         assert!(w[1].contains("bar.widgets.clock.menu") && w[1].contains("only the power widget"), "{w:?}");
         assert!(w[2].contains("bar.widgets.cpu2.path") && w[2].contains("not used by cpu widgets"), "{w:?}");
+        // Taskbar: the icon size has a range, `scope` belongs to the taskbar only.
+        let text = "[bar.widgets.taskbar]
+scope = \"workspace\"
+icon_size = 4
+tooltip = \"x\"
+                    [bar.widgets.cpu]
+scope = \"monitor\"
+[bar]
+left = [\"taskbar\", \"cpu\"]";
+        let e = errors(text);
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].contains("bar.widgets.taskbar.icon_size"), "{e:?}");
+        let w = warnings(text);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("bar.widgets.cpu.scope") && w[1].contains("bar.widgets.taskbar.tooltip"), "{w:?}");
+        assert!(
+            errors(
+                "[bar]
+left = [\"taskbar\"]
+[bar.widgets.taskbar]
+icon_size = 64"
+            )
+            .is_empty()
+        );
     }
 
     /// V2-N5: a weather or custom widget placed by its kind's name without a table can never

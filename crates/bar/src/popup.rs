@@ -513,9 +513,11 @@ mod tests {
         // Every operation lies inside the popup.
         for op in &s.ops {
             let r = match op {
-                Op::Fill { rect, .. } | Op::Stroke { rect, .. } | Op::Label { rect, .. } | Op::Text { rect, .. } => {
-                    rect
-                }
+                Op::Fill { rect, .. }
+                | Op::Stroke { rect, .. }
+                | Op::Label { rect, .. }
+                | Op::Text { rect, .. }
+                | Op::Image { rect, .. } => rect,
             };
             assert!(r.x >= 0.0 && r.right() <= s.width + 0.01 && r.bottom() <= s.height + 0.01, "{op:?}");
         }

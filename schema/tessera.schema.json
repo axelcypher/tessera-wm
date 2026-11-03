@@ -989,7 +989,7 @@
     "Command": {
       "description": "A Tessera command, e.g. \"focus left\" or \"move-to-workspace 2\" (see `tesserac help`)",
       "type": "string",
-      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|exec|reload-configuration|stop|quick-save|quick-load|save|load|toggle-desktop-icons|show-desktop-icons|hide-desktop-icons)(\\s.*)?$"
+      "pattern": "^\\s*(tesserac\\s+|komorebic\\s+)?(focus|move|stack|unstack|stack-all|unstack-all|cycle-stack|focus-stack-window|cycle-focus|cycle-move|promote|promote-focus|resize-edge|resize-axis|balance|toggle-float|toggle-monocle|toggle-maximize|toggle-tiling|toggle-pause|toggle-sticky|toggle-focus-follows-mouse|toggle-mouse-follows-focus|toggle-cross-monitor-move-behaviour|retile|manage|unmanage|close|minimize|focus-workspace|focus-workspaces|focus-named-workspace|focus-last-workspace|cycle-workspace|move-to-workspace|send-to-workspace|move-to-named-workspace|send-to-named-workspace|cycle-move-to-workspace|cycle-send-to-workspace|focus-monitor|cycle-monitor|move-to-monitor|send-to-monitor|cycle-move-to-monitor|cycle-send-to-monitor|focus-monitor-workspace|move-to-monitor-workspace|send-to-monitor-workspace|move-workspace-to-monitor|cycle-move-workspace-to-monitor|focus-monitor-at-cursor|move-to-last-workspace|send-to-last-workspace|new-workspace|close-workspace|workspace-name|swap-workspaces-with-monitor|change-layout|cycle-layout|flip-layout|workspace-layout|adjust-container-padding|adjust-workspace-padding|container-padding|workspace-padding|resize-delta|focus-follows-mouse|mouse-follows-focus|cross-monitor-move-behaviour|toggle-window-container-behaviour|toggle-lock|toggle-workspace-layer|toggle-float-override|toggle-title-bars|promote-window|cycle-stack-index|named-workspace-layout|named-workspace-padding|named-workspace-container-padding|named-workspace-tiling|global-work-area-offset|monitor-work-area-offset|float-rule|manage-rule|ignore-rule|identify-layered-application|identify-tray-application|workspace-rule|named-workspace-rule|initial-workspace-rule|initial-named-workspace-rule|clear-workspace-rules|clear-all-workspace-rules|send-to-scratchpad|toggle-scratchpad|focus-app|focus-window|exec|reload-configuration|stop|quick-save|quick-load|save|load|toggle-desktop-icons|show-desktop-icons|hide-desktop-icons)(\\s.*)?$"
     },
     "CommunityRulesConfig": {
       "description": "The `[community_rules]` section.",
@@ -3039,6 +3039,26 @@
       },
       "additionalProperties": false
     },
+    "TaskbarScope": {
+      "description": "The windows a taskbar widget shows.",
+      "oneOf": [
+        {
+          "description": "Every window, on every bar.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "The windows on the bar's monitor (managed windows on any of its workspaces).",
+          "type": "string",
+          "const": "monitor"
+        },
+        {
+          "description": "The windows of the monitor's focused workspace, plus the monitor's unmanaged, minimized,\nsticky and scratchpad windows.",
+          "type": "string",
+          "const": "workspace"
+        }
+      ]
+    },
     "TimeOfDay": {
       "description": "A local time of day, \"HH:MM\" (00:00 to 24:00)",
       "type": "string",
@@ -3801,6 +3821,16 @@
             "null"
           ]
         },
+        "icon_size": {
+          "description": "Taskbar widget: size of the program icons in logical pixels (default 16).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 8
+        },
         "icons": {
           "description": "Icons per state for `{icon}`: per layout name for `layout`, per workspace name for\n`workspaces`.",
           "type": [
@@ -3974,6 +4004,17 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "scope": {
+          "description": "Taskbar widget: which windows it shows (default `all`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskbarScope"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "step": {
@@ -4168,6 +4209,11 @@
           "description": "A button that shows the hidden notification area icons.",
           "type": "string",
           "const": "tray"
+        },
+        {
+          "description": "The open windows as program icons, grouped by executable (like the taskbar).",
+          "type": "string",
+          "const": "taskbar"
         }
       ]
     },

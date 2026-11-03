@@ -20,6 +20,7 @@ use tessera_core::{Command, Layout, StateSnapshot};
 use crate::format::{ClockFormat, Span, Template, Value, plain_text, truncate_spans};
 use crate::metrics::{self, BatteryState, PlaybackState, WifiState};
 use crate::sources::{self, SystemValues};
+use crate::taskbar;
 use crate::text;
 use crate::weather::{self, WeatherQuery};
 use crate::workspaces;
@@ -111,7 +112,7 @@ pub enum Tone {
 /// One clickable element of a widget.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Cell {
-    /// Text and icon runs.
+    /// Text and icon runs (of an image cell: what is drawn while the image is not available).
     pub spans: Vec<Span>,
     /// Colour role.
     pub tone: Tone,
@@ -119,6 +120,25 @@ pub struct Cell {
     pub target: Option<usize>,
     /// The layout may truncate the cell when the bar is too narrow.
     pub shrinkable: bool,
+    /// A program icon drawn instead of the text (taskbar buttons).
+    pub image: Option<CellImage>,
+    /// Tooltip of this cell (empty: the widget's tooltip).
+    pub tooltip: String,
+}
+
+/// The program icon of a taskbar button.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct CellImage {
+    /// Identifies the icon (the button's [`crate::taskbar::TaskWindow::group_key`]).
+    pub key: String,
+    /// The executable the icon is read from (may be empty).
+    pub exe: String,
+    /// A window of the program, whose class icon is tried first (`0`: none).
+    pub window: u64,
+    /// Width and height in DIPs.
+    pub size: u32,
+    /// Number of windows behind the button (drawn as a stack from two on).
+    pub windows: u8,
 }
 
 /// What a widget currently shows. No cells means the widget is hidden.
@@ -262,8 +282,25 @@ pub enum Action {
     Refresh,
     /// Open the overflow of the notification area ("show hidden icons").
     ShowHiddenIcons,
+    /// Restore (if minimized) and bring to the front a window the window manager does not manage.
+    ActivateWindow(u64),
+    /// Minimize a window.
+    MinimizeWindow(u64),
+    /// Show a menu of windows; the chosen entry's action runs.
+    WindowMenu(Vec<WindowMenuEntry>),
     /// Several actions in order.
     Many(Vec<Action>),
+}
+
+/// An entry of a [`Action::WindowMenu`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowMenuEntry {
+    /// The window title.
+    pub title: String,
+    /// Shown with a check mark (the foreground window).
+    pub checked: bool,
+    /// What choosing the entry does.
+    pub action: Action,
 }
 
 /// The colour role for a value with optional thresholds. With `low_is_bad` (battery), values
@@ -317,6 +354,8 @@ pub const fn default_format(kind: WidgetKind) -> &'static str {
         WidgetKind::Text => "{icon} {label}",
         WidgetKind::Separator => "{label}",
         WidgetKind::Power => "{icon}",
+        // The buttons are program icons; `format` is not used.
+        WidgetKind::Taskbar => "",
     }
 }
 
@@ -616,7 +655,7 @@ impl Widget {
         }
         let spans = self.finish_spans(vec![Span::text(label)]);
         WidgetView {
-            cells: vec![Cell { spans, tone: Tone::Muted, target: None, shrinkable: false }],
+            cells: vec![Cell { spans, tone: Tone::Muted, ..Cell::default() }],
             tooltip: "The window manager is not running".to_owned(),
         }
     }
@@ -629,6 +668,7 @@ impl Widget {
         match self.kind {
             WidgetKind::Workspaces => self.workspaces_view(ctx),
             WidgetKind::Clock => self.clock_view(ctx),
+            WidgetKind::Taskbar => self.taskbar_view(ctx),
             _ => match self.content(ctx) {
                 Some(content) => self.single_view(&content),
                 None => WidgetView::default(),
@@ -675,7 +715,7 @@ impl Widget {
             None => self.default_tooltip(content),
         };
         WidgetView {
-            cells: vec![Cell { spans, tone: content.tone, target: None, shrinkable: self.shrinkable() }],
+            cells: vec![Cell { spans, tone: content.tone, shrinkable: self.shrinkable(), ..Cell::default() }],
             tooltip,
         }
     }
@@ -713,7 +753,7 @@ impl Widget {
             Some(Format::Clock(c)) => plain_text(&c.render(&ctx.now, "")),
             Some(Format::Plain(_)) | None => String::new(),
         };
-        WidgetView { cells: vec![Cell { spans, tone: Tone::Normal, target: None, shrinkable: false }], tooltip }
+        WidgetView { cells: vec![Cell { spans, ..Cell::default() }], tooltip }
     }
 
     fn workspaces_view(&self, ctx: &Context<'_>) -> WidgetView {
@@ -753,11 +793,46 @@ impl Widget {
                         Tone::Muted
                     },
                     target: Some(b.index),
-                    shrinkable: false,
+                    ..Cell::default()
                 })
             })
             .collect();
         WidgetView { cells, tooltip: String::new() }
+    }
+
+    /// The size of this taskbar's icons in DIPs.
+    fn icon_size(&self) -> u32 {
+        let sizes = tessera_config::bar::TASKBAR_ICON_SIZES;
+        self.config
+            .icon_size
+            .unwrap_or(tessera_config::bar::DEFAULT_TASKBAR_ICON_SIZE)
+            .clamp(*sizes.start(), *sizes.end())
+    }
+
+    /// The buttons of a taskbar on this bar.
+    fn taskbar_groups<'a>(&self, ctx: &Context<'a>) -> Vec<taskbar::Group<'a>> {
+        let Some(list) = ctx.values.tasks.as_ref() else { return Vec::new() };
+        taskbar::groups(list, self.config.scope.unwrap_or_default(), ctx.state, ctx.monitor)
+    }
+
+    fn taskbar_view(&self, ctx: &Context<'_>) -> WidgetView {
+        let foreground = ctx.values.tasks.as_ref().and_then(|t| t.foreground);
+        let size = self.icon_size();
+        let cells = self.taskbar_groups(ctx).iter().map(|g| taskbar::cell(g, foreground, size)).collect();
+        WidgetView { cells, tooltip: String::new() }
+    }
+
+    /// What a click on the taskbar button `cell` does (found by its program, so that a click
+    /// never reaches another program's windows when the list changed since the last frame).
+    fn taskbar_click(&self, cell: Option<usize>, ctx: &Context<'_>, button: taskbar::Click) -> Action {
+        let Some(key) = cell.and_then(|i| self.view.cells.get(i)).and_then(|c| c.image.as_ref()).map(|i| &i.key) else {
+            return Action::None;
+        };
+        let groups = self.taskbar_groups(ctx);
+        let Some(group) = groups.iter().find(|g| &g.key == key) else { return Action::None };
+        let managed = ctx.state.map(taskbar::managed_windows).unwrap_or_default();
+        let foreground = ctx.values.tasks.as_ref().and_then(|t| t.foreground);
+        taskbar::click(group, foreground, &managed, button)
     }
 
     /// Placeholder values of the non-workspace, non-clock kinds; `None` hides the widget.
@@ -923,7 +998,7 @@ impl Widget {
                 let query = self.weather.as_ref()?;
                 weather_content(v.weather.get(query)?, query, self.config.location.as_deref())
             }
-            WidgetKind::Workspaces | WidgetKind::Clock => return None,
+            WidgetKind::Workspaces | WidgetKind::Clock | WidgetKind::Taskbar => return None,
         })
     }
 
@@ -1027,6 +1102,8 @@ impl Widget {
                 self.bar_action(BarAction::Decrease)
             }
             (WidgetKind::Tray, Gesture::Left | Gesture::Right) => Action::ShowHiddenIcons,
+            (WidgetKind::Taskbar, Gesture::Left) => self.taskbar_click(cell, ctx, taskbar::Click::Left),
+            (WidgetKind::Taskbar, Gesture::Right) => self.taskbar_click(cell, ctx, taskbar::Click::Right),
             (WidgetKind::Media, Gesture::Left) => Action::MediaPlayPause,
             (WidgetKind::Media, Gesture::Right) => Action::MediaNext,
             (WidgetKind::Media, Gesture::Middle) => Action::MediaPrevious,
@@ -1223,6 +1300,57 @@ mod tests {
 
     fn text_of(w: &Widget) -> String {
         w.view().cells.iter().map(|c| spans_to_string(&c.spans)).collect::<Vec<_>>().join("|")
+    }
+
+    /// A click reaches the program of the button that was clicked, also when the window list
+    /// changed since the frame was drawn; the window manager focuses its managed windows.
+    #[test]
+    fn taskbar_clicks_find_their_program() {
+        use taskbar::{TaskList, TaskWindow};
+        let w = |id: u64, exe: &str, z: u32| TaskWindow { id, exe: exe.into(), z, ..TaskWindow::default() };
+        let drawn = SystemValues {
+            tasks: Some(TaskList { windows: vec![w(1, "a.exe", 0), w(7, "b.exe", 1)], foreground: Some(1) }),
+            ..SystemValues::default()
+        };
+        let mut t = widget(WidgetKind::Taskbar, WidgetConfig::default());
+        assert!(t.refresh(&ctx(&drawn, None, "MON-A")));
+        assert_eq!(t.view().cells.len(), 2);
+        assert_eq!(t.view().cells[0].tone, Tone::Active);
+        // A new program appeared in front of b before the click on b's button.
+        let now = SystemValues {
+            tasks: Some(TaskList {
+                windows: vec![w(9, "c.exe", 0), w(1, "a.exe", 1), w(7, "b.exe", 2)],
+                foreground: Some(9),
+            }),
+            ..SystemValues::default()
+        };
+        assert_eq!(t.action(Gesture::Left, Some(1), &ctx(&now, None, "MON-A")), Action::ActivateWindow(7));
+        // Managed windows go through the window manager (window 1 is managed in `state()`).
+        let mut s = state();
+        s.monitors[0].workspaces[0].containers[0].windows[0].id = tessera_core::window::WindowId(1);
+        assert_eq!(
+            t.action(Gesture::Left, Some(0), &ctx(&now, Some(&s), "MON-A")),
+            Action::Commands(vec![Command::FocusWindow(tessera_core::window::WindowId(1))])
+        );
+        assert!(
+            matches!(t.action(Gesture::Right, Some(0), &ctx(&now, None, "MON-A")), Action::WindowMenu(e) if e.len() == 1)
+        );
+        // Gone programs and clicks beside the buttons do nothing.
+        let empty = SystemValues { tasks: Some(TaskList::default()), ..SystemValues::default() };
+        assert_eq!(t.action(Gesture::Left, Some(0), &ctx(&empty, None, "MON-A")), Action::None);
+        assert_eq!(t.action(Gesture::Left, None, &ctx(&now, None, "MON-A")), Action::None);
+        assert_eq!(t.action(Gesture::Middle, Some(0), &ctx(&now, None, "MON-A")), Action::None);
+        // A configured action wins.
+        let cfg = WidgetConfig {
+            on_click: Some(WidgetActions::One(WidgetAction::Command(Command::Retile))),
+            ..WidgetConfig::default()
+        };
+        let mut t = widget(WidgetKind::Taskbar, cfg);
+        t.refresh(&ctx(&drawn, None, "MON-A"));
+        assert_eq!(
+            t.action(Gesture::Left, Some(0), &ctx(&now, None, "MON-A")),
+            Action::Commands(vec![Command::Retile])
+        );
     }
 
     #[test]
@@ -1758,6 +1886,20 @@ mod tests {
             keyboard: Some(metrics::KeyboardInfo::from_locale_name("en-US")),
             uptime: Some(Duration::from_secs(90_000)),
             custom: [("custom".to_owned(), "output".to_owned())].into_iter().collect(),
+            // One window on each monitor of `state()` (unmanaged), so that the scope matters.
+            tasks: Some(taskbar::TaskList {
+                windows: [(9001, r"C:\x.exe", 2000), (9002, r"C:\y.exe", 10)]
+                    .into_iter()
+                    .map(|(id, exe, x)| taskbar::TaskWindow {
+                        id,
+                        title: "t".into(),
+                        exe: exe.into(),
+                        rect: tessera_core::Rect::new(x, 10, 100, 100),
+                        ..taskbar::TaskWindow::default()
+                    })
+                    .collect(),
+                foreground: None,
+            }),
         }
     }
 
@@ -1799,7 +1941,7 @@ mod tests {
             ..WidgetConfig::default()
         };
         type Probe = (&'static [&'static str], fn(&mut WidgetConfig, bool));
-        let probes: [Probe; 19] = [
+        let probes: [Probe; 21] = [
             (&["interval_ms"], |c, on| c.interval_ms = on.then_some(654_321)),
             (&["tooltip"], |c, on| c.tooltip = on.then(|| "probe".into())),
             (&["label"], |c, on| c.label = Some(if on { "PROBE" } else { "L" }.into())),
@@ -1825,6 +1967,8 @@ mod tests {
                 c.longitude = on.then_some(2.0);
             }),
             (&["units"], |c, on| c.units = on.then_some(WeatherUnits::Imperial)),
+            (&["scope"], |c, on| c.scope = on.then_some(tessera_config::bar::TaskbarScope::Monitor)),
+            (&["icon_size"], |c, on| c.icon_size = on.then_some(24)),
             (&["week_start", "week_numbers"], |_, _| {}),
         ];
         let mut covered: Vec<&str> = probes.iter().flat_map(|(keys, _)| keys.iter().copied()).collect();

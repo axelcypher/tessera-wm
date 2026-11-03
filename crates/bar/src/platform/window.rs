@@ -85,6 +85,17 @@ pub(crate) enum Deferred {
         /// The entries.
         entries: Vec<crate::power::MenuEntry>,
     },
+    /// Show the windows of a taskbar button (a modal loop).
+    WindowMenu {
+        /// Owner of the menu (the hidden controller window).
+        owner: HWND,
+        /// Screen point the menu is anchored at.
+        anchor: POINT,
+        /// Open the menu above the anchor (bottom bars).
+        upwards: bool,
+        /// The windows.
+        entries: Vec<crate::widget::WindowMenuEntry>,
+    },
 }
 
 /// Makes `app` the application of this (UI) thread. Returns `false` (and drops `app`) if the
@@ -385,6 +396,15 @@ fn run_deferred(work: Deferred) {
                 if with_app(|app| app.send_commands(commands)).is_none() {
                     tracing::warn!("cannot run the commands of the power menu: the bar is busy");
                 }
+            }
+        }
+        Deferred::WindowMenu { owner, anchor, upwards, entries } => {
+            let items: Vec<(String, bool)> = entries.iter().map(|e| (e.title.clone(), e.checked)).collect();
+            let Some(chosen) = super::tasks::show_window_menu(owner, anchor, upwards, &items) else { return };
+            let Some(entry) = entries.into_iter().nth(chosen) else { return };
+            // The borrow of the message that opened the menu has ended.
+            if with_app(|app| app.run_window_choice(entry.action)).is_none() {
+                tracing::warn!("cannot run the entry of the window menu: the bar is busy");
             }
         }
     }

@@ -16,6 +16,8 @@ such as `-rc.1`.
 
 ### Configuration
 
+* New bar widget type `taskbar` with the options `scope` (`"all"`, `"monitor"`, `"workspace"`)
+  and `icon_size` (8–64, default 16).
 * New rule key `scratchpad = true`: the window goes to the scratchpad as soon as Tessera manages
   it (hidden, floating) instead of onto a workspace; `toggle-scratchpad` shows it with the rule's
   `geometry`, or with the size of `[scratchpad]`.
@@ -70,6 +72,14 @@ such as `-rc.1`.
 
 ### Added
 
+* Bar widget `taskbar`: the open windows as program icons, one button per program with its
+  windows stacked on it, like the taskbar of Windows. It also lists the windows Tessera hides on
+  other workspaces, in stacks and in the scratchpad; `scope` limits it to the bar's monitor or
+  its focused workspace. A left click brings the program to the front (or minimizes it, or
+  switches to its next window), a right click lists its windows. See
+  [docs/bar.md](docs/bar.md#taskbar).
+* Command `focus-window <handle>`: focuses a managed window by its handle, switching to its
+  workspace, restoring it or showing it from the scratchpad.
 * Custom layouts of rows (`rows` in `[layouts.<name>]`), the counterpart of the column layouts
   for monitors in portrait orientation. The settings show a choice of *Columns* or *Rows* for
   each custom layout.

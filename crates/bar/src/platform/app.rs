@@ -14,12 +14,13 @@
 //!   `ABN_FULLSCREENAPP` (hide the bar while a fullscreen application covers its monitor).
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Local;
-use tessera_config::bar::BarPosition;
+use tessera_config::bar::{BarPosition, WidgetKind};
 use tessera_config::{BarConfig, LoadedConfig, Sources};
 use tessera_core::{Layout, MonitorInfo, StateSnapshot};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -45,6 +46,7 @@ use super::popup::{PopupEvent, PopupWindow};
 use super::sampler::Sampler;
 use super::stats::Stats;
 use super::system::ActivityNotifications;
+use super::tasks::{self, IconCache, TASKS_DELAY, Tasks, WM_APP_TASKS};
 use super::util::{lparam_point, wheel_delta};
 use super::window::{self, Deferred, WM_APP_CLOSE_POPUP, WM_APP_DISPLAY, WM_APP_DISPLAY_STATE};
 use super::{appbar, exit, system, tray};
@@ -55,6 +57,7 @@ use crate::popup::{Calendar, Popup, PopupStyle, Slider};
 use crate::schedule;
 use crate::shell::{Activity, FULLSCREEN_RECHECKS_MS};
 use crate::sources::{self, KindSet, PollJob, PollKind, SourcePlan, SystemValues};
+use crate::taskbar::{self, TaskIcon, TaskList};
 use crate::widget::{Action, Context, Gesture, Level, PopupKind};
 use crate::workspaces;
 
@@ -77,6 +80,10 @@ const TIMER_FULLSCREEN: usize = 4;
 const TIMER_RENDER: usize = 5;
 const TIMER_STATS: usize = 6;
 const TIMER_POPUP: usize = 7;
+const TIMER_TASKS: usize = 8;
+
+/// Most program icons kept (the cache is emptied beyond).
+const MAX_ICONS: usize = 1_024;
 
 /// How often an open popup that could not be activated checks whether the user went elsewhere.
 const POPUP_CHECK: Duration = Duration::from_millis(400);
@@ -150,6 +157,14 @@ pub(crate) struct App {
     audio: Option<Audio>,
     media: Option<Media>,
     commands: Option<CommandSender>,
+    /// The window list of the taskbar (while a taskbar is placed).
+    tasks: Option<Tasks>,
+    /// A new enumeration of the windows is scheduled.
+    tasks_scheduled: bool,
+    /// Loaded program icons of the taskbar.
+    icons: IconCache,
+    /// Program icons requested and not loaded yet.
+    icon_requests: HashSet<(String, u32)>,
     /// Keeps the configuration file watcher alive.
     _watcher: Option<Box<dyn Any>>,
 }
@@ -226,6 +241,10 @@ impl App {
             audio: None,
             media: None,
             commands,
+            tasks: None,
+            tasks_scheduled: false,
+            icons: IconCache::new(),
+            icon_requests: HashSet::new(),
             _watcher: watcher,
         })
     }
@@ -438,6 +457,7 @@ impl App {
             }
             WM_APP_DISPLAY_STATE => self.on_activity(|a| a.set_display_on(wparam.0 != 0)),
             WM_APP_CLOSE_POPUP => self.popup = None,
+            WM_APP_TASKS => self.schedule_tasks(),
             WM_POWERBROADCAST if u32::try_from(wparam.0).unwrap_or(0) == PBT_POWERSETTINGCHANGE => {
                 // SAFETY: the lParam of the PBT_POWERSETTINGCHANGE notification being handled.
                 if let Some(on) = unsafe { system::display_state(lparam) } {
@@ -546,6 +566,10 @@ impl App {
                     bar.dirty = true;
                 }
                 self.render();
+            }
+            TIMER_TASKS => {
+                self.tasks_scheduled = false;
+                self.update_tasks();
             }
             TIMER_POPUP => match &self.popup {
                 Some(p) if p.should_close() => self.popup = None,
@@ -660,6 +684,11 @@ impl App {
         if let Some(snapshot) = pending.snapshot {
             self.on_snapshot(snapshot);
             kinds = kinds.union(KindSet::WINDOW_MANAGER);
+            // Managed windows may have been hidden or shown.
+            self.schedule_tasks();
+        }
+        if !pending.icons.is_empty() {
+            self.on_icons(pending.icons);
         }
         for (key, update) in pending.sources {
             if self.values.apply(update) {
@@ -779,6 +808,15 @@ impl App {
         if !plan.microphone {
             self.values.microphone = None;
         }
+        if plan.taskbar && self.tasks.is_none() {
+            self.tasks = Some(Tasks::start(self.controller, &self.mailbox));
+            self.tasks_scheduled = false;
+            self.schedule_tasks();
+        } else if !plan.taskbar && self.tasks.take().is_some() {
+            self.values.tasks = None;
+            self.icons.clear();
+            self.icon_requests.clear();
+        }
         match plan.media {
             Some(interval) => match &self.media {
                 Some(media) => {
@@ -836,6 +874,77 @@ impl App {
         }
         self.update_clock_resolution();
         self.update_popup(kinds);
+        if kinds.contains(WidgetKind::Taskbar) {
+            self.request_icons();
+        }
+        self.render();
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Taskbar
+    // ----------------------------------------------------------------------------------------
+
+    /// Enumerates the windows again after a short delay (once, however often it is asked).
+    fn schedule_tasks(&mut self) {
+        if self.tasks.is_some() && !self.tasks_scheduled {
+            self.tasks_scheduled = true;
+            self.schedule(TIMER_TASKS, TASKS_DELAY);
+        }
+    }
+
+    /// Enumerates the windows and refreshes the taskbars if they changed.
+    fn update_tasks(&mut self) {
+        let Some(tasks) = &mut self.tasks else { return };
+        let managed = match (&self.state, self.connected) {
+            (Some(state), true) => taskbar::managed_windows(state),
+            _ => HashSet::new(),
+        };
+        let (fresh, foreground) = tasks.enumerate(&managed);
+        let previous = self.values.tasks.as_ref().map_or(&[][..], |t| t.windows.as_slice());
+        let list = TaskList { windows: taskbar::merge(previous, fresh), foreground };
+        if self.values.tasks.as_ref() != Some(&list) {
+            self.values.tasks = Some(list);
+            self.refresh(KindSet::of(WidgetKind::Taskbar));
+        }
+    }
+
+    /// Asks for the program icons the taskbar buttons show and that are not loaded yet.
+    fn request_icons(&mut self) {
+        let Some(tasks) = &self.tasks else { return };
+        for bar in &self.bars {
+            for (key, exe, window, px) in bar.wanted_icons() {
+                let id = (key.to_owned(), px);
+                if self.icons.contains_key(&id) || self.icon_requests.contains(&id) {
+                    continue;
+                }
+                if tasks.request_icon(key, exe, window, px) {
+                    self.icon_requests.insert(id);
+                } else {
+                    // Never loaded: the placeholder stays.
+                    self.icons.insert(id, None);
+                }
+            }
+        }
+    }
+
+    /// Stores loaded icons and redraws the bars with a taskbar.
+    fn on_icons(&mut self, icons: Vec<TaskIcon>) {
+        if self.tasks.is_none() {
+            return;
+        }
+        // Bounded by the programs seen in a session; a burst of new programs does not grow it
+        // without limit.
+        if self.icons.len() > MAX_ICONS {
+            self.icons.clear();
+        }
+        for icon in icons {
+            let id = (icon.key, icon.px);
+            self.icon_requests.remove(&id);
+            self.icons.insert(id, icon.image);
+        }
+        for bar in self.bars.iter_mut().filter(|b| b.has_taskbar()) {
+            bar.dirty = true;
+        }
         self.render();
     }
 
@@ -847,7 +956,7 @@ impl App {
         let mut lost = false;
         let mut failed = false;
         for bar in self.bars.iter_mut().filter(|b| b.dirty && b.visible()) {
-            match bar.render(device, &self.fonts) {
+            match bar.render(device, &self.fonts, &self.icons) {
                 Ok(()) => {}
                 Err(e) if gfx::is_device_lost(&e) => {
                     tracing::warn!("the graphics device was lost ({e}); recreating it");
@@ -1061,14 +1170,14 @@ impl App {
         let kind = w.kind();
         let action = w.action(gesture, cell, &ctx);
         tracing::debug!(widget = w.name(), ?gesture, ?action, "widget action");
-        self.run_action(index, widget, kind, action, deferred);
+        self.run_action(index, (widget, cell), kind, action, deferred);
     }
 
     /// Runs an action of a widget.
     fn run_action(
         &mut self,
         index: usize,
-        widget: usize,
+        (widget, cell): (usize, Option<usize>),
         kind: tessera_config::bar::WidgetKind,
         action: Action,
         deferred: &mut Option<Deferred>,
@@ -1092,7 +1201,7 @@ impl App {
                 let items = bar.model.widgets().get(widget).and_then(|w| w.config().menu.as_deref());
                 let entries = crate::power::menu(items, &super::power::capabilities());
                 let upwards = bar.cfg.position == BarPosition::Bottom;
-                let anchor = bar.menu_anchor(widget, bar.cfg.position);
+                let anchor = bar.menu_anchor(widget, None, bar.cfg.position);
                 *deferred = Some(Deferred::PowerMenu { owner: self.controller, anchor, upwards, entries });
             }
             Action::Popup(popup) => self.toggle_popup(index, widget, popup),
@@ -1107,11 +1216,28 @@ impl App {
                 }
             }
             Action::ShowHiddenIcons => tray::show_hidden_icons(),
+            Action::ActivateWindow(id) => tasks::activate(id),
+            Action::MinimizeWindow(id) => tasks::minimize(id),
+            Action::WindowMenu(entries) => {
+                let Some(bar) = self.bars.get(index) else { return };
+                let upwards = bar.cfg.position == BarPosition::Bottom;
+                let anchor = bar.menu_anchor(widget, cell, bar.cfg.position);
+                *deferred = Some(Deferred::WindowMenu { owner: self.controller, anchor, upwards, entries });
+            }
             Action::Many(actions) => {
                 for a in actions {
-                    self.run_action(index, widget, kind, a, deferred);
+                    self.run_action(index, (widget, cell), kind, a, deferred);
                 }
             }
+        }
+    }
+
+    /// Runs the action of the chosen entry of a window menu (after the menu closed).
+    pub(crate) fn run_window_choice(&mut self, action: Action) {
+        match action {
+            Action::Commands(commands) => self.send_commands(commands),
+            Action::ActivateWindow(id) => tasks::activate(id),
+            other => tracing::debug!(?other, "a window menu entry has no window action"),
         }
     }
 

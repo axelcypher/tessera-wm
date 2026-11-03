@@ -17,11 +17,13 @@ use windows::Win32::Foundation::{
     D2DERR_RECREATE_TARGET, DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED, E_FAIL, HMODULE, HWND,
 };
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1Image, ID2D1SolidColorBrush,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1Image, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_9_1, D3D_FEATURE_LEVEL_9_2,
@@ -281,6 +283,35 @@ impl Surface {
         self.height = height;
         self.dpi = dpi;
         self.bind_target()
+    }
+
+    /// A bitmap of a program icon (premultiplied BGRA) for this surface's device context.
+    pub(crate) fn icon_bitmap(&self, image: &tessera_common::app_icon::IconImage) -> Result<ID2D1Bitmap1> {
+        let size = image.size.max(1);
+        let pitch = size.checked_mul(4).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        if image.pixels.len() != usize::try_from(u64::from(pitch) * u64::from(size)).unwrap_or(usize::MAX) {
+            return Err(E_FAIL.into());
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        // SAFETY: the pixel buffer holds `size` rows of `pitch` bytes (checked above) and
+        // outlives the call, which copies it.
+        unsafe {
+            self.dc.CreateBitmap(
+                D2D_SIZE_U { width: size, height: size },
+                Some(image.pixels.as_ptr().cast()),
+                pitch,
+                &raw const props,
+            )
+        }
     }
 
     /// Draws a frame and presents it. Errors (including device loss) are returned; the caller

@@ -5,10 +5,13 @@
 //! area) *before* the window is destroyed, releases the composition surface and destroys the
 //! tooltip control.
 
+use std::collections::HashMap;
+
 use tessera_config::BarConfig;
-use tessera_config::bar::BarPosition;
+use tessera_config::bar::{BarPosition, WidgetKind};
 use tessera_core::Rect;
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -17,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::gfx::{Device, Fonts, Surface, TextStyle};
+use super::tasks::IconCache;
 use super::tooltip::{Tool, Tooltip};
 use super::{appbar, render, system, window};
 use crate::format::Span;
@@ -29,6 +33,7 @@ use crate::model::BarModel;
 use crate::monitors::MonitorTarget;
 use crate::scene;
 use crate::shell::{Fullscreen, requery_moves, wants_topmost};
+use crate::taskbar;
 
 /// A laid out cell text.
 #[derive(Debug)]
@@ -67,6 +72,9 @@ pub(crate) struct Bar {
     surface: Option<Surface>,
     /// Text layouts per widget and cell.
     texts: Vec<Vec<Option<CachedText>>>,
+    /// Bitmaps of the program icons of the taskbar buttons, by program, with their size in
+    /// physical pixels (they belong to the surface's device).
+    bitmaps: HashMap<String, (u32, ID2D1Bitmap1)>,
     /// Cell boxes of the last frame (DIPs).
     boxes: Vec<CellBox>,
     tooltip: Option<Tooltip>,
@@ -109,6 +117,7 @@ impl Bar {
             granted_band: None,
             surface: None,
             texts: Vec::new(),
+            bitmaps: HashMap::new(),
             boxes: Vec::new(),
             tooltip: None,
             fullscreen: Fullscreen::default(),
@@ -324,8 +333,46 @@ impl Bar {
 
     /// Releases the render surface (device loss); it is recreated on the next frame.
     pub(crate) fn release_surface(&mut self) {
+        self.bitmaps.clear();
         self.surface = None;
         self.dirty = true;
+    }
+
+    /// Whether the bar shows a taskbar.
+    pub(crate) fn has_taskbar(&self) -> bool {
+        self.model.widgets().iter().any(|w| w.kind() == WidgetKind::Taskbar)
+    }
+
+    /// The program icons the taskbar buttons of this bar show: `(key, exe, window, px)`.
+    pub(crate) fn wanted_icons(&self) -> Vec<(&str, &str, u64, u32)> {
+        let dpi = self.target.dpi;
+        self.model
+            .widgets()
+            .iter()
+            .flat_map(|w| &w.view().cells)
+            .filter_map(|c| c.image.as_ref())
+            .map(|i| (i.key.as_str(), i.exe.as_str(), i.window, taskbar::icon_px(i.size, dpi)))
+            .collect()
+    }
+
+    /// Creates the bitmaps of loaded icons that the buttons show and drops the others.
+    fn update_bitmaps(&mut self, icons: &IconCache) {
+        let Some(surface) = &self.surface else { return };
+        let wanted: HashMap<String, u32> =
+            self.wanted_icons().into_iter().map(|(key, _, _, px)| (key.to_owned(), px)).collect();
+        self.bitmaps.retain(|key, (px, _)| wanted.get(key) == Some(px));
+        for (key, px) in wanted {
+            if self.bitmaps.contains_key(&key) {
+                continue;
+            }
+            let Some(Some(image)) = icons.get(&(key.clone(), px)) else { continue };
+            match surface.icon_bitmap(image) {
+                Ok(bitmap) => {
+                    self.bitmaps.insert(key, (px, bitmap));
+                }
+                Err(e) => tracing::debug!("cannot create the bitmap of a program icon: {e}"),
+            }
+        }
     }
 
     /// Hides or shows the window for a fullscreen application.
@@ -441,10 +488,15 @@ impl Bar {
     }
 
     /// The screen point a menu of `widget` is anchored at: below (top bar) or above (bottom
-    /// bar) the widget's first cell.
-    pub(crate) fn menu_anchor(&self, widget: usize, position: BarPosition) -> POINT {
+    /// bar) the widget's cell `cell`, or its first cell.
+    pub(crate) fn menu_anchor(&self, widget: usize, cell: Option<usize>, position: BarPosition) -> POINT {
         let scale = self.scale();
-        let left = self.boxes.iter().filter(|b| b.widget == widget).map(|b| b.x).fold(f32::INFINITY, f32::min);
+        let left = self
+            .boxes
+            .iter()
+            .filter(|b| b.widget == widget && cell.is_none_or(|c| b.cell == c))
+            .map(|b| b.x)
+            .fold(f32::INFINITY, f32::min);
         let left = if left.is_finite() { left } else { 0.0 };
         // Bounded by the window width; the cast cannot overflow.
         #[allow(clippy::cast_possible_truncation)]
@@ -485,7 +537,7 @@ impl Bar {
 
     /// Draws the bar if it is dirty and visible. Device loss is returned to the caller, which
     /// recreates the device for all bars.
-    pub(crate) fn render(&mut self, device: &Device, fonts: &Fonts) -> windows::core::Result<()> {
+    pub(crate) fn render(&mut self, device: &Device, fonts: &Fonts, icons: &IconCache) -> windows::core::Result<()> {
         if !self.dirty || self.fullscreen.hidden() {
             return Ok(());
         }
@@ -495,29 +547,37 @@ impl Bar {
         if self.surface.is_none() {
             let (w, h) = self.surface_size();
             self.surface = Some(Surface::new(device, self.hwnd, w, h, self.target.dpi)?);
+            self.bitmaps.clear();
         }
         self.update_texts(fonts, height)?;
+        self.update_bitmaps(icons);
 
         let (texts, model, cfg) = (&self.texts, &self.model, &self.cfg);
         let text_width = |wi: usize, ci: usize| {
             texts.get(wi).and_then(|cells| cells.get(ci)).and_then(Option::as_ref).map_or(0.0, |t| t.width)
         };
-        let shrinkable = |wi: usize, ci: usize| {
-            model.widgets().get(wi).and_then(|w| w.view().cells.get(ci)).is_some_and(|c| c.shrinkable)
+        let cell = |wi: usize, ci: usize| model.widgets().get(wi).and_then(|w| w.view().cells.get(ci));
+        let shrinkable = |wi: usize, ci: usize| cell(wi, ci).is_some_and(|c| c.shrinkable);
+        // Image cells are as wide as their icon (and its stack), not as their placeholder glyph.
+        let content_width = |wi: usize, ci: usize| match cell(wi, ci).and_then(|c| c.image.as_ref()) {
+            Some(image) => scene::image_width(image),
+            None => text_width(wi, ci),
         };
         let styles: Vec<scene::WidgetStyle> =
             model.widgets().iter().map(|w| scene::widget_style(cfg, w.config())).collect();
         let items = model.layout_items(|wi, ci| {
             let (padding, size) =
                 styles.get(wi).map_or((cfg.widget_padding, cfg.font_size), |s| (s.padding, s.font_size));
-            scene::cell_widths(text_width(wi, ci), padding, size, shrinkable(wi, ci))
+            scene::cell_widths(content_width(wi, ci), padding, size, shrinkable(wi, ci))
         });
         let boxes = arrange(&items, &LayoutParams { width, padding: cfg.padding, spacing: cfg.widget_spacing });
         let ops = scene::build(cfg, model, &boxes, width, height, scale, self.hovered);
         let layout_of =
             |wi: usize, ci: usize| texts.get(wi).and_then(|c| c.get(ci)).and_then(Option::as_ref).map(|t| &t.layout);
+        let bitmaps = &self.bitmaps;
+        let image_of = |key: &str| bitmaps.get(key).map(|(_, b)| b);
         if let Some(surface) = &self.surface {
-            surface.draw(|dc, brush| render::execute(dc, brush, &ops, fonts, layout_of))?;
+            surface.draw(|dc, brush| render::execute(dc, brush, &ops, fonts, layout_of, image_of))?;
         }
         if boxes != self.boxes {
             self.clicks.reset();
@@ -539,7 +599,10 @@ impl Bar {
             .boxes
             .iter()
             .filter_map(|b| {
-                let text = &widgets.get(b.widget)?.view().tooltip;
+                let view = widgets.get(b.widget)?.view();
+                // A cell's own tooltip (a taskbar button's windows) wins over the widget's.
+                let text =
+                    view.cells.get(b.cell).map(|c| &c.tooltip).filter(|t| !t.is_empty()).unwrap_or(&view.tooltip);
                 (!text.is_empty())
                     .then(|| (RECT { left: px(b.x), top: 0, right: px(b.right()), bottom: height }, text.clone()))
             })

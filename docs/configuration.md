@@ -1215,6 +1215,7 @@ that do not apply to a widget's type are ignored.
 | `hide_empty` | bool |  | `workspaces`: hide empty workspaces (the focused one stays visible). |
 | `hover_background` | colour |  | Background while the mouse is over the widget (default: `bar.widget_hover_background`). |
 | `icon` | string |  | Icon glyph for `{icon}`, drawn with `icon_font_family` (`""` removes the default icon). |
+| `icon_size` | integer |  | `taskbar`: size of the program icons in logical pixels (8–64; default 16). |
 | `icons` | table of strings |  | Icons for `{icon}` by state: by layout name for `layout`, by workspace name for `workspaces`, e.g. `{ bsp = "\uE80A" }`. |
 | `interface` | string |  | `network`: the interface alias or description (default: every connected physical interface). |
 | `interval_ms` | integer |  | Refresh interval of polled widgets (default depends on the type; at least 100, 1000 for `custom`, `wifi`, `bluetooth` and `brightness`, 600000 for `weather`). |
@@ -1234,9 +1235,10 @@ that do not apply to a widget's type are ignored.
 | `padding` | number |  | Horizontal space inside the widget's cells (0–100; default: `bar.widget_padding`). |
 | `path` | string |  | `disk`: the drive or folder to report (default `C:\`). |
 | `populated_format` | string |  | `workspaces`: format of workspaces with windows (default: `format`). |
+| `scope` | `"all"` \| `"monitor"` \| `"workspace"` |  | `taskbar`: every window (the default), the windows on the bar's monitor, or those of its focused workspace (see [bar.md](bar.md#taskbar)). |
 | `step` | integer |  | `volume`, `microphone`, `brightness`: percentage points per scroll step, over the widget and over its slider (1–100; default 2, brightness 5). |
 | `tooltip` | string |  | Tooltip format (same placeholders as `format`; a strftime format for `clock`). |
-| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` |  | Widget type; may be omitted when the widget name is a type. |
+| `type` | `"workspaces"` \| `"layout"` \| `"title"` \| `"clock"` \| `"cpu"` \| `"memory"` \| `"disk"` \| `"network"` \| `"battery"` \| `"volume"` \| `"media"` \| `"keyboard-layout"` \| `"uptime"` \| `"custom"` \| `"text"` \| `"separator"` \| `"power"` \| `"microphone"` \| `"wifi"` \| `"bluetooth"` \| `"brightness"` \| `"gpu"` \| `"weather"` \| `"tray"` \| `"taskbar"` |  | Widget type; may be omitted when the widget name is a type. |
 | `units` | `"metric"` \| `"imperial"` |  | `weather`: °C and km/h (the default) or °F and mph. |
 | `warning` | number |  | Warning threshold in percent (as `critical`). |
 | `week_numbers` | bool |  | `clock`: show ISO week numbers in the calendar popup (default `false`). |

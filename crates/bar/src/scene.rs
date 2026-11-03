@@ -5,8 +5,12 @@
 //! trimming) happens here so that it is covered by unit tests.
 //!
 //! Draw order: bar background, bar border, widget backgrounds (the hover colour while the mouse
-//! is over a widget), widget borders, highlights of active cells, text. Rectangles are snapped
-//! to the physical pixel grid so that edges stay crisp at fractional scale factors.
+//! is over a widget), widget borders, highlights of active cells, text and program icons.
+//! Rectangles are snapped to the physical pixel grid so that edges stay crisp at fractional
+//! scale factors.
+//!
+//! A taskbar button with several windows is drawn as a stack: up to two fainter copies of the
+//! icon peek out behind it, offset up and to the right.
 
 use tessera_config::BarConfig;
 use tessera_config::bar::WidgetConfig;
@@ -14,7 +18,7 @@ use tessera_core::Color;
 
 use crate::layout::CellBox;
 use crate::model::BarModel;
-use crate::widget::Tone;
+use crate::widget::{CellImage, Tone};
 
 /// A rectangle in DIPs.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,6 +134,47 @@ pub enum Op {
         /// Horizontal alignment.
         align: Align,
     },
+    /// Draw a program icon into `rect`; while the icon is not available, the cell's text (a
+    /// placeholder glyph) is drawn in its place.
+    Image {
+        /// Index of the widget in the [`BarModel`].
+        widget: usize,
+        /// Index of the cell in the widget's view.
+        cell: usize,
+        /// [`CellImage::key`] of the icon.
+        key: String,
+        /// Where the icon goes (its size in DIPs).
+        rect: RectF,
+        /// The cell's box without the widget padding (the placeholder glyph is centred
+        /// vertically in it, starting at `rect.x`).
+        area: RectF,
+        /// Opacity (0–1).
+        opacity: f32,
+        /// Colour of the placeholder glyph (straight alpha).
+        color: Color,
+    },
+}
+
+/// Offset of each copy behind a stacked taskbar button (DIPs).
+pub const STACK_OFFSET: f32 = 3.0;
+/// Most copies drawn behind a stacked taskbar button.
+pub const STACK_LAYERS: u8 = 2;
+/// Opacity of the copies behind a stacked button, relative to the button.
+const STACK_OPACITY: f32 = 0.45;
+/// Opacity of a button whose windows are all minimized.
+const MUTED_OPACITY: f32 = 0.55;
+
+/// The copies drawn behind a button for `windows` windows.
+fn stack_layers(windows: u8) -> u8 {
+    windows.saturating_sub(1).min(STACK_LAYERS)
+}
+
+/// The width of an image cell's content (the icon and its stack) in DIPs.
+#[must_use]
+pub fn image_width(image: &CellImage) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let size = image.size.min(1_000) as f32;
+    size + STACK_OFFSET * f32::from(stack_layers(image.windows))
 }
 
 /// Horizontal alignment of a [`Op::Label`].
@@ -310,7 +355,7 @@ pub fn build(
             }
         }
     }
-    // Text.
+    // Text and icons.
     for b in boxes {
         let Some(widget) = widgets.get(b.widget) else { continue };
         let Some(cell) = widget.view().cells.get(b.cell) else { continue };
@@ -320,9 +365,38 @@ pub fn build(
             continue;
         }
         let color = tone_color(bar, widget.config(), cell.tone);
-        ops.push(Op::Text { widget: b.widget, cell: b.cell, rect, color, trim: b.truncated });
+        match &cell.image {
+            Some(image) => push_icon(&mut ops, (b.widget, b.cell), image, rect, cell.tone, color, scale),
+            None => ops.push(Op::Text { widget: b.widget, cell: b.cell, rect, color, trim: b.truncated }),
+        }
     }
     ops
+}
+
+/// The icon of a taskbar button, centred in `area`, with its stack behind it.
+fn push_icon(
+    ops: &mut Vec<Op>,
+    (widget, cell): (usize, usize),
+    image: &CellImage,
+    area: RectF,
+    tone: Tone,
+    color: Color,
+    scale: f32,
+) {
+    let layers = stack_layers(image.windows);
+    let width = image_width(image);
+    let size = width - STACK_OFFSET * f32::from(layers);
+    let extra = width - size;
+    // The stack is centred as a whole: the front icon sits lower left, the copies upper right.
+    let x = area.x + (area.width - width) / 2.0;
+    let y = area.y + (area.height - size) / 2.0 + extra / 2.0;
+    let opacity = if tone == Tone::Muted { MUTED_OPACITY } else { 1.0 };
+    for layer in (0..=layers).rev() {
+        let offset = STACK_OFFSET * f32::from(layer);
+        let rect = RectF::new(x + offset, y - offset, size, size).snapped(scale);
+        let opacity = if layer == 0 { opacity } else { opacity * STACK_OPACITY };
+        ops.push(Op::Image { widget, cell, key: image.key.clone(), rect, area, opacity, color });
+    }
 }
 
 #[cfg(test)]
@@ -544,5 +618,68 @@ mod tests {
         assert_eq!(cell_widths(100.0, 8.0, 13.0, true), (116.0, 55.0));
         assert_eq!(cell_widths(10.0, 8.0, 13.0, true), (26.0, 26.0), "never above the natural width");
         assert_eq!(cell_widths(f32::NAN, -1.0, 13.0, true), (0.0, 0.0));
+    }
+
+    /// Taskbar buttons are icons: a stack for several windows, dimmed when all are minimized,
+    /// highlighted for the program in front, and no text.
+    #[test]
+    fn taskbar_buttons_are_stacked_icons() {
+        use crate::taskbar::{TaskList, TaskWindow};
+        let bar = BarConfig { left: vec!["taskbar".into()], center: vec![], right: vec![], ..BarConfig::default() };
+        let w = |id: u64, exe: &str, minimized: bool| TaskWindow {
+            id,
+            exe: exe.into(),
+            minimized,
+            rect: tessera_core::Rect::new(10, 10, 100, 100),
+            ..TaskWindow::default()
+        };
+        let tasks = TaskList {
+            windows: vec![
+                w(1, "a.exe", false),
+                w(2, "a.exe", false),
+                w(3, "a.exe", false),
+                w(4, "a.exe", false),
+                w(5, "b.exe", true),
+                w(6, "c.exe", false),
+            ],
+            foreground: Some(6),
+        };
+        let values = SystemValues { tasks: Some(tasks), ..SystemValues::default() };
+        let m = model(&bar, &values, "MON-A");
+        let cells = &m.widgets()[0].view().cells;
+        assert_eq!(cells.len(), 3);
+        let a = cells[0].image.as_ref().unwrap();
+        assert_eq!((image_width(a), image_width(cells[1].image.as_ref().unwrap())), (16.0 + 2.0 * STACK_OFFSET, 16.0));
+        let b = boxes(&m, 500.0);
+        let ops = build(&bar, &m, &b, 500.0, 32.0, 1.0, None);
+        assert!(texts(&ops).is_empty(), "no text for icon cells");
+        let images: Vec<(usize, RectF, f32)> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Image { cell, rect, opacity, key, .. } => {
+                    assert_eq!(*key, m.widgets()[0].view().cells[*cell].image.as_ref().unwrap().key);
+                    Some((*cell, *rect, *opacity))
+                }
+                _ => None,
+            })
+            .collect();
+        // Four windows: two copies behind (drawn first), up and to the right of the icon.
+        assert_eq!(images.iter().filter(|i| i.0 == 0).count(), 3);
+        let (front, back) = (images[2].1, images[0].1);
+        assert_eq!((back.x - front.x, front.y - back.y), (2.0 * STACK_OFFSET, 2.0 * STACK_OFFSET));
+        assert_eq!((front.width, front.height), (16.0, 16.0));
+        assert!(images[0].2 < 1.0 && images[2].2 == 1.0, "{images:?}");
+        // The stack is centred in the cell (40 wide in this test, padding 8).
+        let inner = RectF::new(b[0].x, 0.0, b[0].width, 32.0).inset(bar.widget_padding, 0.0);
+        assert!((front.x - (inner.x + (inner.width - image_width(a)) / 2.0)).abs() <= 1.0, "{front:?} {inner:?}");
+        // Only minimized windows: dimmed; one window: no stack.
+        let dimmed: Vec<f32> = images.iter().filter(|i| i.0 == 1).map(|i| i.2).collect();
+        assert_eq!(dimmed, [MUTED_OPACITY]);
+        // The program in front is highlighted like the focused workspace.
+        let highlight = highlight_color(bar.accent);
+        assert!(
+            ops.iter()
+                .any(|o| matches!(o, Op::Fill { rect, color, .. } if *color == highlight && rect.x >= b[2].x - 1.0))
+        );
     }
 }

@@ -800,11 +800,13 @@ pub enum WidgetKind {
     Weather,
     /// A button that shows the hidden notification area icons.
     Tray,
+    /// The open windows as program icons, grouped by executable (like the taskbar).
+    Taskbar,
 }
 
 impl WidgetKind {
     /// All widget types, in documentation order.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Workspaces,
         Self::Layout,
         Self::Title,
@@ -829,6 +831,7 @@ impl WidgetKind {
         Self::Gpu,
         Self::Weather,
         Self::Tray,
+        Self::Taskbar,
     ];
 
     /// The kebab-case name.
@@ -859,6 +862,7 @@ impl WidgetKind {
             Self::Gpu => "gpu",
             Self::Weather => "weather",
             Self::Tray => "tray",
+            Self::Taskbar => "taskbar",
         }
     }
 
@@ -879,9 +883,14 @@ impl WidgetKind {
             Self::Custom | Self::Wifi | Self::Bluetooth => Some(10_000),
             Self::Brightness | Self::Gpu => Some(5_000),
             Self::Weather => Some(1_800_000),
-            Self::Workspaces | Self::Layout | Self::Title | Self::Text | Self::Separator | Self::Power | Self::Tray => {
-                None
-            }
+            Self::Workspaces
+            | Self::Layout
+            | Self::Title
+            | Self::Text
+            | Self::Separator
+            | Self::Power
+            | Self::Tray
+            | Self::Taskbar => None,
         }
     }
 
@@ -909,6 +918,8 @@ impl WidgetKind {
     ///   `microphone`, `brightness`: `step`.
     /// * `disk`: `path`; `network`: `interface`; `custom`: `command`; `text`, `separator`:
     ///   `label`; `weather`: `location`, `latitude`, `longitude`, `units`.
+    /// * `taskbar`: `scope`, `icon_size` (its tooltips list the window titles; it has no
+    ///   `tooltip` option).
     #[must_use]
     pub const fn fields(self) -> &'static [&'static str] {
         match self {
@@ -930,6 +941,7 @@ impl WidgetKind {
             Self::Text | Self::Separator => &["tooltip", "label"],
             Self::Power => &["tooltip", "menu"],
             Self::Tray => &["tooltip"],
+            Self::Taskbar => &["scope", "icon_size"],
             Self::Weather => &["interval_ms", "tooltip", "location", "latitude", "longitude", "units"],
         }
     }
@@ -945,7 +957,7 @@ impl WidgetKind {
 /// The keys of `[bar.widgets.<name>]` that only some widget kinds read (see
 /// [`WidgetKind::fields`]); the other keys (`type`, `format`, `alt_format`, `icon`, `max_length`,
 /// the colours, the font and the spacing, and the `on_*` actions) apply to every widget.
-pub const WIDGET_KIND_KEYS: [&str; 22] = [
+pub const WIDGET_KIND_KEYS: [&str; 24] = [
     "interval_ms",
     "tooltip",
     "label",
@@ -968,6 +980,8 @@ pub const WIDGET_KIND_KEYS: [&str; 22] = [
     "longitude",
     "location",
     "units",
+    "scope",
+    "icon_size",
 ];
 
 /// Configuration of one widget instance (`[bar.widgets.<name>]`).
@@ -1116,7 +1130,33 @@ pub struct WidgetConfig {
     /// Weather widget: `metric` (°C, km/h) or `imperial` (°F, mph).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub units: Option<WeatherUnits>,
+    /// Taskbar widget: which windows it shows (default `all`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<TaskbarScope>,
+    /// Taskbar widget: size of the program icons in logical pixels (default 16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 8, max = 64))]
+    pub icon_size: Option<u32>,
 }
+
+/// The windows a taskbar widget shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarScope {
+    /// Every window, on every bar.
+    #[default]
+    All,
+    /// The windows on the bar's monitor (managed windows on any of its workspaces).
+    Monitor,
+    /// The windows of the monitor's focused workspace, plus the monitor's unmanaged, minimized,
+    /// sticky and scratchpad windows.
+    Workspace,
+}
+
+/// Default size of the taskbar icons in logical pixels.
+pub const DEFAULT_TASKBAR_ICON_SIZE: u32 = 16;
+/// Accepted sizes of the taskbar icons.
+pub const TASKBAR_ICON_SIZES: std::ops::RangeInclusive<u32> = 8..=64;
 
 /// Units of the weather widget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]

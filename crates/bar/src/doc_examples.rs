@@ -123,6 +123,8 @@ fn every_option_is_documented() {
         longitude: _,
         location: _,
         units: _,
+        scope: _,
+        icon_size: _,
     } = WidgetConfig::default();
     for key in [
         "type",
@@ -168,6 +170,8 @@ fn every_option_is_documented() {
         "longitude",
         "location",
         "units",
+        "scope",
+        "icon_size",
     ] {
         assert!(documented(key), "widget option {key} is not documented in docs/bar.md");
     }
