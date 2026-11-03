@@ -46,6 +46,7 @@ abgelegt und begründet die vergebene Note.
 | 4 – Statusleiste tessera-bar (Nachprüfung: P4v4-N1 bis N4) | 5 | 8.9 | **bestanden** | [phase-4-attempt-5.md](phase-4-attempt-5.md) |
 | 4 – Statusleiste tessera-bar (Nachprüfung: P4v5-N1) | 6 | 8.9 | **bestanden** | [phase-4-attempt-6.md](phase-4-attempt-6.md) |
 | 4 – Statusleiste tessera-bar (Nachtrag, kurz: Widget `taskbar`, `focus-window`) | 7 | 8.8 | **bestanden** | [phase-4-attempt-7.md](phase-4-attempt-7.md) |
+| 4 – Statusleiste tessera-bar (Nachprüfung, kurz: P4v7-N1 bis N3) | 8 | 8.9 | **bestanden** | [phase-4-attempt-8.md](phase-4-attempt-8.md) |
 | 5 – Animierte Wallpaper und RGB | 1 | 7.1 | nicht bestanden | [phase-5-attempt-1.md](phase-5-attempt-1.md) |
 | 5 – Animierte Wallpaper und RGB | 2 | 8.5 | **bestanden** | [phase-5-attempt-2.md](phase-5-attempt-2.md) |
 | 5 – Animierte Wallpaper und RGB (Nachtrag: QMK, Roccat, Corsair, HID, Szenen) | 3 | 8.2 | nicht bestanden | [phase-5-attempt-3.md](phase-5-attempt-3.md) |
@@ -319,6 +320,12 @@ abgelegt und begründet die vergebene Note.
     Rahmens bleibt erhalten.
   - P4v7-N3: kein Ereignis beim Ende einer Verschiebung; `EVENT_SYSTEM_MOVESIZEEND` wird
     beobachtet.
+
+  Nachgeprüft in Versuch 8 (8.9). Dessen Befund P4v8-N1 (das gemerkte Programm einer Store-App
+  ging verloren, solange ihr Rahmen gecloakt war) ist in `fe434ca` behoben, nicht nachgeprüft; eine
+  beim Start der Leiste schon minimierte Store-App bekommt weiterhin bis zum ersten
+  Wiederherstellen einen eigenen Knopf (dokumentiert). Ein Fenster, das per Tastatur auf einen
+  anderen Monitor geschoben wird, erscheint erst beim nächsten Ereignis auf der neuen Leiste.
 - **Phase 5:** Versuch 2 mit 8.5 bestanden. Alle Befunde aus `phase-5-attempt-2.md` sind nach
   dem Review bearbeitet, nicht nachgeprüft:
   - P5v2-M1 (GPU-Sperre nach Treiber-Updates, WARP endgültig und ungedrosselt), N5
