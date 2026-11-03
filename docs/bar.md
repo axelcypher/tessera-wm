@@ -502,7 +502,9 @@ icon_size = 18      # logical pixels, 8–64 (default 16)
 - **Icons** are the icons of the window class (as the stackbar uses them), else the icon of
   the executable. They are read on a thread of their own, once per program and size. Packaged
   apps (Settings, Calculator) are grouped by the program inside their frame
-  (`ApplicationFrameHost.exe` hosts them all), also while they are minimized.
+  (`ApplicationFrameHost.exe` hosts them all), also while they are minimized. An app that is
+  already minimized when the bar starts gets a button of its own with the placeholder glyph
+  until it is restored once (its program is not visible in its frame meanwhile).
 - **Cost**: the bar follows window changes through WinEvents (windows shown, hidden, destroyed,
   renamed, minimized, restored, moved, cloaked, the foreground) and re-reads the window list at
   most every 60 ms. It sends the windows no message and restores or minimizes them

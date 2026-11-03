@@ -208,7 +208,10 @@ impl Tasks {
                 z: u32::try_from(z).unwrap_or(u32::MAX),
             });
         }
-        self.hosted.retain(|id, _| out.iter().any(|w| w.id == *id));
+        // Kept while the frame exists, also while it is cloaked on another virtual desktop and
+        // not listed (P4v8-N1).
+        // SAFETY: plain query on a window handle; a stale handle gives `false`.
+        self.hosted.retain(|id, _| unsafe { IsWindow(Some(raw_to_hwnd(*id as isize))) }.as_bool());
         (out, foreground())
     }
 
