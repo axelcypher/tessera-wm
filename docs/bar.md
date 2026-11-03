@@ -502,11 +502,12 @@ icon_size = 18      # logical pixels, 8–64 (default 16)
 - **Icons** are the icons of the window class (as the stackbar uses them), else the icon of
   the executable. They are read on a thread of their own, once per program and size. Packaged
   apps (Settings, Calculator) are grouped by the program inside their frame
-  (`ApplicationFrameHost.exe` hosts them all).
+  (`ApplicationFrameHost.exe` hosts them all), also while they are minimized.
 - **Cost**: the bar follows window changes through WinEvents (windows shown, hidden, destroyed,
-  renamed, minimized, restored, cloaked, the foreground) and re-reads the window list at most
-  every 60 ms, without sending any message to the windows (a hung program cannot block the
-  bar). Nothing of this runs while no taskbar is placed.
+  renamed, minimized, restored, moved, cloaked, the foreground) and re-reads the window list at
+  most every 60 ms. It sends the windows no message and restores or minimizes them
+  asynchronously, so a hung program cannot block the bar. Nothing of this runs while no taskbar
+  is placed.
 - `format`, `alt_format`, `icon` and `max_length` have no effect on the taskbar. `on_click` and
   `on_right_click` replace the built-in clicks (they are the same for every button).
 

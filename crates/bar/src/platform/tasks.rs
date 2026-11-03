@@ -10,7 +10,7 @@
 //! * **Packaged apps** are hosted by `ApplicationFrameHost.exe`; their program is the process
 //!   of the `Windows.UI.Core.CoreWindow` inside the frame.
 //! * **Changes** arrive as WinEvents (out of context, on the UI thread): windows shown, hidden,
-//!   destroyed, renamed, minimized, restored, cloaked and the foreground. They post
+//!   destroyed, renamed, minimized, restored, moved, cloaked and the foreground. They post
 //!   [`WM_APP_TASKS`] to the controller window, which enumerates again after a short delay (at
 //!   most once per delay, however many events arrive).
 //! * **Icons** are read on a thread of their own (class icon, else the executable's icon) and
@@ -33,12 +33,12 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CHILDID_SELF, CreatePopupMenu, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
     EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, FindWindowExW, GA_PARENT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE,
-    GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow,
-    IsWindowVisible, MF_CHECKED, MF_STRING, OBJID_WINDOW, PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
-    ShowWindow, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowExW, GA_PARENT, GA_ROOTOWNER,
+    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, InternalGetWindowText, IsIconic,
+    IsWindow, IsWindowVisible, MF_CHECKED, MF_STRING, OBJID_WINDOW, PostMessageW, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindowAsync, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -89,6 +89,9 @@ struct IconRequest {
 pub(crate) struct Tasks {
     hooks: Vec<HWINEVENTHOOK>,
     processes: HashMap<u32, Process>,
+    /// The program last found for a frame of a packaged app, by window: a minimized or
+    /// suspended app's content window leaves its frame (P4v7-N2).
+    hosted: HashMap<u64, (String, u64)>,
     icons: Option<Sender<IconRequest>>,
     own_pid: u32,
 }
@@ -105,6 +108,8 @@ impl Tasks {
         TARGET.store(hwnd_to_raw(controller), Ordering::Release);
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            // The end of a move: a window dragged to another monitor changes its scope (P4v7-N3).
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
@@ -144,7 +149,7 @@ impl Tasks {
         };
         // SAFETY: no preconditions.
         let own_pid = unsafe { GetCurrentProcessId() };
-        Self { hooks, processes: HashMap::new(), icons, own_pid }
+        Self { hooks, processes: HashMap::new(), hosted: HashMap::new(), icons, own_pid }
     }
 
     /// Asks for the icon of a program at `px` physical pixels; it arrives through the mailbox.
@@ -174,18 +179,24 @@ impl Tasks {
             if SHELL_CLASSES.iter().any(|c| class_name(h).eq_ignore_ascii_case(c)) {
                 continue;
             }
-            // Packaged apps: the program is the process of the content window in the frame.
-            let process = match self.process(pid, now) {
-                Some(p) if is_shared_host(&p.path) => {
-                    core_window_pid(h).and_then(|pid| self.process(pid, now)).or(Some(p))
+            let own = self.process(pid, now);
+            let framed = own.as_ref().is_some_and(|p| is_shared_host(&p.path));
+            // Packaged apps: the program is the process of the content window in the frame;
+            // while that window is away (the app is minimized or suspended), the program found
+            // before (P4v7-N2). The frame host is no program of its own: a frame whose program
+            // was never found has no group.
+            let program = if framed { core_window_pid(h).and_then(|pid| self.process(pid, now)) } else { own.clone() };
+            let (exe, started) = match (program, framed) {
+                (Some(p), true) => {
+                    self.hosted.insert(id, (p.path.clone(), p.started));
+                    (p.path, p.started)
                 }
-                other => other,
+                (Some(p), false) => (p.path, p.started),
+                (None, true) => {
+                    self.hosted.get(&id).cloned().unwrap_or_else(|| (String::new(), own.map_or(0, |p| p.started)))
+                }
+                (None, false) => (String::new(), 0),
             };
-            let (exe, started) = process.map_or((String::new(), 0), |p| {
-                // The frame host is no program of its own: such windows are not grouped.
-                let exe = if is_shared_host(&p.path) { String::new() } else { p.path };
-                (exe, p.started)
-            });
             out.push(TaskWindow {
                 id,
                 title: window_text(h),
@@ -197,6 +208,7 @@ impl Tasks {
                 z: u32::try_from(z).unwrap_or(u32::MAX),
             });
         }
+        self.hosted.retain(|id, _| out.iter().any(|w| w.id == *id));
         (out, foreground())
     }
 
@@ -399,7 +411,8 @@ pub(crate) fn activate(id: u64) {
             return;
         }
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            // Asynchronous: a hung program must not block the bar (P4v7-N1).
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         if !SetForegroundWindow(h).as_bool() {
             tracing::debug!(window = id, "SetForegroundWindow was refused");
@@ -413,7 +426,7 @@ pub(crate) fn minimize(id: u64) {
     // SAFETY: plain window manager calls; a stale handle makes them fail harmlessly.
     unsafe {
         if IsWindow(Some(h)).as_bool() {
-            let _ = ShowWindow(h, SW_MINIMIZE);
+            let _ = ShowWindowAsync(h, SW_MINIMIZE);
         }
     }
 }
