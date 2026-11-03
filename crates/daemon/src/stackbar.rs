@@ -200,16 +200,7 @@ pub fn unpremultiply(p: [u8; 4]) -> Color {
     Color::rgba(div(p[2]), div(p[1]), div(p[0]), p[3])
 }
 
-/// The premultiplied pixel of an icon from the same pixel drawn over black and over white:
-/// over black a pixel is `alpha * colour`, over white `alpha * colour + (1 - alpha) * 255`, so
-/// the difference gives the alpha. This works for icons with an alpha channel and for old icons
-/// with a transparency mask alike.
-#[must_use]
-pub fn icon_pixel(on_black: [u8; 4], on_white: [u8; 4]) -> [u8; 4] {
-    let diff: u32 = (0..3).map(|i| u32::from(on_white[i].saturating_sub(on_black[i]))).sum();
-    let alpha = (255 - (diff + 1) / 3).min(255) as u8;
-    [on_black[0].min(alpha), on_black[1].min(alpha), on_black[2].min(alpha), alpha]
-}
+pub use tessera_common::app_icon::icon_pixel;
 
 #[cfg(test)]
 mod tests {
