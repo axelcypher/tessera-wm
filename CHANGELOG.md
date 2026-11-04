@@ -14,6 +14,29 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-11-04
+
+The first published release. What it contains:
+
+* Tiling window manager (`tessera.exe`): layouts, stacks, floating and sticky windows,
+  scratchpad, workspaces per monitor, window rules, built-in hotkeys with binding modes, crash
+  recovery and session restore, monitor hot-plugging.
+* Command line client `tesserac` with komorebic compatible commands, configuration checks and
+  migration from komorebi and yasb.
+* Status bar `tessera-bar` with 25 widget types.
+* Wallpaper and RGB service `tessera-fx`: shader wallpapers, scenes with parallax, RGB effects
+  and native drivers for WLED, QMK (with a firmware module), Roccat Kone Aimo and Corsair Hydro
+  coolers, plus OpenRGB, Razer Chroma, Nanoleaf and Govee.
+* Settings application `tessera-settings`.
+* Machine wide defaults and policy for administrators.
+* MSI installer and portable zip with checksums and third-party license notices.
+* First version of the format: `tessera.toml`, `defaults.toml` and `policy.toml`, described in
+  [docs/configuration.md](docs/configuration.md) and by the JSON schema
+  (`schema/tessera.schema.json`, `tesserac schema`).
+
+The sections below list the changes made after this scope was first written down, while 0.1.0
+was not yet published.
+
 ### Configuration
 
 * New bar widget type `taskbar` with the options `scope` (`"all"`, `"monitor"`, `"workspace"`)
@@ -730,26 +753,3 @@ such as `-rc.1`.
   1440p monitor became a top bar. One whose start is exactly a common monitor height (a 24 px
   bar at y = 1050) still does, as it looks like a bar at the top of a lower monitor; the report
   says so (docs/migration.md).
-
-## [0.1.0] — first release (not yet published)
-
-### Configuration
-
-* First version of the format: `tessera.toml`, `defaults.toml` and `policy.toml`, described in
-  [docs/configuration.md](docs/configuration.md) and by the JSON schema
-  (`schema/tessera.schema.json`, `tesserac schema`).
-
-### Added
-
-* Tiling window manager (`tessera.exe`): layouts, stacks, floating and sticky windows,
-  scratchpad, workspaces per monitor, window rules, built-in hotkeys with binding modes, crash
-  recovery and session restore, monitor hot-plugging.
-* Command line client `tesserac` with komorebic compatible commands, configuration checks and
-  migration from komorebi and yasb.
-* Status bar `tessera-bar` with 24 widget types.
-* Wallpaper and RGB service `tessera-fx`: shader wallpapers, scenes with parallax, RGB effects
-  and native drivers for WLED, QMK (with a firmware module), Roccat Kone Aimo and Corsair Hydro
-  coolers, plus OpenRGB, Razer Chroma, Nanoleaf and Govee.
-* Settings application `tessera-settings`.
-* Machine wide defaults and policy for administrators.
-* MSI installer and portable zip with checksums and third-party license notices.
