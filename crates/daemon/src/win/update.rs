@@ -46,6 +46,26 @@ fn registered() -> bool {
     result.is_ok()
 }
 
+/// The folder an elevated Tessera downloads installers to: `updates` in the machine folder
+/// (`C:\ProgramData\Tessera`, created by the installer; only administrators may change it, see
+/// packaging/wix/Tessera.wxs). Neither folder may be a link: anyone may create folders in
+/// `C:\ProgramData`, so a link prepared there before the installation ran would redirect the
+/// writes of an elevated Tessera.
+fn machine_updates_folder(machine: &Path) -> Result<PathBuf, String> {
+    let refused = |dir: &Path| {
+        format!("{} is missing or a link; an elevated Tessera does not download updates there", dir.display())
+    };
+    if !protected_folder(machine) {
+        return Err(refused(machine));
+    }
+    let updates = machine.join("updates");
+    std::fs::create_dir_all(&updates).map_err(|e| format!("cannot create {}: {e}", updates.display()))?;
+    if !protected_folder(&updates) {
+        return Err(refused(&updates));
+    }
+    Ok(updates)
+}
+
 /// Whether `dir` is a real folder (not a junction or symbolic link).
 fn protected_folder(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
@@ -150,17 +170,8 @@ impl System for WinUpdateSystem {
         if !tessera_common::process::unelevated::current_process_elevated() {
             return Ok((downloads.to_path_buf(), downloads.to_path_buf()));
         }
-        // `C:\ProgramData\Tessera`: created by the installer, only administrators may change it
-        // (see packaging/wix/Tessera.wxs), so nobody without their rights can put a junction
-        // there. Refused if it is a link itself.
         let machine = tessera_config::paths::machine_dir().ok_or("the machine folder of Tessera is not known")?;
-        if !protected_folder(&machine) {
-            return Err(format!(
-                "{} is missing or a link; an elevated Tessera does not download updates elsewhere",
-                machine.display()
-            ));
-        }
-        Ok((machine.join("updates"), std::env::temp_dir()))
+        Ok((machine_updates_folder(&machine)?, std::env::temp_dir()))
     }
 
     fn install(&mut self, msi: &Path, log: &Path, sha256: &str) -> Result<i32, String> {
@@ -233,6 +244,21 @@ mod tests {
             .is_ok_and(|o| o.status.success());
         if made {
             assert!(!protected_folder(&link), "a junction is not followed");
+            // P14v3-N1 (review of phase 14, attempt 3): a junction `updates` below the machine
+            // folder, or a machine folder that is one, is refused.
+            assert!(machine_updates_folder(&link).is_err());
+            let machine = dir.join("machine");
+            std::fs::create_dir_all(&machine).unwrap();
+            let below = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(machine.join("updates"))
+                .arg(&target)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            assert!(below);
+            assert!(machine_updates_folder(&machine).unwrap_err().contains("updates"));
+            let _ = std::fs::remove_dir(machine.join("updates"));
+            assert_eq!(machine_updates_folder(&machine).unwrap(), machine.join("updates"));
         }
         let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&dir);

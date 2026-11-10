@@ -159,7 +159,8 @@ check succeeded yet). `checks` counts the checks finished since Tessera started:
 `check-for-update`, a client waits until it grows and `activity` is no longer `checking`, then
 reads `last_error` (a check that was already running when it asked finishes first). After
 `install-update` it waits until `installs` (requests carried out, also refused or cancelled
-ones) grows, or `activity` is `installing`, and reads `install_error`. `installable` is `false` for a copy that was not installed with the installer:
+ones) grows, or `activity` is `installing`, and reads `install_error`. `installable` is `false` for a copy that was not installed with the installer; `elevated` is
+`true` while Tessera runs elevated (it then refuses `install-update` from clients that are not):
 
 ```json
 {"status":"json","value":{"current":"0.2.0","enabled":true,"locked":false,"channel":"stable",
@@ -169,7 +170,7 @@ ones) grows, or `activity` is `installing`, and reads `install_error`. `installa
  "installer_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/Tessera-0.2.1-windows-x64.msi",
  "installer_size":17240064,"checksums_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/SHA256SUMS.txt"},
  "last_check":1763632800,"next_check":1763654400,"last_error":null,"install_error":null,
- "downloaded":0,"total":null,"installable":true,"checks":1,"installs":0,
+ "downloaded":0,"total":null,"installable":true,"elevated":false,"checks":1,"installs":0,
  "releases_page":"https://github.com/axelcypher/tessera-wm/releases"}}
 ```
 

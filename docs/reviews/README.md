@@ -111,19 +111,17 @@ abgelegt und begründet die vergebene Note.
 | 13 – Stapel-Gruppen in Fensterregeln (Nachprüfung: P13v3-N1) | 4 | 9.1 | **bestanden** | [phase-13-attempt-4.md](phase-13-attempt-4.md) |
 | 14 – Automatische Updates | 1 | 8.4 | nicht bestanden | [phase-14-attempt-1.md](phase-14-attempt-1.md) |
 | 14 – Automatische Updates (Nachprüfung: P14-H1, M1, N1–N4) | 2 | 8.8 | **bestanden** | [phase-14-attempt-2.md](phase-14-attempt-2.md) |
+| 14 – Automatische Updates (Nachtrag: P14v2-M1, N1, N2) | 3 | 8.8 | **bestanden** | [phase-14-attempt-3.md](phase-14-attempt-3.md) |
 
 ## Offene Punkte (Stand 16.10.2026)
 
-- **Phase 14 (Automatische Updates):** Versuch 2 mit 8.8 bestanden; P14-H1, N1–N3 behoben,
-  N4 teilweise (ohne Test: `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das
-  Repository ist privat; die Doku nennt die Voraussetzung, ein 404 wird erklärt. Ob es öffentlich
-  wird, entscheidet der Auftraggeber. Behoben, Nachtrag-Prüfung in Versuch 3: P14v2-M1 (ein
-  erhöhtes Tessera lädt den Installer nach `C:\ProgramData\Tessera\updates`, den nur
-  Administratoren ändern können, und weigert sich, wenn der Ordner fehlt oder ein Link ist; das
-  Protokoll schreibt der Installer mit Nutzerrechten in den Temp-Ordner; im Nutzerordner wird
-  nichts geschrieben oder gelöscht), P14v2-N1 (Satz zum Datei-Wächter wieder beim richtigen
-  Punkt), P14v2-N2 (`elevated` im Status: Einstellungen schalten *Install* ab und verweisen auf
-  das Tray, die CLI sagt es vor der Rückfrage).
+- **Phase 14 (Automatische Updates):** Bestanden (Versuch 2: 8.8, Nachtrag Versuch 3: 8.8).
+  P14-H1, N1–N3, P14v2-M1, N1, N2 behoben und nachgeprüft. P14-N4 teilweise (ohne Test:
+  `WinHttp::download`, Balloon-Klick, CLI-Ablauf). P14-M1: das Repository ist privat; die Doku
+  nennt die Voraussetzung, ein 404 wird erklärt; ob es öffentlich wird, entscheidet der
+  Auftraggeber. Aus Versuch 3 nach dem Review direkt behoben, nicht nachgeprüft: P14v3-N1 (auch
+  der Unterordner `updates` des Maschinenordners darf kein Link sein; Test mit `mklink /J`),
+  P14v3-N2 (`elevated` in `docs/ipc.md`).
 - **Phase 1:** Mit 8.5 bestanden. Die niedrigen Befunde sind nach dem Review in `4bcea24`
   behoben, nicht nachgeprüft: RV5-1 (nach Neustart oder Reload blieb ein nativ maximiertes,
   verstecktes Fenster in Kachelgröße maximiert), RV5-2 (Parken + App-Hide im Minimize-Modus),
