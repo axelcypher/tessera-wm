@@ -58,16 +58,20 @@ float star_at(float2 cell)
 float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     // The clouds swirl in place: each noise layer moves on a closed path around its rest position
-    // (two sines with periods of 27 to 40 s at speed 1, whole fractions of the 4 h wrap of `time`,
-    // so the animation never jumps) instead of drifting through the noise. Drifting brought ever
-    // new structures onto the screen, and the brightness of the whole picture changed with them,
-    // by a factor of three to five within a minute (more with large clouds). In place, the
-    // screen keeps about as much glow and dust, and the brightness stays within a few percent.
+    // (two sines with periods of 27 to 40 s at speed 1) instead of drifting through the noise.
+    // Drifting brought ever new structures onto the screen, and the brightness of the whole
+    // picture changed with them, by a factor of three to five within minutes (more with large
+    // clouds). In place, the screen keeps about as much glow and dust. With larger clouds than at
+    // scale 1.5 the paths shrink with them: the clouds move as far across the screen as at 1.5,
+    // and the few structures in view do not make the brightness swing more. The periods are whole
+    // fractions of the 4 h wrap of `time`: at speed 1 (and multiples of 0.25) the animation
+    // continues seamlessly across the wrap.
     float t = time * speed;
     const float cycle = 6.2831853 / 14400.0;
-    float2 o1 = 0.25 * sin(t * cycle * float2(466.0, 398.0));
-    float2 o2 = 0.25 * sin(t * cycle * float2(514.0, 422.0));
-    float2 o3 = 0.175 * sin(t * cycle * float2(358.0, 526.0));
+    float r = 0.25 * min(scale, 1.5) / 1.5;
+    float2 o1 = r * sin(t * cycle * float2(466.0, 398.0));
+    float2 o2 = r * sin(t * cycle * float2(514.0, 422.0));
+    float2 o3 = 0.7 * r * sin(t * cycle * float2(358.0, 526.0));
     // Canvas coordinates (the whole desktop with span = "desktop", otherwise this monitor).
     float ratio = canvas_size.x / max(canvas_size.y, 1.0);
     float2 p = (canvas_uv(uv) - 0.5) * float2(ratio, 1.0) * scale;

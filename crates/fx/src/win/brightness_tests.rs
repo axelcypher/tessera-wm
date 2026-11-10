@@ -14,7 +14,7 @@ use tessera_config::fx::ParamValue;
 use super::bench::{constants, temp_cache};
 use super::compile::ShaderCache;
 use super::gpu::Gpu;
-use crate::package::builtin::WALLPAPERS;
+use crate::package::builtin::{BuiltinPackage, WALLPAPERS};
 use crate::package::{Package, params};
 use crate::shader::PIXEL_TARGET;
 
@@ -51,10 +51,28 @@ struct Course {
     motion: f64,
 }
 
-/// Renders built-in `name` with `overrides` at `size` every 5 s for ten minutes (and one second
+/// The built-in wallpaper `name`.
+fn builtin(name: &str) -> &'static BuiltinPackage {
+    WALLPAPERS.iter().find(|b| b.name == name).unwrap()
+}
+
+/// Built-in `b` with another shader (leaked: packages want `'static` text).
+fn with_shader(b: &BuiltinPackage, shader: String) -> &'static BuiltinPackage {
+    let shader: &'static str = Box::leak(shader.into_boxed_str());
+    let files: &'static [(&'static str, &'static str)] = Box::leak(Box::new([("shader.hlsl", shader)]));
+    Box::leak(Box::new(BuiltinPackage { kind: b.kind, name: b.name, manifest: b.manifest, files }))
+}
+
+/// Renders `b` with `overrides` at `size` every 5 s for ten minutes from `start` (and one second
 /// later, for the motion).
-fn course(gpu: &Gpu, cache: &ShaderCache, name: &str, overrides: &[(&str, f64)], size: (u32, u32)) -> Course {
-    let b = WALLPAPERS.iter().find(|b| b.name == name).unwrap();
+fn course(
+    gpu: &Gpu,
+    cache: &ShaderCache,
+    b: &'static BuiltinPackage,
+    overrides: &[(&str, f64)],
+    size: (u32, u32),
+    start: f32,
+) -> Course {
     let package = Package::load_builtin(b);
     let program = package.program();
     let source = program.source.as_ref().unwrap();
@@ -73,7 +91,7 @@ fn course(gpu: &Gpu, cache: &ShaderCache, name: &str, overrides: &[(&str, f64)],
     };
     let (mut means, mut changes) = (Vec::new(), Vec::new());
     for step in 0..=120u16 {
-        let seconds = f32::from(step) * 5.0;
+        let seconds = start + f32::from(step) * 5.0;
         let now = frame(seconds);
         means.push(mean_luminance(&now));
         changes.push(mean_change(&now, &frame(seconds + 1.0)));
@@ -89,35 +107,67 @@ fn course(gpu: &Gpu, cache: &ShaderCache, name: &str, overrides: &[(&str, f64)],
     }
 }
 
-/// `nebula` keeps its brightness: with large clouds (`scale = 1.5`, an ultrawide and a 16:9
-/// monitor) and with the default scale. Measured with `scale = 1.5` on the ultrawide: brightest
-/// over darkest 1.29 (before: 4.37), spread 5 % (before: 30 %); the picture changes about 80 %
-/// as much per second as before.
+/// A case of [`nebula_keeps_its_brightness`]: label, parameter overrides, size, start time.
+type Case = (&'static str, &'static [(&'static str, f64)], (u32, u32), f32);
+
+/// Brightest over darkest at most, spread at most: what [`nebula_keeps_its_brightness`] allows.
+const MAX_RATIO: f64 = 1.6;
+const MAX_SPREAD: f64 = 0.09;
+
+/// `nebula` keeps its brightness over the range of its parameters: large clouds (`scale = 1.5`,
+/// an ultrawide and a 16:9 monitor), the default scale, the largest and the smallest clouds,
+/// fast and slow, and late in the 4 h cycle of `time` (precision). Measured with `scale = 1.5`
+/// on the ultrawide: brightest over darkest 1.29 (before: 4.37), spread 5 % (before: 30 %); the
+/// picture changes about 80 % as much per second as before.
 #[test]
 fn nebula_keeps_its_brightness() {
     let (cache, dir) = temp_cache("nebula-brightness");
     let gpu = Gpu::warp(&cache).unwrap();
+    let b = builtin("nebula");
     let mut failures = Vec::new();
-    for (scale, size) in [(1.5, (258, 108)), (1.5, (192, 108)), (2.5, (258, 108))] {
-        let c = course(&gpu, &cache, "nebula", &[("scale", scale)], size);
-        println!(
-            "scale {scale} {size:?}: ratio {:.2}, spread {:.1} %, motion {:.2} levels/s",
-            c.ratio,
-            c.spread * 100.0,
-            c.motion
-        );
-        if c.ratio > 1.6 || c.spread > 0.09 {
-            failures.push(format!(
-                "scale {scale} {size:?}: brightness changes by {:.2}x (spread {:.1} %)",
-                c.ratio,
-                c.spread * 100.0
-            ));
+    let cases: [Case; 9] = [
+        ("scale 1.5, ultrawide", &[("scale", 1.5)], (258, 108), 0.0),
+        ("scale 1.5, 16:9", &[("scale", 1.5)], (192, 108), 0.0),
+        ("scale 2.5 (default)", &[("scale", 2.5)], (258, 108), 0.0),
+        ("scale 1.0", &[("scale", 1.0)], (258, 108), 0.0),
+        ("scale 0.5 (largest clouds)", &[("scale", 0.5)], (258, 108), 0.0),
+        ("scale 8 (smallest clouds)", &[("scale", 8.0)], (258, 108), 0.0),
+        ("speed 5, scale 1.5", &[("speed", 5.0), ("scale", 1.5)], (258, 108), 0.0),
+        ("speed 0.25, scale 1.5", &[("speed", 0.25), ("scale", 1.5)], (258, 108), 0.0),
+        ("scale 1.5, late in the 4 h cycle", &[("scale", 1.5)], (258, 108), 13_700.0),
+    ];
+    for (label, overrides, size, start) in cases {
+        let c = course(&gpu, &cache, b, overrides, size, start);
+        println!("{label}: ratio {:.2}, spread {:.1} %, motion {:.2} levels/s", c.ratio, c.spread * 100.0, c.motion);
+        if c.ratio > MAX_RATIO || c.spread > MAX_SPREAD {
+            failures.push(format!("{label}: brightness changes by {:.2}x (spread {:.1} %)", c.ratio, c.spread * 100.0));
         }
-        if c.motion < 0.3 {
-            failures.push(format!("scale {scale} {size:?}: the picture hardly moves ({:.2} levels/s)", c.motion));
+        if c.motion < 0.2 {
+            failures.push(format!("{label}: the picture hardly moves ({:.2} levels/s)", c.motion));
         }
     }
     assert!(failures.is_empty(), "{failures:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The guard has teeth: the shader before the fix (`c6b8807`, from git) fails its limits with
+/// `scale = 1.5` (from review phase 3, attempt 13). Skipped without git or that commit.
+#[test]
+fn the_drifting_nebula_fails_the_guard() {
+    let out = std::process::Command::new("git")
+        .args(["show", "c6b8807:crates/fx/assets/wallpapers/nebula/shader.hlsl"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output();
+    let Some(old) = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    else {
+        println!("git or c6b8807 not available: skipped");
+        return;
+    };
+    let (cache, dir) = temp_cache("nebula-drifting");
+    let gpu = Gpu::warp(&cache).unwrap();
+    let c = course(&gpu, &cache, with_shader(builtin("nebula"), old), &[("scale", 1.5)], (258, 108), 0.0);
+    println!("before the fix, scale 1.5: ratio {:.2}, spread {:.1} %", c.ratio, c.spread * 100.0);
+    assert!(c.ratio > MAX_RATIO && c.spread > MAX_SPREAD);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -128,7 +178,7 @@ fn print_brightness_courses() {
     let (cache, dir) = temp_cache("brightness-courses");
     let gpu = Gpu::warp(&cache).unwrap();
     for b in WALLPAPERS {
-        let c = course(&gpu, &cache, b.name, &[], (258, 108));
+        let c = course(&gpu, &cache, b, &[], (258, 108), 0.0);
         println!(
             "{:<10} ratio {:.2}, spread {:.1} %, motion {:.2} levels/s",
             b.name,

@@ -63,8 +63,9 @@ such as `-rc.1`.
 * Wallpaper `nebula`: the brightness of the whole picture rose and fell all the time — by a
   factor of three to five within minutes, more with large clouds (`scale` below the default),
   because the clouds drifted through the noise and ever new bright or dark structures came into
-  view. The clouds now swirl in place; the brightness stays within a few percent, and the
-  picture moves nearly as much as before.
+  view. The clouds now swirl in place: brightest and darkest picture differ by about a quarter
+  at most (spread about 5 %) at any `scale` and `speed`, and the picture moves nearly as much as
+  before.
 
 ## [0.1.0] — 2026-11-04
 
