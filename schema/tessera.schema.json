@@ -2808,6 +2808,17 @@
             "null"
           ]
         },
+        "windows": {
+          "description": "Window variants: windows of the application that behave differently, narrowed down by\ntheir `title` or `class`. A variant overrides the keys of the rule that it sets; every\nother key comes from the rule.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WindowVariant"
+          }
+        },
+        "windows_match": {
+          "description": "Which of the window variants (`windows`) apply to a window that several of them match:\nall of them, in order (`\"all\"`), or only the first (`\"first\"`).",
+          "$ref": "#/$defs/WindowsMatch"
+        },
         "workspace": {
           "description": "Workspace the window is placed on (name or index on the target monitor).",
           "anyOf": [
@@ -4224,6 +4235,177 @@
           "description": "A heart monitor trace driven by the system audio: a dot draws a line that jumps with the\nbeat and travels away in `direction`; it goes flat in silence and stops after\n`silence_timeout`.",
           "type": "string",
           "const": "audio-trace"
+        }
+      ]
+    },
+    "WindowVariant": {
+      "description": "A window variant of a rule (`[[rules.windows]]`): some windows of the rule's application,\nnarrowed down by their `title` and/or `class`, that behave differently. The variant's\nconditions are added to the rule's; the keys it sets override the rule's, every other key\ncomes from the rule.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "How a matching window is managed (replaces the rule's action, also an `ignore`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "border": {
+          "description": "Draw focus borders for this window.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "class": {
+          "description": "Condition on the window class name (in addition to the rule's conditions).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enforce": {
+          "description": "When the placement is applied (default: the rule's `enforce`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Enforce"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "follow": {
+          "description": "Switch to the target workspace when the window opens there.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "geometry": {
+          "description": "Fixed geometry for floating windows (implies `action = \"float\"` if no action is set).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Geometry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monitor": {
+          "description": "Monitor the window is placed on (index or configured monitor name).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonitorRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "description": "Optional human readable name, used in logs and the settings UI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "Compatibility options (in addition to the rule's).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RuleOption"
+          }
+        },
+        "scratchpad": {
+          "description": "Send the window to the scratchpad when Tessera manages it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "slot": {
+          "description": "Preferred container index within the layout (0 = main position).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "stack": {
+          "description": "Stack group (see the rule's `stack`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sticky": {
+          "description": "Keep the window visible on every workspace of its monitor (floating).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "Condition on the window title (in addition to the rule's conditions).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Matcher"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "titlebar": {
+          "description": "Keep the title bar (`false` removes it while the window is managed).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "transparency": {
+          "description": "Allow unfocused-window transparency for this window.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace the window is placed on (name or index on the target monitor).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "WindowsMatch": {
+      "description": "Which window variants of a rule apply to a window that several of them match.",
+      "oneOf": [
+        {
+          "description": "Every matching variant, in order: a later variant overrides an earlier one.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Only the first matching variant.",
+          "type": "string",
+          "const": "first"
         }
       ]
     },

@@ -638,6 +638,12 @@ rule must match. Rules are evaluated in order; for every attribute the **last** 
 sets it wins, except that `action = "ignore"` always wins. Options of all matching rules are
 combined.
 
+A rule usually stands for one application (`exe = "Discord.exe"`): its keys are what the
+application's windows do. Windows of the application that should behave differently — a
+settings window that should float, video sites without transparency — are its
+[window variants](#window-variants) (`[[rules.windows]]`), so that everything about an
+application is in one place.
+
 Below these rules Tessera applies komorebi's community application rules (see
 [`[community_rules]`](#community_rules)); your rules — including those of the machine defaults
 and the policy — always win over them. Below both are the built-in heuristics (dialogs float,
@@ -670,7 +676,62 @@ shown next.
 | `title` | matcher |  | Condition on the window title. |
 | `titlebar` | bool |  | Keep the title bar (`false` removes it while the window is managed, like komorebi's `remove_titlebar_applications`; `toggle-title-bars` switches the removal on and off). |
 | `transparency` | bool |  | Allow unfocused-window transparency for this window. |
+| `windows` | list of window variants |  | Windows of the application that behave differently, narrowed down by their `title` or `class`. See [Window variants](#window-variants). |
+| `windows_match` | `"all"` \| `"first"` | `"all"` | Which window variants apply to a window that several of them match: all of them, in order, or only the first. |
 | `workspace` | name or index |  | Workspace the window is placed on (name or index on the target monitor). |
+
+### Window variants
+
+`[[rules.windows]]` entries narrow the rule down to some of its windows and change what they do.
+A variant has a `title` and/or a `class` condition of its own (at least one), which is added to
+the rule's conditions, and any of the keys `action`, `workspace`, `monitor`, `enforce`, `slot`,
+`stack`, `geometry`, `sticky`, `scratchpad`, `follow`, `transparency`, `border`, `titlebar`,
+`options` and `name`. Every key the variant does not set comes from the rule.
+
+```toml
+[[rules]]
+name = "Obsidian"
+exe = "Obsidian.exe"
+action = "tile"
+workspace = "Notes"
+
+  [[rules.windows]]
+  name = "Settings"
+  title = { starts_with = "Einstellungen - " }
+  action = "float"
+
+[[rules]]
+name = "Chrome"
+exe = "chrome.exe"
+monitor = "Media"
+workspace = "Chrome"
+
+  [[rules.windows]]
+  name = "Video sites"
+  title = { regex = "YouTube|Twitch|Netflix|Crunchyroll" }
+  transparency = false
+```
+
+* For a window of the application, the rule applies first, then every variant that matches the
+  window, in order: a later variant overrides an earlier one, key by key, and `options` are
+  combined. This is the same as separate rules for the application in that order, with one
+  difference: **within one rule, a variant's action replaces the rule's action, also
+  `ignore`** (`exe = "Foo.exe"`, `action = "ignore"` with a variant that tiles the main window by
+  its class ignores every other window of Foo). An `ignore` of *another* rule still wins.
+* `windows_match = "first"` applies only the first variant that matches the window (the rule
+  itself still applies); later variants are skipped for it, like the "stop" of a mail filter.
+* A variant that sets `workspace`, `monitor` or `enforce` takes the rule's other placement keys:
+  `enforce = "always"` alone moves the variant's windows back to the rule's workspace whenever
+  they show up elsewhere, `monitor = 1` alone puts them on the rule's workspace on monitor 1.
+* A variant cannot name another application (`exe`, `path`) and has no variants of its own.
+  `tesserac check` reports a variant without a condition and checks a variant's keys like a
+  rule's; problems are named by their path, e.g. `rules[3].windows[1]`.
+* Logs and `tesserac rules community` name a variant `Rule / Variant` (`Rule / windows[1]` if it
+  has no name).
+
+Several separate rules for one application keep working. The *App rules* page of the settings
+shows them as one application and offers to combine them into one rule with variants where the
+result behaves the same.
 
 ### Conditions (matchers)
 

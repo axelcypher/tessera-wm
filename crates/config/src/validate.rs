@@ -4,11 +4,12 @@
 //! parser with line numbers. This module checks everything that needs context: value ranges,
 //! references between sections, duplicate hotkeys, regular expressions and so on.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use tessera_core::layout::Layout;
-use tessera_core::rules::{MonitorRef, RuleSet, WorkspaceRef};
+use tessera_core::rules::{MonitorRef, Rule, RuleSet, WindowVariant, WindowsMatch, WorkspaceRef};
 
 use crate::Config;
 use crate::bar::{BarMonitor, BarMonitorKeyword, BarMonitors, WidgetKind};
@@ -210,14 +211,34 @@ fn monitors(c: &mut Checker, cfg: &Config) {
 }
 
 fn rules(c: &mut Checker, cfg: &Config) {
-    // Compile every rule on its own so that all broken rules are reported, not just the first.
+    // Compile every rule and every window variant on its own so that all broken rules are
+    // reported, not just the first.
     for (i, rule) in cfg.rules.iter().enumerate() {
-        if let Err(e) = RuleSet::compile(std::slice::from_ref(rule)) {
-            // The compiler numbers the rule within the slice it was given (always 0 here).
-            let message = e.to_string();
-            let message =
-                message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
-            c.error(format!("rules[{i}]"), message);
+        for (j, flat) in rule.expand().iter().enumerate() {
+            let path = match j.checked_sub(1) {
+                Some(w) => format!("rules[{i}].windows[{w}]"),
+                None => format!("rules[{i}]"),
+            };
+            if let Some(v) = j.checked_sub(1).and_then(|w| rule.windows.get(w))
+                && v.class.is_none()
+                && v.title.is_none()
+            {
+                c.error(path, "the window variant has no condition (set class or title)");
+                continue;
+            }
+            if let Err(e) = RuleSet::compile(std::slice::from_ref(flat)) {
+                // The compiler numbers the rule within the slice it was given (always 0 here).
+                let message = e.to_string();
+                let message =
+                    message.strip_prefix("rule 0").map_or_else(|| message.clone(), |rest| format!("rule {i}{rest}"));
+                c.error(path, message);
+            }
+        }
+        if rule.windows_match == WindowsMatch::First && rule.windows.len() < 2 {
+            c.warn(
+                format!("rules[{i}].windows_match"),
+                "\"first\" only matters for a rule with several window variants; it has no effect",
+            );
         }
     }
     let mut names: BTreeSet<String> = cfg.general.default_workspaces.iter().map(|n| n.to_lowercase()).collect();
@@ -226,8 +247,16 @@ fn rules(c: &mut Checker, cfg: &Config) {
     }
     let aliases: BTreeSet<String> =
         cfg.monitors.iter().filter_map(|m| m.name.as_ref().map(|n| n.to_lowercase())).collect();
-    for (i, r) in cfg.rules.iter().enumerate() {
-        let path = format!("rules[{i}]");
+    let members = cfg.rules.iter().enumerate().flat_map(|(i, r)| {
+        std::iter::once((format!("rules[{i}]"), Cow::Borrowed(r))).chain(
+            r.windows
+                .iter()
+                .enumerate()
+                .map(move |(j, v)| (format!("rules[{i}].windows[{j}]"), Cow::Owned(own_keys(v)))),
+        )
+    });
+    for (path, r) in members {
+        let r = r.as_ref();
         if let Some(WorkspaceRef::Name(n)) = &r.workspace
             && !names.contains(&n.to_lowercase())
         {
@@ -254,6 +283,28 @@ fn rules(c: &mut Checker, cfg: &Config) {
         }
         stack_group(c, &path, r);
         scratchpad(c, &path, r);
+    }
+}
+
+/// The keys a window variant sets, as a rule without conditions: the checks of a rule's keys
+/// apply to them (keys the variant takes from its rule are checked with the rule).
+fn own_keys(v: &WindowVariant) -> Rule {
+    Rule {
+        action: v.action,
+        workspace: v.workspace.clone(),
+        monitor: v.monitor.clone(),
+        enforce: v.enforce.unwrap_or_default(),
+        slot: v.slot,
+        stack: v.stack.clone(),
+        geometry: v.geometry.clone(),
+        sticky: v.sticky,
+        scratchpad: v.scratchpad,
+        follow: v.follow,
+        transparency: v.transparency,
+        border: v.border,
+        titlebar: v.titlebar,
+        options: v.options.clone(),
+        ..Rule::default()
     }
 }
 
@@ -1561,6 +1612,54 @@ workspace = 0"
             )
             .is_empty()
         );
+    }
+
+    /// Window variants: broken ones are reported by their path, the checks of a rule's keys apply
+    /// to the keys a variant sets, `windows_match = "first"` with one variant has no effect.
+    #[test]
+    fn window_variants_are_checked() {
+        let e = errors(
+            "[[rules]]
+exe = \"a.exe\"
+[[rules.windows]]
+title = \"x\"
+[[rules.windows]]
+action = \"float\"
+             [[rules.windows]]
+title = { regex = \"(\" }
+",
+        );
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("rules[0].windows[1]") && e[0].contains("no condition"), "{e:?}");
+        assert!(e[1].contains("rules[0].windows[2]") && e[1].contains("invalid title regex"), "{e:?}");
+        let w = warnings(
+            "[general]
+default_workspaces = [\"main\"]
+[[rules]]
+exe = \"a.exe\"
+workspace = \"main\"
+windows_match = \"first\"
+             [[rules.windows]]
+title = \"Settings\"
+scratchpad = true
+slot = 0
+",
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].contains("rules[0].windows_match"), "{w:?}");
+        assert!(
+            w[1].contains("rules[0].windows[0].slot") && w[1].contains("scratchpad"),
+            "the variant's own keys: {w:?}"
+        );
+        let w = warnings(
+            "[[rules]]
+exe = \"a.exe\"
+[[rules.windows]]
+class = \"Popup\"
+workspace = \"nowhere\"
+",
+        );
+        assert!(w.len() == 1 && w[0].contains("rules[0].windows[0].workspace"), "{w:?}");
     }
 
     /// A rule geometry in pixels so small that percent was probably meant (`99` instead of
