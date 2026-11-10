@@ -243,8 +243,11 @@ fn builtins_without_canvas_look_as_before() {
         let new = compile_package(&gpu, &cache, b);
         let old = compile_package(&gpu, &cache, with_shader(b, old_shader(b.name).unwrap()));
         let (mut tiny, mut share, mut real) = (0u8, 0.0f64, 0u8);
+        // `nebula` moves differently since its brightness became steady (its clouds swirl in
+        // place instead of drifting, `brightness_tests`): only its picture at time 0 is the same.
+        let frames: &[u32] = if b.name == "nebula" { &[0] } else { &[0, 45, 1234] };
         for size in [(192, 108), (108, 192), (250, 97), (64, 64), (960, 540), (540, 960), (1100, 619)] {
-            for frame in [0, 45, 1234] {
+            for &frame in frames {
                 let a = render(&gpu, &old, size, frame, None);
                 let n = render(&gpu, &new, size, frame, None);
                 if size.1 >= 540 {

@@ -80,11 +80,11 @@ fn render(
     gpu: &Gpu,
     ps: &ID3D11PixelShader,
     p: &params::PackedParams,
-    size: (u32, u32),
+    (size, frame): ((u32, u32), u32),
     view: Option<&CanvasView>,
 ) -> Vec<u8> {
     let target = gpu.render_texture(size.0, size.1).unwrap();
-    let c = constants(45, size, p, view);
+    let c = constants(frame, size, p, view);
     gpu.draw_program(&target.rtv, size.0, size.1, ps, &Default::default(), &c).unwrap();
     gpu.read_pixels(&target).unwrap()
 }
@@ -103,12 +103,15 @@ fn ok_p11a3_stars_unchanged_up_to_three_canvas_pixels() {
         let b = builtin(name);
         let (new, p) = compile(&gpu, &cache, b);
         let (old, _) = compile(&gpu, &cache, with_shader(b, git_shader(BEFORE, name).unwrap()));
+        // `nebula`'s clouds move differently since its brightness became steady
+        // (`brightness_tests`); at time 0 its picture is the old one.
+        let frame = if name == "nebula" { 0 } else { 45 };
         for (label, size, view) in cases().into_iter().take(3) {
             // Smaller renders of the same views keep the run short on WARP.
             let size = (size.0 / 2, size.1 / 2);
             let view = view.as_ref();
-            let a = render(&gpu, &new, &p, size, view);
-            let o = render(&gpu, &old, &p, size, view);
+            let a = render(&gpu, &new, &p, (size, frame), view);
+            let o = render(&gpu, &old, &p, (size, frame), view);
             let differ = a.chunks_exact(4).zip(o.chunks_exact(4)).filter(|(x, y)| x != y).count();
             println!("{name}, {label} (half size): {differ} pixels differ");
             // Halving the render size doubles the canvas pixels per render pixel: at 4 the new

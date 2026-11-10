@@ -18,6 +18,8 @@ mod audio;
 #[cfg(test)]
 mod bench;
 #[cfg(test)]
+mod brightness_tests;
+#[cfg(test)]
 mod canvas_tests;
 mod capture;
 mod compile;

@@ -60,6 +60,11 @@ such as `-rc.1`.
   there. It now gives the opacity to the layered window the shell composes the icons on
   (`SHELLDLL_DefView`, only its alpha value): the icons are translucent and the wallpaper keeps
   its brightness (checked on a real desktop).
+* Wallpaper `nebula`: the brightness of the whole picture rose and fell all the time — by a
+  factor of three to five within minutes, more with large clouds (`scale` below the default),
+  because the clouds drifted through the noise and ever new bright or dark structures came into
+  view. The clouds now swirl in place; the brightness stays within a few percent, and the
+  picture moves nearly as much as before.
 
 ## [0.1.0] — 2026-11-04
 

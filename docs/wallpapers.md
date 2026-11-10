@@ -534,7 +534,7 @@ that, so the service guards against it:
 | `starfield` | Four parallax layers of twinkling stars | `speed`, `density`, `tint` |
 | `gradient` | Slowly rotating four-colour gradient; the cheapest (15 fps) | `speed`, `color_a` … `color_d` |
 | `spectrum` | Audio spectrum bars or ring (`audio = true`) | `ring`, `bars`, `height`, `glow`, `color_a`, `color_b` |
-| `nebula` | Domain-warped noise clouds; the heaviest (24 fps) | `speed`, `scale`, `color_a`, `color_b`, `color_c` |
+| `nebula` | Domain-warped noise clouds that swirl in place at a steady brightness; the heaviest (24 fps) | `speed`, `scale`, `color_a`, `color_b`, `color_c` |
 
 Their sources are in `crates/fx/assets/wallpapers/` and make good starting points: copy one
 into your wallpapers folder under a new name and edit it. They all draw in
