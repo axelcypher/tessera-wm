@@ -80,6 +80,18 @@ pub fn community_rules_cache() -> PathBuf {
     data_dir().join("community-rules.json")
 }
 
+/// What the updater remembers between starts (last check, the release found).
+#[must_use]
+pub fn update_state_file() -> PathBuf {
+    data_dir().join("update.json")
+}
+
+/// Folder the updater downloads installers to.
+#[must_use]
+pub fn update_download_dir() -> PathBuf {
+    data_dir().join("updates")
+}
+
 /// File used by `quick-save` / `quick-load`.
 #[must_use]
 pub fn quicksave_file() -> PathBuf {

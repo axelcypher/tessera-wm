@@ -17,7 +17,7 @@ Requirements: Windows 10 or Windows 11, x64. Some features (system borders, Mica
 - [Install](#install): [installer or zip](#installer-or-zip), [verifying a download](#verifying-a-download), [from source](#from-source)
 - [Silent installation and software distribution](#silent-installation-and-software-distribution)
 - [First start](#first-start), [start at login](#start-at-login), [machine wide configuration](#machine-wide-configuration-administrators)
-- [Upgrade](#upgrade): [installer](#upgrading-with-the-installer), [zip](#upgrading-the-portable-installation), [configuration across versions](#configuration-across-versions)
+- [Upgrade](#upgrade): [automatic updates](#automatic-updates), [installer](#upgrading-with-the-installer), [zip](#upgrading-the-portable-installation), [configuration across versions](#configuration-across-versions)
 - [Uninstall](#uninstall)
 
 ## Install
@@ -253,6 +253,39 @@ that way; with the portable archive, create it with the PowerShell commands show
 
 Read the release's section in `CHANGELOG.md` first: changes to the configuration are listed
 under *Configuration*.
+
+### Automatic updates
+
+Tessera looks for a new version itself (`[update]` in
+[configuration.md](configuration.md#update); on by default, stable releases only, every six
+hours). When it found one, the tray shows a notification, and the tray menu an entry
+*Install update x.y.z…*. Click either, read the release notes and choose *Yes*; or use the
+*Daemon* page of the settings application, or the command line:
+
+```powershell
+tesserac update status    # installed and available version, release notes, last check
+tesserac update check     # look now
+tesserac update install   # asks, then downloads, verifies and installs (--yes: without asking)
+```
+
+Tessera downloads the installer of the release and the release's `SHA256SUMS.txt` (only from
+the release downloads of `github.com/axelcypher/tessera-wm`), installs the file only if its
+SHA-256 checksum matches, and keeps it with the installer's log in
+`%LOCALAPPDATA%\Tessera\updates` (the next update replaces them). The installer runs with a
+progress bar and no questions (`msiexec /i … /passive /norestart`) after Windows asked for
+administrator rights; it closes Tessera's programs as described in
+[the next section](#upgrading-with-the-installer) and starts the window manager again. If you
+cancel the administrator prompt, nothing changes and the update stays offered.
+
+* The files are not signed yet (see [Verifying a download](#verifying-a-download)): the checksum
+  protects against damaged and swapped downloads, HTTPS against a forged server, but not against
+  a compromised release on GitHub.
+* Only a copy installed with the MSI updates itself. The portable zip and builds from source
+  are told about new versions too, but get the release page instead of an installation.
+* An elevated Tessera (the scheduled task of [Running elevated](#running-elevated)) may come
+  back without administrator rights after the update, as below.
+* What a check found is kept in `%LOCALAPPDATA%\Tessera\update.json`, so a version is announced
+  only once and the tray entry is back after a restart.
 
 ### Upgrading with the installer
 

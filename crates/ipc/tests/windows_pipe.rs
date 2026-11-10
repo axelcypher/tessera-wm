@@ -48,7 +48,10 @@ fn start(name: &str, options: ServeOptions, notifications: broadcast::Sender<Not
                     Request::Query { .. }
                     | Request::CommunityRules
                     | Request::UpdateCommunityRules
-                    | Request::DesktopIcons => Reply::Response(Response::error("unsupported")),
+                    | Request::DesktopIcons
+                    | Request::UpdateStatus
+                    | Request::CheckForUpdate
+                    | Request::InstallUpdate { .. } => Reply::Response(Response::error("unsupported")),
                 }
             },
             notifications,

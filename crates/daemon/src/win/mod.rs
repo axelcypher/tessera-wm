@@ -11,6 +11,7 @@ mod stackbar;
 mod stackbar_paint;
 mod tray;
 pub mod ui;
+pub mod update;
 mod worker;
 
 use std::collections::BTreeMap;

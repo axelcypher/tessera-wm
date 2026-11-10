@@ -108,6 +108,9 @@ Requests are objects with a `type`:
 | `{"type":"community-rules"}` | `json`: the status of the community rules (below) |
 | `{"type":"update-community-rules"}` | `ok` at once (the check runs in the background), or `error` while they are disabled or when the updater is not running (`the community rules updater is not running`: the daemon could not start its background thread, or it stopped after an internal error) |
 | `{"type":"desktop-icons"}` | `json`: what Tessera does with the desktop icons (below) |
+| `{"type":"update-status"}` | `json`: the status of the automatic updates (below) |
+| `{"type":"check-for-update"}` | `ok` at once (the check runs in the background), or `error` while an update is being installed, while the machine policy switched the updates off, or when the updater is not running |
+| `{"type":"install-update","version":"0.2.1"}` | `ok` at once (download, verification and installation run in the background), or `error` when `version` is not the version offered, the copy was not installed with the installer, an installation runs already or the policy switched the updates off. The client asks the user first. |
 
 `command` takes every command of the [command reference](commands.md) in komorebic syntax, e.g.
 `"move-to-workspace 2"`, `"focus-named-workspace \"my web\""` or `"exec wt.exe"`. Commands that
@@ -146,6 +149,28 @@ community `ignore`s that keep some windows of a configured rule ignored because 
 not cover them: the entry, the community rule's conditions, the configured rule and the
 properties it would have to look at as well (see `[community_rules]` in
 [configuration.md](configuration.md#community_rules)).
+
+`update-status` describes the automatic updates (`[update]` in
+[configuration.md](configuration.md#update); `tesserac update status` prints it). `activity` is
+`idle`, `checking`, `asking` (the tray's dialog is open), `downloading` (`downloaded` and
+`total` in bytes) or `installing` (the installer runs and closes Tessera). `available` is the
+newest release of the channel that is newer than `current`, `null` when there is none (or no
+check succeeded yet). `checks` counts the checks finished since Tessera started: after
+`check-for-update`, a client waits until it grows and `activity` is no longer `checking`, then
+reads `last_error`. After `install-update` it reads `install_error` once `activity` is `idle`
+again. `installable` is `false` for a copy that was not installed with the installer:
+
+```json
+{"status":"json","value":{"current":"0.2.0","enabled":true,"locked":false,"channel":"stable",
+ "interval_hours":6,"activity":"idle","available":{"version":"0.2.1","tag":"v0.2.1",
+ "name":"Tessera 0.2.1","notes":"## Fixed\n…","page":"https://github.com/axelcypher/tessera-wm/releases/tag/v0.2.1",
+ "published_at":"2026-11-20T10:00:00Z","prerelease":false,"installer":"Tessera-0.2.1-windows-x64.msi",
+ "installer_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/Tessera-0.2.1-windows-x64.msi",
+ "installer_size":17240064,"checksums_url":"https://github.com/axelcypher/tessera-wm/releases/download/v0.2.1/SHA256SUMS.txt"},
+ "last_check":1763632800,"next_check":1763654400,"last_error":null,"install_error":null,
+ "downloaded":0,"total":null,"installable":true,"checks":1,
+ "releases_page":"https://github.com/axelcypher/tessera-wm/releases"}}
+```
 
 `desktop-icons` describes the desktop icons (`[desktop_icons]` in
 [configuration.md](configuration.md#desktop_icons); `tesserac desktop-icons` prints it): the

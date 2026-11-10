@@ -93,6 +93,9 @@ pub(crate) struct Live {
     pub usb_pending: bool,
     /// The drives of this PC, for the `path` of a disk widget (`None` until listed).
     pub drives: Option<Vec<String>>,
+    /// The daemon's status of the automatic updates.
+    pub update: Option<tessera_config::update::UpdateStatus>,
+    pub update_error: Option<String>,
 }
 
 impl Live {
@@ -197,6 +200,8 @@ pub(crate) struct UiState {
     /// The device layout tab of the RGB page.
     pub device_layout: super::device_layout::DeviceLayoutEditor,
     pub actions: Vec<Action>,
+    /// The version whose installation is being confirmed (the dialog of the Updates section).
+    pub update_confirm: Option<String>,
     /// The key combination typed or recorded for a new binding mode (its name is in
     /// `new_keys` under `hotkeys.modes`).
     pub new_mode_keys: String,

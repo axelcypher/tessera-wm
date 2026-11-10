@@ -108,7 +108,10 @@ impl Page {
                 "animated wallpapers shaders scenes parallax layers images desktop icons transparent hide"
             }
             Self::Rgb => "keyboard mouse lighting effects openrgb",
-            Self::Daemon => "logs logging session tray icon startup autostart sign in login boot notifications",
+            Self::Daemon => {
+                "logs logging session tray icon startup autostart sign in login boot notifications updates new version \
+                 upgrade release"
+            }
             Self::Other => "newer settings",
             Self::All => "every key schema",
             Self::Advanced => "text editor toml file raw",
@@ -127,7 +130,7 @@ impl Page {
             Self::Bar => &["bar"],
             Self::Wallpaper => &["wallpaper", "desktop_icons"],
             Self::Rgb => &["rgb"],
-            Self::Daemon => &["daemon"],
+            Self::Daemon => &["daemon", "update"],
             Self::Other | Self::All => &[],
             Self::Advanced => &[""],
         }
@@ -315,6 +318,7 @@ pub(crate) fn daemon(
         widgets::section_title(ui, s::MORE_OPTIONS, None);
         generic::section(ui, ctx, &daemon, &listed);
     }
+    super::updates::section(ui, ctx);
     let layers = ctx.doc.layers();
     if layers.defaults_file.is_some() || layers.policy_file.is_some() || !layers.notes.is_empty() {
         widgets::section_title(ui, "Machine configuration", None);
@@ -383,6 +387,7 @@ mod tests {
         assert_eq!(Page::for_path(&KeyPath::parse("general.default_workspaces[1]")), Page::Monitors);
         assert_eq!(Page::for_path(&KeyPath::parse("general.resize_delta")), Page::General);
         assert_eq!(Page::for_path(&KeyPath::parse("desktop_icons.opacity")), Page::Wallpaper);
+        assert_eq!(Page::for_path(&KeyPath::parse("update.channel")), Page::Daemon);
         assert_eq!(Page::for_path(&KeyPath::parse("future_section.x")), Page::Other);
         assert_eq!(Page::for_path(&KeyPath::root()), Page::Advanced);
     }

@@ -14,6 +14,22 @@ such as `-rc.1`.
 
 ## [Unreleased]
 
+### Configuration
+
+* New section `[update]`: `enabled` (default `true`), `channel` (`"stable"` or `"prerelease"`,
+  default `"stable"`) and `interval_hours` (default `6`, 1–720).
+
+### Added
+
+* **Automatic updates**, like those of the arch-tools apps: the window manager looks for a new
+  GitHub release about a minute after it starts and then every six hours (errors are only
+  logged), announces a new version once with a tray notification and an *Install update x.y.z…*
+  entry in the tray menu, and installs it only after you confirm: it downloads the MSI and the
+  release's `SHA256SUMS.txt`, verifies the checksum and runs `msiexec /passive` (the installer
+  closes Tessera and starts it again). A portable copy gets the release page instead.
+  `tesserac update status|check|install`, an *Updates* section on the *Daemon* page of the
+  settings application, IPC requests `update-status`, `check-for-update` and `install-update`.
+
 ## [0.1.0] — 2026-11-04
 
 The first published release. What it contains:

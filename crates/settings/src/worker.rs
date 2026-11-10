@@ -122,6 +122,15 @@ pub enum Job {
     /// Look for a scheduled task that starts Tessera elevated at sign-in (only reads the Task
     /// Scheduler).
     ElevatedTask,
+    /// Ask the daemon for the status of the automatic updates.
+    UpdateStatus,
+    /// Ask the daemon to look for a new version of Tessera now.
+    CheckForUpdate,
+    /// Ask the daemon to install the version the user confirmed.
+    InstallUpdate {
+        /// The version (`0.2.1`).
+        version: String,
+    },
     /// Convert a komorebi configuration and/or a yasb bar.
     Migrate {
         /// The komorebi and yasb files (boxed: they are large).
@@ -188,6 +197,10 @@ pub enum Event {
     UsbDevices(Result<Vec<crate::choices::UsbChoice>, String>),
     /// Result of [`Job::ElevatedTask`]: the elevated task and the tasks that cannot be read.
     ElevatedTask(Result<tessera_common::autostart::TaskSearch, String>),
+    /// Result of [`Job::UpdateStatus`].
+    UpdateStatus(Result<Box<tessera_config::update::UpdateStatus>, String>),
+    /// Result of [`Job::CheckForUpdate`] or [`Job::InstallUpdate`].
+    UpdateRequest(Result<Option<String>, String>),
 }
 
 /// Wakes the user interface.
@@ -401,6 +414,18 @@ fn handle(job: Job, status: &mut DaemonStatus) -> Vec<Event> {
         Job::UpdateCommunityRules => {
             let result = ipc::update_community_rules();
             noticed(stopped(&result), status, Event::CommunityUpdate(result.map_err(|e| e.to_string())))
+        }
+        Job::UpdateStatus => {
+            let result = ipc::update_status();
+            noticed(stopped(&result), status, Event::UpdateStatus(result.map(Box::new).map_err(|e| e.to_string())))
+        }
+        Job::CheckForUpdate => {
+            let result = ipc::check_for_update();
+            noticed(stopped(&result), status, Event::UpdateRequest(result.map_err(|e| e.to_string())))
+        }
+        Job::InstallUpdate { version } => {
+            let result = ipc::install_update(&version);
+            noticed(stopped(&result), status, Event::UpdateRequest(result.map_err(|e| e.to_string())))
         }
         Job::CommunityList { cache } => {
             vec![Event::CommunityList(crate::community::CommunityList::load(&cache).map(|l| l.map(Box::new)))]

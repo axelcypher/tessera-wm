@@ -265,6 +265,15 @@
         "enabled": false
       }
     },
+    "update": {
+      "description": "`[update]`: automatic checks for a new version of Tessera.",
+      "$ref": "#/$defs/UpdateConfig",
+      "default": {
+        "channel": "stable",
+        "enabled": true,
+        "interval_hours": 6
+      }
+    },
     "wallpaper": {
       "description": "`[wallpaper]`: animated wallpapers.",
       "$ref": "#/$defs/WallpaperConfig",
@@ -3138,6 +3147,46 @@
           "const": "op"
         }
       ]
+    },
+    "UpdateChannel": {
+      "description": "Which releases are offered.",
+      "oneOf": [
+        {
+          "description": "Releases only.",
+          "type": "string",
+          "const": "stable"
+        },
+        {
+          "description": "Releases and prereleases (release candidates, test builds).",
+          "type": "string",
+          "const": "prerelease"
+        }
+      ]
+    },
+    "UpdateConfig": {
+      "description": "The `[update]` section.",
+      "type": "object",
+      "properties": {
+        "channel": {
+          "description": "Which releases are offered: `stable` (releases only) or `prerelease` (also release\ncandidates and test builds).",
+          "$ref": "#/$defs/UpdateChannel",
+          "default": "stable"
+        },
+        "enabled": {
+          "description": "Look for a new version of Tessera shortly after the start and then every `interval_hours`\n(an HTTPS request to api.github.com). A new version is announced in the tray and installed\nonly after you confirm. `tesserac update check` and the settings look on request also when\nthis is off.",
+          "type": "boolean",
+          "default": true
+        },
+        "interval_hours": {
+          "description": "Hours between checks (1 to 720).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 6,
+          "maximum": 720,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
     },
     "WallpaperConfig": {
       "description": "The `[wallpaper]` section.",

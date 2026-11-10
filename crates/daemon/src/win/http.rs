@@ -1,12 +1,13 @@
-//! HTTPS downloads with WinHTTP (the community rules, see [`crate::community`]).
+//! HTTPS downloads with WinHTTP (the community rules, see [`crate::community`], and the updater,
+//! see [`crate::updater`]).
 //!
 //! WinHTTP is part of Windows: no TLS library is linked into Tessera, certificates are checked
 //! against the Windows certificate store (including certificates an organisation deploys for
 //! its TLS inspection), and the system's proxy configuration is used
 //! (`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`: the configured proxy, WPAD and PAC scripts). Only
 //! `https://` addresses are requested; WinHTTP follows redirects but never from HTTPS to HTTP.
-//! Every step has a timeout, the whole request a deadline ([`REQUEST_DEADLINE`]: a server that
-//! sends slowly cannot hold the updater thread), and bodies larger than the request's limit are
+//! Every step has a timeout, the whole request a deadline ([`REQUEST_DEADLINE`], or the one a
+//! download names: a server that sends slowly cannot hold the updater thread), and bodies larger than the request's limit are
 //! not read. Errors name WinHTTP's message for the code (`FormatMessage` with `winhttp.dll`).
 
 use std::time::{Duration, Instant};
@@ -72,9 +73,9 @@ fn error_text(e: &windows::core::Error) -> String {
 }
 
 /// Fails once the request's deadline has passed.
-fn check_deadline(deadline: Instant) -> Result<(), String> {
+fn check_deadline(deadline: Instant, limit: Duration) -> Result<(), String> {
     if Instant::now() > deadline {
-        return Err(format!("the download took longer than {} s", REQUEST_DEADLINE.as_secs()));
+        return Err(format!("the download took longer than {} s", limit.as_secs()));
     }
     Ok(())
 }
@@ -142,8 +143,13 @@ impl WinHttp {
         self.session.as_ref().ok_or_else(|| "no HTTP session".to_owned())
     }
 
-    fn request(&mut self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        let deadline = Instant::now() + REQUEST_DEADLINE;
+    fn request(
+        &mut self,
+        req: &HttpRequest,
+        limit: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<HttpResponse, String> {
+        let deadline = Instant::now() + limit;
         let url = tessera_config::community::parse_https_url(&req.url)?;
         let session = self.session()?;
         let host = wide(&url.host);
@@ -179,11 +185,11 @@ impl WinHttp {
         // SAFETY: valid request handle; the headers are passed with their length; no body.
         unsafe { WinHttpSendRequest(request.0, headers, None, 0, 0, 0) }
             .map_err(|e| format!("request failed: {}", error_text(&e)))?;
-        check_deadline(deadline)?;
+        check_deadline(deadline, limit)?;
         // SAFETY: valid request handle.
         unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }
             .map_err(|e| format!("no answer: {}", error_text(&e)))?;
-        check_deadline(deadline)?;
+        check_deadline(deadline, limit)?;
         let status = query_number(&request, WINHTTP_QUERY_STATUS_CODE)?.ok_or("no status code")?;
         let status = u16::try_from(status).map_err(|_| format!("invalid status code {status}"))?;
         let mut response = HttpResponse {
@@ -193,12 +199,13 @@ impl WinHttp {
             body: Vec::new(),
         };
         if status == 200 {
-            if let Some(length) = query_number(&request, WINHTTP_QUERY_CONTENT_LENGTH)?
+            let length = query_number(&request, WINHTTP_QUERY_CONTENT_LENGTH)?;
+            if let Some(length) = length
                 && usize::try_from(length).map_or(true, |l| l > req.max_size)
             {
                 return Err(format!("the file is larger than {} MiB", req.max_size >> 20));
             }
-            response.body = read_body(&request, req.max_size, deadline)?;
+            response.body = read_body(&request, req.max_size, deadline, limit, length.map(u64::from), progress)?;
         }
         Ok(response)
     }
@@ -206,7 +213,16 @@ impl WinHttp {
 
 impl Http for WinHttp {
     fn get(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
-        let result = self.request(request);
+        self.download(request, REQUEST_DEADLINE, &mut |_, _| {})
+    }
+
+    fn download(
+        &mut self,
+        request: &HttpRequest,
+        deadline: Duration,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<HttpResponse, String> {
+        let result = self.request(request, deadline, progress);
         if result.is_err() {
             // A broken connection is not reused.
             self.session = None;
@@ -270,10 +286,19 @@ fn query_text(request: &Handle, info: u32) -> Result<Option<String>, String> {
 }
 
 /// Reads the body, failing as soon as it exceeds `max` bytes or the deadline has passed.
-fn read_body(request: &Handle, max: usize, deadline: Instant) -> Result<Vec<u8>, String> {
+/// `progress` is told the bytes read so far and the size (`Content-Length`).
+fn read_body(
+    request: &Handle,
+    max: usize,
+    deadline: Instant,
+    limit: Duration,
+    length: Option<u64>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     loop {
-        check_deadline(deadline)?;
+        progress(body.len() as u64, length);
+        check_deadline(deadline, limit)?;
         let mut available = 0u32;
         // SAFETY: valid request handle and out pointer.
         unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) }

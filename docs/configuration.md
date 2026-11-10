@@ -48,7 +48,7 @@ lives, how machine wide defaults and policies are layered on top of it, and ever
   [`[border]`](#border) · [`[transparency]`](#transparency) · [`[animation]`](#animation) ·
   [`[stackbar]`](#stackbar) · [`[scratchpad]`](#scratchpad) · [`[[monitors]]`](#monitors) ·
   [`[[rules]]`](#rules) · [`[community_rules]`](#community_rules) · [`[hotkeys]`](#hotkeys) · [`[bar]`](#bar) · [`[wallpaper]`](#wallpaper) ·
-  [`[desktop_icons]`](#desktop_icons) · [`[rgb]`](#rgb)
+  [`[desktop_icons]`](#desktop_icons) · [`[rgb]`](#rgb) · [`[update]`](#update)
 - [Value types](#value-types)
 - [Examples](#examples)
 
@@ -300,6 +300,27 @@ As a machine default (`defaults.toml`) the same setting is a default users can c
 can also lock `url` to an internal copy of the file (`url = "https://intranet.example/tessera/applications.json"`)
 or `interval_hours`. While `enabled` is locked to `false`, `tesserac rules update` is refused
 and the settings application shows the switch as locked.
+
+### Updates: outbound HTTPS
+
+With the default `[update] enabled = true`, the window manager asks GitHub's API
+(`api.github.com`) for the list of Tessera's releases about a minute after it started and then
+every `interval_hours` (default six hours), through the same WinHTTP client as the community
+rules (system proxy, Windows certificate store, `tessera/<version>` user agent, an ETag so that
+an unchanged list is a "304 Not Modified"). Nothing is downloaded or installed without a
+confirmation: when a newer release is found, the tray announces it once. To switch the checks
+off for all users:
+
+```toml
+# C:\ProgramData\Tessera\policy.toml
+[update]
+enabled = false
+```
+
+While `enabled` is locked to `false`, `tesserac update check` and `tesserac update install` are
+refused, the tray offers no update and the settings application shows the switch as locked.
+Installing an update needs administrator rights anyway (Windows asks; the installer is
+per-machine), so users without them cannot install one even when the checks are on.
 
 ### Running elevated
 
@@ -1466,6 +1487,44 @@ Nanoleaf, Govee) by `tessera-fx`; see [rgb.md](rgb.md).
 | `x` | number | `0.0` | Horizontal position of the left edge on the canvas (−1.0–2.0; 0.0–1.0 is on the canvas, which covers the wallpaper). Not used with `position`. |
 | `y` | number | `0.0` | Vertical position of the top edge on the canvas (−1.0–2.0). Not used with `position`. |
 | `zone` | string |  | OpenRGB: restrict to one zone of the controller. Gigabyte Fusion 2: the zone this device drives, `D_LED1`–`D_LED4` or `LED1`–`LED8`; without it the board's fixed zones (see [rgb.md](rgb.md#a-gigabyte-mainboard-rgb-fusion-2)). |
+
+## [update]
+
+Automatic updates, modelled on the desktop apps of arch-tools. The window manager looks for a
+newer GitHub release of Tessera about a minute after it started and then every
+`interval_hours`, quietly: a failed check (no network, a proxy, GitHub's limit of requests) is
+only logged and tried again later. When it finds one:
+
+* the tray shows a notification once per version (click it to install), the tray menu gets
+  *Install update x.y.z…* and the tooltip names the version;
+* `tesserac update status` and the *Daemon* page of the settings application show it with its
+  release notes.
+
+Nothing is installed before you confirm, in the tray's dialog, in the settings application
+(*Install x.y.z…*) or with `tesserac update install`. Tessera then downloads the installer
+(`Tessera-<version>-windows-x64.msi`) and the release's `SHA256SUMS.txt` from the release's
+downloads on GitHub, checks the installer's SHA-256 checksum and starts it (`msiexec /passive`).
+Windows asks for administrator rights; the installer closes Tessera and its programs, replaces
+them and starts the window manager again (see
+[installation.md](installation.md#automatic-updates)). A copy that was not installed with the
+installer (the zip, a build from source) is never replaced: the dialog opens the release page
+instead.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `channel` | `"stable"` \| `"prerelease"` | `"stable"` | Which releases are offered: `stable` only releases, `prerelease` also release candidates and test builds (versions such as `0.3.0-rc.1`). A prerelease is replaced by its release. |
+| `enabled` | bool | `true` | Look for a new version automatically. `tesserac update check` and *Check now* in the settings look on request also when this is off. |
+| `interval_hours` | integer | `6` | Hours between checks (1–720). |
+
+```toml
+[update]
+enabled = true
+channel = "prerelease"   # also offer release candidates
+interval_hours = 24
+```
+
+Versions are compared by [semantic versioning](https://semver.org): `0.2.0-rc.1` < `0.2.0` <
+`0.2.1` < `0.10.0`. The release tags are `v<version>` (see [releasing.md](releasing.md)).
 
 ## Value types
 

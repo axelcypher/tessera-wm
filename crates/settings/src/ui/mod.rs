@@ -37,6 +37,7 @@ mod startup;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod updates;
 mod widget_editor;
 mod widgets;
 
@@ -181,6 +182,8 @@ struct App {
     community_wait: Option<(u64, Instant)>,
     /// When to ask for the status of the desktop icons (while their tab is shown).
     icons_refresh: desktop_icons::StatusRefresh,
+    /// Asks for the status of the updates while the Daemon page is shown.
+    update_refresh: desktop_icons::StatusRefresh,
     /// Requests of installers to close the window ([`crate::session_end`]).
     session_end: Arc<SessionEnd>,
     /// The close requested now comes from an installer (it was told yes with the state of an
@@ -266,6 +269,7 @@ impl App {
             community_follow: None,
             community_wait: None,
             icons_refresh: desktop_icons::StatusRefresh::default(),
+            update_refresh: desktop_icons::StatusRefresh::default(),
             session_end,
             installer_close: false,
         };
@@ -444,6 +448,25 @@ impl App {
                             Some(format!("The cached community rules cannot be read: {e}"));
                     }
                 },
+                Event::UpdateStatus(result) => {
+                    self.update_refresh.answered();
+                    match result {
+                        Ok(status) => {
+                            self.live.update = Some(*status);
+                            self.live.update_error = None;
+                        }
+                        Err(e) => {
+                            self.live.update = None;
+                            self.live.update_error = Some(e);
+                        }
+                    }
+                }
+                Event::UpdateRequest(result) => {
+                    self.update_refresh.soon();
+                    if let Err(e) = result {
+                        self.notice(NoticeKind::Error, format!("Update: {e}"));
+                    }
+                }
                 Event::ElevatedTask(result) => {
                     let search = result.unwrap_or_else(|e| {
                         tracing::warn!("cannot look for the elevated scheduled task: {e}");
@@ -520,6 +543,16 @@ impl App {
             && self.live.running();
         match self.icons_refresh.poll(shown, Instant::now()) {
             desktop_icons::Refresh::Ask => self.worker.send(Job::DesktopIconsStatus),
+            desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
+            desktop_icons::Refresh::Idle => {}
+        }
+    }
+
+    /// Asks for the status of the updates while the Daemon page is shown.
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        let shown = self.page == Page::Daemon && self.live.running();
+        match self.update_refresh.poll(shown, Instant::now()) {
+            desktop_icons::Refresh::Ask => self.worker.send(Job::UpdateStatus),
             desktop_icons::Refresh::After(wait) => ctx.request_repaint_after(wait),
             desktop_icons::Refresh::Idle => {}
         }
@@ -1384,6 +1417,7 @@ impl eframe::App for App {
         self.process_actions(ctx);
         // After the page: it may have switched the tab.
         self.icons_tick(ctx);
+        self.update_tick(ctx);
         self.doc.refresh();
         // What an installer that wants to close the window would drop.
         self.session_end.set_state(unsaved_input(&self.doc, &self.raw, &self.state), self.saving);

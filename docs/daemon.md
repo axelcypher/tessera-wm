@@ -346,6 +346,8 @@ operating system; it does not poll.
 | `%LOCALAPPDATA%\Tessera\recovery.json` | Windows currently hidden or made translucent by Tessera, and whether it changed the desktop icons (crash recovery). |
 | `%LOCALAPPDATA%\Tessera\quicksave.json` | `quick-save` / `quick-load`. |
 | `%LOCALAPPDATA%\Tessera\community-rules.json` | The last good download of komorebi's community application rules, with the time of the download and of the last check, the server's `ETag` and the source address (see `[community_rules]` in the configuration documentation). Deleting it makes Tessera download the file again. |
+| `%LOCALAPPDATA%\Tessera\update.json` | What the last check for a new version of Tessera found, the server's `ETag` and the last version announced (see `[update]` in the configuration documentation). |
+| `%LOCALAPPDATA%\Tessera\updates\` | The last installer the updater downloaded and verified, with the installer's log. |
 | `%LOCALAPPDATA%\Tessera\logs\` | Daily log files, kept for `[daemon] log_retention_days` (default 7). |
 
 `TESSERA_DATA_HOME` moves everything under `%LOCALAPPDATA%\Tessera`. `tesserac paths` prints the
@@ -359,8 +361,8 @@ the disk; the recovery list only matters until the next reboot and is not.
 
 ## Network
 
-Tessera itself makes one kind of outbound connection: the download of komorebi's community
-application rules (`[community_rules]`, see the
+Tessera itself makes two kinds of outbound connections: the check for a new version of Tessera
+(below) and the download of komorebi's community application rules (`[community_rules]`, see the
 [configuration documentation](configuration.md#community_rules)). A background thread sends an
 HTTPS GET request to `raw.githubusercontent.com` (or the configured `url`) shortly after the
 start when the cached copy is older than `interval_hours` (default 24), then every
@@ -372,7 +374,15 @@ bundled. Requests are conditional (`If-None-Match`), limited to 4 MiB and time o
 failures are retried after 2 minutes, doubling up to 6 hours, and never affect window
 management. Error messages name WinHTTP's text for the error code (e.g. "The operation timed
 out"). `[community_rules] enabled = false` — also from the machine policy —
-switches the download off. The bar's weather widget makes its own requests (see
+switches the download off.
+
+The updater (`[update]`, see the [configuration documentation](configuration.md#update)) asks
+`api.github.com` for the list of Tessera's releases a minute after the start and then every
+`interval_hours` (default 6), with the same WinHTTP client, conditional requests (an unchanged
+list is a "304 Not Modified") and the same retries. Only after you confirm an update it
+downloads the installer and `SHA256SUMS.txt` from the release on `github.com` (at most 512 MiB,
+15 minutes in all). `[update] enabled = false` switches the automatic checks off. The bar's
+weather widget makes its own requests (see
 [bar.md](bar.md)); the wallpaper/RGB service talks to devices on the local network.
 
 ## Resource use
@@ -380,8 +390,8 @@ switches the download off. The bar's weather widget makes its own requests (see
 Tessera does nothing while nothing happens on the desktop: it sleeps until a desktop
 notification, a hotkey or a command arrives. The only periodic work is a check once a minute for
 windows that vanished without a notification (and the community rules thread, which looks at
-the clock every 15 minutes and downloads at most once per `interval_hours`, see
-[Network](#network)). Auto-hiding desktop icons adds a timer on the UI thread four times per
+the clock every 15 minutes and downloads at most once per `interval_hours`, and the update
+thread, which does the same for `[update] interval_hours`, see [Network](#network)). Auto-hiding desktop icons adds a timer on the UI thread four times per
 second while auto-hide watches; each tick is one `GetLastInputInfo` call, and the cursor
 position and the window under it are only read after input (no raw input, so the report rate of
 the mouse does not matter), see [The desktop icons](#the-desktop-icons).

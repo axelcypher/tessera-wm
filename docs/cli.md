@@ -52,6 +52,7 @@
 | [`fx`](#tesserac-fx) | Control animated wallpapers and RGB devices. |
 | [`rules`](#tesserac-rules) | Window rules: the status and update of komorebi's community application rules. |
 | [`desktop-icons`](#tesserac-desktop-icons) | Show what Tessera does with the desktop icons: opacity, hidden, auto-hide, and why the opacity cannot be changed if so. `toggle-desktop-icons`, `show-desktop-icons` and `hide-desktop-icons` change it. |
+| [`update`](#tesserac-update) | New versions of Tessera: the status of the automatic updates, a check now, and the installation of the version found. |
 | [`paths`](#tesserac-paths) | Print configuration and data paths. |
 
 ## `tesserac start`
@@ -370,6 +371,38 @@ Usage: `tesserac desktop-icons [OPTIONS]`
 | Argument | Description |
 |---|---|
 | `--json` | Print JSON. |
+
+## `tesserac update`
+
+New versions of Tessera: the status of the automatic updates, a check now, and the installation of the version found.
+
+Usage: `tesserac update <COMMAND>`
+
+### `tesserac update status`
+
+Show the installed version, the version available (with its release notes), the last and the next check and the last error.
+
+Usage: `tesserac update status [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `--json` | Print JSON. |
+
+### `tesserac update check`
+
+Look for a new version now and wait for the result (also while the automatic checks are off).
+
+Usage: `tesserac update check`
+
+### `tesserac update install`
+
+Download the version found, verify it against the release's SHA256SUMS.txt and install it. Asks first unless --yes is given. Windows asks for administrator rights; the installer closes Tessera and starts it again.
+
+Usage: `tesserac update install [OPTIONS]`
+
+| Argument | Description |
+|---|---|
+| `-y, --yes` | Do not ask. |
 
 ## `tesserac paths`
 

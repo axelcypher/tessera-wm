@@ -117,6 +117,7 @@ pub fn validate_with(cfg: &Config, check_files: bool) -> Vec<Diagnostic> {
     bar(&mut c, cfg);
     fx(&mut c, cfg);
     desktop_icons(&mut c, cfg);
+    update(&mut c, cfg);
     c.out
 }
 
@@ -881,6 +882,16 @@ fn community_rules(c: &mut Checker, cfg: &Config) {
             c.warn(format!("community_rules.exclude[{i}]"), "an empty entry excludes nothing");
         }
     }
+}
+
+fn update(c: &mut Checker, cfg: &Config) {
+    use crate::update::{MAX_INTERVAL_HOURS, MIN_INTERVAL_HOURS};
+    c.range_i(
+        "update.interval_hours",
+        i64::from(cfg.update.interval_hours),
+        i64::from(MIN_INTERVAL_HOURS),
+        i64::from(MAX_INTERVAL_HOURS),
+    );
 }
 
 fn desktop_icons(c: &mut Checker, cfg: &Config) {

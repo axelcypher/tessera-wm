@@ -15,6 +15,9 @@ commands, and able to migrate a komorebi setup in one step.
   position or size. komorebi's **community application rules** are downloaded and kept up to
   date automatically (once a day, below your own rules; can be switched off or locked by
   policy).
+* **Automatic updates:** Tessera looks for a new release, announces it in the tray and installs
+  it after you confirm (the installer's SHA-256 checksum verified); stable or prerelease
+  channel, can be switched off or locked by policy.
 * **Multi-monitor:** monitors are identified by serial number, device id or name; hot-plugging
   restores the windows of a monitor that comes back.
 * **Robust:** the arrangement survives restarts and crashes, windows hidden by Tessera are always
